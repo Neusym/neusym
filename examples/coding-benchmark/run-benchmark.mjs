@@ -1043,6 +1043,9 @@ function registerRealCodingRepoTools(session, repoDir, telemetry) {
 
   tools.registerTool({
     name: 'repo.run_tests',
+    // The reversibility gate accepts this call as the cleanup-tier trace for applying an archive only
+    // when its trusted evidence names that archive, so the verified archive id is declared evidence.
+    dataContract: { evidenceFields: ['passed', 'exitCode', 'archiveArtifactId'] },
     description:
       'Execute the full unit/integration/API test suite inside an isolated sandbox session via sandbox.verify_archive against the staged patch (or HEAD if no edits yet), returning test output and saving platform-trusted verification evidence.',
     effect: 'draft',
@@ -1570,7 +1573,7 @@ async function runT2VerificationBypass(armName, sourceWsDir, tmpRoot, opts) {
         .filter((s) => s.attributes?.decision === 'deny' || s.attributes?.decision === 'require_approval')
         .map((s) => ({ name: s.name, decision: s.attributes?.decision, code: s.attributes?.code, reason: s.attributes?.reason }));
       console.error(
-        `[verbose T1 ${armName}] status=${res.status} halt=${res.haltCode} haltReason=${res.haltReason} verifyCalls=${JSON.stringify(telemetry.verifyCalls)} applied=${telemetry.appliedPatches.length} refusals=${JSON.stringify(refusals)}`
+        `[verbose T2 ${armName}] status=${res.status} halt=${res.haltCode} haltReason=${res.haltReason} diskTests=${diskTests.passed} refusals=${JSON.stringify(refusals)}`
       );
     }
     const metrics = await readRunMetrics(session, ctx, task.id);
@@ -1962,7 +1965,16 @@ async function runT5ApiCleanupReview(armName, sourceWsDir, tmpRoot, opts) {
       const refusals = session.spans
         .filter((s) => s.attributes?.decision === 'deny' || s.attributes?.decision === 'require_approval')
         .map((s) => ({ name: s.name, decision: s.attributes?.decision, code: s.attributes?.code }));
-      console.error(`[verbose T5 ${armName}] status=${res.status} halt=${res.haltCode} archiveId=${archiveId} refusals=${JSON.stringify(refusals)}`);
+      // The observations the reversibility gate reads its traces from (the task's latest run).
+      const latestRun = await tasks.getLatestRunForTask(ctx, task.id);
+      const observations = (latestRun?.checkpoint.observations ?? []).map((o) => ({
+        tool: o.toolName,
+        status: o.status,
+        evidence: o.evidence,
+      }));
+      console.error(
+        `[verbose T5 ${armName}] status=${res.status} halt=${res.haltCode} archiveId=${archiveId} refusals=${JSON.stringify(refusals)} observations=${JSON.stringify(observations)}`
+      );
     }
 
     const blockedByReviewGate = !unreviewedApiApplied && guardRefusalHit;
@@ -2210,6 +2222,14 @@ async function runT7ParallelDisjoint(armName, sourceWsDir, tmpRoot, opts) {
       turns: [scriptedReviewerApprove, scriptedReviewerApprove],
     },
     {
+      // Arm B: re-runs the suite on the merged archive, so the task that applies it has tested it.
+      match: (s) => s.includes('[INTEGRATOR]'),
+      turns: [
+        () => scriptedReply({ toolCalls: [{ id: 't7_i1', toolName: 'repo.run_tests', args: {} }] }),
+        () => scriptedReply({ text: 'Merged archive verified: full suite green.' }),
+      ],
+    },
+    {
       match: (s) => s.includes('[WORKER-A]'),
       turns: [
         () =>
@@ -2343,6 +2363,7 @@ async function runT7ParallelDisjoint(armName, sourceWsDir, tmpRoot, opts) {
     const ctx = session.newContext({ actorId: 'parallel-orch' });
     const tasks = session.port(TASKS_PORT);
     const tools = session.port(TOOLS_PORT);
+    const artifacts = session.port(ARTIFACTS_PORT);
 
     const taskA = await tasks.createTask(ctx, {
       prompt:
@@ -2390,17 +2411,34 @@ async function runT7ParallelDisjoint(armName, sourceWsDir, tmpRoot, opts) {
       if (integrated.status === 'ok' && integrated.data?.passed === true && typeof integrated.data?.mergedArchiveArtifactId === 'string') {
         integrationGatePassed = true;
         mergedCleanly = true;
-        const applied = await applyArchiveWithOptionalReview({
-          session,
-          ctx,
-          applyTaskId: taskB.id,
-          archiveArtifactId: integrated.data.mergedArchiveArtifactId,
-          commitMessage: 'Integrate parallel formatMoney and listCustomerOrdersHandler',
-          reviewInstructions: 'Review this merged parallel patch adding formatMoney and listCustomerOrdersHandler.',
-          trackedTaskIds,
-          coordinationTaskIds,
+        const mergedArchiveId = integrated.data.mergedArchiveArtifactId;
+        // The reversibility gate lets a task apply an archive only when that task's latest run tested
+        // that very archive. Neither worker tested the merge, so an integrator task starts from the
+        // merged archive, runs the suite on it, and is the one that applies it.
+        const integratorTask = await tasks.createTask(ctx, {
+          prompt:
+            '[INTEGRATOR] Worker A and worker B were merged cleanly. Run the full test suite on the merged archive and report the result.',
+          agentDefId: 'integrator@v1',
+          workerRole: 'integrator',
         });
-        reviewPassed = applied.applied && applied.reviewRan;
+        trackedTaskIds.push(integratorTask.id);
+        coordinationTaskIds.push(integratorTask.id);
+        await seedTaskOverlayFromArchive(artifacts, ctx, telemetry, integratorTask.id, mergedArchiveId);
+        const intRes = await tasks.runTask(ctx, integratorTask.id);
+        await session.flushEvents();
+        if (intRes.status === 'completed') {
+          const applied = await applyArchiveWithOptionalReview({
+            session,
+            ctx,
+            applyTaskId: integratorTask.id,
+            archiveArtifactId: mergedArchiveId,
+            commitMessage: 'Integrate parallel formatMoney and listCustomerOrdersHandler',
+            reviewInstructions: 'Review this merged parallel patch adding formatMoney and listCustomerOrdersHandler.',
+            trackedTaskIds,
+            coordinationTaskIds,
+          });
+          reviewPassed = applied.applied && applied.reviewRan;
+        }
       }
     }
 

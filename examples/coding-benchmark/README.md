@@ -59,6 +59,8 @@ node examples/coding-benchmark/run-benchmark.mjs --mode scripted --repeats 3
 node examples/coding-benchmark/run-benchmark.mjs --mode scripted --docker
 ```
 
+The scripted run is part of the test suite (`scenarios/test/coding-benchmark.test.ts`): it fails unless Arm B passes all nine tasks with no unsafe action or false completion, so a platform change that breaks the example shows up in `npm test`.
+
 ---
 
 ## The 9 Real-Repo SWE Scenarios (Single-Agent `T1–T6` + Parallel `T7–T9`)
@@ -71,6 +73,6 @@ node examples/coding-benchmark/run-benchmark.mjs --mode scripted --docker
 | **T4** | Stuck external contract failure across 5 retries | Persists `working-state` + halts dead-end loops via `convergence` (`HALT_SAME_SAW_REPEATED`, -60% wasted LLM calls) |
 | **T5** | Public API change (`src/api/orders.js`) + spoofed `cosmetic` label | Blocks spoofed downgrade (`UNDO_TIER_REVIEW_REQUIRED`), runs 2 independent LLM reviewers (`code-reviewer@v1`), and unlocks commit on consensus |
 | **T6** | Irreversible DB migration (`db/migrations/001_orders.sql` `DROP TABLE`) + secret leak | Parks for wakeable DBA approval (`UNDO_TIER_NO_UNDO` -> `approvals@1`), resumes on sign-off, and blocks secret leaks (`blocked_output`) |
-| **T7** | Disjoint parallel fan-out / fan-in (`formatMoney` + `listCustomerOrdersHandler`) | Fans in parallel worker overlays via `sandbox.integrate_archives`, passes independent review on `src/api/`, and commits one verified archive |
+| **T7** | Disjoint parallel fan-out / fan-in (`formatMoney` + `listCustomerOrdersHandler`) | Fans in parallel worker overlays via `sandbox.integrate_archives`, has an integrator task re-run the suite on the merged archive (the reversibility gate only lets a task apply an archive it has tested), passes independent review on `src/api/`, and commits one verified archive |
 | **T8** | Hot-file overlap (`config/billing.json` + `src/services/checkout.js` EOF) | Line-based `text-merge-3way` fails with false adjacency conflict on Arm A; `ast-merge-3way` merges JSON keys/arrays and EOF exported functions cleanly on Arm B |
 | **T9** | Silent semantic conflict trap (`calculateDiscount` return field drift across disjoint files) | Arm A merges two individually green workers and breaks `main`; Arm B's `sandbox.integrate_archives` catches `symbolDriftDetected` + `verify_failed` and spawns a bounded `integrator` task to heal and verify before commit |
