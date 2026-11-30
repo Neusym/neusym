@@ -57,6 +57,7 @@ import {
 } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolInvocationResult, type ToolsPort } from '@neusym/contract-tools';
 import {
+  isEffectAllowedAtLevel,
   stableJson,
   StoreError,
   validateJsonValue,
@@ -436,7 +437,10 @@ export const executeTask = async (
     return undefined;
   };
 
-  const allToolDescriptors = tools.listTools();
+  // A tool whose declared effect is above the workspace level is always refused (LEVEL_CEILING_DENIED),
+  // so offering it would only invite calls that fail and answers that misread the refusal. The model
+  // is not shown it; a call by name still reaches the gateway and is refused there.
+  const allToolDescriptors = tools.listTools().filter((t) => t.effect === undefined || isEffectAllowedAtLevel(ctx.level, t.effect));
   const toolDescriptors = allowedToolSet
     ? allToolDescriptors.filter((t) => allowedToolSet.has(t.name))
     : allToolDescriptors;

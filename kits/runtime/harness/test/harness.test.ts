@@ -148,6 +148,7 @@ function createStubs(
   return {
     tasksPort,
     toolsPort,
+    toolsList,
     completions,
     runsMap,
     /** Resumes the task's open run from its last checkpoint (what `tasks@1` does for a queued task with a run). */
@@ -1679,5 +1680,35 @@ describe('@neusym/kit-harness (standalone)', () => {
     } finally {
       await h.stop();
     }
+  });
+});
+
+describe('@neusym/kit-harness tools offered to the model', () => {
+  it('does not offer a tool whose effect is above the workspace level, and offers it at a level that allows it', async () => {
+    const offered: Record<string, string[]> = {};
+    for (const level of ['review', 'draft'] as const) {
+      const stubs = createStubs();
+      stubs.toolsList.push({ name: 'save_note', description: 'Saves a note', effect: 'draft', inputSchema: { type: 'object', properties: {} } });
+      const answer: ScriptedTurn = (request) => {
+        offered[level] = (request.tools ?? []).map((t) => t.name);
+        return { modelId: 'scripted-v1', text: 'Done.', toolCalls: [], usage: { inputTokens: 10, outputTokens: 5, costUsd: 0 }, finishReason: 'stop' };
+      };
+      const h = await bootKitInIsolation(harnessKit, {
+        level,
+        driverDefinitions: drivers(),
+        stubPorts: { [TASKS_PORT]: stubs.tasksPort, [TOOLS_PORT]: stubs.toolsPort },
+        runtimeOverrides: { model: { turns: [answer] } },
+      });
+      try {
+        stubs.bind(h);
+        const ctx = h.kernel.createContext({ tenantId: 't1' });
+        const task = await stubs.tasksPort.createTask(ctx, { prompt: 'Note this.' });
+        await stubs.tasksPort.runTask(ctx, task.id);
+      } finally {
+        await h.stop();
+      }
+    }
+    assert.deepEqual(offered.review, ['ping']);
+    assert.deepEqual(offered.draft, ['ping', 'save_note']);
   });
 });
