@@ -48,16 +48,16 @@ Start with **[docs/README.md](./docs/README.md)** for guided reading paths, arch
 ```text
 neusym/
 ├── core/        sdk · kernel · loader · operator · testkit   thin runtime; names no kit or product
-├── contracts/   <port>/ · levels/ · points/ · events/        65 open contract packages (all 65 built, Apache-2.0)
-├── drivers/     <port>/<driver>/                             37 built drivers across 15 unified driver ports
-├── kits/        <section>/<kit-id>/                          62 kits (61 built, 1 shelved) in 9 sections:
+├── contracts/   <port>/ · levels/ · points/ · events/        65 open contract packages (Apache-2.0)
+├── drivers/     <port>/<driver>/                             37 drivers across 15 driver ports
+├── kits/        <section>/<kit-id>/                          62 kits in 9 sections:
 │                                                               runtime · tasks · knowledge · model · reasoning
 │                                                               safety · tools · collaboration · assurance
 ├── apps/        cli · server · tui                           operator entrypoints and the terminal UI that talks to the server (import core + contracts, never kits/drivers)
 ├── profiles/    @neusym/profiles                             Apache-2.0 OSS profiles: test · local
 ├── profiles-ee/ @neusym-ee/profiles                          Enterprise Edition profile: self-host (Postgres, S3, OpenBao, OIDC, OTel, Webhook)
 ├── schemas/     *.schema.json                                JSON Schemas for kit, driver, profile, pack, workspace, connector
-├── scenarios/   catalog.json · test/                         35 catalog scenarios (v5-01..35) + 4 platform proofs + acceptance & swap tests
+├── scenarios/   catalog.json · test/                         35 catalog scenarios + 4 platform proofs + acceptance & swap tests
 ├── examples/    demo-product · coding-benchmark              runnable reference workspace & real-repo A/B benchmark
 ├── docs/        getting-started · concepts · guides · operations · design   full documentation hub & design specs
 ├── scripts/     boundaries · ci · release                    allow-list boundary, domain-free, licensing, doc-sync, pack & OSS export gates

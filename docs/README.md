@@ -17,14 +17,15 @@ flowchart LR
 
 ## Platform At a Glance
 
-| Layer | What It Is | Open Source (`Apache-2.0`) | Enterprise (Commercial) |
-|---|---|---:|---:|
-| **Core Runtime (`core/`)** | Thin kernel, SDK, YAML loader, operator helpers, testkit | **5** | 0 |
-| **Open Contracts (`contracts/`)** | Typed interfaces connecting every piece (ports, events, rules) | **65** | 0 |
-| **Plug-in Kits (`kits/`)** | Modular bricks across 9 jobs (61 built + 1 shelved) | **44** | **18** |
-| **Swappable Drivers (`drivers/`)** | Databases, queues, vaults, sandboxes, LLM & MCP drivers (15 ports) | **26** | **11** |
-| **Apps & Profiles** | `@neusym/cli`, `@neusym/server` (129 routes), `@neusym/tui`, `test`/`local` vs `self-host` | **4** | **1** |
-| **Total Publishable Packages** | *(includes 1 example connector, `@neusym/example-connector-demo`; + 2 private test/example packages = 177 workspace packages)* | **145** | **30** |
+| Layer | What It Is |
+|---|---|
+| **Core Runtime (`core/`)** | Thin kernel, SDK, YAML loader, operator helpers, testkit |
+| **Open Contracts (`contracts/`)** | Typed interfaces connecting every piece (ports, events, rules) — [catalog](../contracts/README.md) |
+| **Plug-in Kits (`kits/`)** | Modular bricks across nine jobs — [catalog](../kits/README.md) |
+| **Swappable Drivers (`drivers/`)** | Databases, queues, vaults, sandboxes, LLM & MCP drivers, one folder per port — [catalog](../drivers/README.md) |
+| **Apps & Profiles** | `@neusym/cli`, `@neusym/server`, `@neusym/tui`; the `test` and `local` profiles (open source) and `self-host` (Enterprise) |
+
+Which packages are open source and which are Enterprise, with counts generated from the manifests: [Open-Core Editions](./guides/open-core-editions.md#2-complete-edition-breakdown).
 
 ---
 

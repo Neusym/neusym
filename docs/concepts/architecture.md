@@ -17,9 +17,9 @@ flowchart TB
     EX["External Product Repos & Examples<br/>workspace.yaml · pack.yaml · connectors/*"]
     APPS["apps/<br/>@neusym/cli · @neusym/server<br/>(NEVER imports kits or drivers directly)"]
     CORE_OP["core/operator (@neusym/operator)<br/>Shared seeds · retention · waiting snapshot (no I/O)"]
-    KITS["kits/&lt;section&gt;/&lt;kit-id&gt;/ (62 Kits across 9 Sections)<br/>Deterministic · No network · No cross-kit imports"]
+    KITS["kits/&lt;section&gt;/&lt;kit-id&gt;/ (Kits by Section)<br/>Deterministic · No network · No cross-kit imports"]
     PROF["profiles/ & profiles-ee/<br/>@neusym/profiles (test, local) · @neusym-ee/profiles (self-host)"]
-    ENG["drivers/&lt;port&gt;/&lt;driver&gt;/ (37 Built Drivers · 15 Ports)<br/>All I/O, DBs, HTTP, Sandboxes, Vaults, Models"]
+    ENG["drivers/&lt;port&gt;/&lt;driver&gt;/ (Swappable Drivers per Port)<br/>All I/O, DBs, HTTP, Sandboxes, Vaults, Models"]
     CON["contracts/ (65 Built Packages · Apache-2.0)<br/>Ports · Extension Points · Events · Rules Z1-Z14 · Contract Suites"]
     CORE["core/<br/>sdk (0 deps) · kernel (sdk only, no I/O)<br/>loader (fs/module I/O) · testkit"]
 
@@ -56,7 +56,7 @@ flowchart TB
 
 ## 2. The Three Connection Primitives (Contracts)
 
-Kits **never** import other kits, and apps **never** import kits or drivers. Pieces connect strictly through **65 open Apache-2.0 contract packages** (`contracts/*`) defining three primitives:
+Kits **never** import other kits, and apps **never** import kits or drivers. Pieces connect strictly through **open Apache-2.0 contract packages** (`contracts/*`) defining three primitives:
 
 1. **Ports (`<name>@1`):** Typed interfaces with explicit `members`, `readMembers` (allowed during Guard Phase 1), `audience` (`kits` vs `host`), `hostMembers` (host-only privileged methods such as `scopes.grantScope` or `evals.configureSuite`), and `tenantBinding` rules.
 2. **Extension Points (`point`):** Named hooks owned by a single port contract with ordered **named phases** (never magic priority numbers) across four kinds:

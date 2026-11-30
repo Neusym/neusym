@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const ARCH_PATH = join(ROOT, 'ARCHITECTURE.md');
 const mode = process.argv.includes('--write') ? 'write' : 'check';
 
 function readJson(rel) {
@@ -58,9 +57,11 @@ const BOUNDARY_FAMILIES = [
 function loadKits() {
   const kits = [];
   for (const section of KIT_SECTIONS) {
+    // A section with no kits has no folder (the open-source export has no model/).
+    if (!existsSync(join(ROOT, 'kits', section))) continue;
     for (const dir of listDirs(`kits/${section}`)) {
       const manifest = readJson(`kits/${section}/${dir}/kit.json`);
-      kits.push({ section, manifest, built: existsSync(join(ROOT, 'kits', section, dir, 'src')) });
+      kits.push({ section, dir, rel: `kits/${section}/${dir}`, manifest, built: existsSync(join(ROOT, 'kits', section, dir, 'src')) });
     }
   }
   return kits;
@@ -139,7 +140,7 @@ function buildLevelsTable() {
   return rows.join('\n');
 }
 
-// 3. Build Drivers table (all 12 unified ports)
+// 3. Drivers table: one row per driver port
 function buildDriversTable() {
   const rows = [
     '| Port | Drivers | Network | Driver port & capability deps | Contract rules |',
@@ -166,30 +167,255 @@ function buildDriversTable() {
   return rows.join('\n');
 }
 
-const blocks = {
-  KITS: buildKitsTable(),
-  LEVELS: buildLevelsTable(),
-  DRIVERS: buildDriversTable(),
-};
+// ---------------------------------------------------------------------------
+// Catalog facts. Counts in the docs come only from here: the catalogs below, the editions
+// breakdown and the README repository tree are generated, and no other doc states a count.
+// ---------------------------------------------------------------------------
+// The open-source export has no editions.json and no EE packages: every package there is Apache-2.0,
+// and the editions guide keeps the monorepo's breakdown (it describes both editions).
+const EDITIONS = existsSync(join(ROOT, 'scripts/release/editions.json')) ? readJson('scripts/release/editions.json') : null;
+const EE_DIRS = new Set(EDITIONS?.eePackages ?? []);
+const editionOf = (rel) => (EE_DIRS.has(rel) ? 'Enterprise' : 'Apache-2.0');
+const byId = (a, b) => a.manifest.id.localeCompare(b.manifest.id);
 
-let doc = readFileSync(ARCH_PATH, 'utf8');
-let updated = doc;
-
-for (const [name, content] of Object.entries(blocks)) {
-  const re = new RegExp(`(<!-- BEGIN:AUTO:${name} -->)[\\s\\S]*?(<!-- END:AUTO:${name} -->)`, 'g');
-  if (!re.test(updated)) {
-    console.error(`FAIL sync-docs: missing marker <!-- BEGIN:AUTO:${name} --> in ARCHITECTURE.md`);
-    process.exit(1);
+/** Workspace package folders from the root package.json globs (one `*` per segment). */
+function loadWorkspacePackages() {
+  const out = [];
+  for (const pattern of readJson('package.json').workspaces ?? []) {
+    let current = [''];
+    for (const seg of pattern.split('/')) {
+      const next = [];
+      for (const base of current) {
+        if (seg === '*') {
+          if (existsSync(join(ROOT, base))) for (const d of listDirs(base)) next.push(base ? `${base}/${d}` : d);
+        } else {
+          const p = base ? `${base}/${seg}` : seg;
+          if (existsSync(join(ROOT, p)) && statSync(join(ROOT, p)).isDirectory()) next.push(p);
+        }
+      }
+      current = next;
+    }
+    for (const rel of current) {
+      if (existsSync(join(ROOT, rel, 'package.json'))) out.push({ rel, pkg: readJson(`${rel}/package.json`) });
+    }
   }
-  updated = updated.replace(re, `$1\n${content}\n$2`);
+  return out.sort((a, b) => a.rel.localeCompare(b.rel));
+}
+const PACKAGES = loadWorkspacePackages();
+const packageEdition = (p) => (p.pkg.private === true ? 'private' : EE_DIRS.has(p.rel) ? 'ee' : 'oss');
+
+const DRIVER_PORTS = listDirs('drivers');
+const DRIVERS = DRIVER_PORTS.flatMap((port) =>
+  listDirs(`drivers/${port}`).map((dir) => ({
+    port,
+    dir,
+    rel: `drivers/${port}/${dir}`,
+    manifest: readJson(`drivers/${port}/${dir}/driver.json`),
+  }))
+);
+const CORE_VOCABULARIES = ['levels', 'points', 'events'];
+const CONTRACTS = listDirs('contracts')
+  .filter((c) => existsSync(join(ROOT, 'contracts', c, 'contract.json')))
+  .map((id) => ({ id, manifest: readJson(`contracts/${id}/contract.json`) }));
+const DRIVER_PORT_CONTRACTS = CONTRACTS.filter((c) => DRIVER_PORTS.includes(c.id));
+const KIT_PORT_CONTRACTS = CONTRACTS.filter((c) => !DRIVER_PORTS.includes(c.id) && !CORE_VOCABULARIES.includes(c.id));
+const USED_SECTIONS = KIT_SECTIONS.filter((s) => KITS.some((k) => k.section === s));
+
+/** "**N** `Apache-2.0` · **M** Enterprise", without the Enterprise part where there is none (the export). */
+function editionSplit(oss, ee) {
+  return ee > 0 ? `**${oss}** \`Apache-2.0\` · **${ee}** Enterprise` : `all \`Apache-2.0\``;
 }
 
+function kitStatus(k) {
+  if (k.manifest.status === 'shelved') return 'Shelved';
+  if (k.manifest.status === 'optional') return 'Optional';
+  return k.built ? 'Built' : 'Designed';
+}
+
+// 4. kits/README.md: the kit catalog
+function buildKitsCatalog() {
+  const notBuilt = KITS.filter((k) => kitStatus(k) !== 'Built');
+  const oss = KITS.filter((k) => editionOf(k.rel) === 'Apache-2.0').length;
+  const extra = notBuilt.length
+    ? ` + ${notBuilt.map((k) => `**1** ${kitStatus(k).toLowerCase()} (\`${k.manifest.id}\`)`).join(' + ')}`
+    : '';
+  const rows = [
+    `> **Inventory:** **${KITS.length - notBuilt.length}** built kits${extra} = **${KITS.length}** kits across **${USED_SECTIONS.length}** sections (${editionSplit(oss, KITS.length - oss)}).`,
+    '',
+    '| Section | Kit | Status | Edition | Min Level | Provides |',
+    '|---|---|---|---|---|---|',
+  ];
+  for (const section of KIT_SECTIONS) {
+    for (const k of KITS.filter((x) => x.section === section).sort(byId)) {
+      rows.push(
+        `| \`${section}\` | [\`${k.manifest.id}\`](./${section}/${k.dir}/README.md) | ${kitStatus(k)} | ${editionOf(k.rel)} | \`${k.manifest.needs?.minLevel ?? 'review'}\` | ${code(k.manifest.provides ?? [])} |`
+      );
+    }
+  }
+  return rows.join('\n');
+}
+
+// 5. drivers/README.md: the driver catalog
+function buildDriversCatalog() {
+  const oss = DRIVERS.filter((d) => editionOf(d.rel) === 'Apache-2.0').length;
+  const rows = [
+    `> **Inventory:** **${DRIVERS.length}** built drivers across **${DRIVER_PORTS.length}** driver ports (${editionSplit(oss, DRIVERS.length - oss)}).`,
+    '',
+    '| Port | Driver | Status | Edition | Profile | Network | Capabilities |',
+    '|---|---|---|---|---|---|---|',
+  ];
+  for (const d of DRIVERS) {
+    const m = d.manifest;
+    rows.push(
+      `| \`${d.port}@1\` | [\`${m.id}\`](./${d.port}/${d.dir}/README.md) | Built | ${editionOf(d.rel)} | \`${m.profile}\` | ${m.network ? 'Yes' : 'No'} | ${code(m.capabilities ?? [])} |`
+    );
+  }
+  return rows.join('\n');
+}
+
+// 6. contracts/README.md: the contract catalog
+function buildContractsCatalog() {
+  const rows = [
+    `> **Inventory:** **${CONTRACTS.length}** contract packages (all \`Apache-2.0\`): **${DRIVER_PORT_CONTRACTS.length}** driver port contracts, **${KIT_PORT_CONTRACTS.length}** kit port contracts, \`levels\` (\`Z5–Z8\`), \`points\`, and \`events\`.`,
+    '',
+    '| Contract | Port | Kind | Rules | Owned Points | Owned Events | Suite |',
+    '|---|---|---|---|---|---|---|',
+  ];
+  for (const c of CONTRACTS) {
+    const m = c.manifest;
+    rows.push(
+      `| [\`${c.id}\`](./${c.id}/README.md) | ${m.port ? `\`${m.port}\`` : '—'} | \`${m.kind}\` | ${code(m.rules ?? [])} | ${code((m.points ?? []).map((p) => p.point))} | ${code((m.events ?? []).map((e) => e.type))} | ${m.hasContractSuite ? 'Yes' : 'No'} |`
+    );
+  }
+  return rows.join('\n');
+}
+
+// 7. docs/guides/open-core-editions.md: the package breakdown by layer and edition
+const LAYERS = [
+  { name: 'Core (`core/*`)', match: (rel) => rel.startsWith('core/') },
+  { name: 'Contracts (`contracts/*`)', match: (rel) => rel.startsWith('contracts/') },
+  { name: 'Apps (`apps/*`)', match: (rel) => rel.startsWith('apps/') },
+  { name: 'Profiles (`profiles*`)', match: (rel) => rel.startsWith('profiles') },
+  { name: 'Drivers (`drivers/*/*`)', match: (rel) => rel.startsWith('drivers/') },
+  { name: 'Kits (`kits/*/*`)', match: (rel) => rel.startsWith('kits/') },
+  { name: 'Examples & Scenarios', match: (rel) => rel.startsWith('examples/') || rel === 'scenarios' },
+];
+function buildEditionsBreakdown() {
+  const names = (list) => (list.length && list.length <= 5 ? ` (${list.map((p) => `\`${p.pkg.name}\``).join(', ')})` : '');
+  const rows = [
+    '| Layer | Total | Open Source (`Apache-2.0`) | Enterprise Edition (Commercial) | Private |',
+    '|---|---:|---:|---:|---:|',
+  ];
+  const totals = { all: 0, oss: 0, ee: 0, private: 0 };
+  for (const layer of LAYERS) {
+    const pkgs = PACKAGES.filter((p) => layer.match(p.rel));
+    const by = (e) => pkgs.filter((p) => packageEdition(p) === e);
+    const [oss, ee, priv] = [by('oss'), by('ee'), by('private')];
+    totals.all += pkgs.length;
+    totals.oss += oss.length;
+    totals.ee += ee.length;
+    totals.private += priv.length;
+    const cell = (list) => (list.length ? `**${list.length}**${names(list)}` : '0');
+    rows.push(`| **${layer.name}** | **${pkgs.length}** | ${cell(oss)} | ${cell(ee)} | ${cell(priv)} |`);
+  }
+  rows.push(`| **Total** | **${totals.all}** | **${totals.oss}** | **${totals.ee}** | **${totals.private}** |`);
+  return rows.join('\n');
+}
+
+// 8. docs/guides/open-core-editions.md: what the open-source edition contains
+function buildOssSummary() {
+  const ossKits = KITS.filter((k) => editionOf(k.rel) === 'Apache-2.0');
+  const ossDrivers = DRIVERS.filter((d) => editionOf(d.rel) === 'Apache-2.0');
+  const ossOf = (prefix) => PACKAGES.filter((p) => p.rel.startsWith(prefix) && packageEdition(p) === 'oss');
+  const driversByPort = DRIVER_PORTS.map((port) => {
+    const ds = ossDrivers.filter((d) => d.port === port).map((d) => d.dir);
+    return ds.length === 0 ? null : ds.length === 1 ? `\`${port}/${ds[0]}\`` : `\`${port}/{${ds.join(',')}}\``;
+  }).filter(Boolean);
+  const lines = [
+    `- **Core:** ${ossOf('core/').map((p) => `\`${p.rel}\``).join(', ')}`,
+    `- **Contracts:** every package in \`contracts/*\``,
+    `- **Apps:** ${ossOf('apps/').map((p) => `\`${p.rel}\` (\`${p.pkg.name}\`)`).join(', ')}`,
+    `- **Profiles:** ${ossOf('profiles').map((p) => `\`${p.rel}\` (\`${p.pkg.name}\`)`).join(', ')}`,
+    `- **Drivers:** ${driversByPort.join(', ')}`,
+    '- **Kits:**',
+  ];
+  for (const section of KIT_SECTIONS) {
+    const inSection = ossKits.filter((k) => k.section === section).sort(byId);
+    if (inSection.length === 0) continue;
+    const ids = inSection.map((k) => `\`${k.manifest.id}\`${kitStatus(k) === 'Built' ? '' : ` *(${kitStatus(k).toLowerCase()})*`}`);
+    lines.push(`  - *${section.charAt(0).toUpperCase() + section.slice(1)}:* ${ids.join(', ')}`);
+  }
+  return lines.join('\n');
+}
+
+// README.md repository tree: the counts in the contracts, drivers, kits and scenarios lines.
+function syncReadmeTree(text) {
+  const catalog = readJson('scenarios/catalog.json');
+  const edits = [
+    [/^(├── contracts\/.*?)\d+ open contract packages[^\n]*$/m, `$1${CONTRACTS.length} open contract packages (Apache-2.0)`],
+    [/^(├── drivers\/.*?)\d+ (built )?drivers across \d+ [a-z ]*ports[^\n]*$/m, `$1${DRIVERS.length} drivers across ${DRIVER_PORTS.length} driver ports`],
+    [/^(├── kits\/.*?)\d+ kits[^\n]*? in \d+ sections:$/m, `$1${KITS.length} kits in ${USED_SECTIONS.length} sections:`],
+    [
+      /^(├── scenarios\/.*?)\d+ catalog scenarios[^+]*\+ \d+ platform proofs/m,
+      `$1${catalog.total} catalog scenarios + ${(catalog.platformProofs ?? []).length} platform proofs`,
+    ],
+  ];
+  let out = text;
+  for (const [re, rep] of edits) {
+    if (!re.test(out)) {
+      console.error(`FAIL sync-docs: README.md repository tree has no line matching ${re}`);
+      process.exit(1);
+    }
+    out = out.replace(re, rep);
+  }
+  return out;
+}
+
+const TARGETS = [
+  {
+    file: 'ARCHITECTURE.md',
+    blocks: { KITS: buildKitsTable(), LEVELS: buildLevelsTable(), DRIVERS: buildDriversTable() },
+  },
+  { file: 'kits/README.md', blocks: { KITS_CATALOG: buildKitsCatalog() } },
+  { file: 'drivers/README.md', blocks: { DRIVERS_CATALOG: buildDriversCatalog() } },
+  { file: 'contracts/README.md', blocks: { CONTRACTS_CATALOG: buildContractsCatalog() } },
+  ...(EDITIONS
+    ? [
+        {
+          file: 'docs/guides/open-core-editions.md',
+          blocks: { EDITIONS_BREAKDOWN: buildEditionsBreakdown(), OSS_SUMMARY: buildOssSummary() },
+        },
+      ]
+    : []),
+  { file: 'README.md', blocks: {}, transform: syncReadmeTree },
+];
+
+const stale = [];
+for (const target of TARGETS) {
+  const path = join(ROOT, target.file);
+  const doc = readFileSync(path, 'utf8');
+  let updated = doc;
+  for (const [name, content] of Object.entries(target.blocks)) {
+    const re = new RegExp(`(<!-- BEGIN:AUTO:${name} -->)[\\s\\S]*?(<!-- END:AUTO:${name} -->)`, 'g');
+    if (!re.test(updated)) {
+      console.error(`FAIL sync-docs: missing marker <!-- BEGIN:AUTO:${name} --> in ${target.file}`);
+      process.exit(1);
+    }
+    updated = updated.replace(re, () => `<!-- BEGIN:AUTO:${name} -->\n${content}\n<!-- END:AUTO:${name} -->`);
+  }
+  if (target.transform) updated = target.transform(updated);
+  if (updated !== doc) {
+    stale.push(target.file);
+    if (mode === 'write') writeFileSync(path, updated, 'utf8');
+  }
+}
+
+const files = TARGETS.map((t) => t.file).join(', ');
 if (mode === 'write') {
-  writeFileSync(ARCH_PATH, updated, 'utf8');
-  console.log('SYNCED ARCHITECTURE.md tables from JSON manifests.');
-} else if (updated !== doc) {
-  console.error('FAIL sync-docs: ARCHITECTURE.md tables are stale. Run `npm run sync:docs`.');
+  console.log(`SYNCED generated tables and counts (${stale.length ? stale.join(', ') : 'no changes'}).`);
+} else if (stale.length) {
+  console.error(`FAIL sync-docs: generated tables or counts are stale in ${stale.join(', ')}. Run \`npm run sync:docs\`.`);
   process.exit(1);
 } else {
-  console.log('PASS sync-docs: ARCHITECTURE.md tables match JSON manifests.');
+  console.log(`PASS sync-docs: generated tables and counts match the manifests (${files}).`);
 }

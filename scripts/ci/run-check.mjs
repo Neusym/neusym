@@ -208,9 +208,12 @@ const KIT_SECTIONS = [
 if (existsSync(join(ROOT, 'parts'))) {
   fail('Top-level parts/ must not exist: the unit is the kit, at kits/<section>/<kit-id>/');
 }
+// Every section folder must be a known section. A section may be absent: the open-source export has
+// no model/ (its kits are all Enterprise), and an empty folder fails GATE 1 anyway.
 const actualSections = listDirs('kits');
-if (JSON.stringify(actualSections) !== JSON.stringify([...KIT_SECTIONS].sort())) {
-  fail(`kits/ sections mismatch. Expected [${[...KIT_SECTIONS].sort().join(', ')}], got [${actualSections.join(', ')}]`);
+const unknownSections = actualSections.filter((s) => !KIT_SECTIONS.includes(s));
+if (unknownSections.length > 0) {
+  fail(`kits/ has unknown section folder(s) [${unknownSections.join(', ')}]; sections are [${KIT_SECTIONS.join(', ')}]`);
 }
 
 // Load contracts: ports, and the extension points and events each contract owns
