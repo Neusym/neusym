@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -17,12 +17,20 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
 
 describe('kit catalog', () => {
   it('lists every installed kit with its section, edition and grant requests', () => {
-    assert.equal(catalog.kits.length, 61);
+    // Every kit folder in the checkout: all of them in the monorepo, the open-source ones in the public export.
+    const kitsRoot = join(ROOT, 'kits');
+    const kitDirs = readdirSync(kitsRoot)
+      .filter((section) => statSync(join(kitsRoot, section)).isDirectory())
+      .flatMap((section) => readdirSync(join(kitsRoot, section)).filter((id) => existsSync(join(kitsRoot, section, id, 'kit.json'))));
+    assert.equal(catalog.kits.length, kitDirs.length);
     const harness = catalog.byId('harness')!;
     assert.equal(harness.section, 'runtime');
     assert.equal(harness.edition, 'oss');
     assert.ok(harness.provides.includes('executor@1'));
-    assert.equal(catalog.byId('policy-engine')!.edition, 'ee');
+    // EE kits are not in the open-source checkout; there, every kit must read as open source.
+    const policyEngine = catalog.byId('policy-engine');
+    if (policyEngine) assert.equal(policyEngine.edition, 'ee');
+    else assert.deepEqual(catalog.kits.filter((k) => k.edition !== 'oss').map((k) => k.id), []);
     assert.deepEqual(catalog.byId('worker-pool')!.grants, ['contextIssuer']);
     assert.deepEqual(catalog.byId('tenancy')!.grants, ['systemStore']);
     assert.equal(catalog.bySpec('@neusym/kit-budget@0.1.0')?.id, 'budget');
