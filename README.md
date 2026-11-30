@@ -114,6 +114,7 @@ neusym/
 Requires **Node.js `>= 22.14.0`**.
 
 ```bash
+git clone https://github.com/Neusym/neusym.git && cd neusym
 npm install             # Link all workspace packages
 npm run build           # Compile TypeScript project references (tsc -b)
 npm test                # Build and run all node:test suites

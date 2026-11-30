@@ -9,9 +9,11 @@ This page takes you from a fresh checkout to a governed agent run: first offline
 
 ## 1. Install and Build
 
-From the root of your checkout:
+Clone the repository, then install and build from its root:
 
 ```bash
+git clone https://github.com/Neusym/neusym.git
+cd neusym
 npm install
 npm run build
 ```
