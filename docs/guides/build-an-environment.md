@@ -176,12 +176,18 @@ When the environment does what you want, pin it:
 neusym lock ./my-env --write
 ```
 
-`neusym.lock.json` holds a SHA-256 digest of every package and domain file. With `NEUSYM_PACKAGE_LOCK` pointing at it, the loader refuses any package that changed after you reviewed it. The environment that runs is the one you checked.
+`neusym.lock.json` holds a SHA-256 digest of every package the environment loads (kits, drivers, contracts, connectors) and of each domain file its packs load. With `NEUSYM_PACKAGE_LOCK` pointing at it, a run refuses a package that changed after you locked it, and a package that is not in the lock at all, so a kit added later does not load:
+
+```text
+Package "@neusym/contract-telemetry@0.1.0" (contract) is not present in the package digest lock.
+```
+
+The lock does not cover the workspace file's own settings (`level`, `kitConfigs`, `bindingOverrides`). Review changes to that file the way you review code.
 
 ---
 
 ## Next Steps
 
-- **Give the agent a world:** domain terms, rules, tools and trial suites go in a domain pack. See [Domain Packs, MCP Servers & Custom Connectors](./domain-packs-and-connectors.md).
+- **Give the agent a world:** domain terms, rules, tools and trial suites go in a domain pack. See [Domain Packs and Connectors](./domain-packs-and-connectors.md).
 - **See a fuller environment:** `examples/demo-product` is a `review` environment with 13 kits, a domain pack, a worker pool and a scheduler. The [Quickstart](../getting-started/quickstart.md) runs it.
 - **Read about one kit:** the [Kit Catalog](../../kits/README.md) links every kit's README.
