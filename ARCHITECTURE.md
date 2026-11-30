@@ -136,7 +136,7 @@ Workspaces declare `level`; the kernel checks cumulative level sockets (`Z5–Z8
 | `embedding@1` | `embedding-openai-compat` (by-need) | `embedding-openai-compat` | — | — |
 | `identity@1` | `identity-local-token` (local)<br>`identity-oidc` (self-host) | `identity-oidc` | — | — |
 | `mcp-transport@1` | `mcp-transport-http` (by-need)<br>`mcp-transport-scripted` (test)<br>`mcp-transport-stdio` (by-need) | `mcp-transport-http` | — | — |
-| `model@1` | `model-ai-sdk` (by-need)<br>`model-openai-compat` (local)<br>`model-scripted` (test) | `model-ai-sdk`, `model-openai-compat` | — | — |
+| `model@1` | `model-ai-sdk` (by-need)<br>`model-claude-cli` (by-need)<br>`model-openai-compat` (local)<br>`model-scripted` (test) | `model-ai-sdk`, `model-claude-cli`, `model-openai-compat` | — | — |
 | `notifier@1` | `notifier-cli` (local)<br>`notifier-webhook` (self-host) | `notifier-webhook` | — | — |
 | `queue@1` | `queue-memory` (test)<br>`queue-postgres` (self-host)<br>`queue-sqlite` (local) | `queue-postgres` | `queue-postgres` → `store@1` [dialect:postgres]<br>`queue-sqlite` → `store@1` [dialect:sqlite] | — |
 | `runner@1` | `runner-docker` (local)<br>`runner-firecracker` (self-host)<br>`runner-process` (test-only) | none | — | — |

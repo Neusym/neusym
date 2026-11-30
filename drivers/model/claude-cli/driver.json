@@ -1,0 +1,52 @@
+{
+  "id": "model-claude-cli",
+  "version": "0.1.0",
+  "port": "model@1",
+  "profile": "by-need",
+  "network": true,
+  "capabilities": [
+    "tool-calling",
+    "structured-output"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "command": {
+        "type": "string",
+        "minLength": 1,
+        "default": "claude",
+        "description": "The claude CLI to run (a name on PATH or a path)."
+      },
+      "defaultModel": {
+        "type": "string",
+        "minLength": 1,
+        "default": "claude-opus-5-5",
+        "description": "Model id passed to --model. Use a full id: budgets price calls from the model catalog."
+      },
+      "timeoutMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "default": 600000,
+        "description": "One call is stopped after this long."
+      },
+      "effort": {
+        "type": "string",
+        "enum": ["low", "medium", "high", "xhigh", "max"],
+        "description": "Passed to --effort; otherwise the request's reasoningEffort, else the CLI's default."
+      },
+      "maxBudgetUsdPerCall": {
+        "type": "number",
+        "minimum": 0,
+        "description": "Passed to --max-budget-usd for each call."
+      },
+      "useApiKey": {
+        "type": "boolean",
+        "default": false,
+        "description": "When false, ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are removed from the CLI's environment, so it answers under the account it is logged in to."
+      }
+    }
+  },
+  "description": "Model driver that answers through a locally installed, logged-in claude CLI in print mode (claude -p), under the account and plan it is logged in to. The CLI's own tools are off; tool calls come back as structured output for the executor to run."
+}

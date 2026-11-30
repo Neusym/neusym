@@ -92,7 +92,7 @@ Then the concepts ([Architecture](./docs/concepts/architecture.md) · [Authority
 neusym/
 ├── core/        sdk · kernel · loader · operator · testkit   thin runtime; names no kit or product
 ├── contracts/   <port>/ · levels/ · points/ · events/        65 open contract packages (Apache-2.0)
-├── drivers/     <port>/<driver>/                             37 drivers across 15 driver ports
+├── drivers/     <port>/<driver>/                             38 drivers across 15 driver ports
 ├── kits/        <section>/<kit-id>/                          61 kits in 9 sections:
 │                                                               runtime · tasks · knowledge · model · reasoning
 │                                                               safety · tools · collaboration · assurance

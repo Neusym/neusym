@@ -1,0 +1,28 @@
+{
+  "name": "@neusym/driver-model-claude-cli",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./driver.json": "./driver.json"
+  },
+  "description": "Model driver that answers through a locally installed, logged-in claude CLI (claude -p), under the account and plan it is logged in to.",
+  "dependencies": {
+    "@neusym/contract-model": "^0.1.0",
+    "@neusym/sdk": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "files": [
+    "dist/src",
+    "dist/driver.json",
+    "driver.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

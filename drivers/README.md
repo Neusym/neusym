@@ -3,7 +3,7 @@
 Profiles bind drivers declaratively (`@neusym/profiles` for `test` / `local`, `@neusym/profiles-ee` for `self-host`).
 
 <!-- BEGIN:AUTO:DRIVERS_CATALOG -->
-> **Inventory:** **37** built drivers across **15** driver ports (**26** `Apache-2.0` · **11** Enterprise).
+> **Inventory:** **38** built drivers across **15** driver ports (**27** `Apache-2.0` · **11** Enterprise).
 
 | Port | Driver | Status | Edition | Profile | Network | Capabilities |
 |---|---|---|---|---|---|---|
@@ -23,6 +23,7 @@ Profiles bind drivers declaratively (`@neusym/profiles` for `test` / `local`, `@
 | `mcp-transport@1` | [`mcp-transport-scripted`](./mcp-transport/scripted/README.md) | Built | Apache-2.0 | `test` | No | `test-only` |
 | `mcp-transport@1` | [`mcp-transport-stdio`](./mcp-transport/stdio/README.md) | Built | Apache-2.0 | `by-need` | No | `stdio` |
 | `model@1` | [`model-ai-sdk`](./model/ai-sdk/README.md) | Built | Apache-2.0 | `by-need` | Yes | `tool-calling`, `multi-provider`, `structured-output`, `streaming`, `multimodal` |
+| `model@1` | [`model-claude-cli`](./model/claude-cli/README.md) | Built | Apache-2.0 | `by-need` | Yes | `tool-calling`, `structured-output` |
 | `model@1` | [`model-openai-compat`](./model/openai-compat/README.md) | Built | Apache-2.0 | `local` | Yes | `tool-calling`, `structured-output`, `streaming`, `multimodal` |
 | `model@1` | [`model-scripted`](./model/scripted/README.md) | Built | Apache-2.0 | `test` | No | `deterministic`, `streaming`, `multimodal` |
 | `notifier@1` | [`notifier-cli`](./notifier/cli/README.md) | Built | Apache-2.0 | `local` | No | `inbox` |

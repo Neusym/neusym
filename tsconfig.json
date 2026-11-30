@@ -101,6 +101,9 @@
       "path": "./drivers/model/openai-compat"
     },
     {
+      "path": "./drivers/model/claude-cli"
+    },
+    {
       "path": "./drivers/model/ai-sdk"
     },
     {

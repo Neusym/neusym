@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, it } from 'node:test';
+import { buildModelContractCases, type ModelRequest } from '@neusym/contract-model';
+import type { RuntimeContext } from '@neusym/sdk';
+import { cliEnv, createClaudeCliModel, replySchema, transcript } from '../src/index.js';
+
+const scratch = mkdtempSync(join(tmpdir(), 'neusym-claude-cli-test-'));
+after(() => rmSync(scratch, { recursive: true, force: true }));
+
+/**
+ * A stand-in for the claude CLI: it saves its argv, stdin, cwd and environment to $FAKE_RECORD and
+ * prints the result $FAKE_MODE names, the way `claude -p --output-format json` does.
+ */
+const FAKE = join(scratch, 'fake-claude.mjs');
+writeFileSync(
+  FAKE,
+  `#!${process.execPath}
+import { writeFileSync } from 'node:fs';
+let input = '';
+process.stdin.on('data', (d) => (input += d));
+process.stdin.on('end', () => {
+  writeFileSync(process.env.FAKE_RECORD, JSON.stringify({ argv: process.argv.slice(2), input, cwd: process.cwd(), env: process.env }));
+  const usage = { input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 50 };
+  const base = { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.0123, usage, modelUsage: { 'claude-opus-5-5': {} } };
+  const mode = process.env.FAKE_MODE;
+  if (mode === 'tools') console.log(JSON.stringify({ ...base, structured_output: { kind: 'tool_calls', text: 'Reading it.', toolCalls: [{ toolName: 'read_item', args: { id: '42' } }, { toolName: 'not_offered', args: {} }] } }));
+  else if (mode === 'answer') console.log(JSON.stringify({ ...base, structured_output: { kind: 'answer', text: 'Item 42 is fine.' } }));
+  else if (mode === 'result-only') console.log(JSON.stringify({ ...base, result: '\`\`\`json\\n{"kind":"answer","text":"from result"}\\n\`\`\`' }));
+  else if (mode === 'error') console.log(JSON.stringify({ ...base, subtype: 'error_during_execution', is_error: true, api_error_status: 429, result: 'Usage limit reached.' }));
+  else if (mode === 'hang') setTimeout(() => {}, 60000);
+  else { process.stderr.write('boom'); process.exit(3); }
+});
+`
+);
+chmodSync(FAKE, 0o755);
+
+function ctx(): RuntimeContext {
+  let n = 0;
+  return {
+    tenantId: 't1',
+    traceId: 'tr-1',
+    mode: 'live',
+    level: 'review',
+    nowMs: () => 1_767_225_600_000,
+    nowIso: () => '2026-01-01T00:00:00.000Z',
+    nextId: (p = 'id') => `${p}_${++n}`,
+  };
+}
+
+function model(mode: string, extra: Record<string, string> = {}, timeoutMs?: number) {
+  const record = join(scratch, `${mode}-${Math.random().toString(36).slice(2)}.json`);
+  const m = createClaudeCliModel({
+    command: FAKE,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    baseEnv: { PATH: process.env.PATH, HOME: process.env.HOME, FAKE_MODE: mode, FAKE_RECORD: record, ...extra },
+  });
+  const seen = () => JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; input: string; cwd: string; env: Record<string, string> };
+  return { m, seen };
+}
+
+const tools = [{ name: 'read_item', description: 'Reads an item.', inputSchema: { type: 'object', properties: { id: { type: 'string' } } } }];
+
+describe('@neusym/driver-model-claude-cli (contract suite with a stand-in CLI)', () => {
+  const cases = buildModelContractCases(() => ({ model: model('tools').m, ctx: ctx() }));
+  for (const c of cases) it(c.name, () => c.run());
+});
+
+describe('@neusym/driver-model-claude-cli', () => {
+  it('runs claude -p with its own tools, settings, MCP servers and sessions off, and maps tool calls', async () => {
+    const { m, seen } = model('tools', { CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', ANTHROPIC_API_KEY: 'sk-x', ANTHROPIC_AUTH_TOKEN: 't' });
+    const request: ModelRequest = {
+      messages: [
+        { role: 'system', content: 'You build environments.' },
+        { role: 'user', content: 'Inspect item 42' },
+        { role: 'assistant', content: '', toolCalls: [{ id: 'c0', toolName: 'read_item', args: { id: '41' } }] },
+        { role: 'tool', toolCallId: 'c0', name: 'read_item', content: '{"status":"ok"}' },
+      ],
+      tools,
+    };
+    const res = await m.propose(request, ctx());
+    assert.deepEqual(res.toolCalls, [{ id: 'call_1', toolName: 'read_item', args: { id: '42' } }], 'a tool that was not offered is dropped');
+    assert.equal(res.finishReason, 'tool_calls');
+    assert.equal(res.text, 'Reading it.');
+    assert.deepEqual(res.usage, { inputTokens: 1110, outputTokens: 50, costUsd: 0.0123, cachedInputTokens: 1000 });
+    assert.equal(res.modelId, 'claude-opus-5-5');
+    const { argv, input, cwd, env } = seen();
+    for (const flag of ['-p', '--no-session-persistence', '--strict-mcp-config']) assert.ok(argv.includes(flag), flag);
+    assert.equal(argv[argv.indexOf('--tools') + 1], '');
+    assert.equal(argv[argv.indexOf('--setting-sources') + 1], '');
+    assert.equal(argv[argv.indexOf('--output-format') + 1], 'json');
+    assert.equal(argv[argv.indexOf('--model') + 1], 'claude-opus-5-5');
+    const system = argv[argv.indexOf('--system-prompt') + 1]!;
+    assert.match(system, /^You build environments\./);
+    assert.match(system, /## read_item\nReads an item\./);
+    assert.deepEqual(JSON.parse(argv[argv.indexOf('--json-schema') + 1]!), replySchema(tools));
+    assert.match(input, /### Person\nInspect item 42/);
+    assert.match(input, /- read_item \(call c0\): \{"id":"41"\}/);
+    assert.match(input, /### Result of read_item \(call c0\)\n\{"status":"ok"\}/);
+    assert.ok(cwd.includes('neusym-claude-cli-'), 'runs in an empty folder of its own');
+    assert.equal(env.CLAUDECODE, undefined);
+    assert.equal(env.CLAUDE_CODE_ENTRYPOINT, undefined);
+    assert.equal(env.ANTHROPIC_API_KEY, undefined);
+    assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined);
+    assert.equal(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, '1');
+    await m.close();
+  });
+
+  it('returns a final answer, and reads one from result text when there is no structured output', async () => {
+    const a = model('answer');
+    const res = await a.m.propose({ messages: [{ role: 'user', content: 'hi' }] }, ctx());
+    assert.equal(res.text, 'Item 42 is fine.');
+    assert.deepEqual(res.toolCalls, []);
+    assert.equal(res.finishReason, 'stop');
+    assert.deepEqual(JSON.parse(a.seen().argv[a.seen().argv.indexOf('--json-schema') + 1]!).properties.kind.enum, ['answer']);
+    const b = model('result-only');
+    assert.equal((await b.m.propose({ messages: [{ role: 'user', content: 'hi' }] }, ctx())).text, 'from result');
+  });
+
+  it('passes effort and a per-call budget, and keeps API keys only when asked', async () => {
+    const record = join(scratch, 'effort.json');
+    const m = createClaudeCliModel({ command: FAKE, effort: 'high', maxBudgetUsdPerCall: 0.5, useApiKey: true, baseEnv: { PATH: process.env.PATH, FAKE_MODE: 'answer', FAKE_RECORD: record, ANTHROPIC_API_KEY: 'sk-x' } });
+    await m.propose({ messages: [{ role: 'user', content: 'hi' }] }, ctx());
+    const { argv, env } = JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; env: Record<string, string> };
+    assert.equal(argv[argv.indexOf('--effort') + 1], 'high');
+    assert.equal(argv[argv.indexOf('--max-budget-usd') + 1], '0.5');
+    assert.equal(env.ANTHROPIC_API_KEY, 'sk-x');
+    assert.deepEqual(cliEnv({ A: '1', CLAUDE_X: '2', ANTHROPIC_API_KEY: 'k' }, false), { A: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+  });
+
+  it('reports CLI failures, crashes, a missing CLI and time-outs as errors', async () => {
+    await assert.rejects(model('error').m.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx()), /failed \(error_during_execution, status 429\): Usage limit reached\./);
+    await assert.rejects(model('crash').m.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx()), /exited with code 3: boom/);
+    await assert.rejects(model('hang', {}, 1000).m.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx()), /did not answer within 1000ms/);
+    const missing = createClaudeCliModel({ command: join(scratch, 'no-such-cli'), baseEnv: {} });
+    await assert.rejects(missing.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx()), /Could not start the claude CLI/);
+  });
+
+  it('prices calls at the catalog list price of the model', async () => {
+    const m = createClaudeCliModel({ command: FAKE });
+    assert.deepEqual(await m.pricing(ctx()), { inputUsdPerToken: 4 / 1e6, outputUsdPerToken: 20 / 1e6, cachedInputUsdPerToken: 0.2 / 1e6 });
+    assert.equal(await m.pricing(ctx(), 'opus'), undefined, 'an alias has no catalog price; use a full model id');
+    assert.equal((await m.describeModel(ctx()))?.contextWindow, 1_000_000);
+  });
+
+  it('writes the conversation with one heading per turn', () => {
+    const t = transcript({ messages: [{ role: 'system', content: 's' }, { role: 'user', content: 'u' }, { role: 'assistant', content: 'a' }] });
+    assert.equal(t, '### Person\nu\n\n### You\na\n\nReply now through the structured output.');
+  });
+});
