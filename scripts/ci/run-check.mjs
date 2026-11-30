@@ -123,7 +123,8 @@ function validateConfigValueAgainstSchema(configSchema, value, filePath, ptr) {
 }
 
 const schemas = {
-  kit: readJson('schemas/kit.manifest.schema.json'),
+  kit: readJson('schemas/kit.schema.json'),
+  contract: readJson('schemas/contract.schema.json'),
   connector: readJson('schemas/connector.schema.json'),
   driver: readJson('schemas/driver.schema.json'),
   profile: readJson('schemas/profile.schema.json'),
@@ -223,6 +224,7 @@ const portContractBySpec = new Map();
 for (const c of listDirs('contracts')) {
   const cjRel = `contracts/${c}/contract.json`;
   const cj = readJson(cjRel);
+  validateSchema(schemas.contract, cj, cjRel);
   contractMap.set(c, cj);
   if (cj.kind === 'driver' || cj.kind === 'kit') {
     portContractBySpec.set(cj.port, cj);

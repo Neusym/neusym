@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ContractManifest",
+  "description": "contracts/<id>/contract.json: a port contract (kind kit or driver) or one of the three core vocabularies (points, events, levels). Validated by scripts/ci/run-check.mjs, which also checks the cross-field rules: the port matches its folder, every extension point and event has one owner, and audience and hostMembers appear only on kit port contracts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "rules", "hasContractSuite", "description"],
+  "properties": {
+    "kind": { "type": "string", "enum": ["kit", "driver", "points", "events", "levels"] },
+    "port": { "type": "string", "pattern": "^[a-z][a-z0-9-]*@[0-9]+$" },
+    "description": { "type": "string", "minLength": 1 },
+    "rules": { "type": "array", "items": { "type": "string", "pattern": "^Z[0-9]+$" } },
+    "hasContractSuite": { "type": "boolean" },
+    "capabilities": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "slotKind": { "type": "string", "enum": ["service-port", "kernel-slot"] },
+    "members": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "readMembers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "hostMembers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "audience": { "type": "string", "enum": ["kits", "host"] },
+    "tenantBinding": {
+      "type": "object",
+      "description": "How each driver method receives its tenant context: an object such as { \"ctx\": 1 } (the argument position) or a mode string."
+    },
+    "points": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["point", "phases", "description"],
+        "properties": {
+          "point": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]*$" },
+          "phases": {
+            "type": "object",
+            "additionalProperties": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+          },
+          "requiresAuthority": { "description": "false, true, or the name of the authority the point requires." },
+          "description": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type", "description"],
+        "properties": {
+          "type": { "type": "string", "pattern": "^[a-z][a-z0-9_.]*$" },
+          "description": { "type": "string", "minLength": 1 },
+          "publisher": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "levels": { "type": "object" }
+  }
+}
