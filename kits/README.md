@@ -1,5 +1,7 @@
 # Neusym Kits Catalog
 
+Kits are the parts an environment is built from. Each kit adds one rule or capability (approvals, budgets, a journal, memory, evals, and so on), and a workspace lists only the kits its environment needs. See [What an Environment Is](../README.md#what-an-environment-is).
+
 > **Inventory:** **61** built kits + **1** shelved (`outbox`) = **62** kits across **9** sections (**44** `Apache-2.0` · **18** Enterprise). Section folders organize the repository only—kits are always loaded by npm package name (`@neusym/kit-<id>`).
 
 | Section | Kit | Status | Edition | Min Level | Provides |
