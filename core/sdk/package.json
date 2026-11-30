@@ -13,6 +13,15 @@
   "description": "Zero-dependency shared contracts: RuntimeContext, RuntimeHandles, 2-phase guard votes, extension points, manifests, level contracts (Z5-Z8).",
   "dependencies": {},
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "core/sdk"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/core/sdk#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
   "files": [
     "dist/src"
   ],

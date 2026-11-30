@@ -33,6 +33,15 @@
     "@neusym/contract-workspace-ui": "^0.1.0"
   },
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "core/operator"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/core/operator#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
   "files": [
     "dist/src"
   ],
