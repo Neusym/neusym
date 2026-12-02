@@ -56,6 +56,8 @@ curl -s http://127.0.0.1:3000/readyz
 
 Its passwords, tokens and OpenBao unseal key are development values. `deploy/self-host/README.md` lists each service, how to sign in, and what to change before sharing it.
 
+Each server also brings the schemas up to date as it starts. To do it once before a new version rolls out, run `neusym db migrate <dir>` with the same environment the server gets (the Helm chart runs it as a pre-upgrade job).
+
 ### More than one process
 
 `local` is built for one machine; `self-host` for processes on several hosts that share one database. Run one environment in several processes (`neusym-server --watch` or `neusym work --watch` in each): the Postgres queue gives each job to one worker, and the Postgres bus delivers events across processes. Several environments can share the database too, each in its own process: for example `draft` workers that build and a `commit` environment that applies the result, with work split by worker role (`allowedRoles` in `worker-pool`, `workerRole` on a task; see [Coordination and Events](../concepts/coordination-and-events.md)).
