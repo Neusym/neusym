@@ -1,5 +1,8 @@
 import type {
   CollectionSpec,
+  CommitRequest,
+  CommitResult,
+  FenceCheck,
   KitManifest,
   KitMigration,
   RuntimeContext,
@@ -10,6 +13,7 @@ import { createKitDataScope, createTenantStoreView, eventRunContextOf } from './
 export const KIT_SCHEMA_VERSIONS_COLLECTION = '__kit_schema_versions' as const;
 export const CODE_KIT_MIGRATION_MISSING = 'KIT_MIGRATION_MISSING' as const;
 export const CODE_KIT_SCHEMA_DOWNGRADE_FORBIDDEN = 'KIT_SCHEMA_DOWNGRADE_FORBIDDEN' as const;
+export const CODE_KIT_MIGRATION_FENCE_CONFLICT = 'KIT_MIGRATION_FENCE_CONFLICT' as const;
 
 export const KIT_SCHEMA_VERSIONS_SPEC: CollectionSpec = {
   name: KIT_SCHEMA_VERSIONS_COLLECTION,
@@ -99,6 +103,33 @@ export function resolveMigrationChain(
   return chain;
 }
 
+/**
+ * `store` with every commit made under the migration's `fence`, so a migrator whose fence a newer
+ * one took (another process running the same migration) is refused (`FENCE_STALE`) from its next
+ * write on, instead of migrating the same data a second time alongside it. A commit has one fence:
+ * a step's commit that names its own would replace the migration's, so it is refused.
+ */
+function commitsUnderFence(store: StoreSlot, fence: FenceCheck, kitId: string): StoreSlot {
+  const commit = async (request: CommitRequest): Promise<CommitResult> => {
+    if (request.fence !== undefined) {
+      throw Object.assign(
+        new Error(
+          `Kit "${kitId}" migration step committed under its own fence "${request.fence.scope}"; steps commit under the migration's fence, so they may not name another.`
+        ),
+        { code: CODE_KIT_MIGRATION_FENCE_CONFLICT, kitId }
+      );
+    }
+    return store.commit({ ...request, fence });
+  };
+  return new Proxy(store, {
+    get(target, prop) {
+      if (prop === 'commit') return commit;
+      const value: unknown = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+}
+
 export async function runKitMigrationsForTenant(options: {
   readonly store: StoreSlot;
   readonly tenantId: string;
@@ -159,7 +190,8 @@ export async function runKitMigrationsForTenant(options: {
   const ctx = makeContext(tenantId);
   if (effectiveChain.length > 0) {
     const scope = createKitDataScope(manifest);
-    const kitStore = createTenantStoreView(store, tenantId, scope, eventRunContextOf(ctx));
+    const fenced = commitsUnderFence(store, { scope: fenceScope, epoch }, manifest.id);
+    const kitStore = createTenantStoreView(fenced, tenantId, scope, eventRunContextOf(ctx));
     for (const step of effectiveChain) {
       await step.migrate(kitStore, ctx);
     }

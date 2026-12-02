@@ -2,13 +2,26 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   bootKernel,
+  CODE_KIT_MIGRATION_FENCE_CONFLICT,
   CODE_KIT_MIGRATION_MISSING,
   CODE_KIT_SCHEMA_DOWNGRADE_FORBIDDEN,
+  KIT_SCHEMA_VERSIONS_COLLECTION,
+  KIT_SCHEMA_VERSIONS_SPEC,
+  runKitMigrationsForTenant,
   type BoundDriverEntry,
 } from '@neusym/kernel';
-import type { KitDefinition, PortContract, ProfileManifest, RuntimeContext } from '@neusym/sdk';
+import {
+  EMPTY_CONFIG_SCHEMA,
+  type KitDefinition,
+  type KitManifest,
+  type KitMigration,
+  type PortContract,
+  type ProfileManifest,
+  type RuntimeContext,
+  type TenantCommitRequest,
+} from '@neusym/sdk';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
-import memoryStoreDriver from '@neusym/driver-store-memory';
+import memoryStoreDriver, { createMemoryStore } from '@neusym/driver-store-memory';
 import { FakeClock, SeqIdGenerator } from '../src/index.js';
 
 const PROFILE: ProfileManifest = {
@@ -240,5 +253,91 @@ describe('Kit Data Schema Migrations & Multi-Version Contract Adapters', () => {
       }),
       (err: unknown) => (err as { code?: unknown }).code === CODE_KIT_MIGRATION_MISSING
     );
+  });
+});
+
+describe('runKitMigrationsForTenant: steps run under the migration fence', () => {
+  const ITEMS = 'catalog_items';
+
+  function setup() {
+    const clock = new FakeClock();
+    const ids = new SeqIdGenerator();
+    const store = createMemoryStore({ clock, ids });
+    store.registerCollections([KIT_SCHEMA_VERSIONS_SPEC, { name: ITEMS, indexes: [] }]);
+    const ctx = {
+      tenantId: 't1',
+      traceId: 'tr-mig',
+      mode: 'live',
+      level: 'review',
+      nowMs: () => clock.nowMs(),
+      nowIso: () => clock.nowIso(),
+      nextId: (prefix?: string) => ids.next(prefix),
+    } as RuntimeContext;
+    return { store, makeContext: () => ctx };
+  }
+
+  function catalog(dataSchemaVersion: number): KitManifest {
+    return {
+      id: 'catalog',
+      version: '0.1.0',
+      dataSchemaVersion,
+      needs: { minLevel: 'review' },
+      provides: [],
+      requires: [],
+      optional: [],
+      owns: [],
+      collections: [{ name: ITEMS, indexes: [] }],
+      runs: [],
+      contributes: [],
+      events: { publishes: [], listens: [] },
+      configSchema: EMPTY_CONFIG_SCHEMA,
+    };
+  }
+
+  const put = (id: string): TenantCommitRequest => ({ writes: [{ kind: 'put', collection: ITEMS, id, data: { id } }] });
+
+  it('a migrator that lost the fence to a newer one writes nothing more', async () => {
+    const { store, makeContext } = setup();
+    let wrote = false;
+    const migrations: KitMigration[] = [
+      {
+        fromVersion: 1,
+        toVersion: 2,
+        async migrate(kitStore) {
+          await kitStore.commit(put('before'));
+          // Another process starts the same migration and takes the fence.
+          await store.acquireFence('t1', '__kit_migration:catalog');
+          await kitStore.commit(put('after'));
+          wrote = true;
+        },
+      },
+    ];
+    await assert.rejects(
+      runKitMigrationsForTenant({ store, tenantId: 't1', manifest: catalog(2), migrations, makeContext }),
+      { code: 'FENCE_STALE' }
+    );
+    assert.equal(wrote, false);
+    assert.ok(await store.get('t1', ITEMS, 'before'));
+    assert.equal(await store.get('t1', ITEMS, 'after'), undefined);
+    assert.equal(await store.get('t1', KIT_SCHEMA_VERSIONS_COLLECTION, 'catalog'), undefined);
+  });
+
+  it('refuses a step commit that names a fence of its own, which would replace the migration fence', async () => {
+    const { store, makeContext } = setup();
+    const migrations: KitMigration[] = [
+      {
+        fromVersion: 1,
+        toVersion: 2,
+        async migrate(kitStore) {
+          const epoch = await kitStore.acquireFence('mine');
+          await kitStore.commit({ ...put('x'), fence: { scope: 'mine', epoch } });
+        },
+      },
+    ];
+    await assert.rejects(
+      runKitMigrationsForTenant({ store, tenantId: 't1', manifest: catalog(2), migrations, makeContext }),
+      { code: CODE_KIT_MIGRATION_FENCE_CONFLICT }
+    );
+    assert.equal(await store.get('t1', ITEMS, 'x'), undefined);
   });
 });
