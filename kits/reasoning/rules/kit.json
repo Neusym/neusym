@@ -70,6 +70,13 @@
       "kind": "guard",
       "stage": "completion-rules",
       "phase": "policy"
+    },
+    {
+      "point": "context.build",
+      "kind": "collect",
+      "stage": "rule-table-canary",
+      "phase": "skills",
+      "optional": true
     }
   ],
   "events": {
