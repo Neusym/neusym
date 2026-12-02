@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { CONTEXT_KIND_INPUT_TAINT, POINT_CONTEXT_BUILD, POINT_HARNESS_STEP } from '@neusym/contract-executor';
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { CONVERGENCE_PORT, type ConvergencePort, type RecordConvergenceAttemptInput } from '@neusym/contract-convergence';
 import {
   CODE_INVALID_PLAN_CYCLE,
   CODE_INVALID_PLAN_DEPENDENCY,
@@ -681,6 +682,64 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
       await tasks.runTask(ctx, verify2.id);
       await h.kernel.drainEvents('t1');
       assert.equal((await planner.getPlan(ctx, p.id))?.status, 'completed');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('fingerprints a failed step without its incidental detail, and marks the goal converged when the plan completes', async () => {
+    const attempts: RecordConvergenceAttemptInput[] = [];
+    const converged: string[] = [];
+    const convergence = {
+      async recordAttempt(_ctx: unknown, input: RecordConvergenceAttemptInput) {
+        attempts.push(input);
+        return { scopeId: input.scopeId, status: 'active' };
+      },
+      async markConverged(_ctx: unknown, scopeId: string) {
+        converged.push(scopeId);
+        return undefined;
+      },
+    } as unknown as ConvergencePort;
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      kitConfig: { maxParallelSteps: 2 },
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['blobs', memoryBlobsDriver]]),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, artifactsKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+      stubPorts: { [CONVERGENCE_PORT]: convergence },
+    });
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1', capture: 'content' });
+      // The same failure twice, with different timings, timestamps and temp paths.
+      const logs = [
+        'FAIL src/a.test.ts (34ms) at 2026-12-02T10:00:01.120Z in /tmp/run-3f2a9c1e0b/a.ts: expected 2 got 1',
+        'FAIL src/a.test.ts (41ms) at 2026-12-02T10:07:55.003Z in /tmp/run-77aa00bbcc/a.ts: expected 2 got 1',
+      ];
+      let runs = 0;
+      tasks.registerExecutor(async (runCtx, task) => {
+        const log = logs[runs++];
+        if (log === undefined) return (await tasks.completeTask(runCtx, task.id, { output: 'green' })).task;
+        await artifacts.saveArtifact(runCtx, { key: `log/${task.id}`, kind: 'data', content: log, contentType: 'text/plain', taskId: task.id });
+        return tasks.transitionTask(runCtx, task.id, 'failed', { haltCode: 'TESTS_FAILED', haltReason: 'tests failed' });
+      });
+      const g = await goals.createGoal(ctx, { title: 'Green tests', kind: 'finite', requireEvidence: false });
+      const p = await planner.createPlan(ctx, {
+        goalId: g.id,
+        steps: [{ id: 'test', title: 'Test', prompt: 'test', dependsOn: [], retry: { maxAttempts: 3 } }],
+      });
+      for (let a = 1; a <= 3; a++) {
+        await tasks.runTask(ctx, `${p.id}-s-test-a${a}`);
+        await h.kernel.drainEvents('t1');
+      }
+      assert.equal(attempts.length, 2);
+      assert.deepEqual(attempts[0]!.failureSignatures, attempts[1]!.failureSignatures, 'the same failure, the same fingerprint');
+      assert.equal(attempts[0]!.failureSignatures.length, 2);
+      assert.equal((await planner.getPlan(ctx, p.id))?.status, 'completed');
+      assert.deepEqual(converged, [g.id]);
     } finally {
       await h.stop();
     }

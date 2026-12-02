@@ -13,7 +13,7 @@ import {
 } from '@neusym/contract-planner';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { isTerminalTaskStatus, type TaskChangedPayload } from '@neusym/contract-tasks';
-import { sha256Hex, type RuntimeContext } from '@neusym/sdk';
+import { normalizeFailureText, sha256Hex, type RuntimeContext } from '@neusym/sdk';
 import { MAX_CAS_RETRIES, MAX_RETRY_REASON_CHARS, PLANNER_KIT, PLANS_COLLECTION } from '../constants.js';
 import { isCasConflict } from '../helpers.js';
 import { hasBudgetCapacity, mutatePlan, planTransitionEvents } from '../store.js';
@@ -148,7 +148,9 @@ export const handleTaskCompletedOrEnded = async (
         stageReached: failedStepForRetry.id,
         failureSignatures: [
           task?.haltCode ?? payload.status,
-          ...(failureDetail !== undefined ? [sha256Hex(failureDetail).slice(0, 16)] : []),
+          // Incidental detail (timings, timestamps, temp paths, random ids) must not make the same
+          // failure look new each time, or a stall is never seen.
+          ...(failureDetail !== undefined ? [sha256Hex(normalizeFailureText(failureDetail)).slice(0, 16)] : []),
         ],
         ...(task?.haltCode !== undefined ? { haltCode: task.haltCode } : {}),
       });
@@ -159,6 +161,7 @@ export const handleTaskCompletedOrEnded = async (
   }
 
   let transitioned: PlanRecord | undefined;
+  let completedNow = false;
   let claimedReplanSpec:
     | {
         readonly replanTaskId: string;
@@ -282,6 +285,7 @@ export const handleTaskCompletedOrEnded = async (
           ...(transitionEvents.length > 0 ? { events: transitionEvents } : {}),
         });
         transitioned = nextPlan;
+        completedNow = nextStatus === 'completed' && curr.status !== 'completed';
         break;
       } catch (err) {
         if (!isCasConflict(err) || attempt + 1 >= MAX_CAS_RETRIES) throw err;
@@ -329,6 +333,12 @@ export const handleTaskCompletedOrEnded = async (
         if (!isCasConflict(err) || attempt + 1 >= MAX_CAS_RETRIES) throw err;
       }
     }
+  }
+
+  // The plan finished: its goal's convergence scope (where its failed attempts were recorded)
+  // converged. Best effort: a missing ledger or a failed write never undoes the plan's completion.
+  if (completedNow && transitioned !== undefined) {
+    await handles.getPort<ConvergencePort>(CONVERGENCE_PORT)?.markConverged(ctx, transitioned.goalId).catch(() => undefined);
   }
 
   if (claimedReplanSpec !== undefined && transitioned !== undefined) {
