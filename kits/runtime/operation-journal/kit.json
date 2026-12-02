@@ -74,7 +74,9 @@
       "operation.changed",
       "signal.resolved"
     ],
-    "listens": []
+    "listens": [
+      "signal.resolved"
+    ]
   },
   "configSchema": {
     "type": "object",
