@@ -287,7 +287,7 @@ export const USAGE = [
   '  neusym convergence show|reset <dir> <scopeId> [--as actorId] [--json]',
   '  neusym reversibility list|upsert <dir> ... [--json]',
   '  neusym simulate <dir> (--file <candidates.json> [--id id] [--goal id] [--goal-revision n] | --get <id>) [--as actorId] [--json]',
-  'Options for every command but plan: --tenant <id> (default "default"), --model-turns <file.json|yaml> (turns for a scripted model driver),',
+  'Options for every command but plan, lock, kit and db migrate: --tenant <id> (default "default"), --model-turns <file.json|yaml> (turns for a scripted model driver),',
   '  --capture none|metadata|content (what may be kept of the work this command starts; never more than workspace config "observe" allows).',
 ].join('\n');
 
@@ -407,8 +407,17 @@ export async function runCli(
     // each under an advisory lock, so replicas starting at once are safe), and booting the kernel
     // registers every kit's collections and indexes. Event delivery stays off: nothing is delivered,
     // no kit data migration runs (that is `neusym migrate`) and no domain seed is applied.
-    if (afterCmd[0] !== 'migrate' || afterCmd[1] === undefined) return { exitCode: 1, stdout: USAGE };
-    const session = await openWorkspace(afterCmd[1], {
+    // The workspace options are read wherever they stand, as every other command reads them, so that
+    // `--tenant <id>` is never taken for the directory; none of them applies here.
+    const { rest, tenantId, turnsFile, capture } = takeGlobalOptions(afterCmd.slice(1));
+    if (afterCmd[0] !== 'migrate' || rest.length !== 1) return { exitCode: 1, stdout: USAGE };
+    if (tenantId !== undefined || turnsFile !== undefined || capture !== undefined) {
+      throw new Error(
+        'neusym db migrate takes only <dir>: it prepares the database for every tenant. ' +
+          'To migrate one tenant\'s kit data, run neusym migrate <dir> --tenant <id>.'
+      );
+    }
+    const session = await openWorkspace(rest[0]!, {
       ...options,
       skipBootMigrations: true,
       skipDomainSeeds: true,

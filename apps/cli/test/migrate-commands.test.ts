@@ -172,4 +172,24 @@ describe('neusym migrate and neusym db migrate', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('db migrate reads the workspace options wherever they stand, and refuses them', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-db-migrate-args-'));
+    try {
+      const wsDir = createWorkspace(root);
+      for (const argv of [
+        ['db', 'migrate', '--tenant', 'acme', wsDir],
+        ['db', 'migrate', wsDir, '--tenant', 'acme'],
+        ['db', 'migrate', wsDir, '--capture', 'none'],
+      ]) {
+        await assert.rejects(runCli(argv, repoRoot), /takes only <dir>.*neusym migrate <dir> --tenant <id>/s, argv.join(' '));
+      }
+      await assert.rejects(runCli(['db', 'migrate', '--tenant'], repoRoot), /Option --tenant needs a value/);
+      assert.equal((await runCli(['db', 'migrate', wsDir, 'extra'], repoRoot)).exitCode, 1, 'one directory only');
+      assert.equal((await runCli(['db', 'migrate'], repoRoot)).exitCode, 1, 'a directory is required');
+      assert.equal((await runCli(['db', 'migrate', wsDir], repoRoot)).exitCode, 0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
