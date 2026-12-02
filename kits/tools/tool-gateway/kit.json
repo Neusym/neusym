@@ -11,7 +11,8 @@
   "optional": [
     "approvals@1",
     "operations@1",
-    "secrets@1"
+    "secrets@1",
+    "tasks@1"
   ],
   "owns": [],
   "collections": [],

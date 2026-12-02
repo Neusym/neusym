@@ -1,4 +1,5 @@
 import { operationParamsHash, OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@neusym/contract-operations';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import type { ToolDescriptor, ToolInvocationResult } from '@neusym/contract-tools';
 import type { RuntimeContext } from '@neusym/sdk';
 import { deepFreeze, isPlainObject, matchesToolPattern } from './helpers.js';
@@ -27,20 +28,37 @@ function recordedOutcome(op: OperationRecord): { data: Record<string, unknown>; 
 }
 
 /**
+ * Whether the call comes from a tainted context: the caller says so, or the calling run's persisted
+ * checkpoint does (as the taint guard checks), so a caller that leaves `tainted` off cannot use a
+ * replay to get past it.
+ */
+async function isTaintedCall(rt: ToolGatewayRuntime, ctx: RuntimeContext, tainted: boolean | undefined): Promise<boolean> {
+  if (tainted === true) return true;
+  if (ctx.runId === undefined) return false;
+  const run = await rt.handles.getPort<TasksPort>(TASKS_PORT)?.getRun(ctx, ctx.runId);
+  return run?.checkpoint.tainted === true;
+}
+
+/**
  * A write whose operation key is already CONFIRMED is answered from its record, before any
  * `action.authorize` guard spends something for it again: the single-use approval or grant that
  * let it run once, or its budget, would otherwise refuse (or charge) a call that changes nothing.
  * Returning a recorded outcome is a read of that record, so it is authorized as a `read` of the
- * tool (tenant, scope, policy and level guards still decide). The same key with another tool or
- * other arguments is refused (`OPERATION_PARAMS_MISMATCH`). Any other status, or no record,
- * returns undefined: the call goes through the normal path, where the journal decides.
+ * tool (tenant, scope, policy and level guards still decide). A call from a tainted context is
+ * never answered from the record: it reports a write as done, and a read precheck would never meet
+ * the taint guard, which stops writes only. It takes the normal path, where that guard refuses it
+ * like any tainted write, before the record says anything (not even that the key exists). The same
+ * key with another tool or other arguments is refused (`OPERATION_PARAMS_MISMATCH`). Any other
+ * status, or no record, returns undefined: the call goes through the normal path, where the journal
+ * decides.
  */
 export async function replayConfirmed(
   rt: ToolGatewayRuntime,
   ctx: RuntimeContext,
   tool: ToolDescriptor,
   opKey: string | undefined,
-  args: Readonly<Record<string, unknown>>
+  args: Readonly<Record<string, unknown>>,
+  tainted: boolean | undefined
 ): Promise<ToolInvocationResult | undefined> {
   if (opKey === undefined || (tool.effect !== 'execute' && tool.effect !== 'commit') || (ctx.mode ?? 'live') !== 'live') {
     return undefined;
@@ -48,6 +66,7 @@ export async function replayConfirmed(
   const operations = rt.handles.getPort<OperationsPort>(OPERATIONS_PORT);
   const op = operations ? await operations.getByOpKey(ctx, opKey) : undefined;
   if (!op || op.status !== 'CONFIRMED') return undefined;
+  if (await isTaintedCall(rt, ctx, tainted)) return undefined;
   if (op.toolName !== tool.name || op.paramsHash !== operationParamsHash(tool.name, args)) {
     return {
       status: 'denied',
