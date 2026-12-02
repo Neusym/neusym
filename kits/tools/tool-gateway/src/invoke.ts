@@ -257,7 +257,7 @@ export const invokeTool = async (
     const opKey = keyed.opKey;
     const keyedRequest: ToolInvocationRequest = opKey !== undefined ? { ...request, opKey } : request;
     // An operation already done is answered from its record, before anything is spent on it again.
-    const replayed = await replayConfirmed(rt, ctx, tool, opKey, authorizedArgs);
+    const replayed = await replayConfirmed(rt, ctx, tool, opKey, authorizedArgs, request.tainted);
     if (replayed) return replayed;
     const baseProposal: ActionProposal = {
       toolName: tool.name,
