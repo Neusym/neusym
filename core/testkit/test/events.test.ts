@@ -5,6 +5,7 @@ import memoryStoreDriver, { createMemoryStore } from '@neusym/driver-store-memor
 import type { DeliveryIssue } from '@neusym/kernel';
 import {
   EMPTY_CONFIG_SCHEMA,
+  EVENT_BUS_DEAD_LETTERED,
   type BusSlot,
   type BusWatchOptions,
   type DriverDefinition,
@@ -604,5 +605,76 @@ describe('Kernel event backbone: who and what caused every event, loop limits, d
 
     await auto.stop();
     assert.equal(watchStops, 1);
+  });
+
+  it('waits for the dead-letter notice of a watched delivery: settleEvents and stop() see it written', async () => {
+    let watchOpts: BusWatchOptions | undefined;
+    const watchBus: DriverDefinition = {
+      manifest: inprocBusDriver.manifest,
+      contract: inprocBusDriver.contract,
+      async create(config, env) {
+        const inner = (await inprocBusDriver.create(config, env)) as BusSlot;
+        return {
+          subscribe: (sub) => inner.subscribe(sub),
+          start: () => inner.start?.() ?? Promise.resolve(),
+          replayPending: (t, c) => inner.replayPending(t, c),
+          drain: (t) => inner.drain(t),
+          redeliver: (t, c, seqs) => inner.redeliver(t, c, seqs),
+          close: () => inner.close?.() ?? Promise.resolve(),
+          async watch(opts) {
+            watchOpts = opts;
+            return async () => undefined;
+          },
+        } satisfies BusSlot;
+      },
+    };
+    // A store whose commits of the notice are slow, as a remote database's are.
+    const noticesWritten: string[] = [];
+    const slowStore: DriverDefinition = {
+      manifest: memoryStoreDriver.manifest,
+      contract: memoryStoreDriver.contract,
+      async create(config, env) {
+        const inner = (await memoryStoreDriver.create(config, env)) as StoreSlot;
+        return new Proxy(inner, {
+          get(target, prop) {
+            if (prop !== 'commit') {
+              const value: unknown = Reflect.get(target, prop, target);
+              return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+            }
+            return async (request: Parameters<StoreSlot['commit']>[0]) => {
+              const notice = (request.events ?? []).some((e) => e.type === EVENT_BUS_DEAD_LETTERED);
+              if (notice) await new Promise((resolve) => setTimeout(resolve, 20));
+              const result = await target.commit(request);
+              if (notice) noticesWritten.push(request.tenantId);
+              return result;
+            };
+          },
+        });
+      },
+    };
+    const h = await createBaseplateHarness({
+      level: 'review',
+      kits: [],
+      levelRules: [],
+      contracts: { events: EVENTS, points: POINTS },
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', slowStore],
+        ['bus', watchBus],
+      ]),
+      eventDelivery: 'auto',
+    });
+    const deadLettered = {
+      delivered: 0,
+      failed: 1,
+      failures: [{ tenantId: 't1', consumerId: 'kit:x', eventType: 'job.requested', eventSeq: 1, attempts: 3, deadLettered: true, message: 'boom' }],
+    };
+    watchOpts!.onReport?.('t1', deadLettered);
+    await h.kernel.settleEvents();
+    assert.deepEqual(noticesWritten, ['t1'], 'settleEvents waits for the notice');
+    assert.equal((await h.kernel.readEvents('t1', { types: [EVENT_BUS_DEAD_LETTERED] })).length, 1);
+
+    watchOpts!.onReport?.('t2', { ...deadLettered, failures: [{ ...deadLettered.failures[0]!, tenantId: 't2' }] });
+    await h.stop();
+    assert.deepEqual(noticesWritten, ['t1', 't2'], 'stop() waits for the notice before it closes the store');
   });
 });

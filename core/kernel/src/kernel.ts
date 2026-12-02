@@ -1236,7 +1236,12 @@ export class Kernel {
       this.stopBusWatch = await this.bus.watch({
         onReport: (tenantId, report) => {
           if (this.stopping) return;
-          void this.publishDeadLetterEvents(report);
+          // The dead-letter notice is a commit: counted with the deliveries settleEvents() waits for,
+          // so a host reading the log after it sees the notice, and stop() never closes the store
+          // under it.
+          const notice = this.publishDeadLetterEvents(report);
+          this.activeDeliveries.add(notice);
+          void notice.then(() => this.activeDeliveries.delete(notice));
           const retryInMs = leftWorkBehind(report, false) ? this.scheduleRetry(tenantId) : this.clearRetry(tenantId);
           if (report.failed > 0 || report.roundLimitReached) {
             this.reportDeliveryIssue(retryInMs !== undefined ? { tenantId, report, retryInMs } : { tenantId, report });
