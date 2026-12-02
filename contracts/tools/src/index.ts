@@ -53,6 +53,12 @@ export const CODE_DECLASSIFICATION_SCHEMA_FAILED = 'DECLASSIFICATION_SCHEMA_FAIL
  * denied the call it would serve. The error also carries the guard's own `guardCode` and `decidedBy`.
  */
 export const CODE_TARGET_STATE_READ_DENIED = 'TARGET_STATE_READ_DENIED' as const;
+/**
+ * `ToolsPort.readTargetState` refused: the arguments that identify the target (its
+ * `targetStateKeyFields`, else all of them) hold a redacted secret value, as an approval's stored
+ * arguments do, so a read would look at the wrong thing. Nothing is leased or read.
+ */
+export const CODE_TARGET_STATE_ARGS_REDACTED = 'TARGET_STATE_ARGS_REDACTED' as const;
 
 /** Hard upper bound on `maxLength` for any declassified string field (characters). */
 export const MAX_DECLASSIFY_STRING_LENGTH = 256 as const;
@@ -327,6 +333,13 @@ export interface ToolInvokeEnv {
   /** Idempotency / operation key supplied for this invocation, for forwarding to remotely idempotent APIs. */
   readonly opKey?: string;
   /**
+   * For a tool that reads its target (`readTargetState`): the digest of the target state this call
+   * was authorized for (`ActionProposal.targetStateHash`), read just before `action.authorize`. A
+   * tool whose system supports a conditional write (an ETag, a version check) can send it, so a
+   * change after authorization fails the write instead of overwriting it.
+   */
+  readonly targetStateHash?: string;
+  /**
    * True when the calling run's context is tainted (the request's `tainted`). A tool that starts
    * other work (a delegated task, a queued job) carries it onto that work, so taint is never lost
    * between runs. Absent when the caller did not say.
@@ -392,6 +405,13 @@ export interface ToolDefinition {
    * instead of acting on what nobody saw. Only called in live work.
    */
   readTargetState?(args: Record<string, unknown>, env: ToolInvokeEnv): unknown;
+  /**
+   * Top-level argument names that identify what `readTargetState` reads (an invoice id, a record
+   * key). A read from an approval's stored arguments, whose leased secret values are redacted,
+   * needs only these intact; without it, every argument must be. Declare them when a call's
+   * arguments may hold a secret that does not pick the target (a token, a password).
+   */
+  readonly targetStateKeyFields?: readonly string[];
   /**
    * Optional read-only remote reconciliation probe invoked on `UNKNOWN` journal records to settle
    * ambiguous external calls without human intervention.
@@ -508,7 +528,9 @@ export interface ToolsPort {
    * tool cannot read its target. The read leases the tool's credential and reaches the live system,
    * so it first runs the read-only `action.authorize` precheck that `invoke` runs (with `ctx`, the
    * tool and `args`): when that denies (a kill switch, a revoked grant, a policy denial), it rejects
-   * with `TARGET_STATE_READ_DENIED` and nothing is leased or read. A read that throws rejects with
+   * with `TARGET_STATE_READ_DENIED` and nothing is leased or read. When the arguments that pick the
+   * target hold a redacted value (`[REDACTED]`, as an approval's stored copy does), it rejects with
+   * `TARGET_STATE_ARGS_REDACTED` instead of reading the wrong thing. A read that throws rejects with
    * its message redacted and its `code` kept. Optional, so providers without target reads keep
    * compiling.
    */

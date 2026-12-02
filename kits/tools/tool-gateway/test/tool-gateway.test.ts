@@ -5,6 +5,7 @@ import {
   type ActionCompletedPayload,
   buildToolsContractCases,
   CODE_DECLASSIFICATION_SCHEMA_FAILED,
+  CODE_TARGET_STATE_ARGS_REDACTED,
   CODE_TARGET_STATE_READ_DENIED,
   EVENT_ACTION_COMPLETED,
   findUnsafeDeclassificationSchema,
@@ -16,7 +17,7 @@ import {
 } from '@neusym/contract-tools';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
-import type { DriverDefinition, KitDefinition } from '@neusym/sdk';
+import { sha256Hex, stableJson, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import toolGatewayKit from '../src/index.js';
 
@@ -741,6 +742,98 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
       assert.deepEqual([leases, targetReads], [2, 2], 'a denied read leases and reads nothing');
       const refused = (await h.store.readEvents({ tenantId: 't1' })).filter((e) => e.type === 'guard.refused');
       assert.equal(refused.length, 1, 'the refused read is recorded once');
+      killSwitch = false;
+
+      // An approval's stored arguments have secrets redacted: a read from them would pick another
+      // target, so it is refused before anything is leased or read.
+      await assert.rejects(tools.readTargetState!(approver, 'bank.pay', { invoiceId: 'INV-[REDACTED]' }), {
+        code: CODE_TARGET_STATE_ARGS_REDACTED,
+      });
+      assert.deepEqual([leases, targetReads], [2, 2]);
+
+      // A tool naming the arguments that pick its target only needs those intact.
+      tools.registerTool({
+        name: 'bank.pay_keyed',
+        description: 'Pay invoice with a one-time token',
+        effect: 'commit',
+        inputSchema: { type: 'object', properties: { invoiceId: { type: 'string' }, token: { type: 'string' } } },
+        targetStateKeyFields: ['invoiceId'],
+        readTargetState: (args) => ({ invoiceId: args.invoiceId, status: 'open' }),
+        execute: () => ({ data: { paid: true } }),
+      });
+      assert.deepEqual(tools.getTool('bank.pay_keyed')?.targetStateKeyFields, ['invoiceId']);
+      const keyed = await tools.readTargetState!(approver, 'bank.pay_keyed', { invoiceId: 'INV-7', token: '[REDACTED]' });
+      assert.deepEqual(keyed?.state, { invoiceId: 'INV-7', status: 'open' });
+      await assert.rejects(tools.readTargetState!(approver, 'bank.pay_keyed', { invoiceId: '[REDACTED]', token: 't' }), {
+        code: CODE_TARGET_STATE_ARGS_REDACTED,
+      });
+      assert.throws(
+        () =>
+          tools.registerTool({
+            name: 'bank.bad_keys',
+            description: 'x',
+            effect: 'commit',
+            inputSchema: { type: 'object', properties: {} },
+            targetStateKeyFields: [],
+            execute: () => ({ data: {} }),
+          }),
+        /targetStateKeyFields/
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('passes the target state hash a call was authorized for to the tool, so it can write conditionally', async () => {
+    let seenHash: string | undefined = 'unset';
+    const allowAll: KitDefinition = {
+      manifest: {
+        id: 'allow-all-authority',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        authorityFor: ['action.authorize'],
+        contributes: [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'allow', phase: 'policy' }],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      create: () => ({ guards: { allow: () => ({ decision: 'allow' }) } }),
+    };
+    const h = await bootKitInIsolation(toolGatewayKit, { level: 'execute', driverDefinitions: drivers(), extraKits: [allowAll] });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      tools.registerTool({
+        name: 'doc.update',
+        description: 'Update a document',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+        readTargetState: (args) => ({ id: args.id, version: 3 }),
+        execute: (_args, env) => {
+          seenHash = env.targetStateHash;
+          return { data: { ok: true }, untrusted: false };
+        },
+      });
+      tools.registerTool({
+        name: 'doc.note',
+        description: 'Add a note',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: {} },
+        execute: (_args, env) => {
+          seenHash = env.targetStateHash;
+          return { data: { ok: true }, untrusted: false };
+        },
+      });
+      const updated = await tools.invoke(ctx, { toolName: 'doc.update', args: { id: 'd1' } });
+      assert.equal(updated.status, 'ok', `${updated.code}: ${updated.reason}`);
+      assert.equal(seenHash, sha256Hex(stableJson({ id: 'd1', version: 3 })));
+      assert.equal((await tools.invoke(ctx, { toolName: 'doc.note', args: {} })).status, 'ok');
+      assert.equal(seenHash, undefined, 'a tool that reads no target gets no hash');
     } finally {
       await h.stop();
     }
