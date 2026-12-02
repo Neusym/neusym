@@ -367,6 +367,53 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
     }
   });
 
+  it('names the kit that called a driver port with a bad context, not the first kit that asked for the port', async () => {
+    class EchoProbe extends Probe {
+      echo(tenantId: string): string {
+        return tenantId;
+      }
+    }
+    const echoProbe: DriverDefinition<EchoProbe> = {
+      ...(probeDriver as unknown as DriverDefinition<EchoProbe>),
+      contract: {
+        port: PROBE_PORT,
+        kind: 'driver',
+        members: ['echo'],
+        readMembers: ['echo'],
+        tenantBinding: { echo: { arg: 0 } },
+      },
+      create: (env) => new EchoProbe(env.requireDriver<StoreSlot>('store@1')),
+    };
+    let first!: RuntimeHandles;
+    let second!: RuntimeHandles;
+    const h = await boot([probeKit((x) => (first = x)), probeKit((x) => (second = x), { id: 'second-prober', collections: [], runs: [], events: { publishes: [], listens: [] } })], {
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['probe', echoProbe],
+      ]),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      type Echo = { echo(c: RuntimeContext, tenantId: string): string };
+      assert.equal(first.requirePort<Echo>(PROBE_PORT).echo(ctx, 't1'), 't1');
+      const forged = { tenantId: 't1' } as unknown as RuntimeContext;
+      assert.throws(
+        () => second.requirePort<Echo>(PROBE_PORT).echo(forged, 't1'),
+        (err: unknown) => {
+          const e = err as { code?: unknown; details?: { kitId?: unknown }; message: string };
+          return e.code === 'CONTEXT_NOT_ISSUED' && e.details?.kitId === 'second-prober' && e.message.includes('"second-prober"');
+        }
+      );
+      assert.throws(
+        () => first.requirePort<Echo>(PROBE_PORT).echo(forged, 't1'),
+        (err: unknown) => (err as { details?: { kitId?: unknown } }).details?.kitId === 'prober'
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('review #5: a guard may call only the read members of a driver port', async () => {
     class WritingProbe extends Probe {
       writes = 0;

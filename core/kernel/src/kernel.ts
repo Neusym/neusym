@@ -579,7 +579,10 @@ export class Kernel {
   private readonly resilience: KitResilienceController;
   private readonly tracer: Tracer;
   private readonly issuedBindings = new WeakSet<ContextBinding>();
-  /** Ports bound to drivers (as opposed to provided by kits), and the facades kits get for them. */
+  /**
+   * Ports bound to drivers (as opposed to provided by kits), and the facades kits get for them: one
+   * per port and kit, since a facade checks contexts in the name of the kit it was made for.
+   */
   private readonly driverPorts = new Set<string>();
   private readonly driverFacades = new Map<string, object>();
   /** The frozen facades kits get for kit-provided ports (review #1). */
@@ -1475,9 +1478,10 @@ export class Kernel {
     }
     const contract = this.plan.portContracts.get(port);
     const binding = contract?.tenantBinding;
-    // A tenant-bound port's facade differs by whether the kit may use its platform members.
+    // A tenant-bound port's facade differs by whether the kit may use its platform members, and names
+    // the kit in the errors its context checks throw, so each kit gets its own.
     const platform = binding !== undefined && this.plan.contextIssuerGrants?.has(kitId) === true;
-    const facadeKey = binding === undefined ? port : `${port}\u0000${platform ? 'platform' : 'tenant'}`;
+    const facadeKey = binding === undefined ? port : `${port}\u0000${kitId}`;
     let facade = this.driverFacades.get(facadeKey);
     if (!facade) {
       // review #2, phase 3: a driver reaches kits only tenant-bound and context-first.
