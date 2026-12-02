@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from 'node:http';
+import { createServer as createTlsServer, type Server as TlsServer } from 'node:https';
 import { A2A_PORT, type A2aPort } from '@neusym/contract-a2a';
 import type { A2aMessage } from '@neusym/contract-a2a-transport';
 import {
@@ -358,6 +359,11 @@ export interface OperatorServerOptions {
    * tenant's data, and an operator token of one tenant cannot read counts that cover the others.
    */
   readonly metricsToken?: string;
+  /**
+   * Serves HTTPS with this certificate and key instead of plain HTTP. Without it, put a
+   * TLS-terminating proxy (or a service mesh sidecar) in front of anything but loopback.
+   */
+  readonly tls?: ServerTlsOptions;
   /** Time each driver gets to answer a `GET /readyz` check before it counts as not ready (default 2_000 ms). */
   readonly readinessTimeoutMs?: number;
   /**
@@ -439,9 +445,18 @@ export async function runServerWorkerTick(
 }
 
 export interface OperatorServerHandle {
+  /** The listening server: an `https` one (whose API this type covers) when `tls` was given. */
   readonly server: Server;
   listen(port?: number, host?: string): Promise<{ host: string; port: number; url: string }>;
   close(): Promise<void>;
+  /** Swaps in a renewed certificate and key for new connections (with `tls` only; otherwise throws). */
+  setTls(tls: ServerTlsOptions): void;
+}
+
+/** PEM certificate chain and private key for serving HTTPS directly (no TLS-terminating proxy). */
+export interface ServerTlsOptions {
+  readonly cert: string | Buffer;
+  readonly key: string | Buffer;
 }
 
 const DEFAULT_REPLAY_WINDOW_MS = 300_000;
@@ -5137,7 +5152,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     }
   };
 
-  const server = createServer((req, res) => {
+  const onRequest: RequestListener = (req, res) => {
     // Each request has an id, sent back as X-Request-Id and given to onInternalError: the caller's
     // own when it sends a well-formed one, so a client or proxy can follow its request through.
     const offeredRequestId = headerValue(req, 'x-request-id')?.trim();
@@ -5167,7 +5182,12 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         res.end();
       }
     });
-  });
+  };
+  const tlsServer: TlsServer | undefined = options.tls
+    ? createTlsServer({ cert: options.tls.cert, key: options.tls.key, minVersion: 'TLSv1.2' }, onRequest)
+    : undefined;
+  // An https server has the http server's API (timeouts, closeIdleConnections, address); one type serves both.
+  const server: Server = tlsServer ? (tlsServer as unknown as Server) : createServer(onRequest);
   server.headersTimeout = options.headersTimeoutMs ?? DEFAULT_HEADERS_TIMEOUT_MS;
   server.requestTimeout = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   server.keepAliveTimeout = options.keepAliveTimeoutMs ?? DEFAULT_KEEP_ALIVE_TIMEOUT_MS;
@@ -5299,10 +5319,14 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           resolvePromise({
             host: addr.address,
             port: addr.port,
-            url: `http://${addr.address}:${addr.port}`,
+            url: `${tlsServer ? 'https' : 'http'}://${addr.address.includes(':') ? `[${addr.address}]` : addr.address}:${addr.port}`,
           });
         });
       });
+    },
+    setTls(tls) {
+      if (!tlsServer) throw new Error('setTls needs a server created with tls.');
+      tlsServer.setSecureContext({ cert: tls.cert, key: tls.key });
     },
     async close() {
       closing = true;

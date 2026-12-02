@@ -68,7 +68,7 @@ neusym-server ./my-env --watch --webhooks webhooks.json
 neusym-server listening on http://127.0.0.1:3000 (level: review)
 ```
 
-`--host` and `--port` default to `127.0.0.1` and `3000`. `--watch` runs a work loop: it fires due timers, runs queued tasks (with `worker-pool`) and sweeps `UNKNOWN` writes whose tool can check its own outcome. `--worker-interval-ms` is the loop's longest idle pause (default 2000), and `--seed-tenant <id>` (repeatable) names the tenants that get the packs' seed data (default: `NEUSYM_TENANT_ID`). The [server README](../../apps/server/README.md) lists every route and environment variable.
+`--host` and `--port` default to `127.0.0.1` and `3000`; the server speaks plain HTTP unless `NEUSYM_TLS_CERT_FILE` and `NEUSYM_TLS_KEY_FILE` name a certificate and key, so off loopback either set those or put a TLS-terminating proxy in front. `--watch` runs a work loop: it fires due timers, runs queued tasks (with `worker-pool`) and sweeps `UNKNOWN` writes whose tool can check its own outcome. `--worker-interval-ms` is the loop's longest idle pause (default 2000), and `--seed-tenant <id>` (repeatable) names the tenants that get the packs' seed data (default: `NEUSYM_TENANT_ID`). The [server README](../../apps/server/README.md) lists every route and environment variable.
 
 ### Sign-in and roles
 

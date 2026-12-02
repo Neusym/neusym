@@ -156,6 +156,7 @@ An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and t
 | `NEUSYM_SUPPLY_CHAIN_TENANT_ID` | Tenant whose vetting records `checkInstall` reads (default `NEUSYM_TENANT_ID`, then `default`); also the boot-migration tenant when no seed tenants are given. |
 | `NEUSYM_WEBHOOKS_JSON` | Inline webhook source config when `--webhooks <file>` is not supplied. |
 | `NEUSYM_METRICS_TOKEN` | Turns on `GET /metrics` for scrapers sending `Authorization: Bearer <this token>`. |
+| `NEUSYM_TLS_CERT_FILE` / `NEUSYM_TLS_KEY_FILE` | PEM certificate chain and key: the server speaks HTTPS itself (TLS 1.2 and up) and reads both files again on `SIGHUP`, so a renewed certificate is served without a restart. Set both or neither; without them, terminate TLS in a proxy or sidecar in front. |
 | `NEUSYM_LOG_FORMAT` | `json` writes one JSON object per log line instead of text. |
 | `NEUSYM_TRUSTED_PROXIES` | Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` names the client for rate limits (`trustedProxies`). |
 
