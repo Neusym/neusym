@@ -1341,11 +1341,13 @@ export const executeTask = async (
         );
         const refreshedMsgs: ModelMessage[] = [];
         const refreshedKinds = new Set<string>();
+        let refreshedTainted = false;
         for (const item of refreshed) {
           if (posesAsPrompt(item)) continue;
           if (extractBlobAttachment(item)) continue;
           refreshedKinds.add(item.kind);
           const untrusted = item.tainted === true;
+          if (untrusted) refreshedTainted = true;
           const rendered =
             typeof item.content === 'string' ? item.content : JSON.stringify(item.content);
           refreshedMsgs.push(
@@ -1374,6 +1376,12 @@ export const executeTask = async (
             return true;
           });
           compacted = [...oldPrefix, ...refreshedMsgs, ...compacted.slice(summaryIdx)];
+          // Refreshed untrusted items reach the model like any other context: the run is tainted
+          // from this step on, and the checkpoint says so before the model or a tool runs.
+          if (refreshedTainted && !tainted) {
+            tainted = true;
+            await tasks.saveCheckpoint(stepCtx, run.id, snapshot());
+          }
         }
       }
     }
