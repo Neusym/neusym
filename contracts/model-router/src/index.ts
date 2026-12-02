@@ -179,6 +179,13 @@ export interface ModelRouterPort {
   setActiveRouteVersion?(ctx: RuntimeContext, input: ActivateRouteVersionInput): Promise<ActiveRoutePointer>;
   getActiveRouteVersion?(ctx: RuntimeContext, name: string): Promise<ActiveRoutePointer | undefined>;
   /**
+   * Switches the tenant's active version of route `name` off: the pointer goes, and so does the
+   * live route the activation wrote (unless the route was changed since), so the route from kit
+   * config applies again. Returns the pointer that was removed, or `undefined` when nothing was
+   * active.
+   */
+  deactivateRouteVersion?(ctx: RuntimeContext, name: string): Promise<ActiveRoutePointer | undefined>;
+  /**
    * Binds an inactive candidate route version for shadow-mode evaluation under `ctx.traceId`
    * without mutating the live route. Pass `undefined` to clear. Ignored in live mode.
    */
