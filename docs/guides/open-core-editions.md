@@ -106,7 +106,7 @@ Kits, packs and connectors name ports, not drivers, so the kit list stays the sa
      },
    ```
 
-3. Store the secrets in OpenBao, set `OPENBAO_TOKEN`, and point the profile's placeholder addresses at your services ([Deployment and Operations](../operations/deployment-and-api.md#self-hosting)).
+3. Store the secrets in OpenBao, give the process the AppRole secret id in `OPENBAO_SECRET_ID`, and point the profile's `.internal` addresses at your services ([Deployment and Operations](../operations/deployment-and-api.md#self-hosting)).
 4. Run `neusym lock --write` again. The lock file holds a digest of every loaded package, and the drivers changed.
 
 Data does not move with the profile. No tool copies a `local` SQLite store into Postgres; a `self-host` environment starts with an empty database.
