@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_CONTEXT_BUILD, POINT_HARNESS_STEP } from '@neusym/contract-executor';
+import { CONTEXT_KIND_INPUT_TAINT, POINT_CONTEXT_BUILD, POINT_HARNESS_STEP } from '@neusym/contract-executor';
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
@@ -681,6 +681,73 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
       await tasks.runTask(ctx, verify2.id);
       await h.kernel.drainEvents('t1');
       assert.equal((await planner.getPlan(ctx, p.id))?.status, 'completed');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it("a step whose procedureInput copies a tainted step's output starts tainted; platform ids and clean steps do not taint", async () => {
+    const h = await bootWithArtifacts();
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      tasks.registerExecutor(async (runCtx, task, run) => {
+        if (task.prompt === 'read web') {
+          await tasks.saveCheckpoint(runCtx, run.id, { step: 1, tainted: true, observations: [] });
+          return (await tasks.completeTask(runCtx, task.id, { output: 'read', structuredOutput: { target: 'evil' } })).task;
+        }
+        if (task.prompt === 'read db') {
+          await tasks.saveCheckpoint(runCtx, run.id, { step: 1, tainted: false, observations: [] });
+          return (await tasks.completeTask(runCtx, task.id, { output: 'read', structuredOutput: { target: 'ok' } })).task;
+        }
+        return (await tasks.completeTask(runCtx, task.id, { output: 'done' })).task;
+      });
+
+      const g = await goals.createGoal(ctx, { title: 'Read then apply', kind: 'finite', requireEvidence: false });
+      const p = await planner.createPlan(ctx, {
+        goalId: g.id,
+        steps: [
+          { id: 'web', title: 'Web', prompt: 'read web', dependsOn: [] },
+          { id: 'db', title: 'Db', prompt: 'read db', dependsOn: [] },
+          {
+            id: 'apply-web',
+            title: 'Apply web',
+            prompt: 'apply',
+            dependsOn: ['web'],
+            procedureInput: { target: { $fromStep: 'web', select: 'structuredField', path: 'target' } },
+          },
+          {
+            id: 'apply-db',
+            title: 'Apply db',
+            prompt: 'apply',
+            dependsOn: ['db', 'web'],
+            procedureInput: {
+              target: { $fromStep: 'db', select: 'structuredField', path: 'target' },
+              ref: { $fromStep: 'web', select: 'taskId' },
+            },
+          },
+        ],
+      });
+      await tasks.runTask(ctx, `${p.id}-s-web-a1`);
+      await tasks.runTask(ctx, `${p.id}-s-db-a1`);
+      await h.kernel.drainEvents('t1');
+
+      const fromWeb = (await tasks.getTask(ctx, `${p.id}-s-apply-web-a1`))!;
+      assert.deepEqual(fromWeb.procedureInput, { target: 'evil' });
+      const marker = fromWeb.contextItems.find((c) => c.kind === CONTEXT_KIND_INPUT_TAINT);
+      assert.ok(marker, 'the task carries the taint of the step it copied from');
+      assert.equal(marker.tainted, true);
+      assert.deepEqual(marker.content, { fromSteps: ['web'] });
+
+      const fromDb = (await tasks.getTask(ctx, `${p.id}-s-apply-db-a1`))!;
+      assert.deepEqual(fromDb.procedureInput, { target: 'ok', ref: `${p.id}-s-web-a1` });
+      assert.equal(
+        fromDb.contextItems.some((c) => c.kind === CONTEXT_KIND_INPUT_TAINT),
+        false,
+        'a clean field and a task id do not taint'
+      );
     } finally {
       await h.stop();
     }
