@@ -252,7 +252,8 @@ export interface ServerWorkerLoopOptions {
   /**
    * Tenants each tick sweeps (`sweepUnknown`, stalled saga compensations) from the start, before
    * any of them makes a request. The tenants of `tokens` and `webhooks` are swept too, and every
-   * tenant that authenticates (an OIDC bearer included) is added as it is seen.
+   * tenant that authenticates (an OIDC bearer included) is added as it is seen. Tenants the store
+   * has events for are swept on the first tick and once a minute after, without being named.
    */
   readonly tenantIds?: readonly string[];
 }
@@ -508,6 +509,8 @@ const READINESS_REUSE_MS = 1_000;
 /** The `UNKNOWN` operations count is read again at most this often, and for at most this many tenants. */
 const OPERATIONS_UNKNOWN_REUSE_MS = 15_000;
 const OPERATIONS_UNKNOWN_MAX_TENANTS = 200;
+/** How often the worker loop looks in the store for tenants, and sweeps the ones no request named. */
+const TENANT_SCAN_INTERVAL_MS = 60_000;
 const DEFAULT_MAX_EVENT_STREAMS = 64;
 const DEFAULT_MAX_EVENT_STREAMS_PER_TENANT = 8;
 const DEFAULT_MAX_EVENT_STREAM_SECONDS = 900;
@@ -1127,15 +1130,50 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   });
 
   /**
-   * The tenants the worker loop sweeps: configured ones, those of the static tokens and webhooks,
-   * and every tenant seen authenticating since the server started (so an OIDC-only deployment, with
-   * no static tokens, still has its UNKNOWN operations and stalled sagas settled).
+   * The tenants the worker loop sweeps every tick: configured ones, those of the static tokens and
+   * webhooks, and every tenant seen authenticating since the server started. The ones only the store
+   * names (an OIDC-only deployment after a restart) are added per tick by `tenantsToSweep`.
    */
   const activeTenants = new Set<string>([
     ...Object.values(options.tokens ?? {}).map((p) => p.tenantId),
     ...Object.values(options.webhooks ?? {}).map((w) => w.tenantId),
     ...(options.workerLoop?.tenantIds ?? []),
   ]);
+  /** Tenants the store has events for, found by `tenantsToSweep`; after a restart nothing else names them. */
+  const storeTenants = new Set<string>();
+  /** The last scan for them: on which kernel, up to which seq, and when. */
+  let tenantScan: { readonly kernel: Kernel; readonly headSeq: number; readonly atMs: number } | undefined;
+
+  /**
+   * The tenants a worker tick on `current` (the kernel it leased) sweeps. `activeTenants` every tick; and every `TENANT_SCAN_INTERVAL_MS`
+   * the store is scanned for tenants with events (the whole log first and after a reload, then what
+   * came since, which other replicas add too), and that tick sweeps every tenant found so far. So an
+   * UNKNOWN operation or a stalled saga left by a crash is settled after a restart without waiting for
+   * its tenant to make a request, and a tenant no request names costs one sweep a minute.
+   */
+  const tenantsToSweep = async (current: Kernel): Promise<readonly string[]> => {
+    const nowMs = performance.now();
+    let scanned = false;
+    if (
+      typeof current.scanEventTenants === 'function' &&
+      (tenantScan?.kernel !== current || nowMs - tenantScan.atMs >= TENANT_SCAN_INTERVAL_MS)
+    ) {
+      try {
+        const scan = await current.scanEventTenants(tenantScan?.kernel === current ? tenantScan.headSeq : 0);
+        for (const tenantId of scan.tenantIds) storeTenants.add(tenantId);
+        tenantScan = { kernel: current, headSeq: scan.headSeq, atMs: nowMs };
+        scanned = true;
+      } catch (err) {
+        // The tick sweeps the tenants it knows; the next one scans again.
+        if (!closing) {
+          options.workerLoop?.onError?.(
+            Object.assign(new Error(`finding the tenants in the store failed: ${err instanceof Error ? err.message : String(err)}`), { cause: err })
+          );
+        }
+      }
+    }
+    return [...new Set([...activeTenants, ...(scanned ? storeTenants : [])])].sort();
+  };
 
   // ---- readiness (`GET /readyz`) and metrics (`GET /metrics`) ----
   const readinessTimeoutMs = Math.max(1, options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS);
@@ -5324,17 +5362,17 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
                 lastWorkerTickFailed = failed;
                 metrics.observeWorkerTick((performance.now() - tickStartedMs) / 1000, failed);
               };
-              workerTickInFlight = runServerWorkerTick(tickLease.kernel, {
+              workerTickInFlight = tenantsToSweep(tickLease.kernel).then((tenantIds) => runServerWorkerTick(tickLease.kernel, {
                 refill,
                 ...(limit !== undefined ? { limit } : {}),
-                ...(activeTenants.size > 0 ? { tenantIds: [...activeTenants].sort() } : {}),
+                ...(tenantIds.length > 0 ? { tenantIds } : {}),
                 ...(onError !== undefined
                   ? {
                       onTenantError: (tenantId: string, err: unknown) =>
                         onError(Object.assign(new Error(`sweep of tenant "${tenantId}" failed: ${err instanceof Error ? err.message : String(err)}`), { cause: err, tenantId })),
                     }
                   : {}),
-              })
+              }))
                 .then((res) => {
                   tickEnded(false);
                   const didWork = res.timersLeased > 0 || res.tasksLeased > 0;

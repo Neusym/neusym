@@ -12,6 +12,7 @@ import { SUPPLY_CHAIN_PORT, type SupplyChainPort } from '@neusym/contract-supply
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { POINT_ACTION_EXECUTE, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { createLocalTokenIdentityDriver } from '@neusym/driver-identity-local-token';
+import type { Kernel } from '@neusym/kernel';
 import { computePackageDigest } from '@neusym/loader';
 import {
   assertServerAuthConfigured,
@@ -1050,7 +1051,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     }
   });
 
-  it('the worker loop sweeps a tenant known only through OIDC once it authenticates, and keeps sweeping others when one fails', async () => {
+  it('the worker loop sweeps a tenant only the store names after a restart, one known through OIDC once it authenticates, and keeps sweeping others when one fails', async () => {
     const wsDir = createTempCommitWorkspace();
     const ws = await openServerWorkspace(wsDir, {
       fallbackRoot: repoRoot,
@@ -1069,7 +1070,8 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
         return { status: 'CONFIRMED', data: { posted: true } };
       },
     });
-    // An ambiguous write left UNKNOWN in a tenant no static token or webhook names.
+    // An ambiguous write left UNKNOWN in a tenant no static token, webhook or request names: what a
+    // server finds after a restart in an OIDC-only deployment.
     const tenantCtx = ws.kernel.createContext({ tenantId: 'tenant-oidc', actorId: 'agent' });
     await assert.rejects(
       ws.kernel.runIntercepts(POINT_ACTION_EXECUTE, tenantCtx, { toolName: 'erp.post', effect: 'execute', args: {}, opKey: 'erp-1' }, async () => {
@@ -1082,26 +1084,15 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     const tickErrors: unknown[] = [];
     const srv = createOperatorServer({
       kernel: ws.kernel,
-      identity: {
-        async verifyBearer(token: string) {
-          return token === 'oidc-jwt'
-            ? { authenticated: true as const, principal: { tenantId: 'tenant-oidc', actorId: 'sso-user', roles: ['operator'] } }
-            : { authenticated: false as const, reason: 'unknown token' };
-        },
-      } as unknown as IdentityDriver,
       workerLoop: { enabled: true, intervalMs: 20, onError: (err) => tickErrors.push(err) },
     });
     try {
-      const { url } = await srv.listen(0, '127.0.0.1');
-      await new Promise((r) => setTimeout(r, 120));
-      assert.equal(probes, 0, 'nobody knows the tenant yet');
-      const res = await fetch(`${url}/tasks`, { headers: { authorization: 'Bearer oidc-jwt' } });
-      assert.equal(res.status, 200);
+      await srv.listen(0, '127.0.0.1');
       const deadline = Date.now() + 3_000;
       while ((await operations.getByOpKey(tenantCtx, 'erp-1'))?.status !== 'CONFIRMED' && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 20));
       }
-      assert.equal((await operations.getByOpKey(tenantCtx, 'erp-1'))?.status, 'CONFIRMED');
+      assert.equal((await operations.getByOpKey(tenantCtx, 'erp-1'))?.status, 'CONFIRMED', 'swept with no request naming its tenant');
       assert.equal(probes, 1);
       assert.deepEqual(tickErrors, []);
     } finally {
@@ -1109,6 +1100,52 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       await ws.close();
       rmSync(wsDir, { recursive: true, force: true });
     }
+
+    // A tenant only the store names is swept on the ticks that scan the store (the first one, then
+    // once a minute); one seen authenticating, on every tick.
+    const sweptBy = new Map<string, number>();
+    const scans: number[] = [];
+    const loopKernel = {
+      settleEvents: async () => undefined,
+      drainEvents: async () => undefined,
+      createContext: (c: { tenantId: string }) => c,
+      scanEventTenants: async (afterSeq: number) => {
+        scans.push(afterSeq);
+        return { tenantIds: ['dormant'], headSeq: 7 };
+      },
+      getPort: (name: string) =>
+        name === OPERATIONS_PORT
+          ? {
+              sweepUnknown: async (ctx: { tenantId: string }) => {
+                sweptBy.set(ctx.tenantId, (sweptBy.get(ctx.tenantId) ?? 0) + 1);
+                return { scanned: 0, confirmed: 0, rejected: 0, pending: 0, escalated: 0, promoted: 0 };
+              },
+            }
+          : undefined,
+    } as unknown as Kernel;
+    const loopSrv = createOperatorServer({
+      kernel: loopKernel,
+      identity: {
+        async verifyBearer(token: string) {
+          return token === 'oidc-jwt'
+            ? { authenticated: true as const, principal: { tenantId: 'tenant-oidc', actorId: 'sso-user', roles: ['operator'] } }
+            : { authenticated: false as const, reason: 'unknown token' };
+        },
+      } as unknown as IdentityDriver,
+      workerLoop: { enabled: true, intervalMs: 20 },
+    });
+    try {
+      const { url } = await loopSrv.listen(0, '127.0.0.1');
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(sweptBy.get('tenant-oidc'), undefined, 'not swept before it is known');
+      await (await fetch(`${url}/tasks`, { headers: { authorization: 'Bearer oidc-jwt' } })).text();
+      await new Promise((r) => setTimeout(r, 150));
+    } finally {
+      await loopSrv.close();
+    }
+    assert.deepEqual(scans, [0], 'the whole log once; the next scan is a minute away');
+    assert.equal(sweptBy.get('dormant'), 1);
+    assert.ok((sweptBy.get('tenant-oidc') ?? 0) >= 2, `swept every tick once seen (${sweptBy.get('tenant-oidc')})`);
 
     // One tenant's failing sweep does not stop the next tenant's.
     const swept: string[] = [];
