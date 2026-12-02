@@ -668,6 +668,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'PLAN_TRIAL_DENIED':
     case 'SELF_APPROVAL_FORBIDDEN':
     case 'STANDING_SEAL_REQUIRED':
+    case 'TARGET_STATE_READ_DENIED':
     case 'TASK_ACTOR_MISMATCH':
     case 'WORKER_ROLE_NOT_CREATABLE':
       return new HttpError(403, code, msg);
@@ -692,6 +693,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'A2A_CARD_HASH_MISMATCH':
     case 'APPROVAL_STALE':
     case 'APPROVAL_TARGET_STATE_CHANGED':
+    case 'TARGET_STATE_ARGS_REDACTED':
     case 'APPROVAL_NOT_PENDING':
     case 'APPROVAL_EXPIRED':
     case 'BUDGET_DURATION_EXCEEDED':
@@ -1113,6 +1115,44 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       ...(opts?.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
       ...(capture !== undefined ? { capture } : {}),
     });
+  };
+
+  /**
+   * The hash an approval decision is checked against: what the server reads of the call's target
+   * now, never only what the client says it saw. For an approval bound to its target's state the
+   * server reads it itself (`tools@1` `readTargetState`, with the same precheck a call runs). A
+   * client that also sends `currentTargetStateHash` must have seen this same state; if it saw
+   * another one, nothing is decided and it is told to read the state again. A live state that
+   * differs from the one bound at request time is passed on, so `approvals@1` marks the request
+   * stale (409 `APPROVAL_TARGET_STATE_CHANGED`). Unbound approvals keep whatever the client sent.
+   */
+  const liveTargetStateHash = async (
+    ctx: RuntimeContext,
+    approvalId: string,
+    shownHash: string | undefined
+  ): Promise<string | undefined> => {
+    const approval = await kernel.getPort<ApprovalsPort>(APPROVALS_PORT)?.getApproval(ctx, approvalId);
+    if (approval?.status !== 'pending' || approval.targetStateHash === undefined) return shownHash;
+    const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
+    if (!tools?.readTargetState) {
+      throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TOOLS_PORT}" with readTargetState is not loaded.`);
+    }
+    const reading = await tools.readTargetState(ctx, approval.toolName, { ...approval.args });
+    if (!reading) {
+      throw new HttpError(
+        409,
+        'TARGET_STATE_UNREADABLE',
+        `Approval "${approvalId}" is bound to the state of what "${approval.toolName}" would change, which cannot be read now; it cannot be approved until it can.`
+      );
+    }
+    if (shownHash !== undefined && shownHash !== reading.hash && reading.hash === approval.targetStateHash) {
+      throw new HttpError(
+        409,
+        'APPROVAL_TARGET_STATE_CHANGED',
+        `The target state you were shown is not the current one: read it again (GET /approvals/${approvalId}/target-state) before approving.`
+      );
+    }
+    return reading.hash;
   };
 
   const handleWebhook = async (req: IncomingMessage, res: ServerResponse, source: string): Promise<void> => {
@@ -1735,14 +1775,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const approvals = kernel.getPort<ApprovalsPort>(APPROVALS_PORT);
         if (!approvals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${APPROVALS_PORT}" is not loaded.`);
         const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        const ctx = makeContext(principal, req);
+        const shownHash = typeof body.currentTargetStateHash === 'string' ? body.currentTargetStateHash : undefined;
+        const currentTargetStateHash =
+          body.decision === 'approved' ? await liveTargetStateHash(ctx, params.id!, shownHash) : shownHash;
         const input: DecideApprovalInput = {
           decision: body.decision as 'approved' | 'rejected',
           ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
-          ...(typeof body.currentTargetStateHash === 'string'
-            ? { currentTargetStateHash: body.currentTargetStateHash }
-            : {}),
+          ...(currentTargetStateHash !== undefined ? { currentTargetStateHash } : {}),
         };
-        const ctx = makeContext(principal, req);
         const approval = await approvals.decideApproval(ctx, params.id!, input);
         await kernel.settleEvents();
         sendJson(res, 200, { approval });

@@ -26,7 +26,7 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 - `GET /goals` · `POST /goals` · `GET /goals/:id` — bounded goal listing (`status`, `limit`), goal creation, and lookup
 
 ### Approvals, Operations & Audit
-- `GET /approvals` · `GET /approvals/:id` · `GET /approvals/:id/target-state` · `POST /approvals/:id/decide` — human approval inbox, live target-state hash lookup (`readTargetState`), and bound decision API (`403` on self-approval or insufficient role, `409` on stale/expired/target-state-changed approvals)
+- `GET /approvals` · `GET /approvals/:id` · `GET /approvals/:id/target-state` · `POST /approvals/:id/decide` — human approval inbox, live target-state hash lookup (`readTargetState`), and bound decision API (`403` on self-approval or insufficient role, `409` on stale/expired/target-state-changed approvals). For an approval bound to its target's state, `decide` reads the target itself and approves only for the live state: a `currentTargetStateHash` the client sends must be that state's (else `409 APPROVAL_TARGET_STATE_CHANGED`, request untouched), and a live state that moved since the request marks it stale (`409`)
 - `GET /operations` · `POST /operations/:opKey/reconcile` — external operation inspection and `UNKNOWN`/`PREPARED` reconciliation
 - `POST /operations/sweep-unknown` — operator-only probe sweep of `UNKNOWN` operations (`operations@1` `sweepUnknown`, optional `{ "limit": n }`)
 - `GET /audit` · `GET /audit/verify[?anchor=<seq>:<hash>]` · `GET /audit/anchor` — hash-chained audit ledger queries, chain verification, and pullable external anchors

@@ -960,6 +960,48 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       });
       assert.equal(decideStale.status, 409);
       assert.equal(((await decideStale.json()) as { error: string }).error, 'APPROVAL_TARGET_STATE_CHANGED');
+
+      // The server reads the target itself: echoing the hash stored at request time (what an
+      // approver who never looked would send) does not approve a target that has since changed.
+      invoiceState = { invoiceId: 'INV-44', amount: 10, status: 'unpaid' };
+      const invokeRes3 = await tools.invoke(aliceCtx, { toolName: 'billing.pay_invoice', args: { invoiceId: 'INV-44' } });
+      const approvalId3 = invokeRes3.wait!.ref;
+      const stored3 = ((await (await fetch(`${url}/approvals/${approvalId3}`, { headers: { authorization: 'Bearer tok-bob' } })).json()) as {
+        approval: { targetStateHash: string };
+      }).approval.targetStateHash;
+      invoiceState = { invoiceId: 'INV-44', amount: 10_000, status: 'unpaid' };
+      const echoed = await fetch(`${url}/approvals/${approvalId3}/decide`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-bob', 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'approved', currentTargetStateHash: stored3 }),
+      });
+      assert.equal(echoed.status, 409);
+      assert.equal(((await echoed.json()) as { error: string }).error, 'APPROVAL_TARGET_STATE_CHANGED');
+      const after3 = (await (await fetch(`${url}/approvals/${approvalId3}`, { headers: { authorization: 'Bearer tok-bob' } })).json()) as {
+        approval: { status: string };
+      };
+      assert.equal(after3.approval.status, 'stale');
+
+      // A hash of some other state is refused without touching the request; with none, the
+      // server's own reading decides.
+      const invokeRes4 = await tools.invoke(aliceCtx, { toolName: 'billing.pay_invoice', args: { invoiceId: 'INV-44' } });
+      const approvalId4 = invokeRes4.wait!.ref;
+      const wrongShown = await fetch(`${url}/approvals/${approvalId4}/decide`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-bob', 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'approved', currentTargetStateHash: 'f'.repeat(64) }),
+      });
+      assert.equal(wrongShown.status, 409);
+      const pending4 = (await (await fetch(`${url}/approvals/${approvalId4}`, { headers: { authorization: 'Bearer tok-bob' } })).json()) as {
+        approval: { status: string };
+      };
+      assert.equal(pending4.approval.status, 'pending');
+      const serverRead = await fetch(`${url}/approvals/${approvalId4}/decide`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-bob', 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'approved' }),
+      });
+      assert.equal(serverRead.status, 200);
     } finally {
       await srv.close();
       await ws.close();
