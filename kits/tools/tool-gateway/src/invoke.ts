@@ -2,6 +2,7 @@ import { APPROVAL_SIGNAL_KIND, APPROVALS_PORT, type ApprovalsPort } from '@neusy
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   CODE_DECLASSIFICATION_SCHEMA_FAILED,
+  CODE_OP_KEY_FIELD_MISSING,
   CODE_OPERATION_PROBE_DENIED,
   findDisallowedDeclassifiedContent,
   findUnsafeDeclassificationSchema,
@@ -23,7 +24,7 @@ import {
   type JsonSchema,
   type RuntimeContext,
 } from '@neusym/sdk';
-import { deepFreeze, isPlainObject, matchesToolPattern, notStarted, redactedError } from './helpers.js';
+import { deepFreeze, isPlainObject, matchesToolPattern, notStarted, redactedError, resolveOpKey } from './helpers.js';
 import type { RegisteredTool, ToolGatewayRuntime } from './types.js';
 
 /**
@@ -257,11 +258,23 @@ export const invokeTool = async (
     // the others (or the tool) see, and what executes is compared against exactly this copy.
     const authorizedArgs = deepFreeze(structuredClone(request.args));
     const authorizedArgsJson = stableJson(authorizedArgs);
+    // The operation key is fixed before any guard runs, so guards, the journal and the tool all
+    // see the one key this call is recorded and replayed under.
+    const keyed = resolveOpKey(ctx, tool, request, authorizedArgs);
+    if ('missing' in keyed) {
+      return {
+        status: 'invalid_args',
+        code: CODE_OP_KEY_FIELD_MISSING,
+        reason: `Tool "${tool.name}" keys its operations on ${tool.opKeyFields!.join(', ')}; this call has no ${keyed.missing.join(', ')}.`,
+      };
+    }
+    const opKey = keyed.opKey;
+    const keyedRequest: ToolInvocationRequest = opKey !== undefined ? { ...request, opKey } : request;
     const baseProposal: ActionProposal = {
       toolName: tool.name,
       effect: tool.effect,
       args: authorizedArgs,
-      opKey: request.opKey,
+      opKey,
       ...(tool.idempotentByOpKey === true ? { idempotentByOpKey: true } : {}),
       goalId: request.goalId,
       goalRevision: request.goalRevision,
@@ -314,7 +327,7 @@ export const invokeTool = async (
         rt,
         ctx,
         tool,
-        request,
+        keyedRequest,
         {
           status: 'require_approval',
           code: auth.code ?? 'APPROVAL_REQUIRED',
@@ -375,7 +388,7 @@ export const invokeTool = async (
               ctx: execCtx,
               secretValue,
               ...(request.callId !== undefined ? { callId: request.callId } : {}),
-              ...(request.opKey !== undefined ? { opKey: request.opKey } : {}),
+              ...(opKey !== undefined ? { opKey } : {}),
               ...(targetStateHash !== undefined ? { targetStateHash } : {}),
               ...(request.tainted !== undefined ? { tainted: request.tainted } : {}),
             });
