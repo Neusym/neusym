@@ -2433,6 +2433,21 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         return;
       }
 
+      case 'proposals.route_defects': {
+        const proposals = kernel.getPort<ProposalsPort>(PROPOSALS_PORT);
+        if (!proposals?.routeDefectsToTargets) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${PROPOSALS_PORT}" does not route defects to targets.`);
+        }
+        const rawLimit = parsedUrl.searchParams.get('limit');
+        const limit = rawLimit === null ? undefined : Number(rawLimit);
+        if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+          throw new HttpError(400, 'INVALID_URL', 'Query parameter "limit" must be a positive integer.');
+        }
+        const routes = await proposals.routeDefectsToTargets(makeContext(principal, req), limit !== undefined ? { limit } : {});
+        sendJson(res, 200, { routes });
+        return;
+      }
+
       case 'proposals.draft': {
         const proposals = kernel.getPort<ProposalsPort>(PROPOSALS_PORT);
         if (!proposals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${PROPOSALS_PORT}" is not loaded.`);

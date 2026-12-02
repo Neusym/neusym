@@ -44,6 +44,7 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 
 ### Proposals & Releases
 - `GET /proposals` · `GET /proposals/:id` · `POST /proposals/draft` · `POST /proposals/:id/reject` — inspect, draft, and reject versioned proposals (`agent_def`, `skill`, `rule_table`, `model_route`, `constraint_set`)
+- `GET /proposals/route-defects[?limit=n]` — recurring tagged defects mapped to the target kind (and name) that owns each fix, or the operator action a tool gap needs
 - `GET /releases` · `GET /releases/active` · `GET /releases/:id` · `POST /releases` · `POST /releases/:id/evaluate` · `POST /releases/:id/promote` · `POST /releases/rollback` · `POST /releases/:id/revoke` · `POST /releases/:id/canary` · `GET /releases/:name/canary` · `POST /releases/:name/canary/abort` — full release candidate, replay/async trial gate evaluation, promotion, rollback (body `name`, optional `toReleaseId` and `reason`), revocation, and canary lifecycle (start with optional `evalRunId`, `criteria`, `policy`; abort with a `reason`; `409 CANARY_NOT_ACTIVE` when there is none)
 
 ### Memory, Blackboard, Budget & Retention
