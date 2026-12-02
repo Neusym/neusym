@@ -354,6 +354,7 @@ export const invokeTool = async (
               secretValue,
               ...(request.callId !== undefined ? { callId: request.callId } : {}),
               ...(request.opKey !== undefined ? { opKey: request.opKey } : {}),
+              ...(request.tainted !== undefined ? { tainted: request.tainted } : {}),
             });
           } finally {
             // contract review #15: the credential was leased for this one call. A dynamic one is

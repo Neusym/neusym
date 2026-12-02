@@ -67,6 +67,23 @@ export function validateBatchItem(raw: unknown, index: number): BatchItem {
     throw codedError('INVALID_DELEGATION_BATCH', `items[${index}].workerRole must be a non-empty string.`);
   }
   if (
+    obj.contextItems !== undefined &&
+    (!Array.isArray(obj.contextItems) ||
+      obj.contextItems.some(
+        (c) =>
+          c === null ||
+          typeof c !== 'object' ||
+          Array.isArray(c) ||
+          typeof (c as { id?: unknown }).id !== 'string' ||
+          typeof (c as { kind?: unknown }).kind !== 'string'
+      ))
+  ) {
+    throw codedError(
+      'INVALID_DELEGATION_BATCH',
+      `items[${index}].contextItems must be an array of context items with string "id" and "kind".`
+    );
+  }
+  if (
     obj.procedureInput !== undefined &&
     (obj.procedureInput === null || typeof obj.procedureInput !== 'object' || Array.isArray(obj.procedureInput))
   ) {

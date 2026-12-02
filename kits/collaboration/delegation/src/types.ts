@@ -26,4 +26,6 @@ export interface DelegationRuntime {
   readonly defaultArbiterId: string | undefined;
   /** Deadline (ms) of every wait that does not set its own `timeoutMs`; none when unset. */
   readonly defaultWaitTimeoutMs: number | undefined;
+  /** Worker roles a tainted caller may still pass a `procedureInput` to (`taintedProcedureInputRoles`). */
+  readonly taintedProcedureInputRoles: ReadonlySet<string>;
 }
