@@ -304,4 +304,97 @@ describe('Polyglot AST 3-Way Merge & Symbol Locking (Python, Go, Rust, YAML, SQL
       assert.equal(customRes.strategyUsed, 'external-ast-3way');
     }
   });
+  it('keeps comments, docstrings and blank lines exactly, in every entity driver', () => {
+    const cases: { path: string; base: string; ours: string; theirs: string; merged: string }[] = [
+      {
+        path: 'calc.py',
+        base: '# Module header.\n\n# Helper a.\ndef a():\n    """Doc a."""\n    return 1\n\n# Helper b.\ndef b():\n    return 1\n# Trailer.\n',
+        ours: '# Module header.\n\n# Helper a.\ndef a():\n    """Doc a."""\n    return 2\n\n# Helper b.\ndef b():\n    return 1\n# Trailer.\n',
+        theirs: '# Module header.\n\n# Helper a.\ndef a():\n    """Doc a."""\n    return 1\n\n# Helper b, revised.\ndef b():\n    return 3\n# Trailer.\n',
+        merged: '# Module header.\n\n# Helper a.\ndef a():\n    """Doc a."""\n    return 2\n\n# Helper b, revised.\ndef b():\n    return 3\n# Trailer.\n',
+      },
+      {
+        path: 'calc.go',
+        base: 'package calc\n\n// A does a.\nfunc A() int { return 1 }\n\n/* B does b. */\nfunc B() int { return 1 }\n',
+        ours: 'package calc\n\n// A does a.\nfunc A() int { return 2 }\n\n/* B does b. */\nfunc B() int { return 1 }\n',
+        theirs: 'package calc\n\n// A does a.\nfunc A() int { return 1 }\n\n/* B does b. */\nfunc B() int { return 3 }\n',
+        merged: 'package calc\n\n// A does a.\nfunc A() int { return 2 }\n\n/* B does b. */\nfunc B() int { return 3 }\n',
+      },
+      {
+        path: 'calc.rs',
+        base: '//! Crate docs.\n\n/// Docs for a.\npub fn a() -> i32 { 1 }\n\n// About b.\npub fn b() -> i32 { 1 }\n',
+        ours: '//! Crate docs.\n\n/// Docs for a.\npub fn a() -> i32 { 2 }\n\n// About b.\npub fn b() -> i32 { 1 }\n',
+        theirs: '//! Crate docs.\n\n/// Docs for a.\npub fn a() -> i32 { 1 }\n\n// About b.\npub fn b() -> i32 { 3 }\n',
+        merged: '//! Crate docs.\n\n/// Docs for a.\npub fn a() -> i32 { 2 }\n\n// About b.\npub fn b() -> i32 { 3 }\n',
+      },
+      {
+        path: 'schema.sql',
+        base: '-- Users.\nCREATE TABLE users (id int);\n\n/* Orders. */\nCREATE TABLE orders (id int);\n',
+        ours: '-- Users.\nCREATE TABLE users (id int, name text);\n\n/* Orders. */\nCREATE TABLE orders (id int);\n',
+        theirs: '-- Users.\nCREATE TABLE users (id int);\n\n/* Orders. */\nCREATE TABLE orders (id int, total int);\n',
+        merged: '-- Users.\nCREATE TABLE users (id int, name text);\n\n/* Orders. */\nCREATE TABLE orders (id int, total int);\n',
+      },
+    ];
+    for (const c of cases) {
+      const res = mergeStructured3Way(c.path, c.base, c.ours, c.theirs);
+      assert.ok(res.ok, `${c.path}: ${JSON.stringify(!res.ok && res.conflicts)}`);
+      assert.equal(res.merged, c.merged, c.path);
+    }
+
+    // A comment edit is a change: one side's comment edit and the other's body edit both land.
+    const py = mergeStructured3Way(
+      'm.py',
+      '# Old note.\ndef f():\n    return 1\n',
+      '# New note.\ndef f():\n    return 1\n',
+      '# Old note.\ndef f():\n    return 2\n'
+    );
+    assert.ok(py.ok);
+    assert.equal(py.merged, '# New note.\ndef f():\n    return 2\n');
+  });
+
+  it('splits Rust raw strings and Postgres dollar quotes only at their real ends', () => {
+    const rust = mergeStructured3Way(
+      'q.rs',
+      'pub fn q() -> &\'static str { r#"select "} ; { "# }\npub fn n() -> i32 { 1 }\n',
+      'pub fn q() -> &\'static str { r#"select "} ; { "# }\npub fn n() -> i32 { 2 }\n',
+      'pub fn q() -> &\'static str { r##"select "#} ; { "## }\npub fn n() -> i32 { 1 }\n'
+    );
+    assert.ok(rust.ok, JSON.stringify(!rust.ok && rust.conflicts));
+    assert.equal(rust.merged, 'pub fn q() -> &\'static str { r##"select "#} ; { "## }\npub fn n() -> i32 { 2 }\n');
+
+    const sql = mergeStructured3Way(
+      'f.sql',
+      'CREATE FUNCTION f() RETURNS int AS $body$ SELECT 1; $body$ LANGUAGE sql;\nCREATE TABLE t (id int);\n',
+      'CREATE FUNCTION f() RETURNS int AS $body$ SELECT 1; $body$ LANGUAGE sql;\nCREATE TABLE t (id int, a int);\n',
+      'CREATE FUNCTION f() RETURNS int AS $body$ SELECT $1; $$; $body$ LANGUAGE sql;\nCREATE TABLE t (id int);\n'
+    );
+    assert.ok(sql.ok, JSON.stringify(!sql.ok && sql.conflicts));
+    assert.equal(
+      sql.merged,
+      'CREATE FUNCTION f() RETURNS int AS $body$ SELECT $1; $$; $body$ LANGUAGE sql;\nCREATE TABLE t (id int, a int);\n'
+    );
+  });
+
+  it('merges commented YAML by top-level key, keeping every comment; a non-mapping document merges by lines', () => {
+    const res = mergeStructured3Way(
+      'svc.yaml',
+      '# Service config.\nname: svc  # the name\n\n# Network.\nport: 80\n',
+      '# Service config.\nname: svc  # the name\n\n# Network.\nport: 81\n',
+      '# Service config.\nname: svc  # the name\n\n# Network.\nport: 80\n\n# Scale.\nreplicas: 2\n'
+    );
+    assert.ok(res.ok, JSON.stringify(!res.ok && res.conflicts));
+    assert.equal(res.strategyUsed, 'yaml-3way');
+    assert.equal(res.merged, '# Service config.\nname: svc  # the name\n\n# Network.\nport: 81\n\n# Scale.\nreplicas: 2\n');
+
+    // Two documents in one file: not a single mapping, so a line merge (comments kept as they are).
+    const multi = mergeStructured3Way(
+      'multi.yaml',
+      '# a\nx: 1\n---\ny: 1\n',
+      '# a\nx: 2\n---\ny: 1\n',
+      '# a\nx: 1\n---\ny: 3\n'
+    );
+    assert.ok(multi.ok);
+    assert.equal(multi.strategyUsed, 'text-merge-3way');
+    assert.equal(multi.merged, '# a\nx: 2\n---\ny: 3\n');
+  });
 });
