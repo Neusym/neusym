@@ -198,6 +198,48 @@ export const setActiveRuleTable = async (
   }
 };
 
+/**
+ * Removes the tenant's active pointer for `name` (one CAS delete plus a `deactivated` change event)
+ * and returns it; `undefined` when nothing was active. The versions stay on record.
+ */
+export const deactivateRuleTable = async (
+  rt: RulesRuntime,
+  ctx: RuntimeContext,
+  name: string
+): Promise<ActiveRuleTablePointer | undefined> => {
+  const { handles } = rt;
+  const store = handles.storeFor(ctx);
+  const aId = activeDocId(name);
+  for (let attempt = 1; ; attempt++) {
+    const existing = await store.get<StoredActiveRulePointer>(COLLECTION, aId);
+    if (!existing || existing.data.kind !== 'active') return undefined;
+    const removed = toActiveRulePointer(existing.data);
+    const table = await getRuleTable(rt, ctx, removed.ruleTableVersionId);
+    try {
+      await store.commit({
+        writes: [{ kind: 'delete', collection: COLLECTION, id: aId, expectedVersion: existing.version }],
+        events: [
+          {
+            type: EVENT_RULES_CHANGED,
+            source: RULES_KIT.id,
+            traceId: ctx.traceId,
+            payload: {
+              tableId: removed.ruleTableVersionId,
+              name: removed.name,
+              domain: table?.domain ?? '',
+              version: removed.version,
+              action: 'deactivated',
+            } satisfies RulesChangedPayload,
+          },
+        ],
+      });
+      return removed;
+    } catch (err) {
+      if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+    }
+  }
+};
+
 export const listActiveRuleTables = async (rt: RulesRuntime, ctx: RuntimeContext): Promise<readonly RuleTableVersionRecord[]> => {
   const { handles } = rt;
   const store = handles.storeFor(ctx);

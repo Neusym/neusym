@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildRulesContractCases, RULES_PORT, type RulesPort } from '@neusym/contract-rules';
+import {
+  buildRulesContractCases,
+  EVENT_RULES_CHANGED,
+  RULES_PORT,
+  type RulesChangedPayload,
+  type RulesPort,
+} from '@neusym/contract-rules';
 import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
@@ -80,6 +86,21 @@ describe('@neusym/kit-rules versioning and shadow overrides (R1-5D)', () => {
       assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, liveCtx, proposal)).decision, 'deny');
       await rules.setActiveRuleTable(liveCtx, { ruleTableVersionId: v1.id });
       assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, liveCtx, proposal)).decision, 'allow');
+
+      // Switching the table off stops enforcing it, says so on the bus, and is idempotent.
+      await rules.setActiveRuleTable(liveCtx, { ruleTableVersionId: v2.id });
+      const removed = await rules.deactivateRuleTable!(liveCtx, 'wire-policy');
+      assert.equal(removed?.ruleTableVersionId, v2.id);
+      assert.equal(await rules.getActiveRuleTable(liveCtx, 'wire-policy'), undefined);
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, liveCtx, proposal)).decision, 'allow');
+      assert.equal(await rules.deactivateRuleTable!(liveCtx, 'wire-policy'), undefined);
+      const changes = (await h.kernel.readEvents('t1', { types: [EVENT_RULES_CHANGED] })).map(
+        (e) => e.payload as RulesChangedPayload
+      );
+      assert.deepEqual(
+        changes.filter((c) => c.action === 'deactivated').map((c) => [c.tableId, c.domain, c.version]),
+        [[v2.id, 'finance', 2]]
+      );
     } finally {
       await h.stop();
     }
