@@ -105,6 +105,86 @@ function skipTypeAnnotation(tokens, startIdx) {
   return i;
 }
 
+// Keywords that end no operand (as in source-scan.mjs): `return (f).x` is no call of `return`.
+const EXPR_KEYWORDS = new Set([
+  'return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else',
+  'yield', 'await', 'extends', 'default',
+]);
+const OPENERS = new Set(['(', '[', '{']);
+const CLOSERS = new Set([')', ']', '}']);
+const EQUALITY = new Set(['===', '!==', '==', '!=']);
+
+/** Index of the "(", "[" or "{" that the closer at T[close] closes, or -1. */
+function openerOf(T, close) {
+  for (let k = close, depth = 0; k >= 0; k--) {
+    if (T[k].type !== 'punct') continue;
+    if (CLOSERS.has(T[k].value)) depth++;
+    else if (OPENERS.has(T[k].value) && --depth === 0) return k;
+  }
+  return -1;
+}
+
+/** Index of the innermost "(", "[" or "{" still open at T[idx], or -1. */
+function enclosingOpener(T, idx) {
+  for (let k = idx - 1, depth = 0; k >= 0; k--) {
+    if (T[k].type !== 'punct') continue;
+    if (CLOSERS.has(T[k].value)) depth++;
+    else if (OPENERS.has(T[k].value) && depth-- === 0) return k;
+  }
+  return -1;
+}
+
+/** Index of the closer matching the opener at T[open], or -1. */
+function closerOf(T, open) {
+  for (let k = open, depth = 0; k < T.length; k++) {
+    if (T[k].type !== 'punct') continue;
+    if (OPENERS.has(T[k].value)) depth++;
+    else if (CLOSERS.has(T[k].value) && --depth === 0) return k;
+  }
+  return -1;
+}
+
+/**
+ * Index of the first token of the member chain whose last "." is at T[dot]: `a.b(c)[0]` in
+ * `a.b(c)[0].constructor`, `(fn)` in `(fn).constructor`.
+ */
+function receiverStart(T, dot) {
+  let k = dot - 1;
+  while (k >= 0) {
+    if (isPunct(T[k], ')') || isPunct(T[k], ']')) {
+      k = openerOf(T, k);
+      if (k < 0) return 0;
+      const before = T[k - 1];
+      // A call or an index on an operand (`f(x)`, `a[0]`) goes on to that operand; else it is a group.
+      if (isDot(before) && isId(T[k - 2])) k -= 2;
+      else if ((isId(before) && (before.member === true || !EXPR_KEYWORDS.has(before.value))) || isPunct(before, ')') || isPunct(before, ']')) k -= 1;
+      else return k;
+      continue;
+    }
+    if (!isId(T[k]) && !['string', 'template', 'number', 'regex'].includes(T[k]?.type)) return k + 1;
+    if (isDot(T[k - 1])) {
+      k -= 2;
+      continue;
+    }
+    return k;
+  }
+  return 0;
+}
+
+/**
+ * Whether the `.constructor` member at T[i] is only read for its name or compared:
+ * `x.constructor.name`, `x.constructor === Object`, `Object !== x.constructor`,
+ * `typeof x.constructor`, `y instanceof x.constructor`. Anything else hands the constructor on.
+ */
+function constructorOnlyInspected(T, i) {
+  const next = T[i + 1];
+  if (isDot(next) && isId(T[i + 2], 'name')) return true;
+  if (next?.type === 'punct' && EQUALITY.has(next.value)) return true;
+  const ends = !isPunct(next, '(') && !isDot(next) && !isPunct(next, '[') && next?.type !== 'template' && next?.type !== 'template-part';
+  const before = T[receiverStart(T, i - 1) - 1];
+  return ends && ((before?.type === 'punct' && EQUALITY.has(before.value)) || isId(before, 'typeof') || isId(before, 'instanceof'));
+}
+
 /**
  * Resolves an expression starting at `idx` (`Date`, `globalThis.Date`, `alias`, `alias.now`) against `lookup`.
  * Returns `{ kind: 'root' } | { kind: 'global', name } | { kind: 'member', name, prop, endIdx } | null`.
@@ -278,6 +358,39 @@ export function scanAstSecurity(code, opts = {}) {
         isId(folded[i + 6], 'prototype')
       ) {
         flag('prototype-mutation', t.line, `${t.value}.defineProperty(${folded[i + 4].value}.prototype, ...)`);
+      }
+    }
+
+    // The constructor of any function is the Function constructor (`(() => {}).constructor('code')`,
+    // `[].constructor.constructor('code')`), and a token scan cannot tell a function from any other
+    // receiver. So where no code may be built at runtime, `.constructor` is only read for its name or
+    // compared, in any spelling: `x['constructor']`, `Reflect.get(x, 'constructor')`, destructuring.
+    if (forbidModuleLoading) {
+      const next = folded[i + 1];
+      if (isId(t, 'constructor') && isDot(folded[i - 1]) && !constructorOnlyInspected(folded, i)) {
+        flag('dynamic-code', t.line, '.constructor, which can be the Function constructor');
+      }
+      if (isStaticStr(t) && t.value === 'constructor' && isPunct(folded[i - 1], ',')) {
+        const open = enclosingOpener(folded, i);
+        const method = folded[open - 1];
+        const owner = folded[open - 3];
+        if (
+          isPunct(folded[open], '(') &&
+          isId(method) &&
+          ['get', 'getOwnPropertyDescriptor'].includes(method.value) &&
+          isDot(folded[open - 2]) &&
+          (isId(owner, 'Reflect') || isId(owner, 'Object')) &&
+          !isDot(folded[open - 4])
+        ) {
+          flag('dynamic-code', t.line, `${owner.value}.${method.value}(…, 'constructor')`);
+        }
+      }
+      if (isId(t, 'constructor') && !isDot(folded[i - 1]) && [':', ',', '}', '='].some((v) => isPunct(next, v))) {
+        const open = enclosingOpener(folded, i);
+        const close = isPunct(folded[open], '{') ? closerOf(folded, open) : -1;
+        if (close > 0 && isPunct(folded[skipTypeAnnotation(folded, close + 1)], '=')) {
+          flag('dynamic-code', t.line, '{ constructor } destructuring');
+        }
       }
     }
 

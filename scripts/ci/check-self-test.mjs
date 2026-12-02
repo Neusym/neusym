@@ -407,6 +407,50 @@ export const o = { global: true }; export const flag = settings.global;
       '4: code built at runtime (Function())',
     ],
   },
+  {
+    name: 'the Function constructor reached through .constructor',
+    layer: kit,
+    code: `export const a = (() => {}).constructor('return process')();
+export const b = [].constructor.constructor('return 1')();
+export const c = new (async function () {}).constructor('return 2');
+const { constructor: F } = () => 0; F('x');
+export const d = Reflect.get(noop, 'constructor')('y');
+export const e = x['const' + 'ructor']('z');
+export const f = Object.getPrototypeOf(function* () {}).constructor;
+const g = fn.constructor; g('q');
+export const h = Reflect.construct(fn.constructor, ['w']);
+({ constructor: k } = fn);
+export const m = fn?.constructor?.('v');
+export const n = Object.getOwnPropertyDescriptor(Function.prototype, 'constructor');
+`,
+    expect: [
+      '1: code built at runtime (.constructor',
+      '2: code built at runtime (.constructor',
+      '3: code built at runtime (.constructor',
+      '4: code built at runtime ({ constructor } destructuring)',
+      "5: code built at runtime (Reflect.get(…, 'constructor'))",
+      '6: code built at runtime (.constructor',
+      '7: code built at runtime (.constructor',
+      '8: code built at runtime (.constructor',
+      '9: code built at runtime (.constructor',
+      '10: code built at runtime ({ constructor } destructuring)',
+      '11: code built at runtime (.constructor',
+      "12: code built at runtime (Object.getOwnPropertyDescriptor(…, 'constructor'))",
+    ],
+  },
+  {
+    name: 'reading a constructor name or comparing a constructor stays clean',
+    layer: kit,
+    code: `export const o = obj.constructor.name; const p = v.constructor === Object; const q = Object !== v.constructor;
+const r = typeof v.constructor === 'function'; const s = y instanceof v.constructor;
+const u = (obj as { constructor?: { name?: string } }).constructor?.name;
+class C { constructor(a: number) {} }
+interface I { constructor?: { name?: string } }
+const lit = { constructor: 1 }; const keys = new Set(['__proto__', 'constructor', 'prototype']);
+const w = a.b(c)[0].constructor === Map; if (v && v.constructor !== Object) { w; }
+`,
+    expect: [],
+  },
 ];
 
 let failed = 0;
