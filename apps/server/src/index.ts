@@ -333,7 +333,7 @@ async function main(): Promise<void> {
     .filter((p) => p.length > 0);
   const srv = createOperatorServer({
     kernel: ws.kernel,
-    getKernel: () => supervisor.kernel,
+    workspace: supervisor,
     reloadWorkspace,
     tokens,
     clock: ws.clock,
