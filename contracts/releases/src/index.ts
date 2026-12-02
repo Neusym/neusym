@@ -30,6 +30,12 @@ export const CODE_ROLLBACK_TARGET_INELIGIBLE = 'ROLLBACK_TARGET_INELIGIBLE' as c
 export const CODE_CANARY_APPROVAL_REQUIRED = 'CANARY_APPROVAL_REQUIRED' as const;
 /** `abortCanary` for a name that has no release in canary. */
 export const CODE_CANARY_NOT_ACTIVE = 'CANARY_NOT_ACTIVE' as const;
+/**
+ * A host refused to switch a version live directly (activate an agent definition, skill, rule
+ * table, model route or constraint set) because a releases provider is loaded: changes go live
+ * only by promoting a release candidate.
+ */
+export const CODE_RELEASE_GATE_REQUIRED = 'RELEASE_GATE_REQUIRED' as const;
 
 export type ReleaseState =
   | 'candidate'
