@@ -6,7 +6,13 @@ import {
   toolContextSource,
   type ContextBuildInput,
 } from '@neusym/contract-executor';
-import { TASKS_CONTRACT, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import {
+  findUntrustedEnvelopeContent,
+  TASK_TRUSTED_ENVELOPE_CONTEXT_KIND,
+  TASKS_CONTRACT,
+  TASKS_PORT,
+  type TasksPort,
+} from '@neusym/contract-tasks';
 import {
   TOOLS_CONTRACT,
   TOOLS_POINTS,
@@ -97,6 +103,12 @@ export const injectionGuardKit: KitDefinition = {
                 item.content
               );
               return verified ? { ...item, tainted: false } : { ...item, tainted: true };
+            }
+            // A closed event envelope (ids, types, times, codes a trigger or route stamped) cannot
+            // carry instructions: it stays clean when its content passes the envelope check again
+            // here, whoever produced it. One that fails the check is tainted (fail closed).
+            if (!fromGateway && item.kind === TASK_TRUSTED_ENVELOPE_CONTEXT_KIND && item.tainted !== true) {
+              return findUntrustedEnvelopeContent(item.content).length === 0 ? item : { ...item, tainted: true };
             }
             // A tool result carries the gateway's verdict (`tainted` unless the connector declared its
             // payload trusted); marking every tool result would taint a run on its first read and block
