@@ -467,6 +467,12 @@ export interface ReloadableWorkspace {
   readonly kernel: Kernel;
   /** Leases the current kernel: it is not closed before `release()`. */
   acquire(): { readonly kernel: Kernel; release(): void };
+  /**
+   * Calls `listener` when a reload swapped in a new kernel, before the old one closes; returns the
+   * function that removes it. The server moves its event streams and queue wakeups then, whoever
+   * started the reload (`POST /admin/reload`, a signal, the host itself).
+   */
+  onSwap?(listener: (next: { readonly kernel: Kernel }) => void): () => void;
 }
 
 /** PEM certificate chain and private key for serving HTTPS directly (no TLS-terminating proxy). */
@@ -1017,6 +1023,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     if (watchedKernel !== undefined) followKernel();
     followQueues?.();
   };
+  // A reload made outside any request (SIGHUP) moves the streams and queue wakeups at the swap.
+  const stopFollowingSwaps = options.workspace?.onSwap?.((next) => useKernel(next.kernel));
   let closing = false;
   const rateLimiter: ServerRateLimiter | undefined =
     options.rateLimit === false
@@ -5391,6 +5399,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     async close() {
       closing = true;
       workerLoopRunning = false;
+      stopFollowingSwaps?.();
       unwatchKernel?.();
       unwatchKernel = undefined;
       for (const unsub of queueUnsubscribes.splice(0)) {
