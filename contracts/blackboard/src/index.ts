@@ -67,6 +67,12 @@ export interface PathLease {
   readonly mode?: LeaseMode;
   readonly acquiredAtMs: number;
   readonly expiresAtMs: number;
+  /**
+   * Fencing token: a number the scope hands out in increasing order, one per acquisition (renewing
+   * or extending a lease keeps it). Whatever acts on the leased paths can refuse work done under a
+   * token lower than one it has already seen. 0 on a lease recorded before tokens existed.
+   */
+  readonly fencingToken: number;
 }
 
 export interface AcquireLeaseInput {
@@ -339,6 +345,31 @@ export function buildBlackboardContractCases(
   setup: () => Promise<BlackboardContractFixture>
 ): readonly BlackboardContractCase[] {
   return [
+    {
+      name: 'hands out fencing tokens in increasing order per scope; renewing a lease keeps its token',
+      async run() {
+        const f = await setup();
+        try {
+          const take = async (ctx: RuntimeContext, paths: string[]) => {
+            const acq = await f.blackboard.acquireLease(ctx, { resourceScope: 'scope:fence', paths, ttlMs: 10_000 });
+            assert.equal(acq.ok, true);
+            if (!acq.ok) throw new Error('unreachable');
+            return acq.lease;
+          };
+          const a = await take(f.ctxRunA, ['a']);
+          const b = await take(f.ctxRunB, ['b']);
+          assert.ok(Number.isInteger(a.fencingToken) && a.fencingToken > 0);
+          assert.ok(b.fencingToken > a.fencingToken);
+          assert.equal((await f.blackboard.renewLease(f.ctxRunA, a.id, 20_000))?.fencingToken, a.fencingToken);
+          assert.equal(await f.blackboard.releaseLease(f.ctxRunA, a.id), true);
+          // Taken again after a release, the path gets a newer token than any before.
+          const again = await take(f.ctxRunB, ['a']);
+          assert.ok(again.fencingToken > b.fencingToken);
+        } finally {
+          await f.cleanup();
+        }
+      },
+    },
     {
       name: 'acquires, extends for same run, detects conflicts for other runs, and releases cleanly',
       async run() {

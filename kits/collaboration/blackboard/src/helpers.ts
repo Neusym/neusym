@@ -8,7 +8,7 @@ import type {
   PathLease,
 } from '@neusym/contract-blackboard';
 import { stableHash } from '@neusym/sdk';
-import type { StoredContractDoc, StoredLeaseDoc, StoredNoteDoc } from './types.js';
+import type { LockDoc, StoredContractDoc, StoredLeaseDoc, StoredNoteDoc } from './types.js';
 
 export function isCasConflict(err: unknown): boolean {
   return (err as { code?: unknown } | null | undefined)?.code === 'CAS_CONFLICT';
@@ -49,7 +49,25 @@ export function toPublicLease(doc: PathLease | StoredLeaseDoc): PathLease {
     ...(doc.mode !== undefined ? { mode: doc.mode } : {}),
     acquiredAtMs: doc.acquiredAtMs,
     expiresAtMs: doc.expiresAtMs,
+    fencingToken: typeof doc.fencingToken === 'number' ? doc.fencingToken : 0,
   };
+}
+
+/** The scope's last fencing token (for a lock doc written before tokens, the highest lease token). */
+export function fencingCounterOf(lockDoc: LockDoc | undefined): number {
+  if (!lockDoc) return 0;
+  if (typeof lockDoc.fencingCounter === 'number') return lockDoc.fencingCounter;
+  return lockDoc.leases.reduce((max, l) => Math.max(max, typeof l.fencingToken === 'number' ? l.fencingToken : 0), 0);
+}
+
+/** A scope's lock doc with `leases`, keeping the fencing counter (never reset by a write). */
+export function lockDocData(
+  resourceScope: string,
+  leases: readonly PathLease[],
+  fencingCounter: number
+): Record<string, unknown> {
+  const doc: LockDoc = { resourceScope, leases, fencingCounter };
+  return doc as unknown as Record<string, unknown>;
 }
 
 export function toStoredLease(tenantId: string, lease: PathLease): Record<string, unknown> {

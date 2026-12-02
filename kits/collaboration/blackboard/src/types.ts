@@ -27,6 +27,8 @@ export interface StoredWaitEdgeDoc {
 export interface LockDoc {
   readonly resourceScope: string;
   readonly leases: readonly PathLease[];
+  /** The last fencing token this scope handed out; it only ever grows. */
+  readonly fencingCounter?: number;
 }
 
 export interface BlackboardKitConfig {

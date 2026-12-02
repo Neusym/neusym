@@ -331,6 +331,90 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
     }
   });
 
+  it('hands out fencing tokens in increasing order per scope; renewing or extending keeps a lease its token', async () => {
+    const h = await bootKitInIsolation(blackboardKit, {
+      level: 'review',
+      driverDefinitions: drivers(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+    });
+    try {
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const runA = h.kernel.createContext({ tenantId: 't1', actorId: 'a', runId: 'run-a' });
+      const runB = h.kernel.createContext({ tenantId: 't1', actorId: 'b', runId: 'run-b' });
+      const lease = async (ctx: RuntimeContext, paths: string[], scope = 'repo:fence') => {
+        const acq = await blackboard.acquireLease(ctx, { resourceScope: scope, paths, ttlMs: 10_000 });
+        assert.ok(acq.ok);
+        return acq.lease;
+      };
+      const a1 = await lease(runA, ['src/a.ts']);
+      const b1 = await lease(runB, ['src/b.ts']);
+      assert.deepEqual([a1.fencingToken, b1.fencingToken], [1, 2]);
+      // Extending A's lease to more paths, and renewing it, keep its token.
+      assert.equal((await lease(runA, ['src/a.ts', 'src/a2.ts'])).fencingToken, 1);
+      assert.equal((await blackboard.renewLease(runA, a1.id, 20_000))?.fencingToken, 1);
+      // Released and taken again, the path gets a newer token; nothing resets the counter.
+      assert.equal(await blackboard.releaseLease(runA, a1.id), true);
+      assert.equal((await lease(runB, ['src/a.ts'])).fencingToken, 3);
+      // Another scope counts on its own.
+      assert.equal((await lease(runA, ['x'], 'repo:other')).fencingToken, 1);
+      assert.deepEqual(
+        (await blackboard.listLeases(runA, { resourceScope: 'repo:fence' })).map((l) => l.fencingToken).sort(),
+        [2, 3]
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('an agent cannot invalidate a system contract; invalidation and notes retry concurrent writes', async () => {
+    const h = await bootKitInIsolation(blackboardKit, {
+      level: 'review',
+      driverDefinitions: drivers(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+    });
+    try {
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const sysCtx = h.kernel.createContext({ tenantId: 't1', actorId: 'planner' });
+      const agentCtx = h.kernel.createContext({ tenantId: 't1', actorId: 'worker', runId: 'run-agent' });
+      const publish = (contractKey: string, authorKind: 'system' | 'agent') =>
+        blackboard.publishContract(authorKind === 'system' ? sysCtx : agentCtx, {
+          resourceScope: 'scope:c',
+          contractKey,
+          boundPaths: [`src/${contractKey}.ts`],
+          summary: `${contractKey} contract`,
+          schemaOrSignature: { v: 1 },
+          freeze: true,
+          authorKind,
+        });
+      await publish('sys', 'system');
+      await assert.rejects(
+        blackboard.invalidateContract(agentCtx, 'scope:c', 'sys', 'agent wants it gone'),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_CONTRACT_FROZEN
+      );
+      assert.equal((await blackboard.invalidateContract(sysCtx, 'scope:c', 'sys', 'replaced'))?.status, 'invalidated');
+
+      // Two invalidations of one agent contract at once: both land (one retries), one version each.
+      await publish('agent', 'agent');
+      const both = await Promise.all([
+        blackboard.invalidateContract(agentCtx, 'scope:c', 'agent', 'first'),
+        blackboard.invalidateContract(agentCtx, 'scope:c', 'agent', 'second'),
+      ]);
+      assert.deepEqual(both.map((c) => c?.version).sort(), [2, 3]);
+
+      // Two writers of one note at once: neither fails, the last write wins.
+      const notes = await Promise.all(
+        ['n1', 'n2', 'n3'].map((v) =>
+          blackboard.putNote(agentCtx, { resourceScope: 'scope:c', key: 'shared', kind: 'discovery', data: { v } })
+        )
+      );
+      assert.equal(notes.length, 3);
+      const [stored] = await blackboard.listNotes(agentCtx, { resourceScope: 'scope:c' });
+      assert.ok(['n1', 'n2', 'n3'].includes(stored?.data.v as string));
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('handles 20 concurrent acquireLease calls on the same resourceScope with disjoint paths without CAS_CONFLICT', async () => {
     const h = await bootKitInIsolation(blackboardKit, {
       level: 'review',
@@ -581,6 +665,7 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
               paths: [`busy/${n}.ts`],
               acquiredAtMs: now,
               expiresAtMs: now + 600_000,
+              fencingToken: i + 1,
             },
           });
           writes.push({
