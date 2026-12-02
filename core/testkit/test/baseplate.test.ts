@@ -978,6 +978,53 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
     await harness.stop();
   });
 
+  it('checkReadiness asks each driver that can tell, bounds a slow one, and is never ready once stopping', async () => {
+    let storeAnswer: () => Promise<void> = async () => undefined;
+    const readyStore: DriverDefinition = {
+      ...memoryStoreDriver,
+      async create(config, env) {
+        const inner = (await memoryStoreDriver.create(config, env)) as object;
+        return Object.assign(Object.create(Object.getPrototypeOf(inner) as object) as object, inner, {
+          checkReady: () => storeAnswer(),
+        });
+      },
+    };
+    const harness = await createBaseplateHarness({
+      level: 'empty',
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', readyStore],
+        ['bus', inprocBusDriver],
+      ]),
+    });
+    const ready = await harness.kernel.checkReadiness();
+    assert.equal(ready.ready, true);
+    assert.deepEqual(
+      ready.drivers.map((d) => [d.port, d.ready]),
+      [['bus', true], ['store', true]]
+    );
+
+    storeAnswer = async () => {
+      throw Object.assign(new Error('connection refused'), { code: 'STORE_UNAVAILABLE' });
+    };
+    const down = await harness.kernel.checkReadiness();
+    assert.equal(down.ready, false);
+    assert.deepEqual(down.drivers.find((d) => d.port === 'store'), {
+      port: 'store',
+      driverId: memoryStoreDriver.manifest.id,
+      ready: false,
+      code: 'STORE_UNAVAILABLE',
+      message: 'connection refused',
+    });
+
+    storeAnswer = () => new Promise(() => undefined);
+    const slow = await harness.kernel.checkReadiness({ timeoutMs: 20 });
+    assert.equal(slow.drivers.find((d) => d.port === 'store')?.code, 'READINESS_TIMEOUT');
+
+    storeAnswer = async () => undefined;
+    await harness.stop();
+    assert.equal((await harness.kernel.checkReadiness()).ready, false);
+  });
+
   it('review #9/#10: a stopped kernel never boots again, and the system store view cannot set recovery mode', async () => {
     const harness = await createBaseplateHarness({ level: 'empty', driverDefinitions: baseDriverDefinitions() });
     // The cross-tenant view a kit may be granted has no way to block every tenant's writes.

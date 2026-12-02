@@ -404,6 +404,25 @@ function orderKitsByRequiredPorts(kits: readonly KitDefinition[]): KitDefinition
   return ordered;
 }
 
+/** One bound driver's answer to a readiness check. */
+export interface DriverReadiness {
+  /** The port name the driver is bound to (`store`, `vault`, `identity`, ...). */
+  readonly port: string;
+  readonly driverId: string;
+  readonly ready: boolean;
+  /** Why not, when not ready: the driver's error code (or `NOT_READY`) and message. */
+  readonly code?: string;
+  readonly message?: string;
+}
+
+export interface KernelReadiness {
+  /** Booted, not stopping, and every driver that can tell says it can serve. */
+  readonly ready: boolean;
+  readonly drivers: readonly DriverReadiness[];
+}
+
+const DEFAULT_READINESS_TIMEOUT_MS = 2_000;
+
 export interface BoundDriverEntry {
   readonly manifest: DriverManifest;
   readonly instance: unknown;
@@ -1191,6 +1210,46 @@ export class Kernel {
     this.stopped = true;
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, `Kernel stop: ${errors.length} kits or drivers failed to stop.`);
+  }
+
+  /**
+   * Asks every bound driver that can tell (`checkReady`) whether it can serve now, all at once, each
+   * given `timeoutMs` (default 2 s) before it counts as not ready. For hosts' readiness probes: a
+   * kernel not booted, or stopping, is not ready whatever its drivers say.
+   */
+  async checkReadiness(options: { readonly timeoutMs?: number } = {}): Promise<KernelReadiness> {
+    const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS);
+    const checks = [...this.options.drivers].map(async ([port, entry]): Promise<DriverReadiness> => {
+      const driverId = entry.manifest.id;
+      const check = (entry.instance as DriverInstance | null | undefined)?.checkReady;
+      if (typeof check !== 'function') return { port, driverId, ready: true };
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.resolve().then(() => check.call(entry.instance)),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(Object.assign(new Error(`No answer within ${timeoutMs} ms.`), { code: 'READINESS_TIMEOUT' })),
+              timeoutMs
+            );
+          }),
+        ]);
+        return { port, driverId, ready: true };
+      } catch (err) {
+        const code = (err as { code?: unknown } | null)?.code;
+        return {
+          port,
+          driverId,
+          ready: false,
+          code: typeof code === 'string' && code.length > 0 ? code : 'NOT_READY',
+          message: err instanceof Error ? err.message : String(err),
+        };
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    });
+    const drivers = (await Promise.all(checks)).sort((a, b) => byText(a.port, b.port));
+    return { ready: this.booted && !this.stopping && drivers.every((d) => d.ready), drivers };
   }
 
   /**
