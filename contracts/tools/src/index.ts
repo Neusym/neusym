@@ -65,6 +65,10 @@ export const CODE_TARGET_STATE_ARGS_REDACTED = 'TARGET_STATE_ARGS_REDACTED' as c
  * scope, a tenant or actor mismatch or a policy denial. Carries the guard's `guardCode`/`decidedBy`.
  */
 export const CODE_OPERATION_PROBE_DENIED = 'OPERATION_PROBE_DENIED' as const;
+/** An `execute`/`commit` call that lacks one of its tool's `opKeyFields`, so it has no business key. */
+export const CODE_OP_KEY_FIELD_MISSING = 'OP_KEY_FIELD_MISSING' as const;
+/** Prefix of the operation keys the gateway makes up for a write that has neither an `opKey` nor `opKeyFields`. */
+export const AUTO_OP_KEY_PREFIX = 'auto:' as const;
 
 /** Hard upper bound on `maxLength` for any declassified string field (characters). */
 export const MAX_DECLASSIFY_STRING_LENGTH = 256 as const;
@@ -386,6 +390,18 @@ export interface ToolDefinition {
    */
   readonly idempotentByOpKey?: boolean;
   /**
+   * For an `execute` or `commit` tool: the top-level arguments that name the business operation
+   * (an invoice id and payment date, an order number). The gateway keys the call on them, as
+   * `<opKeyPrefix ?? tool name>:<sha256 of those fields>`, so the same operation is the same
+   * journal record whichever task, run or model call makes it, and a retry or a duplicate is
+   * replayed instead of done twice. A call missing one of them is refused (`OP_KEY_FIELD_MISSING`).
+   * Without it, a call with no `opKey` of its own gets an `auto:` key scoped to its task, run and
+   * model call id.
+   */
+  readonly opKeyFields?: readonly string[];
+  /** Prefix of keys built from `opKeyFields` (default: the tool name). */
+  readonly opKeyPrefix?: string;
+  /**
    * Opt-in marker for `read`-effect tools that have no side effects, never return `wait`, and are
    * safe to run concurrently alongside other `parallelSafe` read tools in a single harness turn.
    */
@@ -448,6 +464,12 @@ export type ToolDescriptor = Readonly<Omit<ToolDefinition, 'execute' | 'readTarg
 export interface ToolInvocationRequest {
   toolName: string;
   args: Record<string, unknown>;
+  /**
+   * The operation key of an `execute`/`commit` call, which the journal records and replays it by.
+   * When absent the gateway sets one before any guard runs: from the tool's `opKeyFields`, else an
+   * `auto:` key from the task, run, `callId`, tool and arguments. Guards, `action.execute`
+   * intercepts and the tool (`ToolInvokeEnv.opKey`) all see that same key.
+   */
   opKey?: string;
   goalId?: string;
   goalRevision?: number;

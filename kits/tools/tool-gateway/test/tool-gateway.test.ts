@@ -5,6 +5,7 @@ import {
   type ActionCompletedPayload,
   buildToolsContractCases,
   CODE_DECLASSIFICATION_SCHEMA_FAILED,
+  CODE_OP_KEY_FIELD_MISSING,
   CODE_OPERATION_PROBE_DENIED,
   CODE_TARGET_STATE_ARGS_REDACTED,
   CODE_TARGET_STATE_READ_DENIED,
@@ -826,6 +827,109 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
       assert.equal(await untrusted('vendor.connector'), true, 'a connector outside the allowlist cannot vouch for itself');
       const extracted = await tools.invoke(ctx, { toolName: 'web.extract', args: {} });
       assert.deepEqual([extracted.untrusted, extracted.declassified], [false, true], 'declassification still clears its output');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('fixes one operation key per write before any guard runs: caller key, business key, else an auto key per call', async () => {
+    const seen: Array<{ stage: string; tool: string; opKey?: string }> = [];
+    const spy: KitDefinition = {
+      manifest: {
+        id: 'allow-and-spy',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        authorityFor: ['action.authorize'],
+        contributes: [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'allow', phase: 'policy' }],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      create: () => ({
+        guards: {
+          allow: (_c: unknown, p: { toolName: string; opKey?: string }) => {
+            seen.push({ stage: 'guard', tool: p.toolName, ...(p.opKey !== undefined ? { opKey: p.opKey } : {}) });
+            return { decision: 'allow' };
+          },
+        },
+      }),
+    };
+    const h = await bootKitInIsolation(toolGatewayKit, { level: 'execute', driverDefinitions: drivers(), extraKits: [spy] });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const record = (tool: string) => (_args: Record<string, unknown>, env: { opKey?: string }) => {
+        seen.push({ stage: 'tool', tool, ...(env.opKey !== undefined ? { opKey: env.opKey } : {}) });
+        return { data: { ok: true }, untrusted: false };
+      };
+      tools.registerTool({
+        name: 'crm.note',
+        description: 'Adds a note',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+        execute: record('crm.note'),
+      });
+      tools.registerTool({
+        name: 'bank.pay',
+        description: 'Pays an invoice',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: { invoiceId: { type: 'string' }, memo: { type: 'string' } } },
+        opKeyFields: ['invoiceId'],
+        opKeyPrefix: 'pay',
+        execute: record('bank.pay'),
+      });
+      tools.registerTool({
+        name: 'crm.read',
+        description: 'Reads',
+        effect: 'read',
+        inputSchema: { type: 'object', properties: {} },
+        execute: record('crm.read'),
+      });
+      const run1 = h.kernel.createContext({ tenantId: 't1', actorId: 'a', taskId: 'task-1', runId: 'run-1' });
+      const run2 = h.kernel.createContext({ tenantId: 't1', actorId: 'a', taskId: 'task-2', runId: 'run-2' });
+      const keyOf = async (ctx: typeof run1, toolName: string, args: Record<string, unknown>, extra: { callId?: string; opKey?: string } = {}) => {
+        seen.length = 0;
+        const res = await tools.invoke(ctx, { toolName, args, ...extra });
+        assert.equal(res.status, 'ok', res.reason ?? '');
+        const guardKey = seen.find((e) => e.stage === 'guard')?.opKey;
+        const toolKey = seen.find((e) => e.stage === 'tool')?.opKey;
+        assert.equal(guardKey, toolKey, 'guards and the tool see the same key');
+        return toolKey;
+      };
+
+      // Auto keys: the same call keeps its key, another call (or another run) gets another one.
+      const a1 = await keyOf(run1, 'crm.note', { text: 'hi' }, { callId: 'c1' });
+      assert.match(a1!, /^auto:[0-9a-f]{24}$/);
+      assert.equal(await keyOf(run1, 'crm.note', { text: 'hi' }, { callId: 'c1' }), a1);
+      assert.notEqual(await keyOf(run1, 'crm.note', { text: 'hi' }, { callId: 'c2' }), a1);
+      assert.notEqual(await keyOf(run2, 'crm.note', { text: 'hi' }, { callId: 'c1' }), a1);
+
+      // A business key is the same operation from any task or call; other arguments do not change it.
+      const p1 = await keyOf(run1, 'bank.pay', { invoiceId: 'INV-1', memo: 'a' }, { callId: 'c1' });
+      assert.match(p1!, /^pay:[0-9a-f]{64}$/);
+      assert.equal(await keyOf(run2, 'bank.pay', { invoiceId: 'INV-1', memo: 'b' }, { callId: 'zz' }), p1);
+      const missing = await tools.invoke(run1, { toolName: 'bank.pay', args: { memo: 'no invoice' } });
+      assert.deepEqual([missing.status, missing.code], ['invalid_args', CODE_OP_KEY_FIELD_MISSING]);
+
+      // The caller's own key wins; reads get no made-up key.
+      assert.equal(await keyOf(run1, 'bank.pay', { invoiceId: 'INV-1' }, { opKey: 'proc:run-9' }), 'proc:run-9');
+      assert.equal(await keyOf(run1, 'crm.read', {}, { callId: 'c1' }), undefined);
+      assert.throws(
+        () =>
+          tools.registerTool({
+            name: 'crm.lookup',
+            description: 'x',
+            effect: 'read',
+            inputSchema: { type: 'object', properties: {} },
+            opKeyFields: ['id'],
+            execute: () => ({ data: {} }),
+          }),
+        /opKeyFields on execute or commit/
+      );
     } finally {
       await h.stop();
     }
