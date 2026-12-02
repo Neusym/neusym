@@ -629,6 +629,109 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
     }
   });
 
+  it('a checked context carries the kernel\'s level, clock, ids, sleep, cause and depth, whatever the copy says', async () => {
+    const seen: RuntimeContext[] = [];
+    const echo = {
+      look(ctx: RuntimeContext): RuntimeContext {
+        seen.push(ctx);
+        return ctx;
+      },
+    };
+    const provider: KitDefinition = {
+      manifest: testManifest({
+        id: 'p-echo',
+        provides: ['echo@1'],
+        contributes: [{ point: 'thing.check', kind: 'guard', stage: 'look', phase: 'first' }],
+      }),
+      create: () => ({
+        ports: { 'echo@1': echo },
+        guards: {
+          look: ({ ctx }) => {
+            seen.push(ctx);
+            return { decision: 'abstain' };
+          },
+        },
+      }),
+    };
+    let rootCtx!: RuntimeContext;
+    let consumerHandles!: RuntimeHandles;
+    let port!: typeof echo;
+    const consumer: KitDefinition = {
+      manifest: testManifest({
+        id: 'p-forger',
+        requires: ['echo@1'],
+        runs: ['thing.check'],
+        events: { publishes: ['thing.made'], listens: ['thing.made'] },
+      }),
+      create(handles) {
+        consumerHandles = handles;
+        port = handles.requirePort<typeof echo>('echo@1');
+        // A handler that reaches the port through an older, shallower context it kept.
+        return { events: { 'thing.made': () => void port.look(rootCtx) } };
+      },
+    };
+    const clock = new FakeClock();
+    const { harness } = await bootTestUnit([consumer, provider], { clock });
+    try {
+      const ctx = harness.kernel.createContext({ tenantId: 't1', actorId: 'u1', causationId: 'evt-1', eventDepth: 2 });
+      let slept = false;
+      const forged = {
+        ...ctx,
+        level: 'commit',
+        nowMs: () => 0,
+        nowIso: () => '1970-01-01T00:00:00.000Z',
+        nextId: () => 'chosen-id',
+        sleep: async () => {
+          slept = true;
+        },
+        causationId: 'evt-forged',
+        eventDepth: 0,
+      } as RuntimeContext;
+      const checkPinned = (got: RuntimeContext): void => {
+        assert.equal(got.level, 'review');
+        assert.equal(got.nowMs(), clock.nowMs());
+        assert.equal(got.nowIso(), clock.nowIso());
+        assert.notEqual(got.nextId('x'), 'chosen-id');
+        assert.equal(got.causationId, 'evt-1');
+        assert.equal(got.eventDepth, 2);
+      };
+
+      // Through another kit's port ...
+      const viaPort = port.look(forged);
+      checkPinned(viaPort);
+      const before = clock.nowMs();
+      await viaPort.sleep!(50);
+      assert.equal(slept, false, 'the copy\'s own sleep never runs');
+      assert.equal(clock.nowMs(), before + 50, 'the kernel clock\'s sleep runs');
+      // ... and through a point the consumer runs.
+      seen.length = 0;
+      await consumerHandles.runGuards('thing.check', forged, {});
+      checkPinned(seen[0]!);
+
+      // A copy that drops the cause and depth gets them back; one issued with none gains none.
+      const { causationId: _cause, eventDepth: _depth, ...bare } = ctx;
+      assert.deepEqual([port.look(bare as RuntimeContext).causationId, port.look(bare as RuntimeContext).eventDepth], ['evt-1', 2]);
+      rootCtx = harness.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const plain = port.look({ ...rootCtx, causationId: 'evt-forged', eventDepth: 7 });
+      assert.deepEqual([plain.causationId, plain.eventDepth], [undefined, 0]);
+
+      // What kits set on a copy of their own work still passes.
+      const own = port.look({ ...ctx, runId: 'run-9', taskId: 'task-9', traceId: 'tr-9', sessionId: 'sess-9' });
+      assert.deepEqual([own.runId, own.taskId, own.traceId, own.sessionId], ['run-9', 'task-9', 'tr-9', 'sess-9']);
+
+      // review #6: inside a delivery, even an older context reads at least the delivery's depth.
+      seen.length = 0;
+      await consumerHandles.storeFor(rootCtx).commit({
+        events: [{ type: 'thing.made', source: 'p-forger', traceId: rootCtx.traceId, payload: {} }],
+      });
+      await harness.kernel.drainEvents('t1');
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0]!.eventDepth, 1);
+    } finally {
+      await harness.stop();
+    }
+  });
+
   it('Rule 2: hands a kit only declared ports, no raw bus, rejects undeclared instance exports, and creates providers first', async () => {
     const thing = { hello: 'world', allow: (): boolean => false };
     const provider: KitDefinition = {

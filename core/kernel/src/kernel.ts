@@ -607,6 +607,14 @@ export class Kernel {
   private bootFailed = false;
   /** Hosts told when a tenant's event log may have grown (`watchEvents`). */
   private readonly eventWatchers = new Set<(tenantId: string) => void>();
+  /**
+   * The clock, ids and sleep every context the kernel issues carries, and every checked copy gets
+   * back: the kernel's own, so no copy hands another kit a clock or ids of the caller's choosing.
+   */
+  private readonly contextNowMs = (): number => this.options.clock.nowMs();
+  private readonly contextNowIso = (): string => this.options.clock.nowIso();
+  private readonly contextNextId = (prefix?: string): string => this.options.ids.next(prefix);
+  private readonly contextSleep = (ms: number): Promise<void> => this.sleep(ms);
 
   constructor(private readonly options: KernelBootOptions) {
     const storeEntry = options.drivers.get('store');
@@ -1085,10 +1093,10 @@ export class Kernel {
               sessionId: ev.sessionId,
               capture: ev.capture,
               level: this.level,
-              nowMs: () => this.options.clock.nowMs(),
-              nowIso: () => this.options.clock.nowIso(),
-              nextId: (prefix?: string) => this.options.ids.next(prefix),
-              sleep: (ms: number) => this.sleep(ms),
+              nowMs: this.contextNowMs,
+              nowIso: this.contextNowIso,
+              nextId: this.contextNextId,
+              sleep: this.contextSleep,
             });
             const specific = Object.hasOwn(listeners, ev.type) ? listeners[ev.type] : undefined;
             const wildcard = Object.hasOwn(listeners, '*') ? listeners['*'] : undefined;
@@ -1304,10 +1312,10 @@ export class Kernel {
       ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
       ...(input.capture !== undefined ? { capture: input.capture } : {}),
       level: this.level,
-      nowMs: () => this.options.clock.nowMs(),
-      nowIso: () => this.options.clock.nowIso(),
-      nextId: (prefix?: string) => this.options.ids.next(prefix),
-      sleep: (ms: number) => this.sleep(ms),
+      nowMs: this.contextNowMs,
+      nowIso: this.contextNowIso,
+      nextId: this.contextNextId,
+      sleep: this.contextSleep,
     });
   }
 
@@ -1344,6 +1352,10 @@ export class Kernel {
    * is refused unless this kernel issued its binding (`expected`, when given) and it keeps the
    * binding's tenant and actor (guards decide on `ctx.actorId`), and neither raises its capture above
    * the one it was issued with nor leaves the mode it was issued in (a copy may only narrow them).
+   * What only the kernel may say is put back from its own plan, clock and record, whatever the copy
+   * set: the level (policy rules match on `ctx.level`), the clock, ids and sleep (providers trust them
+   * for expiry and record ids), and the cause and depth (the scheduler carries `ctx.eventDepth` into
+   * the timers it fires). Run, task, trace, session and span stay the copy's: kits set those.
    */
   private checkedContext(ctx: RuntimeContext, kitId: string, expected?: ContextBinding): RuntimeContext {
     if (ctx === null || typeof ctx !== 'object') {
@@ -1405,9 +1417,17 @@ export class Kernel {
       });
       this.issuedBindings.add(activeBinding);
     }
-    const { sessionId, ...restSnapshot } = rawSnapshot;
+    const { sessionId, causationId: _causationId, eventDepth: _eventDepth, ...restSnapshot } = rawSnapshot;
     const snapshot: BoundContext = {
       ...restSnapshot,
+      level: this.level,
+      nowMs: this.contextNowMs,
+      nowIso: this.contextNowIso,
+      nextId: this.contextNextId,
+      sleep: this.contextSleep,
+      ...(activeBinding.causationId !== undefined ? { causationId: activeBinding.causationId } : {}),
+      // review #6: never shallower than the delivery being handled, as the events it commits.
+      eventDepth: Math.max(activeBinding.eventDepth, currentDeliveryDepth()),
       mode,
       capture: effectiveCapture,
       ...(this.keepsSession(sessionId, effectiveCapture) ? { sessionId } : {}),
