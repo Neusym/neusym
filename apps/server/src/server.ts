@@ -494,6 +494,8 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_ARTIFACT_RESPONSE_BYTES = 1_048_576;
+/** The oldest TLS version a `tls` server accepts, with its first certificate and every renewed one. */
+const TLS_MIN_VERSION = 'TLSv1.2';
 /** Events one read of a stream takes; a full page is followed by another read at once. */
 const EVENT_STREAM_PAGE = 200;
 /** A stream reads when the kernel says its tenant's log changed; this poll only catches what no hint named. */
@@ -5255,7 +5257,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     });
   };
   const tlsServer: TlsServer | undefined = options.tls
-    ? createTlsServer({ cert: options.tls.cert, key: options.tls.key, minVersion: 'TLSv1.2' }, onRequest)
+    ? createTlsServer({ cert: options.tls.cert, key: options.tls.key, minVersion: TLS_MIN_VERSION }, onRequest)
     : undefined;
   // An https server has the http server's API (timeouts, closeIdleConnections, address); one type serves both.
   const server: Server = tlsServer ? (tlsServer as unknown as Server) : createServer(onRequest);
@@ -5407,7 +5409,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     },
     setTls(tls) {
       if (!tlsServer) throw new Error('setTls needs a server created with tls.');
-      tlsServer.setSecureContext({ cert: tls.cert, key: tls.key });
+      // setSecureContext rebuilds the whole context from what it is given: an option left out goes
+      // back to the process default (which --tls-min-v1.0 lowers), so the floor is passed again.
+      tlsServer.setSecureContext({ cert: tls.cert, key: tls.key, minVersion: TLS_MIN_VERSION });
     },
     async close() {
       closing = true;
