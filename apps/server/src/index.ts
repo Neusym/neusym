@@ -18,6 +18,7 @@ export * from './workspace.js';
 export * from './server.js';
 export * from './route-policy.js';
 export * from './metrics.js';
+export * from './client-address.js';
 // Kept in @neusym/operator, shared with the CLI; re-exported where they were before.
 export {
   applyDomainSeeds,
@@ -281,6 +282,10 @@ async function main(): Promise<void> {
     }
   }
 
+  const trustedProxies = (process.env.NEUSYM_TRUSTED_PROXIES ?? '')
+    .split(',')
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
   const srv = createOperatorServer({
     kernel: ws.kernel,
     tokens,
@@ -290,6 +295,7 @@ async function main(): Promise<void> {
     ...(webhooks !== undefined ? { webhooks } : {}),
     onInternalError: (err, request) => logServerError(`${request.method} ${request.path} failed with 500`, err),
     ...(process.env.NEUSYM_METRICS_TOKEN?.trim() ? { metricsToken: process.env.NEUSYM_METRICS_TOKEN.trim() } : {}),
+    ...(trustedProxies.length > 0 ? { trustedProxies } : {}),
     onReadinessChange: (ready, failures) =>
       logServerError(
         ready

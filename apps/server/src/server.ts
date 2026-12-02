@@ -188,6 +188,7 @@ import {
   RetentionTargetUnavailableError,
   type RetentionTarget,
 } from '@neusym/operator';
+import { createClientAddressResolver } from './client-address.js';
 import { PROMETHEUS_CONTENT_TYPE, ServerMetrics } from './metrics.js';
 import { createServerIds, serverSystemClock } from './workspace.js';
 
@@ -301,6 +302,12 @@ export interface OperatorServerOptions {
   readonly maxConcurrentRequests?: number;
   /** Per-client fixed-window rate limit (default: 600 req / 60s; pass `false` to disable). */
   readonly rateLimit?: ServerRateLimitOptions | false;
+  /**
+   * Reverse proxies (addresses or CIDR ranges) whose `X-Forwarded-For` is believed. Behind them the
+   * client address that rate limits key on is the right-most address in the header that is not one
+   * of them; from anyone else the header is ignored. Default: none (the socket's peer is the client).
+   */
+  readonly trustedProxies?: readonly string[];
   /** Session-owner bindings remembered per tenant before the least recently used goes (default 10_000). */
   readonly maxTrackedSessionsPerTenant?: number;
   /** HTTP server headersTimeout in ms (default: 15_000). */
@@ -946,6 +953,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           maxBuckets: Math.max(1, options.rateLimit?.maxBuckets ?? DEFAULT_RATE_LIMIT_MAX_BUCKETS),
         };
   const rateBuckets = new Map<string, { windowStartMs: number; count: number }>();
+  const clientAddress = createClientAddressResolver(options.trustedProxies ?? []);
   let inFlightRequests = 0;
   const metrics = new ServerMetrics();
   const metricsTokenHash =
@@ -1602,7 +1610,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     }
     inFlightRequests++;
     try {
-      const clientIp = req.socket?.remoteAddress ?? 'unknown';
+      const clientIp = clientAddress(req);
       if (policy.auth === 'metrics_token') {
         checkRateLimit(`ip:${clientIp}`, res);
         await serveMetrics(req, res);

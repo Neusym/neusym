@@ -110,6 +110,7 @@
         "node:url",
         "node:module",
         "node:http",
+        "node:net",
         "node:crypto"
       ],
       "allowNetwork": "from-manifest",
