@@ -38,6 +38,10 @@
     "network": {
       "type": "boolean"
     },
+    "preview": {
+      "type": "boolean",
+      "description": "A preview: built and tested, but not ready for production work; its README says what is missing. Generated tables mark it."
+    },
     "capabilities": {
       "type": "array",
       "items": {

@@ -149,7 +149,7 @@ function buildDriversTable() {
   for (const port of listDirs('drivers')) {
     const contract = readJson(`contracts/${port}/contract.json`);
     const drivers = listDirs(`drivers/${port}`).map((d) => readJson(`drivers/${port}/${d}/driver.json`));
-    const dList = drivers.map((e) => `\`${e.id}\` (${e.profile})`).join('<br>');
+    const dList = drivers.map((e) => `\`${e.id}\` (${e.profile}${e.preview ? ', preview' : ''})`).join('<br>');
     const netList = drivers.filter((e) => e.network).map((e) => `\`${e.id}\``).join(', ') || 'none';
     const deps = drivers
       .flatMap((e) =>
@@ -267,7 +267,7 @@ function buildDriversCatalog() {
   for (const d of DRIVERS) {
     const m = d.manifest;
     rows.push(
-      `| \`${d.port}@1\` | [\`${m.id}\`](./${d.port}/${d.dir}/README.md) | Built | ${editionOf(d.rel)} | \`${m.profile}\` | ${m.network ? 'Yes' : 'No'} | ${code(m.capabilities ?? [])} |`
+      `| \`${d.port}@1\` | [\`${m.id}\`](./${d.port}/${d.dir}/README.md) | ${m.preview ? 'Preview' : 'Built'} | ${editionOf(d.rel)} | \`${m.profile}\` | ${m.network ? 'Yes' : 'No'} | ${code(m.capabilities ?? [])} |`
     );
   }
   return rows.join('\n');
