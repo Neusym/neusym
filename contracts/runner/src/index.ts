@@ -457,6 +457,13 @@ export function applyArchiveToTree(
   return result;
 }
 
+/**
+ * How two archives that change one file are reconciled: `fail` refuses, `text-merge-3way` merges
+ * lines, and `ast-merge-3way` runs the structured entity 3-way merge (`mergeStructured3Way`). Despite
+ * the historical name it builds no syntax tree: plain code splits each file into top-level entities
+ * (JSON keys; JavaScript/TypeScript imports, export lists and declarations; Python, Go, Rust, YAML and
+ * SQL top-level units) and merges entity by entity, writing untouched text back as it was.
+ */
 export type ArchiveConflictStrategy = 'fail' | 'text-merge-3way' | 'ast-merge-3way';
 
 export {
