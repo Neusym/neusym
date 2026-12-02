@@ -25,6 +25,7 @@ import {
   verifyWorkspaceDomainLock,
   verifyWorkspacePackPackages,
   type ResolvedDomainSeeds,
+  type SecretRefreshSettings,
   type VerifyPackageFn,
 } from '@neusym/loader';
 import { applyDomainSeeds, hasDomainSeeds, type AppliedDomainSeeds } from '@neusym/operator';
@@ -74,6 +75,8 @@ export interface OpenServerWorkspaceOptions {
   createConnectorRuntimes?: (kernel: Kernel) => Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   /** Told about every automatic event delivery that failed, threw, or hit the round limit (see the kernel's `onDeliveryIssue`). */
   onDeliveryIssue?: (issue: DeliveryIssue) => void;
+  /** How the drivers' `vault:` secrets are kept alive after boot (`@neusym/loader`'s `secretRefresh`). */
+  secretRefresh?: SecretRefreshSettings;
 }
 
 export interface ServerWorkspace {
@@ -157,7 +160,12 @@ export async function openServerWorkspace(
       ...options.runtimeOverrides,
       vault: { env, ...options.runtimeOverrides?.vault },
     },
+    ...(options.secretRefresh ? { secretRefresh: options.secretRefresh } : {}),
   });
+  // The drivers have two owners: `loaded.stop()` ends the secret refresher, then closes them; and
+  // `kernel.stop()` closes the drivers in its options. The kernel gets a map of its own, emptied at
+  // `close`, so the drivers are closed once (a second close is not safe for every driver).
+  const kernelDrivers = new Map(loaded.drivers);
 
   const vettingTenantId =
     options.supplyChainTenantId ?? env.NEUSYM_SUPPLY_CHAIN_TENANT_ID ?? env.NEUSYM_TENANT_ID ?? 'default';
@@ -168,7 +176,7 @@ export async function openServerWorkspace(
       level: ws.level,
       profile,
       kits,
-      drivers: loaded.drivers,
+      drivers: kernelDrivers,
       driverOrder: loaded.orderedPorts,
       clock,
       ids,
@@ -185,6 +193,19 @@ export async function openServerWorkspace(
     await loaded.stop().catch(() => undefined);
     throw err;
   }
+
+  /**
+   * Stops the kernel's own parts (delivery, kits) with the drivers still open, then the secret
+   * refresher, then the drivers, once each, in reverse dependency order (`loaded.stop()`).
+   */
+  const close = async (): Promise<void> => {
+    kernelDrivers.clear();
+    const errors: unknown[] = [];
+    await kernel.stop().catch((err: unknown) => errors.push(err));
+    await loaded.stop().catch((err: unknown) => errors.push(err));
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, `Closing the workspace: ${errors.length} steps failed.`);
+  };
 
   try {
     const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
@@ -231,7 +252,7 @@ export async function openServerWorkspace(
       }
     }
   } catch (err) {
-    await kernel.stop();
+    await close().catch(() => undefined);
     throw err;
   }
 
@@ -255,6 +276,8 @@ export async function openServerWorkspace(
       return applyDomainSeeds(kernel, seedCtx, resolvedDomain.seeds);
     },
     ...(identityDriver !== undefined ? { identityDriver } : {}),
-    close: () => kernel.stop(),
+    // Without the refresher stopped, every closed workspace (each generation a reload retires, too)
+    // kept renewing its drivers' vault leases on its timers, against drivers already closed.
+    close,
   };
 }
