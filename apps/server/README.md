@@ -7,7 +7,9 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 ## Endpoints (Closed-Policy Routes)
 
 ### Health & Webhooks
-- `GET /health` — minimal public readiness probe (`{"status":"ok"}`; exposes no tenant data or kit inventory)
+- `GET /livez` · `GET /health` — public liveness: `200 {"status":"ok"}` while the process answers (no tenant data, no kit inventory)
+- `GET /readyz` — public readiness: asks every bound driver with a `checkReady` hook (`kernel.checkReadiness`: the Postgres store with one round trip, OpenBao's `sys/health`, the OIDC signing keys; `readinessTimeoutMs`, 2 s each) and, with `--watch`, whether the worker loop runs and its latest tick succeeded. `200 {"status":"ready","checks":{...}}` or `503 {"status":"not_ready","checks":{"store":"failed",...}}`: the body names checks only; the codes and messages go to `onReadinessChange` (the CLI logs them when readiness changes). An answer is reused for one second, so many probes cost one check
+- `GET /metrics` — Prometheus text (0.0.4) behind a scrape token of its own (`metricsToken`, `NEUSYM_METRICS_TOKEN`; `404` without one, `401` for any other token, an operator's included): `neusym_http_requests_total{method,route,status}`, `neusym_sse_active_streams`, `neusym_worker_tick_duration_seconds` (histogram), `neusym_worker_tick_failures_total`, `neusym_operations_unknown` (across the tenants the server knows, read at most every 15 s, at most 200 tenants), and `process_*` memory and CPU. No tenant id becomes a label
 - There is no web page: the operator UI is the terminal UI, `@neusym/tui` (`neusym-tui`), a client of the routes below. It holds the Bearer token in memory only and sends it as `Authorization: Bearer`; it sees what that token's roles allow.
 - `POST /webhooks/:source` — HMAC-SHA256 (`X-Neusym-Signature: sha256=<hex>`) signed, timestamp-windowed (`X-Neusym-Timestamp`), replay-checked (`X-Neusym-Event-Id`) trigger intake receiver (supports startup-validated `workerRole` and `agentDefId`)
 
@@ -149,6 +151,7 @@ An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and t
 | `NEUSYM_SUPPLY_CHAIN_REGISTRY` | Registry name passed to `supply-chain@1.checkInstall` for pack connectors. |
 | `NEUSYM_SUPPLY_CHAIN_TENANT_ID` | Tenant whose vetting records `checkInstall` reads (default `NEUSYM_TENANT_ID`, then `default`); also the boot-migration tenant when no seed tenants are given. |
 | `NEUSYM_WEBHOOKS_JSON` | Inline webhook source config when `--webhooks <file>` is not supplied. |
+| `NEUSYM_METRICS_TOKEN` | Turns on `GET /metrics` for scrapers sending `Authorization: Bearer <this token>`. |
 
 Programmatic options on `openServerWorkspace(dir, options)` take precedence over environment variables.
 

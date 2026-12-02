@@ -72,13 +72,15 @@ neusym-server listening on http://127.0.0.1:3000 (level: review)
 
 ### Sign-in and roles
 
-Every route except `GET /health` and `POST /webhooks/:source` needs `Authorization: Bearer <token>`. `NEUSYM_OPERATOR_TOKEN` is a static token for actor `operator` in tenant `NEUSYM_TENANT_ID` (default `default`), with all three roles. Other tokens go to the `identity@1` driver. `identity-local-token` (`test`, `local`) accepts `LOCAL_API_TOKEN`, with all three roles by default; with it, the server will not start unless `LOCAL_API_TOKEN` or `NEUSYM_OPERATOR_TOKEN` is set. `identity-oidc` (Enterprise) checks a JWT against your provider's published keys and reads the tenant from `tenant_id`, the person from `sub` and the roles from `roles`, which `roleMap` can rename (OIDC driver).
+Every route except the probes (`GET /livez`, `/readyz`, `/health`), `GET /metrics` (its own scrape token, `NEUSYM_METRICS_TOKEN`) and `POST /webhooks/:source` needs `Authorization: Bearer <token>`. `NEUSYM_OPERATOR_TOKEN` is a static token for actor `operator` in tenant `NEUSYM_TENANT_ID` (default `default`), with all three roles. Other tokens go to the `identity@1` driver. `identity-local-token` (`test`, `local`) accepts `LOCAL_API_TOKEN`, with all three roles by default; with it, the server will not start unless `LOCAL_API_TOKEN` or `NEUSYM_OPERATOR_TOKEN` is set. `identity-oidc` (Enterprise) checks a JWT against your provider's published keys and reads the tenant from `tenant_id`, the person from `sub` and the roles from `roles`, which `roleMap` can rename (OIDC driver).
 
 A `client` starts work and sees its own tasks, an `approver` decides approvals and reads most records, and an `operator` can do everything. [`route-policy.ts`](../../apps/server/src/route-policy.ts) gives each route its roles. A request that matches no route gets `404`, and a route whose kit is not loaded answers `503 PORT_UNAVAILABLE`. A token may also carry `permissions` such as `approvals:decide`, which only narrow its roles.
 
 | Routes | For | Roles |
 |---|---|---|
-| `/health`, `/webhooks/:source` | readiness; signed events from other systems | anyone; HMAC signature |
+| `/livez`, `/readyz`, `/health` | the process answers; the store, vault, identity provider and worker loop can serve | anyone |
+| `/metrics` | Prometheus counts, no tenant labels | the scrape token |
+| `/webhooks/:source` | signed events from other systems | HMAC signature |
 | `/tasks` | create, run, cancel and list tasks | any role; a client sees only its own |
 | `/waiting`, `/approvals`, `/audit`, `/events/stream` | what waits on a person, decisions, audit chain, live events | approver, operator |
 | `/budget`, `/grants` | kill switch, spending caps, grants and seals | approver reads, operator changes |
