@@ -2,6 +2,8 @@
 
 Model-free deterministic executor kit (`executor@1`) running one guarded tool per task through `tools@1` with `operation-journal` resume recovery, approval parking, and JSON evidence artifacts (marked trusted only when the tool reports `untrusted: false`).
 
+The tool's arguments are the task's `procedureInput`, so the call is tainted when whoever wrote it was: a task carrying an input-taint marker (`input_taint` from a plan step that copied a tainted step's output, or `delegation_taint` from a tainted parent) runs its tool with `tainted: true`, and the `action.authorize` taint guard refuses a write. Other tainted context items (a retry's failure details) reach no model here and leave the call clean.
+
 ## Manifest Overview
 
 | Field | Value |
