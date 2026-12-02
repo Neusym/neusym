@@ -47,11 +47,14 @@ The secrets are leased for 300 seconds and kept alive while the process runs: at
 
 ### Try it on one machine
 
-`profiles-ee/docker-compose.self-host.yml` starts Postgres 16 (port 5432: stop a local Postgres first), MinIO (9000), OpenBao in dev mode (8200), Dex for OIDC (5556) and an OpenTelemetry collector (4318). Its development passwords and OpenBao root token are in the file. It does not start Neusym, create the `neusym-blobs` bucket or store the secrets in OpenBao. Point `vault.config.addr`, `blobs.config.endpoint`, `telemetry.config.endpoint` and `identity.config.issuer` at it (the server always loads `identity@1`), and `model.config.baseUrl` and `notifier.config.url` at your own model endpoint and webhook receiver.
+`profiles-ee/docker-compose.self-host.yml` runs `neusym-server` (built from `deploy/self-host/Containerfile`) with Postgres 16, MinIO with an Object Lock bucket, OpenBao in server mode (unsealed, filled with the secrets and an AppRole for the server by an init step), Dex for OIDC, an OpenTelemetry collector, and Caddy serving them all under the profile's `.internal` names with a local CA the server trusts. The profile opens there unchanged; only the model endpoint (`llm`) and the notifier's receiver are yours to add.
 
 ```bash
-docker compose -f profiles-ee/docker-compose.self-host.yml up -d
+docker compose -f profiles-ee/docker-compose.self-host.yml up -d --build
+curl -s http://127.0.0.1:3000/readyz
 ```
+
+Its passwords, tokens and OpenBao unseal key are development values. `deploy/self-host/README.md` lists each service, how to sign in, and what to change before sharing it.
 
 ### More than one process
 
