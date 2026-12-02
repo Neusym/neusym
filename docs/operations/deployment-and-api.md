@@ -108,7 +108,7 @@ The sender signs `<source>.<timestamp>.<eventId>.<body>` with HMAC-SHA256 and se
 
 ## Coding agents without network or keys
 
-`cli-executor` runs an external coding-agent CLI in a `runner-docker` session (or `runner-firecracker`, Enterprise), which has no network. If that agent calls a paid model API, a proxy on the host can add the key, so the key never enters the sandbox. Neusym does not ship that proxy; it provides three hooks for one you run:
+`cli-executor` runs an external coding-agent CLI in a `runner-docker` session (or `runner-firecracker`, Enterprise and still in preview), which has no network. If that agent calls a paid model API, a proxy on the host can add the key, so the key never enters the sandbox. Neusym does not ship that proxy; it provides three hooks for one you run:
 
 - The runner attaches one host Unix socket to the session; `runner-docker` mounts it at `/run/neusym-relay/proxy.sock`. Its folder must be in the runner's `allowedRelaySocketDirs`, which is empty (relay off) by default.
 - Host code that embeds the server (`openServerWorkspace`) can pass `relaySocketProvider` in `runtimeOverrides.runner` to open one socket per session. Neusym calls it with the session's tenant, run, task and budget scope, so the proxy does not have to trust the container.

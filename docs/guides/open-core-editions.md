@@ -28,7 +28,7 @@ Package names are `@neusym/driver-<id>` for drivers, `@neusym/kit-<id>` for kits
 |---|---|---|
 | Profile | `profiles-ee` | the `self-host` profile |
 | Shared infrastructure | `store-postgres`, `bus-postgres`, `queue-postgres`, `search-index-postgres`, `blobs-s3`, `vault-openbao`, `identity-oidc`, `telemetry-otel-genai`, `notifier-webhook` | state, events, queue and search in Postgres; files in S3-compatible storage; secrets from OpenBao or Vault; OIDC sign-in; OpenTelemetry traces; signed outgoing webhooks |
-| Isolation and federation | `runner-firecracker`, `a2a-transport-http` | commands in Firecracker microVMs; agent-to-agent calls over HTTPS to listed peers |
+| Isolation and federation | `runner-firecracker`, `a2a-transport-http` | commands in Firecracker microVMs (preview: its built-in launcher refuses to start a VM yet, see its README); agent-to-agent calls over HTTPS to listed peers |
 | Learning loop | `proposals`, `release-manager`, `memory-consolidation` | drafts of better agent definitions, skills, rules and routes from corrections and defects; releases gated by held-out evals, with rollback; related memory claims merged into candidate summaries |
 | Governance | `policy-engine`, `supply-chain` | allow and deny rules on who may use which tool on which resource; digest and registry checks before a package is installed |
 | Several systems | `saga`, `a2a-bridge`, `event-router` | undoing finished steps across systems in reverse order; tasks to and from other agents over A2A; routing incoming events by rules or by a checked model |
