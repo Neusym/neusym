@@ -211,6 +211,13 @@ export interface ProposalChangedPayload {
 
 export interface DraftProposalInput {
   readonly agentDefName: string;
+  /**
+   * Drafts exactly this proposal, which must be the open proposal of the target the other fields
+   * name. Refused with `PROPOSAL_NOT_FOUND` when there is no such proposal, `PROPOSAL_CLOSED` when
+   * it is closed, and `PROPOSAL_SUPERSEDED` when it is not that target's open proposal or its base
+   * version is no longer active. Without it, the target's open proposal is drafted (or one opened).
+   */
+  readonly proposalId?: string;
   /** Optional target artifact kind (`'agent_def'` default, or `'skill'`, `'rule_table'`, `'model_route'`). */
   readonly targetKind?: ReleaseTargetKind;
   /** Target artifact logical name (defaults to `agentDefName`). */
