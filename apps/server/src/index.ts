@@ -293,6 +293,8 @@ async function main(): Promise<void> {
           workerLoop: {
             enabled: true,
             ...(intervalMs !== undefined ? { intervalMs } : {}),
+            // The tenants the workspace was seeded for are swept from the start.
+            ...(seedTenants !== undefined ? { tenantIds: seedTenants } : {}),
             onError: (err: unknown) => logServerError('worker tick failed', err),
           },
         }

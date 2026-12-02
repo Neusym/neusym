@@ -6,10 +6,11 @@ import { describe, it } from 'node:test';
 import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
 import { IDENTITY_PORT, type IdentityDriver } from '@neusym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
+import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
 import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@neusym/contract-scheduler';
 import { SUPPLY_CHAIN_PORT, type SupplyChainPort } from '@neusym/contract-supply-chain';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { POINT_ACTION_EXECUTE, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { createLocalTokenIdentityDriver } from '@neusym/driver-identity-local-token';
 import { computePackageDigest } from '@neusym/loader';
 import {
@@ -19,6 +20,7 @@ import {
   openServerWorkspace,
   parseWebhookConfig,
   registerWebhookProducers,
+  runServerWorkerTick,
   signWebhookPayload,
 } from '../src/index.js';
 
@@ -1007,6 +1009,89 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       await ws.close();
       rmSync(wsDir, { recursive: true, force: true });
     }
+  });
+
+  it('the worker loop sweeps a tenant known only through OIDC once it authenticates, and keeps sweeping others when one fails', async () => {
+    const wsDir = createTempCommitWorkspace();
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [{ text: 'ok' }] }, vault: { env: {} } },
+    });
+    const tools = ws.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+    let probes = 0;
+    tools.registerTool({
+      name: 'erp.post',
+      description: 'Posts to the ERP',
+      effect: 'execute',
+      inputSchema: { type: 'object', properties: {} },
+      execute: () => ({ data: {} }),
+      probeOperation: () => {
+        probes++;
+        return { status: 'CONFIRMED', data: { posted: true } };
+      },
+    });
+    // An ambiguous write left UNKNOWN in a tenant no static token or webhook names.
+    const tenantCtx = ws.kernel.createContext({ tenantId: 'tenant-oidc', actorId: 'agent' });
+    await assert.rejects(
+      ws.kernel.runIntercepts(POINT_ACTION_EXECUTE, tenantCtx, { toolName: 'erp.post', effect: 'execute', args: {}, opKey: 'erp-1' }, async () => {
+        throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      })
+    );
+    const operations = ws.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
+    assert.equal((await operations.getByOpKey(tenantCtx, 'erp-1'))?.status, 'UNKNOWN');
+
+    const tickErrors: unknown[] = [];
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      identity: {
+        async verifyBearer(token: string) {
+          return token === 'oidc-jwt'
+            ? { authenticated: true as const, principal: { tenantId: 'tenant-oidc', actorId: 'sso-user', roles: ['operator'] } }
+            : { authenticated: false as const, reason: 'unknown token' };
+        },
+      } as unknown as IdentityDriver,
+      workerLoop: { enabled: true, intervalMs: 20, onError: (err) => tickErrors.push(err) },
+    });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(probes, 0, 'nobody knows the tenant yet');
+      const res = await fetch(`${url}/tasks`, { headers: { authorization: 'Bearer oidc-jwt' } });
+      assert.equal(res.status, 200);
+      const deadline = Date.now() + 3_000;
+      while ((await operations.getByOpKey(tenantCtx, 'erp-1'))?.status !== 'CONFIRMED' && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal((await operations.getByOpKey(tenantCtx, 'erp-1'))?.status, 'CONFIRMED');
+      assert.equal(probes, 1);
+      assert.deepEqual(tickErrors, []);
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+
+    // One tenant's failing sweep does not stop the next tenant's.
+    const swept: string[] = [];
+    const failures: string[] = [];
+    const fakeKernel = {
+      settleEvents: async () => undefined,
+      drainEvents: async () => undefined,
+      createContext: (c: { tenantId: string }) => c,
+      getPort: (name: string) =>
+        name === OPERATIONS_PORT
+          ? {
+              sweepUnknown: async (ctx: { tenantId: string }) => {
+                if (ctx.tenantId === 'broken') throw new Error('store unreachable');
+                swept.push(ctx.tenantId);
+                return { scanned: 0, confirmed: 0, rejected: 0, pending: 0, escalated: 0, promoted: 0 };
+              },
+            }
+          : undefined,
+    } as unknown as Parameters<typeof runServerWorkerTick>[0];
+    await runServerWorkerTick(fakeKernel, { tenantIds: ['a', 'broken', 'c'], onTenantError: (t) => failures.push(t) });
+    assert.deepEqual(swept, ['a', 'c']);
+    assert.deepEqual(failures, ['broken']);
   });
 
   it('allows operators to run client-owned tasks under the task actor, enforces rate limits/prompt cap, and validates CLI auth & webhooks', async () => {
