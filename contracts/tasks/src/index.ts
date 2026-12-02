@@ -639,6 +639,11 @@ export interface ListTasksFilter {
   readonly actorId?: string;
   /** When true, includes live sandbox trial tasks (`evalTrial !== undefined`); defaults to false. */
   readonly includeTrials?: boolean;
+  /**
+   * When true, includes tasks created in a non-live mode (an `evals` replay of a held-out case is
+   * `shadow`); defaults to false, so a held-out case's prompt never shows up in a task listing.
+   */
+  readonly includeShadow?: boolean;
   /** Maximum records returned (defaults to 50, capped at 200), ordered by descending `id`. */
   readonly limit?: number;
   /** Keyset cursor: returns only tasks with `id < afterId` in descending `id` order. */
@@ -1128,7 +1133,7 @@ export function buildTasksContractCases(
         }),
     },
     {
-      name: 'listTasks filters by status, goalId, workerRole, actorId, excludes trials by default, and paginates with afterId',
+      name: 'listTasks filters by status, goalId, workerRole, actorId, excludes trials and shadow tasks by default, and paginates with afterId',
       run: () =>
         withFixture(async ({ tasks, ctx }) => {
           if (!tasks.listTasks) return;
@@ -1160,6 +1165,11 @@ export function buildTasksContractCases(
           const page2 = await tasks.listTasks(ctx, { includeTrials: true, limit: 2, afterId: page1[1]!.id });
           assert.equal(page2.length, 1);
           assert.ok(page2[0]!.id < page1[1]!.id);
+
+          // A held-out replay task (created in shadow mode) is not listed unless asked for.
+          const shadow = await tasks.createTask({ ...ctx, mode: 'shadow' }, { id: 'list-t-4', prompt: 'Held-out case' });
+          assert.equal((await tasks.listTasks(ctx)).some((t) => t.id === shadow.id), false, 'shadow excluded by default');
+          assert.equal((await tasks.listTasks(ctx, { includeShadow: true })).some((t) => t.id === shadow.id), true);
         }),
     },
   ];

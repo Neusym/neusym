@@ -257,6 +257,7 @@ export const altTasksKit: KitDefinition = {
           ...(input.workerRole !== undefined ? { workerRole: input.workerRole } : {}),
           ...(procedureInput !== undefined ? { procedureInput } : {}),
           ...(input.evalTrial !== undefined ? { evalTrial: input.evalTrial } : {}),
+          ...(ctx.mode !== undefined && ctx.mode !== 'live' ? { mode: ctx.mode } : {}),
           ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}),
           outputSchema: input.outputSchema,
           createdAt: now,
@@ -417,6 +418,7 @@ export const altTasksKit: KitDefinition = {
             seen.add(doc.id);
             const t = doc.data;
             if (!filter.includeTrials && t.evalTrial !== undefined) continue;
+            if (!filter.includeShadow && t.mode !== undefined && t.mode !== 'live') continue;
             if (filter.goalId !== undefined && t.goalId !== filter.goalId) continue;
             if (filter.workerRole !== undefined && t.workerRole !== filter.workerRole) continue;
             if (filter.actorId !== undefined && t.actorId !== filter.actorId) continue;

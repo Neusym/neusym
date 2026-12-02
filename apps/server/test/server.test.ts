@@ -1011,6 +1011,45 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     }
   });
 
+  it('shows held-out replay tasks (shadow mode) to operators only, in listings and by id', async () => {
+    const wsDir = createTempCommitWorkspace();
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [{ text: 'ok' }] }, vault: { env: {} } },
+    });
+    const tasks = ws.kernel.requirePort<TasksPort>(TASKS_PORT);
+    const shadow = await tasks.createTask(ws.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice', mode: 'shadow' }), {
+      prompt: 'Held-out case: what is the refund window?',
+    });
+    const live = await tasks.createTask(ws.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' }), { prompt: 'Live work' });
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      tokens: {
+        'tok-alice': { tenantId: 'tenant-a', actorId: 'alice', roles: ['client'] },
+        'tok-approver': { tenantId: 'tenant-a', actorId: 'carol', roles: ['approver'] },
+        'tok-op': { tenantId: 'tenant-a', actorId: 'ops', roles: ['operator'] },
+      },
+    });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const ids = async (token: string, query = '') =>
+        ((await (await fetch(`${url}/tasks${query}`, { headers: { authorization: `Bearer ${token}` } })).json()) as {
+          tasks: Array<{ id: string }>;
+        }).tasks.map((t) => t.id);
+      assert.deepEqual(await ids('tok-alice', '?includeShadow=true'), [live.id], 'a client never lists them');
+      assert.deepEqual(await ids('tok-approver', '?includeShadow=true'), [live.id], 'nor does an approver');
+      assert.deepEqual(await ids('tok-op'), [live.id], 'not listed by default');
+      assert.deepEqual((await ids('tok-op', '?includeShadow=true')).sort(), [live.id, shadow.id].sort());
+      const byId = (token: string) => fetch(`${url}/tasks/${shadow.id}`, { headers: { authorization: `Bearer ${token}` } });
+      assert.equal((await byId('tok-alice')).status, 404, 'its own actor cannot read it either');
+      assert.equal((await byId('tok-op')).status, 200);
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
   it('the worker loop sweeps a tenant known only through OIDC once it authenticates, and keeps sweeping others when one fails', async () => {
     const wsDir = createTempCommitWorkspace();
     const ws = await openServerWorkspace(wsDir, {
