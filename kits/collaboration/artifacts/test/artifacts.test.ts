@@ -7,6 +7,7 @@ import {
 } from '@neusym/contract-artifacts';
 import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsDriver, type BlobsKitPort } from '@neusym/contract-blobs';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { TASKS_PORT } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
 import memoryBlobsDriver from '@neusym/driver-blobs-memory';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
@@ -36,6 +37,50 @@ describe('@neusym/kit-artifacts (standalone isolation & artifacts@1 contract)', 
       await tc.run();
     });
   }
+
+  it('keeps what evaluation work saved out of live task runs', async () => {
+    const taskRecords: Record<string, { evalTrial?: unknown; mode?: string }> = {
+      'trial-1': { evalTrial: { evalRunId: 'e1', caseId: 'c1', attempt: 1 } },
+      'live-1': {},
+    };
+    const tasksStub = { getTask: async (_ctx: unknown, id: string) => (taskRecords[id] ? { id, ...taskRecords[id] } : undefined) };
+    const h = await bootKitInIsolation(artifactsKit, {
+      level: 'draft',
+      driverDefinitions: drivers(),
+      stubPorts: { [TASKS_PORT]: tasksStub },
+    });
+    try {
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const trialCtx = h.kernel.createContext({ tenantId: 't1', taskId: 'trial-1' });
+      const replayCtx = h.kernel.createContext({ tenantId: 't1', mode: 'shadow' });
+      const liveCtx = h.kernel.createContext({ tenantId: 't1', taskId: 'live-1' });
+      const hostCtx = h.kernel.createContext({ tenantId: 't1' });
+
+      const fromTrial = (await artifacts.saveArtifact(trialCtx, { key: 'held/answer.md', content: 'expected answer' })).artifact;
+      const fromReplay = (await artifacts.saveArtifact(replayCtx, { key: 'held/replay.md', content: 'replayed answer' })).artifact;
+      const live = (await artifacts.saveArtifact(liveCtx, { key: 'work/draft.md', content: 'live draft' })).artifact;
+      assert.equal(fromTrial.evalInternal, true);
+      assert.equal(fromReplay.evalInternal, true);
+      assert.equal(live.evalInternal, undefined);
+
+      // A live run neither reads nor lists them.
+      assert.equal(await artifacts.getArtifact(liveCtx, fromTrial.id), undefined);
+      assert.equal(await artifacts.getArtifactContent(liveCtx, fromReplay.id), undefined);
+      assert.equal(await artifacts.getLatestByKey(liveCtx, 'held/answer.md'), undefined);
+      assert.deepEqual((await artifacts.listArtifacts(liveCtx)).map((a) => a.id), [live.id]);
+      // The same content saved live is its own, visible artifact, not the evaluation's.
+      const liveCopy = (await artifacts.saveArtifact(liveCtx, { key: 'held/answer.md', content: 'expected answer' })).artifact;
+      assert.notEqual(liveCopy.id, fromTrial.id);
+      assert.equal((await artifacts.getLatestByKey(liveCtx, 'held/answer.md'))?.id, liveCopy.id);
+
+      // Evaluation work and callers outside any task (the host, an operator) still see them.
+      assert.equal((await artifacts.getArtifact(trialCtx, fromTrial.id))?.id, fromTrial.id);
+      assert.equal((await artifacts.getArtifact(hostCtx, fromReplay.id))?.id, fromReplay.id);
+      assert.equal((await artifacts.listArtifacts(hostCtx)).length, 4);
+    } finally {
+      await h.stop();
+    }
+  });
 
   it('review #76: artifacts read back as untrusted unless the saver vouched for them', async () => {
     const registered = new Map<string, ToolDefinition>();

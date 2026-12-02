@@ -52,6 +52,13 @@ export interface ArtifactRecord {
    * is untrusted: `artifacts.read` hands it to the model as untrusted data, which taints the run.
    */
   readonly trusted?: true;
+  /**
+   * Saved by evaluation work: a run in a non-live mode (an `evals` replay is `shadow`) or a task of a
+   * live sandbox trial (`evalTrial`). A live task's run never sees it (not listed, not read), so
+   * held-out cases and their outputs cannot leak into the work they are meant to judge. Set by the
+   * provider from the saving context, never by the caller.
+   */
+  readonly evalInternal?: true;
   readonly previousVersionId?: string;
   readonly createdAt: string;
 }
