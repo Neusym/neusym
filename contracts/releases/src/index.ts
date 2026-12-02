@@ -165,6 +165,8 @@ export interface ReleaseGateVerdict {
   readonly evalRunId: string;
   readonly suite: string;
   readonly heldOut: boolean;
+  /** Present (true) when the run's held-out suite was locked when the run started. */
+  readonly locked?: boolean;
   readonly trial?: boolean;
   readonly passed: boolean;
   readonly reasons: readonly string[];
