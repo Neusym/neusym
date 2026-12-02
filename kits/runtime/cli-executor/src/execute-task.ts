@@ -31,7 +31,6 @@ import {
   HALT_LEASE_LOST,
   POINT_CONTEXT_BUILD,
   POINT_HARNESS_STEP,
-  type AgentDefRecord,
   type AgentToolCalledPayload,
   type ContextBuildInput,
   type HarnessStepInput,
@@ -69,7 +68,7 @@ import {
   type KitDriverPort,
   type RuntimeContext,
 } from '@neusym/sdk';
-import { getActiveAgentDef, getAgentDef, pinRunManifest } from './agent-defs.js';
+import { pinAgentDefForRun, pinRunManifest } from './agent-defs.js';
 import {
   ARCHIVE_CONTENT_TYPE,
   CLI_ERROR_SPAN,
@@ -171,45 +170,9 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
   }
 
   // 2. Pin agent definition and run manifest
-  let pinnedAgentDef: AgentDefRecord | undefined;
-  let pinnedReleaseId: string | undefined = run.checkpoint.releaseId;
-  if (run.checkpoint.agentDefId !== undefined) {
-    pinnedAgentDef = await getAgentDef(rt, ctx, run.checkpoint.agentDefId);
-    if (!pinnedAgentDef) {
-      return tasks.transitionTask(ctx, task.id, 'failed', {
-        haltCode: 'AGENT_DEF_NOT_FOUND',
-        haltReason: `Agent definition "${run.checkpoint.agentDefId}" pinned on run "${run.id}" was not found.`,
-      });
-    }
-  } else if (task.agentDefId !== undefined) {
-    pinnedAgentDef = await getAgentDef(rt, ctx, task.agentDefId);
-    if (!pinnedAgentDef) {
-      return tasks.transitionTask(ctx, task.id, 'failed', {
-        haltCode: 'AGENT_DEF_NOT_FOUND',
-        haltReason: `Agent definition "${task.agentDefId}" requested by task "${task.id}" was not found.`,
-      });
-    }
-    if ((ctx.mode ?? 'live') === 'live') {
-      const activeNamed = await getActiveAgentDef(rt, ctx, pinnedAgentDef.name);
-      if (activeNamed?.agentDefId === pinnedAgentDef.id) {
-        pinnedReleaseId = activeNamed.releaseId;
-      }
-    }
-  } else {
-    const defaultActive = await getActiveAgentDef(rt, ctx);
-    if (defaultActive) {
-      pinnedAgentDef = await getAgentDef(rt, ctx, defaultActive.agentDefId);
-      if (!pinnedAgentDef) {
-        return tasks.transitionTask(ctx, task.id, 'failed', {
-          haltCode: 'AGENT_DEF_NOT_FOUND',
-          haltReason: `Active agent definition "${defaultActive.agentDefId}" was not found.`,
-        });
-      }
-      if ((ctx.mode ?? 'live') === 'live') {
-        pinnedReleaseId = defaultActive.releaseId;
-      }
-    }
-  }
+  const pinned = await pinAgentDefForRun(rt, ctx, task, run);
+  if ('haltCode' in pinned) return tasks.transitionTask(ctx, task.id, 'failed', pinned);
+  const { pinnedAgentDef, pinnedReleaseId } = pinned;
 
   const instructions = pinnedAgentDef?.instructions ?? '';
   const instructionsSha256 = sha256Hex(instructions);

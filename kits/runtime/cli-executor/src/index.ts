@@ -3,6 +3,7 @@ import { BLACKBOARD_CONTRACT, BLACKBOARD_PORT, type BlackboardPort } from '@neus
 import { BUDGET_CONTRACT } from '@neusym/contract-budget';
 import { CLI_HARNESS_CONTRACT } from '@neusym/contract-cli-harness';
 import { EXECUTOR_CONTRACT, EXECUTOR_EVENTS, EXECUTOR_POINTS, EXECUTOR_PORT } from '@neusym/contract-executor';
+import { RELEASES_CONTRACT } from '@neusym/contract-releases';
 import { RUNNER_CONTRACT } from '@neusym/contract-runner';
 import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
 import { TASKS_CONTRACT } from '@neusym/contract-tasks';
@@ -34,6 +35,7 @@ export const cliExecutorKit: KitDefinition = {
       BLACKBOARD_CONTRACT,
       BUDGET_CONTRACT,
       SECRETS_CONTRACT,
+      RELEASES_CONTRACT,
       EXECUTOR_CONTRACT,
     ],
     points: EXECUTOR_POINTS,
