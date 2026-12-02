@@ -72,6 +72,15 @@ describe('@neusym/kit-skills versioning and shadow overrides (R1-5D)', () => {
       await skills.setShadowSkillOverride!(shadowCtx, undefined);
       const afterClear = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, shadowCtx, { query: 'refund' }, []);
       assert.equal((afterClear[0]!.content as { instructions: string }).instructions, 'Version 1 active instructions.');
+
+      // Switching the version off serves the static baseline again; a second call has nothing to do.
+      const removed = await skills.deactivateSkill!(liveCtx, 'refund-playbook');
+      assert.equal(removed?.skillVersionId, v1.id);
+      assert.equal(await skills.getActiveSkill(liveCtx, 'refund-playbook'), undefined);
+      const afterOff = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, liveCtx, { query: 'refund' }, []);
+      assert.equal((afterOff[0]!.content as { instructions: string }).instructions, 'Static baseline v0 instructions.');
+      assert.equal(await skills.deactivateSkill!(liveCtx, 'refund-playbook'), undefined);
+      assert.equal((await skills.listSkills(liveCtx, 'refund-playbook')).length, 2, 'the versions stay on record');
     } finally {
       await h.stop();
     }

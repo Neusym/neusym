@@ -71,6 +71,12 @@ export interface SkillsPort {
   getActiveSkill(ctx: RuntimeContext, name: string): Promise<ActiveSkillPointer | undefined>;
   listActiveSkills(ctx: RuntimeContext): Promise<readonly SkillVersionRecord[]>;
   /**
+   * Switches the tenant's active version of `name` off, so no versioned instructions of it are
+   * served any more. Returns the pointer that was removed, or `undefined` when nothing was active.
+   * A static package of the same name from kit config is not tenant state and applies again.
+   */
+  deactivateSkill?(ctx: RuntimeContext, name: string): Promise<ActiveSkillPointer | undefined>;
+  /**
    * Binds an inactive candidate version for shadow-mode evaluation under `ctx.traceId` without
    * mutating the live active pointer. Pass `undefined` to clear. Ignored in live mode.
    */
