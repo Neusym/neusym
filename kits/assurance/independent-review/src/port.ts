@@ -135,22 +135,17 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
           ? input.instructions.trim()
           : `Independently review ${input.subjectKind} "${subjectId}" (binding ${bindingHash.slice(0, 12)}) and return a structured JSON verdict.`;
 
+      // Reviewer task ids are fixed by the review id, so the record (which the verdict handler looks
+      // up) is saved before any reviewer can start and finish.
       const reviewerTaskIds: string[] = [];
       const usedAgentDefIds: string[] = [];
+      const reviewerSpecs: { readonly id: string; readonly agentDefId?: string }[] = [];
       for (let idx = 0; idx < reviewerCount; idx++) {
-        const agentDefId =
-          assignedDefs.length > 0 ? assignedDefs[idx % assignedDefs.length] : undefined;
+        const agentDefId = assignedDefs.length > 0 ? assignedDefs[idx % assignedDefs.length] : undefined;
         if (agentDefId !== undefined) usedAgentDefIds.push(agentDefId);
-        const child = await tasks.createTask(ctx, {
-          id: `${reviewId}-r${idx + 1}`,
-          prompt: `${basePrompt}\nYou are independent reviewer #${idx + 1} of ${reviewerCount}.`,
-          contextItems: reviewContextItems,
-          outputSchema: REVIEW_VERDICT_OUTPUT_SCHEMA,
-          ...(reviewGoalId !== undefined ? { goalId: reviewGoalId } : {}),
-          ...(reviewerRole !== undefined ? { workerRole: reviewerRole } : {}),
-          ...(agentDefId !== undefined ? { agentDefId } : {}),
-        });
-        reviewerTaskIds.push(child.id);
+        const id = `${reviewId}-r${idx + 1}`;
+        reviewerTaskIds.push(id);
+        reviewerSpecs.push({ id, ...(agentDefId !== undefined ? { agentDefId } : {}) });
       }
 
       const parentTaskId =
@@ -201,7 +196,8 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         updatedAt: now,
       };
 
-      await handles.storeFor(ctx).commit({
+      const store = handles.storeFor(ctx);
+      await store.commit({
         writes: [
           {
             kind: 'put',
@@ -212,6 +208,40 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
           },
         ],
       });
+
+      const created: string[] = [];
+      try {
+        for (const [idx, spec] of reviewerSpecs.entries()) {
+          const child = await tasks.createTask(ctx, {
+            id: spec.id,
+            prompt: `${basePrompt}\nYou are independent reviewer #${idx + 1} of ${reviewerCount}.`,
+            contextItems: reviewContextItems,
+            outputSchema: REVIEW_VERDICT_OUTPUT_SCHEMA,
+            ...(reviewGoalId !== undefined ? { goalId: reviewGoalId } : {}),
+            ...(reviewerRole !== undefined ? { workerRole: reviewerRole } : {}),
+            ...(spec.agentDefId !== undefined ? { agentDefId: spec.agentDefId } : {}),
+          });
+          created.push(child.id);
+        }
+      } catch (err) {
+        // A review whose reviewers could not all be created is withdrawn: its record is deleted and
+        // the reviewers already created are halted, so no partial review is ever decided.
+        for (const id of created) {
+          await tasks
+            .transitionTask(ctx, id, 'halted', {
+              haltCode: 'REVIEW_WITHDRAWN',
+              haltReason: `Review "${record.id}" was withdrawn: not all of its reviewers could be created.`,
+            })
+            .catch(() => undefined);
+        }
+        const saved = await store.get<ReviewRequestRecord>(COLLECTION, record.id);
+        if (saved) {
+          await store
+            .commit({ writes: [{ kind: 'delete', collection: COLLECTION, id: record.id, expectedVersion: saved.version }] })
+            .catch(() => undefined);
+        }
+        throw err;
+      }
 
       const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
       if (scheduler && expiresAtMs !== undefined) {
