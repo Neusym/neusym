@@ -19,6 +19,7 @@ import {
   forEachItemContextItem,
   resolveStepContextItems,
   resolveStepOutputRefs,
+  stepInputTaintItem,
   retryContextItem,
 } from './context-refs.js';
 import { activeIdsOf, readyStepIndices, resetStepToPending, withActiveIds } from './dag.js';
@@ -132,11 +133,15 @@ export const spawnCheckOrStepTask = async (
     for (let i = 0; i < claimedSpecs.length; i++) {
       const spec = claimedSpecs[i]!;
       try {
-        const procedureInput =
+        const resolvedInput =
           spec.procedureInput !== undefined
             ? await resolveStepOutputRefs(rt, ctx, claimed, spec.stepId, spec.procedureInput)
             : undefined;
+        const procedureInput = resolvedInput?.input;
         const stepContextItems: ContextItem[] = [];
+        if (resolvedInput !== undefined && resolvedInput.taintedFromSteps.length > 0) {
+          stepContextItems.push(stepInputTaintItem(ctx, spec.stepId, resolvedInput.taintedFromSteps));
+        }
         if (spec.contextFromSteps !== undefined && spec.contextFromSteps.length > 0) {
           stepContextItems.push(...(await resolveStepContextItems(rt, ctx, claimed, spec.stepId, spec.contextFromSteps)));
         }
