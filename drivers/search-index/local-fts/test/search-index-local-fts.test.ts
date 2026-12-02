@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { buildSearchIndexContractCases } from '@neusym/contract-search-index';
 import { createLocalFtsSearchIndexDriver } from '../src/index.js';
@@ -15,6 +16,30 @@ describe('@neusym/driver-search-index-local-fts (search-index@1 contract & durab
       await tc.run();
     });
   }
+
+  it("finds a document's terms by index when it is upserted again or deleted, not by reading the tenant's terms", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-index-fts-'));
+    const dbPath = join(dir, 'index.db');
+    try {
+      const index = createLocalFtsSearchIndexDriver({ path: dbPath });
+      await index.upsert([{ id: 'd1', tenantId: 't1', kind: 'chunk', text: 'alpha beta' }]);
+      await index.upsert([{ id: 'd1', tenantId: 't1', kind: 'chunk', text: 'gamma' }]);
+      assert.deepEqual((await index.search({ tenantId: 't1', query: 'alpha' })).map((h) => h.id), []);
+      assert.deepEqual((await index.search({ tenantId: 't1', query: 'gamma' })).map((h) => h.id), ['d1']);
+      await index.close();
+      const db = new DatabaseSync(dbPath);
+      try {
+        const plan = (db.prepare(`EXPLAIN QUERY PLAN DELETE FROM index_terms WHERE tenant_id = 't1' AND doc_id = 'd1'`).all() as {
+          detail: string;
+        }[]).map((r) => r.detail);
+        assert.match(plan.join(' | '), /USING (COVERING )?INDEX idx_index_terms_doc/);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it('persists documents, terms, and deletions on disk across close and reopen', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'neusym-index-fts-'));

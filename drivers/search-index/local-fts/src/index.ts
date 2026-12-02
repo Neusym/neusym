@@ -60,6 +60,9 @@ CREATE TABLE IF NOT EXISTS index_terms (
 );
 CREATE INDEX IF NOT EXISTS idx_index_terms_lookup
   ON index_terms (tenant_id, term);
+-- A document's terms: replaced on every upsert, and removed by the cascade when it is deleted.
+CREATE INDEX IF NOT EXISTS idx_index_terms_doc
+  ON index_terms (tenant_id, doc_id);
 `;
 
 interface DocRow {
