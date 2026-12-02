@@ -44,6 +44,36 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/**
+ * Keys a config object may not have, at any depth; the loader's YAML reader refuses the same three,
+ * so a config means the same written in YAML or JSON. `__proto__` would set the validated object's
+ * prototype (its keys then read through as config), and all three steer code that merges config
+ * into other objects.
+ */
+const FORBIDDEN_CONFIG_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** Adds `key` to `target` as an own data property, never through a setter such as `__proto__`'s. */
+function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+/** The path of the first forbidden key inside a value copied without a schema, or undefined. */
+function forbiddenKeyPath(value: unknown, path: string): string | undefined {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const found = forbiddenKeyPath(value[i], `${path}[${i}]`);
+      if (found) return found;
+    }
+  } else if (isPlainObject(value)) {
+    for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN_CONFIG_KEYS.has(k)) return `${path}.${k}`;
+      const found = forbiddenKeyPath(v, `${path}.${k}`);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
 function matchesType(type: ConfigFieldType, value: unknown): boolean {
   switch (type) {
     case 'string':
@@ -112,6 +142,8 @@ function validateValue(
     if (schema.items) {
       return value.map((item, idx) => validateValue(schema.items!, item, `${path}[${idx}]`, errors));
     }
+    const forbidden = forbiddenKeyPath(value, path);
+    if (forbidden) errors.push(`${forbidden}: this key is not allowed in config.`);
     return [...value];
   }
 
@@ -125,16 +157,20 @@ function validateValue(
         : undefined;
 
     for (const [k, propSchema] of Object.entries(props)) {
+      if (FORBIDDEN_CONFIG_KEYS.has(k)) continue;
       if (Object.hasOwn(value, k) && value[k] !== undefined) {
-        out[k] = validateValue(propSchema, value[k], `${path}.${k}`, errors);
+        setOwn(out, k, validateValue(propSchema, value[k], `${path}.${k}`, errors));
       } else if ('default' in propSchema && propSchema.default !== undefined) {
         const cloned = structuredClone(propSchema.default);
         // A default goes through the same path as a supplied value, so nested defaults (inside an
         // object default, or in the items of an array default) are filled in either way.
-        out[k] =
+        setOwn(
+          out,
+          k,
           (propSchema.type === 'object' && isPlainObject(cloned)) || (propSchema.type === 'array' && Array.isArray(cloned))
             ? validateValue(propSchema, cloned, `${path}.${k}`, errors)
-            : cloned;
+            : cloned
+        );
       }
     }
 
@@ -145,12 +181,18 @@ function validateValue(
     }
 
     for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN_CONFIG_KEYS.has(k)) {
+        errors.push(`${path}.${k}: this key is not allowed in config.`);
+        continue;
+      }
       if (Object.hasOwn(props, k)) continue;
       if (v === undefined) continue;
       if (allowAdditional) {
-        out[k] = structuredClone(v);
+        const forbidden = forbiddenKeyPath(v, `${path}.${k}`);
+        if (forbidden) errors.push(`${forbidden}: this key is not allowed in config.`);
+        else setOwn(out, k, structuredClone(v));
       } else if (additionalSchema) {
-        out[k] = validateValue(additionalSchema, v, `${path}.${k}`, errors);
+        setOwn(out, k, validateValue(additionalSchema, v, `${path}.${k}`, errors));
       } else {
         errors.push(`${path}.${k}: unknown config key.`);
       }
@@ -441,6 +483,7 @@ export function validateConfigSchemaDefaults(schema: ConfigSchema, subject = 'co
     if (prop.items) checkProp(prop.items, `${path}.items`);
     if (prop.properties) {
       for (const [k, child] of Object.entries(prop.properties)) {
+        if (FORBIDDEN_CONFIG_KEYS.has(k)) errors.push(`${path}.properties.${k}: "${k}" cannot be a config key.`);
         checkProp(child, `${path}.properties.${k}`);
       }
     }
@@ -449,6 +492,7 @@ export function validateConfigSchemaDefaults(schema: ConfigSchema, subject = 'co
     }
   };
   for (const [k, prop] of Object.entries(schema.properties ?? {})) {
+    if (FORBIDDEN_CONFIG_KEYS.has(k)) errors.push(`${subject}.properties.${k}: "${k}" cannot be a config key.`);
     checkProp(prop, `${subject}.properties.${k}`);
   }
   return errors;
