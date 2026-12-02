@@ -242,6 +242,12 @@ export interface ServerWorkerLoopOptions {
   readonly refill?: boolean;
   readonly limit?: number;
   readonly onError?: (err: unknown) => void;
+  /**
+   * Tenants each tick sweeps (`sweepUnknown`, stalled saga compensations) from the start, before
+   * any of them makes a request. The tenants of `tokens` and `webhooks` are swept too, and every
+   * tenant that authenticates (an OIDC bearer included) is added as it is seen.
+   */
+  readonly tenantIds?: readonly string[];
 }
 
 export interface ServerRateLimitOptions {
@@ -328,7 +334,13 @@ export interface OperatorServerOptions {
 /** Runs one server worker pass: drains pending cross-process events, fires due timers, sweeps unknown ops & stalled sagas, then runs queued worker jobs. */
 export async function runServerWorkerTick(
   kernel: Kernel,
-  options?: { readonly limit?: number; readonly refill?: boolean; readonly tenantIds?: readonly string[] }
+  options?: {
+    readonly limit?: number;
+    readonly refill?: boolean;
+    readonly tenantIds?: readonly string[];
+    /** Told when one tenant's sweep fails; the other tenants are still swept. */
+    readonly onTenantError?: (tenantId: string, err: unknown) => void;
+  }
 ): Promise<{ readonly timersLeased: number; readonly tasksLeased: number }> {
   await kernel.settleEvents();
   await kernel.drainEvents();
@@ -344,14 +356,19 @@ export async function runServerWorkerTick(
     if (operations?.sweepUnknown || sagaPort?.resumeStalledCompensations) {
       let sweptAny = false;
       for (const tenantId of options.tenantIds) {
-        const ctx = kernel.createContext({ tenantId, actorId: 'system:sweeper' });
-        if (operations?.sweepUnknown) {
-          const swept = await operations.sweepUnknown(ctx);
-          if (swept.confirmed > 0 || swept.rejected > 0) sweptAny = true;
-        }
-        if (sagaPort?.resumeStalledCompensations) {
-          const resumed = await sagaPort.resumeStalledCompensations(ctx);
-          if (resumed.scanned > 0) sweptAny = true;
+        // One tenant's failure (its store, a probe that throws) never stops the others' sweep.
+        try {
+          const ctx = kernel.createContext({ tenantId, actorId: 'system:sweeper' });
+          if (operations?.sweepUnknown) {
+            const swept = await operations.sweepUnknown(ctx);
+            if (swept.confirmed > 0 || swept.rejected > 0) sweptAny = true;
+          }
+          if (sagaPort?.resumeStalledCompensations) {
+            const resumed = await sagaPort.resumeStalledCompensations(ctx);
+            if (resumed.scanned > 0) sweptAny = true;
+          }
+        } catch (err) {
+          options.onTenantError?.(tenantId, err);
         }
       }
       if (sweptAny) {
@@ -949,6 +966,17 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     ),
   });
 
+  /**
+   * The tenants the worker loop sweeps: configured ones, those of the static tokens and webhooks,
+   * and every tenant seen authenticating since the server started (so an OIDC-only deployment, with
+   * no static tokens, still has its UNKNOWN operations and stalled sagas settled).
+   */
+  const activeTenants = new Set<string>([
+    ...Object.values(options.tokens ?? {}).map((p) => p.tenantId),
+    ...Object.values(options.webhooks ?? {}).map((w) => w.tenantId),
+    ...(options.workerLoop?.tenantIds ?? []),
+  ]);
+
   const authenticate = async (req: IncomingMessage): Promise<ServerPrincipal> => {
     const auth = headerValue(req, 'authorization');
     if (!auth || !auth.startsWith('Bearer ')) {
@@ -981,6 +1009,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     if (!matched) {
       throw new HttpError(401, 'UNAUTHORIZED', 'Invalid Bearer token.');
     }
+    activeTenants.add(matched.tenantId);
     return matched;
   };
 
@@ -4856,12 +4885,6 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             const refill = options.workerLoop.refill ?? true;
             const limit = options.workerLoop.limit;
             const onError = options.workerLoop.onError;
-            const knownTenantIds = [
-              ...new Set([
-                ...Object.values(options.tokens ?? {}).map((p) => p.tenantId),
-                ...Object.values(options.webhooks ?? {}).map((w) => w.tenantId),
-              ]),
-            ];
 
             let currentBackoffMs = minIntervalMs;
             let wakeRequested = false;
@@ -4886,7 +4909,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
               workerTickInFlight = runServerWorkerTick(kernel, {
                 refill,
                 ...(limit !== undefined ? { limit } : {}),
-                ...(knownTenantIds.length > 0 ? { tenantIds: knownTenantIds } : {}),
+                ...(activeTenants.size > 0 ? { tenantIds: [...activeTenants].sort() } : {}),
+                ...(onError !== undefined
+                  ? {
+                      onTenantError: (tenantId: string, err: unknown) =>
+                        onError(Object.assign(new Error(`sweep of tenant "${tenantId}" failed: ${err instanceof Error ? err.message : String(err)}`), { cause: err, tenantId })),
+                    }
+                  : {}),
               })
                 .then((res) => {
                   const didWork = res.timersLeased > 0 || res.tasksLeased > 0;
