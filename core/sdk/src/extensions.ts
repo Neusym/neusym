@@ -190,6 +190,12 @@ export interface DriverInstance {
    * it keeps the values it started with until they stop working.
    */
   updateSecrets?(secrets: Readonly<Record<string, string>>): Promise<void> | void;
+  /**
+   * Throws when the driver cannot serve now: a store or queue that cannot reach its database, a vault
+   * that is sealed or unreachable, an identity provider whose signing keys cannot be fetched. Hosts
+   * call it for readiness probes, often, so it is cheap and quick; a driver without it counts as ready.
+   */
+  checkReady?(): Promise<void>;
 }
 
 /**
