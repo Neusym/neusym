@@ -4,6 +4,7 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { KernelSupervisor } from '@neusym/loader';
 import { createOperatorServer, openServerWorkspace } from '../src/index.js';
 
@@ -207,6 +208,57 @@ describe('a reload while work is running', () => {
       assert.deepEqual(internalErrors, []);
       await outcome.retired;
     } finally {
+      await srv.close();
+      await supervisor.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('an event stream follows a reload made outside any request (as SIGHUP does)', async () => {
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-reload-sse-'));
+    writeWorkspace(wsDir);
+    const supervisor = new KernelSupervisor({
+      openWorkspace: () => openServerWorkspace(wsDir, { fallbackRoot: repoRoot }),
+    });
+    await supervisor.start();
+    const srv = createOperatorServer({
+      kernel: supervisor.kernel,
+      workspace: supervisor,
+      // The fallback poll never runs here: the stream must be woken by the new kernel's events.
+      eventStreamPollMs: 600_000,
+      tokens: { op: { tenantId: 't-sse', actorId: 'op', roles: ['operator'] } },
+    });
+    const bound = await srv.listen(0, '127.0.0.1');
+    const abort = new AbortController();
+    try {
+      const res = await fetch(`${bound.url}/events/stream`, { headers: { authorization: 'Bearer op' }, signal: abort.signal });
+      assert.equal(res.status, 200);
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let text = '';
+      const readUntil = async (re: RegExp, ms: number): Promise<boolean> => {
+        const deadline = Date.now() + ms;
+        while (!re.test(text)) {
+          const left = deadline - Date.now();
+          if (left <= 0) return false;
+          const chunk = await Promise.race([reader.read(), new Promise<null>((r) => setTimeout(() => r(null), left))]);
+          if (chunk === null || chunk.done) return re.test(text);
+          text += decoder.decode(chunk.value, { stream: true });
+        }
+        return true;
+      };
+      assert.ok(await readUntil(/: connected/, 5_000));
+
+      // The reload no request made: the server is told by the supervisor, not by a request.
+      const outcome = await supervisor.reload();
+      const next = supervisor.kernel;
+      const tasks = next.getPort<TasksPort>(TASKS_PORT)!;
+      await tasks.createTask(next.createContext({ tenantId: 't-sse', actorId: 'op' }), { prompt: 'after the reload' });
+      await next.settleEvents();
+      assert.ok(await readUntil(/event: task\.changed/, 5_000), `no task event on the stream after the reload:\n${text}`);
+      await outcome.retired;
+    } finally {
+      abort.abort();
       await srv.close();
       await supervisor.close();
       rmSync(wsDir, { recursive: true, force: true });
