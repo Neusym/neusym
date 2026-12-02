@@ -72,12 +72,14 @@ describe('@neusym/server F6.2 & F6.4 control-plane routes and host relay socket 
     const opToken = 'tok-op';
     const apprToken = 'tok-appr';
     const clientToken = 'tok-client';
+    const plansReaderToken = 'tok-plans-reader';
     const handle = createOperatorServer({
       kernel: booted.kernel,
       tokens: {
         [opToken]: { tenantId: 't1', actorId: 'ops-1', roles: ['operator'] },
         [apprToken]: { tenantId: 't1', actorId: 'appr-1', roles: ['approver'] },
         [clientToken]: { tenantId: 't1', actorId: 'client-1', roles: ['client'] },
+        [plansReaderToken]: { tenantId: 't1', actorId: 'ops-reader', roles: ['operator'], permissions: ['plans:read'] },
       },
     });
     const { url } = await handle.listen();
@@ -282,6 +284,12 @@ describe('@neusym/server F6.2 & F6.4 control-plane routes and host relay socket 
 
       assert.equal((await reqJson(url, 'GET', `/plans?goalId=${goalId}`, apprToken)).status, 200);
       assert.equal((await reqJson(url, 'GET', `/plans/${plan.id}`, apprToken)).status, 200);
+      // An operator token scoped to reading plans reads them, but cannot change a plan's status.
+      assert.equal((await reqJson(url, 'GET', `/plans/${plan.id}`, plansReaderToken)).status, 200);
+      const readerPause = await reqJson(url, 'POST', `/plans/${plan.id}/status`, plansReaderToken, { status: 'cancelled' });
+      assert.equal(readerPause.status, 403);
+      assert.equal(readerPause.body.error, 'INSUFFICIENT_PERMISSIONS');
+      assert.match(String(readerPause.body.message), /plans:status/);
       const pausedPlan = await reqJson(url, 'POST', `/plans/${plan.id}/status`, opToken, { status: 'paused' });
       assert.equal(pausedPlan.status, 200);
       assert.equal((pausedPlan.body.plan as { status: string }).status, 'paused');

@@ -161,13 +161,18 @@ export interface ServerRoutePolicy {
 
 /**
  * Canonical fine-grained permission for a server route (e.g. `approvals.decide` -> `approvals:decide`,
- * `tasks.list` -> `tasks:read`, `releases.promote` -> `releases:promote`).
+ * `tasks.list` -> `tasks:read`, `releases.promote` -> `releases:promote`). Only a read route folds
+ * into `<domain>:read`: a write route whose id ends in a read word (`plans.status`, which sets a
+ * plan's status) gets a permission of its own (`plans:status`), so a read-only token cannot use it.
  */
 export function deriveRoutePermission(policy: Pick<ServerRoutePolicy, 'id' | 'access'>): string {
   const [domain, ...rest] = policy.id.split('.');
   if (!domain) return '*';
   const last = rest[rest.length - 1];
-  if (last === 'list' || last === 'get' || last === 'content' || last === 'active' || last === 'status') {
+  if (
+    policy.access === 'read' &&
+    (last === 'list' || last === 'get' || last === 'content' || last === 'active' || last === 'status')
+  ) {
     return `${domain}:read`;
   }
   if (rest.length === 0) {
