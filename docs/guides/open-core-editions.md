@@ -82,6 +82,7 @@ The examples, `examples/demo-product` and `examples/coding-benchmark`, use only 
 
 - a package's `license` field does not match its edition. Enterprise packages are the ones listed in `scripts/release/editions.json`; every other package that is not private must declare `Apache-2.0`.
 - an open-source package depends on an Enterprise package;
+- code the export publishes imports an Enterprise package: an open-source package's sources or tests, or a scenario test that `editions.json` does not list as Enterprise;
 - an open-source kit requires a port that only Enterprise packages provide;
 - a profile in `profiles/` binds an Enterprise driver.
 
