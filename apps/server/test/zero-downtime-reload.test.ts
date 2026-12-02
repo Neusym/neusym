@@ -48,7 +48,7 @@ function writeWorkspace(dir: string, extraKits: readonly string[] = [], profile 
 }
 
 describe('Zero-Downtime KernelSupervisor & POST /admin/reload', () => {
-  it('hot-reloads added kits with zero dropped requests, preserves active generation on invalid shadow config, and enforces RBAC admin:reload', async () => {
+  it('hot-reloads added kits with zero dropped requests, preserves active generation on invalid shadow config, and enforces platform_admin and admin:reload', async () => {
     const wsDir = mkdtempSync(join(tmpdir(), 'neusym-hot-reload-'));
     writeWorkspace(wsDir);
 
@@ -65,12 +65,17 @@ describe('Zero-Downtime KernelSupervisor & POST /admin/reload', () => {
         'admin-op': {
           tenantId: 't-reload',
           actorId: 'ops-admin',
-          roles: ['operator'],
+          roles: ['operator', 'platform_admin'],
+        },
+        'tenant-op': {
+          tenantId: 't-reload',
+          actorId: 'ops-tenant',
+          roles: ['operator', 'approver', 'client'],
         },
         'scoped-readonly': {
           tenantId: 't-reload',
           actorId: 'ops-ro',
-          roles: ['operator'],
+          roles: ['platform_admin'],
           permissions: ['tasks:read'],
         },
       },
@@ -78,6 +83,15 @@ describe('Zero-Downtime KernelSupervisor & POST /admin/reload', () => {
     const bound = await srv.listen(0, '127.0.0.1');
 
     try {
+      // 0. A tenant's operator cannot reload the workspace every tenant runs on: that is a platform admin's.
+      const tenantReload = await fetch(`${bound.url}/admin/reload`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tenant-op' },
+      });
+      assert.equal(tenantReload.status, 403);
+      assert.equal(((await tenantReload.json()) as { error?: string }).error, 'FORBIDDEN');
+      assert.equal(supervisor.generation, 1);
+
       // 1. Scoped token lacking `admin:reload` is denied with 403 INSUFFICIENT_PERMISSIONS
       const deniedReload = await fetch(`${bound.url}/admin/reload`, {
         method: 'POST',

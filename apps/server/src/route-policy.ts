@@ -4,7 +4,12 @@
  */
 export type RouteAuthMode = 'public' | 'webhook_hmac' | 'bearer' | 'metrics_token';
 export type RouteAccess = 'read' | 'write';
-export type RouteRole = 'operator' | 'approver' | 'client';
+/**
+ * `operator`, `approver` and `client` act in the principal's own tenant. `platform_admin` is not a
+ * tenant role: it is for the routes that act on the whole process (draining its workers, reloading
+ * its workspace), which no tenant's operator may reach when one server serves several tenants.
+ */
+export type RouteRole = 'platform_admin' | 'operator' | 'approver' | 'client';
 
 export interface ServerRoutePolicy {
   readonly id:
@@ -235,12 +240,13 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     access: 'write',
     port: 'workers@1',
   },
+  // Stops this process leasing jobs for every tenant, so it is a platform admin's, not an operator's.
   {
     id: 'workers.drain',
     method: 'POST',
     segments: ['workers', 'drain'],
     auth: 'bearer',
-    roles: ['operator'],
+    roles: ['platform_admin'],
     access: 'write',
     port: 'workers@1',
   },
@@ -1372,13 +1378,14 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     roles: ['operator'],
     access: 'write',
   },
-  // admin control plane (zero-downtime workspace reload via KernelSupervisor)
+  // admin control plane (zero-downtime workspace reload via KernelSupervisor); the reload swaps the
+  // workspace every tenant runs on, so it is a platform admin's.
   {
     id: 'admin.reload',
     method: 'POST',
     segments: ['admin', 'reload'],
     auth: 'bearer',
-    roles: ['operator'],
+    roles: ['platform_admin'],
     access: 'write',
     requiredPermissions: ['admin:reload'],
   },

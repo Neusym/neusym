@@ -195,11 +195,17 @@ import { PROMETHEUS_CONTENT_TYPE, ServerMetrics } from './metrics.js';
 import { createMemoryRateLimiter, type RateLimitDecision, type ServerRateLimiter } from './rate-limit.js';
 import { createServerIds, serverSystemClock } from './workspace.js';
 
-export type ServerRole = 'operator' | 'approver' | 'client';
+/** The roles route policies name (`RouteRole`): three in the principal's tenant, and `platform_admin`. */
+export type ServerRole = 'platform_admin' | 'operator' | 'approver' | 'client';
 
 export interface ServerPrincipal {
   readonly tenantId: string;
   readonly actorId: string;
+  /**
+   * `operator`, `approver` and `client` act in `tenantId`. `platform_admin` reaches the routes that act
+   * on the whole process (`POST /workers/drain`, `POST /admin/reload`) and nothing else: a principal
+   * holding it alone is refused every tenant route, the client ones included.
+   */
   readonly roles: readonly ServerRole[];
   /**
    * Optional fine-grained permissions (e.g. `["approvals:read", "approvals:decide"]`).
@@ -1133,7 +1139,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       tokenHash: sha256Buf(token.trim()),
       principal,
     }));
-  const validRoles = new Set<ServerRole>(['operator', 'approver', 'client']);
+  // An identity@1 principal holds `platform_admin` only when the driver grants it (an OIDC roles
+  // claim, mapped with `roleMap`; local-token's `defaultRoles`).
+  const validRoles = new Set<ServerRole>(['platform_admin', 'operator', 'approver', 'client']);
   /** Per-process producer tokens registered lazily for authenticated `POST /events/ingest` API actors. */
   const apiProducerTokens = new Map<string, string>();
   /**
@@ -1349,6 +1357,16 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const requireRole = (principal: ServerPrincipal, allowed: readonly ServerRole[]): void => {
     if (!principal.roles.some((r) => allowed.includes(r))) {
       throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" lacks required role (${allowed.join(' or ')}).`);
+    }
+  };
+
+  /**
+   * A route open to any principal of a tenant (a client route) still wants a tenant role, or none (a
+   * plain client): a principal that holds `platform_admin` alone is not its tenant's client.
+   */
+  const requireTenantPrincipal = (principal: ServerPrincipal): void => {
+    if (principal.roles.length > 0 && principal.roles.every((r) => r === 'platform_admin')) {
+      throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" holds no role in tenant "${principal.tenantId}".`);
     }
   };
 
@@ -1806,6 +1824,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       await checkRateLimit(`principal:${principal.tenantId}:${principal.actorId}`, req, res);
       if (policy.roles && policy.roles.length > 0) {
         requireRole(principal, policy.roles);
+      } else {
+        requireTenantPrincipal(principal);
       }
       requirePermissions(principal, policy);
 

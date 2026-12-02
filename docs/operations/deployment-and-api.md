@@ -85,7 +85,7 @@ neusym-server listening on http://127.0.0.1:3000 (level: review)
 
 Every route except the probes (`GET /livez`, `/readyz`, `/health`), `GET /metrics` (its own scrape token, `NEUSYM_METRICS_TOKEN`) and `POST /webhooks/:source` needs `Authorization: Bearer <token>`. `NEUSYM_OPERATOR_TOKEN` is a static token for actor `operator` in tenant `NEUSYM_TENANT_ID` (default `default`), with all three roles. Other tokens go to the `identity@1` driver. `identity-local-token` (`test`, `local`) accepts `LOCAL_API_TOKEN`, with all three roles by default; with it, the server will not start unless `LOCAL_API_TOKEN` or `NEUSYM_OPERATOR_TOKEN` is set. `identity-oidc` (Enterprise) checks a JWT against your provider's published keys and reads the tenant from `tenant_id`, the person from `sub` and the roles from `roles`, which `roleMap` can rename (OIDC driver).
 
-A `client` starts work and sees its own tasks, an `approver` decides approvals and reads most records, and an `operator` can do everything. [`route-policy.ts`](../../apps/server/src/route-policy.ts) gives each route its roles. A request that matches no route gets `404`, and a route whose kit is not loaded answers `503 PORT_UNAVAILABLE`. A token may also carry `permissions` such as `approvals:decide`, which only narrow its roles.
+A `client` starts work and sees its own tasks, an `approver` decides approvals and reads most records, and an `operator` can do everything in its tenant. Two routes act on the whole process, every tenant's work: `POST /workers/drain` and `POST /admin/reload`. They need a fourth role, `platform_admin`, which reaches nothing else. On a server for one tenant, `NEUSYM_OPERATOR_TOKEN` holds it too. When several tenants share a server, set `NEUSYM_PLATFORM_ADMIN_TOKEN` as well: that token alone then drains and reloads, and the operator token stays in its tenant. Through `identity-oidc`, map your platform team's group to `platform_admin` with `roleMap`. [`route-policy.ts`](../../apps/server/src/route-policy.ts) gives each route its roles. A request that matches no route gets `404`, and a route whose kit is not loaded answers `503 PORT_UNAVAILABLE`. A token may also carry `permissions` such as `approvals:decide`, which only narrow its roles.
 
 | Routes | For | Roles |
 |---|---|---|
@@ -96,6 +96,7 @@ A `client` starts work and sees its own tasks, an `approver` decides approvals a
 | `/waiting`, `/approvals`, `/audit`, `/events/stream` | what waits on a person, decisions, audit chain, live events | approver, operator |
 | `/budget`, `/grants` | kill switch, spending caps, grants and seals | approver reads, operator changes |
 | `/operations`, `/workers`, `/scopes`, `/evals`, `/retention/prune` | settling writes, workers and queues, actor scopes, evals, pruning | operator |
+| `/workers/drain`, `/admin/reload` | stop this process taking jobs, reload its environment | platform_admin |
 | `/goals`, `/plans`, `/proposals`, `/releases`, `/memory`, `/sagas` and other kit groups | that kit's records | mostly approver reads, operator changes |
 
 The server sends no CORS headers and reads the token only from the `Authorization` header. A browser page must call it from the same origin, or through a proxy that adds the header.
