@@ -20,6 +20,59 @@ interface PolyglotUnit {
   readonly startLine: number;
   readonly endLine: number;
   readonly importSpecs?: readonly string[];
+  /** The source lines between the previous unit and this one (comments, blank lines), kept by a merge. */
+  readonly leading?: string;
+}
+
+const TRAILING_UNIT_KEY = '\u0000trailing';
+
+/**
+ * Gives every unit the source lines between the previous unit and it (comments, docstrings, blank
+ * lines, anything the segmenter skipped), so a merge writes them back, and adds the lines after the
+ * last unit as a trailing unit. The comparison text includes those lines (blank lines and
+ * indentation aside), so a comment edit on one side is a change the merge keeps. Returns
+ * `undefined` when the units overlap or run backwards; the caller then merges the text by lines.
+ */
+function withLeadingTrivia(src: string, units: readonly PolyglotUnit[]): readonly PolyglotUnit[] | undefined {
+  const lines = src.split(/\r?\n/);
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
+  const normalize = (part: readonly string[]) =>
+    part
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+      .join('\n');
+  const out: PolyglotUnit[] = [];
+  let consumed = 0;
+  for (const u of units) {
+    if (u.startLine <= consumed || u.endLine < u.startLine || u.endLine > lines.length) return undefined;
+    const gap = lines.slice(consumed, u.startLine - 1);
+    consumed = u.endLine;
+    if (gap.length === 0) {
+      out.push(u);
+      continue;
+    }
+    const leading = gap.join('\n');
+    const gapNorm = normalize(gap);
+    out.push({
+      ...u,
+      leading,
+      text: `${leading}\n${u.text}`,
+      normalizedText: gapNorm.length > 0 ? `${gapNorm}\n${u.normalizedText}` : u.normalizedText,
+    });
+  }
+  const tail = lines.slice(consumed);
+  const tailNorm = normalize(tail);
+  if (tailNorm.length > 0) {
+    out.push({
+      key: TRAILING_UNIT_KEY,
+      unitKind: 'stmt',
+      text: tail.join('\n'),
+      normalizedText: tailNorm,
+      startLine: consumed + 1,
+      endLine: lines.length,
+    });
+  }
+  return out;
 }
 
 function isPlainObj(v: unknown): v is Record<string, unknown> {
@@ -78,9 +131,10 @@ function mergeSegmentedUnits3Way(
   strategyUsed: StructuredMergeStrategy,
   formatImportUnion?: (specs: readonly string[]) => string
 ): StructuredMerge3WayResult {
-  const baseUnits = segment(base);
-  const oursUnits = segment(ours);
-  const theirsUnits = segment(theirs);
+  const baseUnits = withLeadingTrivia(base, segment(base));
+  const oursUnits = withLeadingTrivia(ours, segment(ours));
+  const theirsUnits = withLeadingTrivia(theirs, segment(theirs));
+  if (!baseUnits || !oursUnits || !theirsUnits) return fallbackText(base, ours, theirs);
 
   const baseKeys = new Set(baseUnits.map((u) => u.key));
   const oursByKey = new Map<string, PolyglotUnit>();
@@ -146,7 +200,7 @@ function mergeSegmentedUnits3Way(
           mergedUnits.push({ unitKind: u.unitKind, text: u.text });
         } else if (u.unitKind === 'import' && u.importSpecs && other.importSpecs && formatImportUnion) {
           const specs = mergeImportSpecSets([], u.importSpecs, other.importSpecs);
-          mergedUnits.push({ unitKind: 'import', text: formatImportUnion(specs) });
+          mergedUnits.push({ unitKind: 'import', text: withLeading(u.leading, formatImportUnion(specs)) });
         } else {
           conflicts.push({
             baseStartLine: slot < baseUnits.length ? baseUnits[slot]!.startLine : Math.max(1, base.split(/\r?\n/).length),
@@ -171,7 +225,7 @@ function mergeSegmentedUnits3Way(
           mergedUnits.push({ unitKind: u.unitKind, text: u.text });
         } else if (u.unitKind === 'import' && u.importSpecs && other.importSpecs && formatImportUnion) {
           const specs = mergeImportSpecSets([], other.importSpecs, u.importSpecs);
-          mergedUnits.push({ unitKind: 'import', text: formatImportUnion(specs) });
+          mergedUnits.push({ unitKind: 'import', text: withLeading(other.leading, formatImportUnion(specs)) });
         } else {
           conflicts.push({
             baseStartLine: slot < baseUnits.length ? baseUnits[slot]!.startLine : Math.max(1, base.split(/\r?\n/).length),
@@ -236,7 +290,7 @@ function mergeSegmentedUnits3Way(
     ) {
       const specs = mergeImportSpecSets(bUnit.importSpecs, o.importSpecs, t.importSpecs);
       if (specs.length > 0) {
-        mergedUnits.push({ unitKind: 'import', text: formatImportUnion(specs) });
+        mergedUnits.push({ unitKind: 'import', text: withLeading(o.leading ?? t.leading, formatImportUnion(specs)) });
       }
     } else {
       const inner = mergeText3Way(bUnit.text, o.text, t.text);
@@ -262,19 +316,21 @@ function mergeSegmentedUnits3Way(
     return { ok: false, conflicts };
   }
 
-  // Group headers first, then imports, or preserve natural order with clean spacing
-  const outParts: string[] = [];
-  for (let i = 0; i < mergedUnits.length; i++) {
-    const cur = mergedUnits[i]!;
-    if (i > 0) {
-      const prev = mergedUnits[i - 1]!;
-      outParts.push(prev.unitKind === 'import' && cur.unitKind === 'import' ? '\n' : '\n\n');
-    }
-    outParts.push(cur.text);
-  }
+  // Each unit carries the lines that preceded it on its side, so units are joined line by line.
+  const outParts = mergedUnits.map((u) => u.text);
   const trailingNewline = base.endsWith('\n') || ours.endsWith('\n') || theirs.endsWith('\n');
-  const merged = outParts.join('') + (outParts.length > 0 && trailingNewline ? '\n' : '');
+  const merged = outParts.join('\n') + (outParts.length > 0 && trailingNewline ? '\n' : '');
   return { ok: true, merged, strategyUsed };
+}
+
+function lineBreaksIn(text: string): number {
+  let count = 0;
+  for (let k = 0; k < text.length; k++) if (text.charCodeAt(k) === 10) count++;
+  return count;
+}
+
+function withLeading(leading: string | undefined, text: string): string {
+  return leading !== undefined ? `${leading}\n${text}` : text;
 }
 
 function fallbackText(base: string, ours: string, theirs: string): StructuredMerge3WayResult {
@@ -706,6 +762,24 @@ function splitBraceLanguageItems(src: string, lang: 'go' | 'rust'): readonly Raw
         i = Math.min(n, i + 1);
         continue;
       }
+      // Rust raw strings (`r"..."`, `r#"..."#`, `br##"..."##`) end only at a quote followed by
+      // as many `#` as they opened with; nothing inside is an escape or a delimiter.
+      if (lang === 'rust' && (ch === 'r' || (ch === 'b' && src[i + 1] === 'r')) && !/[A-Za-z0-9_]/.test(src[i - 1] ?? '')) {
+        let j = i + (ch === 'b' ? 2 : 1);
+        let hashes = 0;
+        while (src[j] === '#') {
+          hashes++;
+          j++;
+        }
+        if (src[j] === '"') {
+          const close = `"${'#'.repeat(hashes)}`;
+          const end = src.indexOf(close, j + 1);
+          const stop = end < 0 ? n : end + close.length;
+          for (let k = i; k < stop; k++) if (src[k] === '\n') line++;
+          i = stop;
+          continue;
+        }
+      }
       if (ch === '"') {
         i++;
         while (i < n) {
@@ -785,7 +859,8 @@ function splitBraceLanguageItems(src: string, lang: 'go' | 'rust'): readonly Raw
 
     const raw = src.slice(startIdx, i).trim();
     if (raw.length > 0) {
-      spans.push({ text: raw, startLine, endLine: line });
+      // The span ends on its own last line, not on the line a closing newline moved to.
+      spans.push({ text: raw, startLine, endLine: startLine + lineBreaksIn(raw) });
     }
   }
   return spans;
@@ -1149,6 +1224,49 @@ function stripYamlComment(line: string): string {
   return line;
 }
 
+/**
+ * Splits a YAML document whose top level is a mapping into one unit per top-level key: the key's
+ * line and every line up to the next top-level key, less the blank and comment lines that end it
+ * (those lead the next key). `undefined` for anything else (document markers, a top-level list or
+ * scalar, a line that is no `key:`), so the caller merges by lines.
+ */
+function segmentYamlTopLevelKeys(src: string): readonly PolyglotUnit[] | undefined {
+  const lines = src.split(/\r?\n/);
+  const isTrivia = (line: string) => line.trim().length === 0 || /^\s*#/.test(line);
+  const starts: { index: number; key: string }[] = [];
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx]!;
+    if (isTrivia(line) || /^\s/.test(line)) continue;
+    if (/^(?:---|\.\.\.)(?:\s|$)/.test(line)) return undefined;
+    const m = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s#'"\-?:][^:#]*?)\s*:(?:\s|$)/.exec(line);
+    if (!m) return undefined;
+    starts.push({ index: idx, key: m[1]!.replace(/^["']|["']$/g, '') });
+  }
+  const units: PolyglotUnit[] = [];
+  for (let k = 0; k < starts.length; k++) {
+    const from = starts[k]!.index;
+    let to = (k + 1 < starts.length ? starts[k + 1]!.index : lines.length) - 1;
+    while (to > from && isTrivia(lines[to]!)) to--;
+    const body = lines.slice(from, to + 1);
+    const name = starts[k]!.key;
+    units.push({
+      key: `key:${name}`,
+      unitKind: 'decl',
+      symbolName: name,
+      declKind: 'yaml-key',
+      text: body.join('\n'),
+      normalizedText: body.map((l) => l.trimEnd()).join('\n'),
+      startLine: from + 1,
+      endLine: to + 1,
+    });
+  }
+  return units;
+}
+
+function hasYamlComment(src: string): boolean {
+  return src.split(/\r?\n/).some((line) => stripYamlComment(line) !== line);
+}
+
 function parseSimpleYaml(src: string): Record<string, unknown> | undefined {
   const rawLines = src.split(/\r?\n/);
   const items: { indent: number; content: string }[] = [];
@@ -1388,6 +1506,15 @@ export const YAML_LANGUAGE_DRIVER: StructuredLanguageDriver = {
       });
   },
   merge3Way(base, ours, theirs) {
+    // The structured merge re-serializes the document, which drops comments. With any comment on
+    // any side, merge top-level keys as units instead (comments and layout kept); a document that
+    // is not a plain top-level mapping is merged by lines.
+    if ([base, ours, theirs].some(hasYamlComment)) {
+      if (![base, ours, theirs].every((doc) => segmentYamlTopLevelKeys(doc) !== undefined)) {
+        return fallbackText(base, ours, theirs);
+      }
+      return mergeSegmentedUnits3Way(base, ours, theirs, (doc) => segmentYamlTopLevelKeys(doc) ?? [], 'yaml-3way');
+    }
     const bObj = parseSimpleYaml(base);
     const oObj = parseSimpleYaml(ours);
     const tObj = parseSimpleYaml(theirs);
@@ -1468,14 +1595,18 @@ function segmentSqlUnits(src: string): readonly PolyglotUnit[] {
         i = Math.min(n, i + 2);
         continue;
       }
-      if (src.startsWith('$$', i)) {
-        i += 2;
-        while (i < n && !src.startsWith('$$', i)) {
-          if (src[i] === '\n') line++;
-          i++;
+      // Postgres dollar quotes: `$$...$$` or `$tag$...$tag$`, closed only by the same tag (`$1`
+      // is a parameter, not a quote: a tag cannot start with a digit).
+      if (ch === '$' && !/[A-Za-z0-9_]/.test(src[i - 1] ?? '')) {
+        const open = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(src.slice(i, i + 66));
+        if (open) {
+          const tag = open[0];
+          const end = src.indexOf(tag, i + tag.length);
+          const stop = end < 0 ? n : end + tag.length;
+          for (let k = i; k < stop; k++) if (src[k] === '\n') line++;
+          i = stop;
+          continue;
         }
-        i = Math.min(n, i + 2);
-        continue;
       }
       if (ch === "'" || ch === '"') {
         const q = ch;
@@ -1501,7 +1632,7 @@ function segmentSqlUnits(src: string): readonly PolyglotUnit[] {
     }
     const raw = src.slice(startIdx, i).trim();
     if (raw.length > 0) {
-      spans.push({ text: raw.endsWith(';') ? raw : `${raw};`, startLine, endLine: line });
+      spans.push({ text: raw.endsWith(';') ? raw : `${raw};`, startLine, endLine: startLine + lineBreaksIn(raw) });
     }
   }
 
