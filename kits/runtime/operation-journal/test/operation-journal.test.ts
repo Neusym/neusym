@@ -297,6 +297,45 @@ describe('@neusym/kit-operation-journal (standalone isolation & operations@1 con
     }
   });
 
+  it('requireBusinessOpKeyOnWrite refuses a write keyed auto:, at authorize and at execute', async () => {
+    const h = await bootKitInIsolation(operationJournalKit, {
+      level: 'execute',
+      driverDefinitions: drivers(),
+      kitConfig: { requireBusinessOpKeyOnWrite: true },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1', taskId: 't-1', runId: 'r-1' });
+      const authorize = (opKey: string | undefined, effect: 'execute' | 'read' = 'execute') =>
+        h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, {
+          toolName: 'erp.post',
+          effect,
+          args: { amount: 5 },
+          ...(opKey !== undefined ? { opKey } : {}),
+        });
+      assert.equal((await authorize('auto:0123456789abcdef01234567')).code, 'BUSINESS_OP_KEY_REQUIRED');
+      assert.equal((await authorize(undefined)).code, 'BUSINESS_OP_KEY_REQUIRED');
+      assert.notEqual((await authorize('pay:INV-1')).decision, 'deny');
+      assert.notEqual((await authorize(undefined, 'read')).decision, 'deny', 'reads need no key');
+
+      let executions = 0;
+      await assert.rejects(
+        h.kernel.runIntercepts<ActionExecuteInput, ActionExecuteOutput>(
+          POINT_ACTION_EXECUTE,
+          ctx,
+          { toolName: 'erp.post', effect: 'execute', args: { amount: 5 } },
+          async () => {
+            executions++;
+            return { untrusted: false, data: {} };
+          }
+        ),
+        { code: 'BUSINESS_OP_KEY_REQUIRED' }
+      );
+      assert.equal(executions, 0);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('review #17: operation parameter digests are SHA-256 of the stable JSON', () => {
     assert.match(operationParamsHash('erp.post', { amount: 1 }), /^[0-9a-f]{64}$/);
     assert.equal(operationParamsHash('erp.post', { b: 2, a: 1 }), operationParamsHash('erp.post', { a: 1, b: 2 }));

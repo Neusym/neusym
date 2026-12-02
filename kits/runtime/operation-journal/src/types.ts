@@ -6,4 +6,6 @@ export interface OperationJournalRuntime {
   readonly probeMaxDelayMs: number;
   readonly maxProbeAttempts: number;
   readonly preparedStaleMs: number;
+  /** Refuse writes keyed `auto:` (no caller or business key). */
+  readonly requireBusinessOpKeyOnWrite: boolean;
 }

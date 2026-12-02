@@ -100,6 +100,11 @@
         "type": "integer",
         "minimum": 1000,
         "default": 900000
+      },
+      "requireBusinessOpKeyOnWrite": {
+        "description": "Refuse an execute or commit call whose operation key is a made-up auto: key (BUSINESS_OP_KEY_REQUIRED): every write must carry a caller opKey or a business key from its tool's opKeyFields, so the same business operation is one journal record wherever it is made.",
+        "type": "boolean",
+        "default": false
       }
     }
   }
