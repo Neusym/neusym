@@ -517,7 +517,16 @@ function describeDeployment(level: WorkspaceLevel, options: KernelBootOptions): 
     .map((k) => Object.freeze({ id: k.manifest.id, version: k.manifest.version }))
     .sort((a, b) => byText(a.id, b.id));
   const drivers = [...options.drivers.values()]
-    .map((e) => Object.freeze({ port: e.manifest.port, id: e.manifest.id, version: e.manifest.version }))
+    .map((e) =>
+      Object.freeze({
+        port: e.manifest.port,
+        id: e.manifest.id,
+        version: e.manifest.version,
+        ...(e.manifest.capabilities !== undefined && e.manifest.capabilities.length > 0
+          ? { capabilities: Object.freeze([...e.manifest.capabilities].sort()) }
+          : {}),
+      })
+    )
     .sort((a, b) => byText(a.port, b.port) || byText(a.id, b.id));
   return Object.freeze({ level, kits: Object.freeze(kits), drivers: Object.freeze(drivers) });
 }
