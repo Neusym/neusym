@@ -84,7 +84,10 @@ export interface OpenWorkspaceOptions {
   supplyChainTenantId?: string;
   /** Host-asserted package registry forwarded to `supply-chain@1.checkInstall` (also `NEUSYM_SUPPLY_CHAIN_REGISTRY`). */
   supplyChainRegistry?: string;
-  /** When true, skips automatic boot-time tenant schema migrations (used by `neusym migrate --dry-run`). */
+  /**
+   * When true, no tenant's kit data migrations run as the kernel boots: `neusym migrate` plans or
+   * applies them itself, and `neusym db migrate` leaves them to it.
+   */
   skipBootMigrations?: boolean;
   /**
    * `manual` boots without automatic event delivery: nothing is delivered and no bus watcher starts
@@ -224,7 +227,8 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
       onDeliveryIssue: (issue) => deliveryIssues.push(issue),
       ...(ws.observe ? { observe: ws.observe } : {}),
       ...(ws.resilience ? { resilience: ws.resilience } : {}),
-      ...(options.skipBootMigrations ? {} : { migrationTenants: [options.tenantId ?? 'default'] }),
+      // An empty list, not a missing one: the kernel migrates `default` when given no list.
+      migrationTenants: options.skipBootMigrations ? [] : [options.tenantId ?? 'default'],
     });
   } catch (err) {
     await loaded.stop().catch(() => undefined);

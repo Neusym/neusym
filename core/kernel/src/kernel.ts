@@ -486,7 +486,10 @@ export interface KernelBootOptions {
   observe?: ObserveSettings;
   /** Per-kit stage latency budgets and circuit-breaker policies. */
   resilience?: WorkspaceResilienceConfig;
-  /** Tenants whose kit schema migrations are applied automatically before `kit.start()` (default `['default']`). */
+  /**
+   * Tenants whose kit schema migrations are applied automatically before `kit.start()` (default
+   * `['default']`; `[]` applies none).
+   */
   migrationTenants?: readonly string[];
 }
 
