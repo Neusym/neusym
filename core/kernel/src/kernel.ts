@@ -758,7 +758,9 @@ export class Kernel {
 
   /**
    * Schedules the tenant's next delivery retry (unless one is pending) with exponential backoff, and
-   * returns its delay. Timers never keep the process alive, and `stop()` clears them.
+   * returns its delay. The wait is real time, not `clock.sleep`: a test clock's `sleep` advances at
+   * once, which would retry a failing consumer in a tight loop. Timers never keep the process
+   * alive, and `stop()` clears them.
    */
   private scheduleRetry(tenantId: string): number | undefined {
     if (this.stopping) return undefined;
