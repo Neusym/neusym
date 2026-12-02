@@ -365,6 +365,12 @@ export interface OperatorServerOptions {
   readonly trustedProxies?: readonly string[];
   /** Session-owner bindings remembered per tenant before the least recently used goes (default 10_000). */
   readonly maxTrackedSessionsPerTenant?: number;
+  /**
+   * Producer tokens the server holds for `POST /events/ingest` callers' own sources (one per tenant
+   * and actor) before the least recently used goes; that caller's next ingest gets a new one
+   * (default 10_000).
+   */
+  readonly maxApiProducerTokens?: number;
   /** HTTP server headersTimeout in ms (default: 15_000). */
   readonly headersTimeoutMs?: number;
   /** HTTP server requestTimeout in ms (default: 60_000). */
@@ -798,6 +804,29 @@ function parseBoundedIntParam(
   return n;
 }
 
+/** Starts the source an authenticated `POST /events/ingest` caller ingests under by default. */
+const API_SOURCE_PREFIX = 'api:';
+
+/**
+ * The producer an authenticated `POST /events/ingest` caller ingests as by default: one per tenant
+ * and actor, so two tenants' actors of one name never share a producer or its token. The tenant is
+ * escaped (`:` among others), so no other tenant and actor pair names the same source.
+ */
+function apiSourceOf(principal: { readonly tenantId: string; readonly actorId: string }): string {
+  return `${API_SOURCE_PREFIX}${encodeURIComponent(principal.tenantId)}:${principal.actorId}`;
+}
+
+/** Sets `key` as the most recently used entry of `map`, dropping the least recently used past `max`. */
+function touchBounded<V>(map: Map<string, V>, key: string, value: V, max: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 function headerValue(req: IncomingMessage, name: string): string | undefined {
   const v = req.headers[name.toLowerCase()];
   if (Array.isArray(v)) return v[0];
@@ -1136,6 +1165,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     if (source.length === 0 || source.includes('.') || source.includes('/')) {
       throw new Error(`Webhook source "${source}" must be a non-empty path segment without "." or "/".`);
     }
+    // Registering a producer replaces the one of that name: a webhook named like an ingest caller's
+    // own source would lose its token the first time that caller ingests, or take the caller's.
+    if (source.startsWith(API_SOURCE_PREFIX)) {
+      throw new Error(`Webhook source "${source}" must not start with "${API_SOURCE_PREFIX}", kept for POST /events/ingest callers.`);
+    }
     if (cfg.workerRole !== undefined && !WORKER_ROLE_RE.test(cfg.workerRole)) {
       throw new Error(
         `Webhook source "${source}" workerRole ${JSON.stringify(cfg.workerRole)} must match ${WORKER_ROLE_RE.source}.`
@@ -1156,13 +1190,18 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   // An identity@1 principal holds `platform_admin` only when the driver grants it (an OIDC roles
   // claim, mapped with `roleMap`; local-token's `defaultRoles`).
   const validRoles = new Set<ServerRole>(['platform_admin', 'operator', 'approver', 'client']);
-  /** Per-process producer tokens registered lazily for authenticated `POST /events/ingest` API actors. */
-  const apiProducerTokens = new Map<string, string>();
   /**
-   * The sources each `intake@1` instance was given a token for: a reload boots a new kernel whose
-   * intake knows none of them, so a token is registered again on every intake it is used with.
+   * Per-process producer tokens registered lazily for authenticated `POST /events/ingest` API actors,
+   * by source (`apiSourceOf`: one per tenant and actor), least recently used first.
    */
-  const apiProducersRegistered = new WeakMap<IntakePort, Set<string>>();
+  const apiProducerTokens = new Map<string, string>();
+  const MAX_API_PRODUCER_TOKENS = Math.max(1, options.maxApiProducerTokens ?? 10_000);
+  /**
+   * The token each `intake@1` instance was last given for each source: a reload boots a new kernel
+   * whose intake knows none of them, and a source whose token was dropped gets a new one, so a token
+   * is registered again on every intake that does not hold it yet. Bounded like the tokens.
+   */
+  const apiProducersRegistered = new WeakMap<IntakePort, Map<string, string>>();
 
   // Authenticated session ownership (§7 #17): tenantId -> sessionId -> actorId. review #21: bounded
   // per tenant and evicted least-recently-used within it, so one tenant's traffic never evicts
@@ -5160,23 +5199,24 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         if (!eventType || !eventId) {
           throw new HttpError(400, 'INVALID_EVENT', 'Fields "eventId" and "eventType" must be non-empty strings.');
         }
-        const defaultApiSource = `api:${principal.actorId}`;
+        const defaultApiSource = apiSourceOf(principal);
         const source =
           typeof body.source === 'string' && body.source.trim().length > 0 ? body.source.trim() : defaultApiSource;
         let producerToken = typeof body.producerToken === 'string' ? body.producerToken : undefined;
         if (producerToken === undefined && source === defaultApiSource) {
-          // Authenticated operator ingesting under their own `api:<actorId>` source uses a server-bound token.
+          // Authenticated operator ingesting under their own `api:<tenant>:<actorId>` source uses a
+          // server-bound token, registered for their tenant only.
           const tok = apiProducerTokens.get(source) ?? randomBytes(24).toString('hex');
-          apiProducerTokens.set(source, tok);
+          touchBounded(apiProducerTokens, source, tok, MAX_API_PRODUCER_TOKENS);
           let registered = apiProducersRegistered.get(intake);
           if (registered === undefined) {
-            registered = new Set();
+            registered = new Map();
             apiProducersRegistered.set(intake, registered);
           }
-          if (!registered.has(source)) {
-            intake.registerTrustedProducer(source, tok);
-            registered.add(source);
+          if (registered.get(source) !== tok) {
+            intake.registerTrustedProducer(source, tok, { tenantIds: [principal.tenantId] });
           }
+          touchBounded(registered, source, tok, MAX_API_PRODUCER_TOKENS);
           producerToken = tok;
         }
         const intentKey =

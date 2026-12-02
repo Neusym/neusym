@@ -106,6 +106,9 @@ export function normalizeWebhookConfig(
     if (source.length === 0 || source.includes('.') || source.includes('/')) {
       throw new Error(`Webhook source "${source}" must be a non-empty path segment without "." or "/".`);
     }
+    if (source.startsWith('api:')) {
+      throw new Error(`Webhook source "${source}" must not start with "api:", kept for POST /events/ingest callers.`);
+    }
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
       throw new Error(`Webhook source "${source}" configuration must be an object.`);
     }

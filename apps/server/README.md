@@ -21,7 +21,7 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 - `GET /waiting` — unified snapshot of pending approvals, unresolved `UNKNOWN`/`PREPARED` operations, and event delivery failures
 - `GET /workspace` (`?format=html`) · `GET /workspace/runs/:id` · `GET /workspace/tasks/:id/tree` — operator workspace snapshots, run views, and bounded breadth-first delegation task trees (clients may read status-only trees for their own actor-owned tasks)
 - `GET /events/stream` — tenant-scoped SSE stream with closed `EVENT_STREAM_FIELDS` payload projection, cursor resume (`Last-Event-ID` or `?afterSeq=`), tail-start default, and global/per-tenant stream caps
-- `POST /events/ingest` · `GET /event-routes` · `POST /event-routes` · `POST /event-routes/:id/remove` · `GET /event-routes/decisions` — operator event ingestion (`intake@1`) and hybrid semantic event routing (`event-router@1`, Enterprise)
+- `POST /events/ingest` · `GET /event-routes` · `POST /event-routes` · `POST /event-routes/:id/remove` · `GET /event-routes/decisions` — operator event ingestion (`intake@1`) and hybrid semantic event routing (`event-router@1`, Enterprise). Without `source` and `producerToken`, an event is ingested as the caller's own producer `api:<tenant>:<actor>` (the tenant URL-escaped), with a token the server holds and registers for that tenant only (`maxApiProducerTokens` of them, least recently used dropped); webhook source names may not start with `api:`
 
 ### Artifacts & Goals
 - `GET /artifacts` · `GET /artifacts/:id` · `GET /artifacts/:id/content` — bounded artifact listing (`taskId`, `goalId`, or `key` required), metadata lookup, and size-capped attachment downloads with cold-start secret redaction and safe content types
