@@ -21,7 +21,7 @@ import convergenceKit from '@neusym/kit-convergence';
 import goalsKit from '@neusym/kit-goals';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import type { DriverDefinition } from '@neusym/sdk';
+import type { DriverDefinition, KitDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import independentReviewKit from '../src/index.js';
 
@@ -187,6 +187,76 @@ describe('@neusym/kit-independent-review (contract suite + isolation + completio
       });
       assert.notEqual(postGate.code, CODE_INDEPENDENT_REVIEW_DISAGREED);
       assert.notEqual(postGate.code, CODE_INDEPENDENT_REVIEW_REQUIRED);
+    } finally {
+      await h.stop();
+    }
+  });
+  it('saves the review before any reviewer exists, withdraws a review whose reviewers could not all be created, and rejects a threshold review approval can no longer reach', async () => {
+    let harness: Awaited<ReturnType<typeof createBaseplateHarness>> | undefined;
+    const recordExisted: boolean[] = [];
+    let failSecondReviewer = false;
+    const watchedTasksKit: KitDefinition = {
+      ...tasksKit,
+      async create(handles, config) {
+        const inner = await tasksKit.create(handles, config);
+        const port = inner.ports![TASKS_PORT] as TasksPort;
+        const watched: TasksPort = {
+          ...port,
+          async createTask(ctx, input) {
+            const reviewer = /^(.*)-r(\d+)$/.exec(input.id ?? '');
+            if (reviewer && harness) {
+              const record = await harness.kernel.requirePort<ReviewPort>(REVIEW_PORT).getReview(ctx, reviewer[1]!);
+              recordExisted.push(record !== undefined);
+              if (failSecondReviewer && reviewer[2] === '2') throw new Error('task store full');
+            }
+            return port.createTask(ctx, input);
+          },
+        };
+        return { ...inner, ports: { ...inner.ports, [TASKS_PORT]: watched } };
+      },
+    };
+    const verdicts = new Map<string, ReviewVerdictOutput>();
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      kits: [watchedTasksKit, goalsKit, artifactsKit, completionGateKit, toolGatewayKit, independentReviewKit],
+      kitConfigs: { 'completion-gate': { requireEvidenceArtifacts: false } },
+      driverDefinitions: drivers(),
+    });
+    harness = h;
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const review = h.kernel.requirePort<ReviewPort>(REVIEW_PORT);
+      tasks.registerExecutor(async (runCtx, task) => {
+        const verdict = verdicts.get(task.id) ?? { verdict: 'approve', findings: [] };
+        return (await tasks.completeTask(runCtx, task.id, { output: JSON.stringify(verdict), structuredOutput: verdict })).task;
+      });
+
+      // 2-of-3 threshold: one approval and two rejections can never reach two approvals.
+      const req = await review.requestReview(ctx, {
+        subjectKind: 'action',
+        subjectId: 'deploy',
+        reviewerCount: 3,
+        quorumMode: 'threshold',
+        minApproveCount: 2,
+      });
+      assert.deepEqual(recordExisted, [true, true, true], 'each reviewer is created after its review is saved');
+      verdicts.set(req.reviewerTaskIds[0]!, { verdict: 'approve', findings: [] });
+      verdicts.set(req.reviewerTaskIds[1]!, { verdict: 'reject', findings: [{ severity: 'high', summary: 'No rollback' }] });
+      verdicts.set(req.reviewerTaskIds[2]!, { verdict: 'reject', findings: [{ severity: 'high', summary: 'No rollback' }] });
+      for (const id of req.reviewerTaskIds) await tasks.runTask(ctx, id);
+      await h.kernel.drainEvents('t1');
+      assert.equal((await review.getReview(ctx, req.id))?.status, 'rejected');
+
+      // The second reviewer cannot be created: the request fails and leaves no review behind.
+      failSecondReviewer = true;
+      await assert.rejects(review.requestReview(ctx, { subjectKind: 'action', subjectId: 'deploy', reviewerCount: 2 }), /task store full/);
+      const reviews = await review.listReviews(ctx, {});
+      assert.deepEqual(reviews.map((r) => r.id), [req.id]);
+      const orphan = (await tasks.listTasks!(ctx, {})).find((t) => t.id.endsWith('-r1') && t.id !== req.reviewerTaskIds[0]);
+      assert.equal(orphan?.status, 'halted');
+      assert.equal(orphan?.haltCode, 'REVIEW_WITHDRAWN');
     } finally {
       await h.stop();
     }
