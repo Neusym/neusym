@@ -249,11 +249,25 @@ function methodFacade(
 }
 
 /**
+ * What a facade hands on for a member that is not a method: a primitive, or a frozen copy of a list of
+ * strings (as `methodFacade` does). Anything else (the provider's config object, a map it keeps) would
+ * let a consumer change what every other kit shares, so it reads as `undefined`.
+ */
+function inertMemberValue(value: unknown): unknown {
+  if (value === null || ['string', 'number', 'boolean', 'bigint', 'undefined', 'symbol'].includes(typeof value)) {
+    return value;
+  }
+  if (Array.isArray(value) && value.every((v) => typeof v === 'string')) return Object.freeze([...value]);
+  return undefined;
+}
+
+/**
  * What a kit gets for another kit's port (review #1): a frozen object whose methods are the provider's,
  * bound to it, and whose other members read through to it. A consumer cannot replace a method (an
- * authorization check, say) on the object every other kit shares. Each call's first argument goes
- * through `latch` (review #4): a context the caller narrowed reaches the provider bound to that
- * narrowing, so the provider cannot widen it back.
+ * authorization check, say) on the object every other kit shares, nor reach a mutable object of the
+ * provider's through a member: those read through as `inertMemberValue` allows, checked on every read
+ * since a member may change. Each call's first argument goes through `latch` (review #4): a context the
+ * caller narrowed reaches the provider bound to that narrowing, so the provider cannot widen it back.
  */
 function kitPortFacade(
   instance: unknown,
@@ -279,7 +293,7 @@ function kitPortFacade(
         });
       } else {
         Object.defineProperty(facade, key, {
-          get: () => Reflect.get(instance, key, instance),
+          get: () => inertMemberValue(Reflect.get(instance, key, instance)),
           enumerable: true,
           configurable: false,
         });

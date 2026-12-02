@@ -732,6 +732,57 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
     }
   });
 
+  it('review #1: another kit\'s port hands on only values a consumer cannot change the provider through', async () => {
+    const shared = {
+      name: 'ledger',
+      tags: ['a', 'b'],
+      config: { allowAll: false },
+      registry: new Map<string, string>([['k', 'v']]),
+      later: undefined as unknown,
+      reads: 0,
+      get live(): number {
+        return ++this.reads;
+      },
+      allowed(): boolean {
+        return this.config.allowAll;
+      },
+    };
+    const provider: KitDefinition = {
+      manifest: testManifest({ id: 'p-ledger', provides: ['ledger@1'] }),
+      create: () => ({ ports: { 'ledger@1': shared } }),
+    };
+    let port!: Record<string, unknown> & { allowed(): boolean };
+    const consumer: KitDefinition = {
+      manifest: testManifest({ id: 'p-reader', requires: ['ledger@1'] }),
+      create(handles) {
+        port = handles.requirePort('ledger@1');
+        return {};
+      },
+    };
+    const { harness } = await bootTestUnit([consumer, provider]);
+    try {
+      // Primitives read through, live.
+      assert.equal(port.name, 'ledger');
+      const first = port.live as number;
+      assert.equal(port.live, first + 1);
+      // A list of strings is a frozen copy: the provider's own list cannot be changed through it.
+      const tags = port.tags as string[];
+      assert.deepEqual(tags, ['a', 'b']);
+      assert.throws(() => tags.push('c'), TypeError);
+      assert.notEqual(tags, shared.tags);
+      // An object (the provider's config, its registry), now or later, is not handed on at all.
+      assert.equal(port.config, undefined);
+      assert.equal(port.registry, undefined);
+      shared.later = { set: 'afterwards' };
+      assert.equal(port.later, undefined);
+      assert.equal(port.allowed(), false);
+      assert.deepEqual(shared.config, { allowAll: false });
+      assert.equal(shared.registry.get('k'), 'v');
+    } finally {
+      await harness.stop();
+    }
+  });
+
   it('Rule 2: hands a kit only declared ports, no raw bus, rejects undeclared instance exports, and creates providers first', async () => {
     const thing = { hello: 'world', allow: (): boolean => false };
     const provider: KitDefinition = {
