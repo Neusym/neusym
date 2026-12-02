@@ -7,6 +7,7 @@ import {
   type RegisterConstraintSetInput,
 } from '@neusym/contract-constraints';
 import { EXECUTOR_POINTS } from '@neusym/contract-executor';
+import { RELEASES_CONTRACT } from '@neusym/contract-releases';
 import { TASKS_CONTRACT } from '@neusym/contract-tasks';
 import { stableHash, type KitDefinition } from '@neusym/sdk';
 import { createConstraintsCollectors } from './collectors.js';
@@ -21,7 +22,7 @@ export { CONSTRAINTS_KIT } from './constants.js';
 export const constraintsKit: KitDefinition = {
   manifest: CONSTRAINTS_KIT,
   contracts: {
-    ports: [CONSTRAINTS_CONTRACT, TASKS_CONTRACT],
+    ports: [CONSTRAINTS_CONTRACT, RELEASES_CONTRACT, TASKS_CONTRACT],
     points: [...EXECUTOR_POINTS],
     events: [...CONSTRAINTS_EVENTS],
   },

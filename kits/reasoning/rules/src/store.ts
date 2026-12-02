@@ -1,4 +1,5 @@
 import { approvalParamsHash, APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
+import { RELEASES_PORT, type ReleasesPort } from '@neusym/contract-releases';
 import {
   EVENT_RULES_CHANGED,
   type ActivateRuleTableInput,
@@ -251,6 +252,15 @@ export const effectiveTablesFor = async (
             );
           }
           merged.set(cand.name, { id: cand.name, domain: cand.domain, rules: cand.rules });
+        }
+        // A live task a rule-table canary's stage takes runs the candidate (the release manager
+        // records that it did, so the canary is judged on such tasks only).
+        if (task?.evalTrial === undefined && (ctx.mode ?? 'live') === 'live') {
+          const releases = handles.getPort<ReleasesPort>(RELEASES_PORT);
+          for (const a of (await releases?.resolveCanaryTargetsForTask?.(ctx, taskId, 'rule_table')) ?? []) {
+            const cand = await getRuleTable(rt, ctx, a.target.id);
+            if (cand) merged.set(cand.name, { id: cand.name, domain: cand.domain, rules: cand.rules });
+          }
         }
       }
     }
