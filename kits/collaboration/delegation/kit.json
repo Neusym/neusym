@@ -82,7 +82,15 @@
   "runs": [
     "delegation.spawn"
   ],
-  "contributes": [],
+  "contributes": [
+    {
+      "point": "action.authorize",
+      "kind": "guard",
+      "stage": "isolated-reader",
+      "phase": "policy",
+      "optional": true
+    }
+  ],
   "events": {
     "publishes": [
       "signal.resolved",
@@ -117,6 +125,61 @@
         "type": "integer",
         "minimum": 1,
         "description": "Deadline (ms) of every delegation wait that sets no timeoutMs; children still running then are halted. Requires scheduler@1."
+      },
+      "taintedProcedureInputRoles": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default": [],
+        "description": "Worker roles a tainted caller may still hand a procedureInput through delegation.start / delegation.start_many. Every other tainted call that carries a procedureInput is refused (TAINTED_DELEGATION_FORBIDDEN). The child task stays tainted either way."
+      },
+      "extractors": {
+        "type": "array",
+        "default": [],
+        "description": "Operator-defined Reader/Actor extractor tools. Each registers a read tool that delegates to an isolated reader child (read-only, its writes refused) with the extractor's outputSchema, and returns the reader's structured output. With the tool name in tool-gateway's declassificationAllowlist, output that passes the schema reaches the clean caller declassified.",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "description",
+            "prompt",
+            "outputSchema"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Tool name, e.g. invoice.extract."
+            },
+            "description": {
+              "type": "string",
+              "minLength": 1
+            },
+            "prompt": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The reader's task; {{field}} is replaced by the call's scalar argument of that name."
+            },
+            "inputSchema": {
+              "type": "object",
+              "description": "JSON schema of the tool's arguments (default: any object).",
+              "additionalProperties": true
+            },
+            "outputSchema": {
+              "type": "object",
+              "description": "Bounded declassification schema the reader's output must match (checked at boot like tool-gateway checks declassifies).",
+              "additionalProperties": true
+            },
+            "agentDefId": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Agent definition the reader runs as (give it only read tools)."
+            }
+          }
+        }
       }
     }
   }

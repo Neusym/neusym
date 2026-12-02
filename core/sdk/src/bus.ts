@@ -261,6 +261,12 @@ export interface BusWatchOptions {
   readonly onReport?: (tenantId: string, report: BusDeliveryReport) => void;
   /** Called if a background delivery throws unexpectedly. */
   readonly onError?: (error: unknown, tenantId?: string) => void;
+  /**
+   * Called with a tenant whose event log may have grown, as soon as the watcher learns of it (a
+   * notification from any process sharing the store, or its fallback scan), before it delivers. A
+   * hint for hosts that show the log live: it may repeat, or name a tenant with nothing new.
+   */
+  readonly onTenantChanged?: (tenantId: string) => void;
 }
 
 export interface BusSlot {

@@ -360,10 +360,19 @@ function syncReadmeTree(text) {
       `$1${catalog.total} catalog scenarios + ${(catalog.platformProofs ?? []).length} platform proofs`,
     ],
   ];
+  // The licensing section's package split, in the monorepo only: the open-source export keeps the
+  // monorepo's figures there, as the editions guide does, since it describes both editions.
+  if (EDITIONS) {
+    const count = (edition) => PACKAGES.filter((p) => packageEdition(p) === edition).length;
+    edits.push([
+      /^Every package is either open source or Enterprise: \*\*\d+\*\* open source \(`Apache-2\.0`\) and \*\*\d+\*\* Enterprise \(`LICENSE-EE`\), besides \d+ private/m,
+      `Every package is either open source or Enterprise: **${count('oss')}** open source (\`Apache-2.0\`) and **${count('ee')}** Enterprise (\`LICENSE-EE\`), besides ${count('private')} private`,
+    ]);
+  }
   let out = text;
   for (const [re, rep] of edits) {
     if (!re.test(out)) {
-      console.error(`FAIL sync-docs: README.md repository tree has no line matching ${re}`);
+      console.error(`FAIL sync-docs: README.md has no line matching ${re}`);
       process.exit(1);
     }
     out = out.replace(re, rep);

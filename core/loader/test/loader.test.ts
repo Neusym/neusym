@@ -439,6 +439,83 @@ export default {
     assert.deepEqual([...closed].sort(), ['store', 'telemetry']);
   });
 
+  it('keeps drivers\' vault secrets alive: renews what it can, hands rotated values over, reports a driver that cannot take them', async () => {
+    const vaultSchema = { type: 'object' as const, additionalProperties: false, properties: {} };
+    const versions: Record<string, number> = { MODEL_API_KEY: 1, TELEMETRY_KEY: 1, DB_PASSWORD: 1 };
+    const calls: string[] = [];
+    const revoked: string[] = [];
+    let seq = 0;
+    const leaseOf = (key: string, ttlSeconds: number) => ({
+      leaseId: `lease-${key}-${++seq}`,
+      key,
+      value: `${key}-v${versions[key]}`,
+      expiresAtMs: clock.nowMs() + ttlSeconds * 1000,
+    });
+    const rotatingVault = fakeDriver('rotating-vault', 'vault@1', () => ({
+      lease: async (key: string, ttlSeconds: number) => {
+        calls.push(`lease ${key}`);
+        return leaseOf(key, ttlSeconds);
+      },
+      // Only the dynamic credential is renewable; the KV keys are read again.
+      renew: async (leaseId: string, ttlSeconds: number) => {
+        calls.push(`renew ${leaseId.split('-')[1]}`);
+        if (!leaseId.startsWith('lease-DB_PASSWORD-')) throw Object.assign(new Error('kv'), { code: 'VAULT_LEASE_NOT_RENEWABLE' });
+        return { leaseId, key: 'DB_PASSWORD', value: `DB_PASSWORD-v${versions.DB_PASSWORD}`, expiresAtMs: clock.nowMs() + ttlSeconds * 1000 };
+      },
+      revoke: async (leaseId: string) => void revoked.push(leaseId),
+      redact: (t: string) => t,
+    }), vaultSchema);
+    const updates: Record<string, string>[] = [];
+    const model = fakeDriver('fake-model', 'model@1', () => ({ updateSecrets: (secrets: Record<string, string>) => void updates.push({ ...secrets }) }));
+    const telemetry = fakeDriver('fake-telemetry', 'telemetry@1', () => ({}));
+    const errors: string[] = [];
+    const loaded = await instantiateDriversFromProfile({
+      profile: {
+        id: 'test',
+        version: '0.1.0',
+        description: 'test',
+        bindings: {
+          vault: { driver: 'rotating-vault', config: {}, secrets: {} },
+          model: { driver: 'fake-model', config: {}, secrets: { apiKey: 'vault:MODEL_API_KEY', dbPassword: 'vault:DB_PASSWORD', region: 'eu' } },
+          telemetry: { driver: 'fake-telemetry', config: {}, secrets: { key: 'vault:TELEMETRY_KEY' } },
+        },
+      },
+      definitions: new Map([
+        ['vault', rotatingVault],
+        ['model', model],
+        ['telemetry', telemetry],
+      ]),
+      clock,
+      ids,
+      // Leases of 0.2 s refreshed after 0.14 s, so the test sees several rounds.
+      secretRefresh: { ttlSeconds: 0.2, onError: (err, port) => void errors.push(`${port}: ${err.message}`) },
+    });
+    try {
+      const until = async (condition: () => boolean, label: string) => {
+        for (let waited = 0; !condition(); waited += 20) {
+          if (waited > 3_000) throw new Error(`timed out waiting for ${label}`);
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      };
+      await until(() => calls.filter((c) => c === 'renew DB_PASSWORD').length >= 2, 'two renewals');
+      assert.deepEqual(updates, [], 'nothing changed, nothing handed over');
+
+      versions.MODEL_API_KEY = 2;
+      await until(() => updates.length >= 1, 'the rotated key handed over');
+      assert.deepEqual(updates[0], { apiKey: 'MODEL_API_KEY-v2', dbPassword: 'DB_PASSWORD-v1', region: 'eu' });
+      assert.ok(revoked.some((id) => id.startsWith('lease-MODEL_API_KEY-')), 'the replaced lease is revoked');
+
+      versions.TELEMETRY_KEY = 2;
+      await until(() => errors.length >= 1, 'the report for a driver without updateSecrets');
+      assert.match(errors[0]!, /^telemetry: driver "fake-telemetry" was given new values for key but has no updateSecrets hook/);
+    } finally {
+      await loaded.stop();
+    }
+    const after = calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    assert.equal(calls.length, after, 'stop() ends the refreshing');
+  });
+
   it("review #23/#27: vault failures that are not a missing key fail boot, as does the vault's own missing secret", async () => {
     const vaultSchema = { type: 'object' as const, additionalProperties: false, properties: {} };
     // A vault that is misconfigured: its error mentions "missing" but is not VAULT_KEY_NOT_FOUND.

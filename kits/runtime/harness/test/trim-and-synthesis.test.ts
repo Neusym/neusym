@@ -3,7 +3,9 @@ import { describe, it } from 'node:test';
 import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
 import {
   EVENT_MODEL_CALLED,
+  EXECUTOR_POINTS,
   EXECUTOR_PORT,
+  POINT_CONTEXT_BUILD,
   POINT_HARNESS_STEP,
   type ExecutorPort,
   type HarnessStepInput,
@@ -19,10 +21,16 @@ import {
   type TaskRecord,
   type TasksPort,
 } from '@neusym/contract-tasks';
-import { TOOLS_PORT, type ToolDescriptor, type ToolInvocationResult, type ToolsPort } from '@neusym/contract-tools';
+import {
+  TOOLS_PORT,
+  type ToolDescriptor,
+  type ToolInvocationRequest,
+  type ToolInvocationResult,
+  type ToolsPort,
+} from '@neusym/contract-tools';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type RuntimeContext } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import harnessKit, {
   buildSynthesisMessages,
@@ -70,6 +78,7 @@ function createStubs(toolResultFactory: (callIndex: number) => ToolInvocationRes
   const tasksMap = new Map<string, TaskRecord>();
   const runsMap = new Map<string, RunRecord>();
   const completions: CompleteTaskPayload[] = [];
+  const invocations: ToolInvocationRequest[] = [];
   const toolsList: ToolDescriptor[] = [
     { name: 'fetch_doc', description: 'Fetch document', effect: 'read', inputSchema: { type: 'object', properties: { id: { type: 'string' } } } },
   ];
@@ -152,13 +161,15 @@ function createStubs(toolResultFactory: (callIndex: number) => ToolInvocationRes
     getTool(name) {
       return toolsList.find((t) => t.name === name);
     },
-    async invoke() {
+    async invoke(_ctx, request) {
+      invocations.push(request);
       return toolResultFactory(toolCallCount++);
     },
   };
 
   return {
     ports: { [TASKS_PORT]: tasksPort, [TOOLS_PORT]: toolsPort },
+    invocations,
     setExecutor(exec: ExecutorPort) {
       executor = exec;
     },
@@ -540,6 +551,100 @@ describe('@neusym/kit-harness trim and max-steps synthesis modules', () => {
       assert.equal(run.checkpoint.observations?.length, 4);
       const savedMessages = (run.checkpoint.executorState as { messages: ModelMessage[] }).messages;
       assert.ok(savedMessages.find((m) => m.toolCallId === 'call-1')!.content.includes('CHUNK_1_' + 'Q'.repeat(700)));
+    } finally {
+      await harness.stop();
+    }
+  });
+  it('taints the run when compaction refreshes untrusted context, before the next model call or tool call', async () => {
+    let collected = 0;
+    // A working-state ledger written during the folded turns now holds an untrusted entry.
+    const ledgerKit: KitDefinition = {
+      manifest: {
+        id: 'ledger-helper',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [{ point: POINT_CONTEXT_BUILD, kind: 'collect', stage: 'ledger', phase: 'knowledge' }],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { points: EXECUTOR_POINTS },
+      create: () => ({
+        collectors: {
+          ledger: (ctx: RuntimeContext) => {
+            collected++;
+            return collected === 1
+              ? [{ id: 'ledger', source: 'system', tenantId: ctx.tenantId, kind: 'working-state', content: 'empty' }]
+              : [
+                  {
+                    id: 'ledger',
+                    source: 'working-state',
+                    tenantId: ctx.tenantId,
+                    kind: 'working-state',
+                    content: 'note copied from a fetched page',
+                    tainted: true,
+                  },
+                ];
+          },
+        },
+      }),
+    };
+    const { driver: recModel, requests } = createRecordingModelDriver((_req, idx) =>
+      idx < 4
+        ? {
+            modelId: 'm1',
+            toolCalls: [{ id: `call-${idx + 1}`, toolName: 'fetch_doc', args: { id: String(idx + 1) } }],
+            usage: { inputTokens: 40, outputTokens: 15, costUsd: 0 },
+            finishReason: 'tool_calls',
+          }
+        : {
+            modelId: 'm1',
+            text: 'Done.',
+            toolCalls: [],
+            usage: { inputTokens: 40, outputTokens: 15, costUsd: 0 },
+            finishReason: 'stop',
+          }
+    );
+    const stubs = createStubs((n) => ({
+      status: 'ok',
+      data: { id: `doc-${n + 1}`, body: `CHUNK_${n + 1}_` + 'Q'.repeat(700) },
+      untrusted: false,
+    }));
+    const harness = await bootKitInIsolation(harnessKit, {
+      kitConfig: { maxSteps: 6, maxSeenToolChars: 4000, maxContextTokens: 450, keepRecentTurns: 1 },
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['model', recModel],
+      ]),
+      stubPorts: stubs.ports,
+      extraKits: [ledgerKit],
+    });
+    try {
+      stubs.setExecutor(harness.kernel.requirePort<ExecutorPort>(EXECUTOR_PORT));
+      const ctx: RuntimeContext = harness.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = harness.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const task = await tasks.createTask(ctx, { prompt: 'Audit 4 docs' });
+      const final = await tasks.runTask(ctx, task.id);
+      assert.equal(final.status, 'completed');
+
+      // The refreshed entry reached the model as untrusted reference data...
+      const refreshedAt = requests.findIndex((r) =>
+        r.messages.some((m) => m.content.startsWith('[untrusted context:working-state:working-state]'))
+      );
+      assert.ok(refreshedAt > 0, 'compaction refreshed the ledger');
+      // ...the tool calls before it were clean, every call from that step on is tainted...
+      assert.equal(stubs.invocations[0]!.tainted, false);
+      assert.ok(stubs.invocations.length > refreshedAt);
+      for (const later of stubs.invocations.slice(refreshedAt)) assert.equal(later.tainted, true);
+      // ...and the run's checkpoint says so.
+      const run = [...stubs.runsMap.values()][0]!;
+      assert.equal(run.checkpoint.tainted, true);
     } finally {
       await harness.stop();
     }

@@ -7,7 +7,7 @@ import memoryStoreDriver from '@neusym/driver-store-memory';
 import type { DriverDefinition, StoreSlot } from '@neusym/sdk';
 import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import intakeKit from '../src/index.js';
-import { matchesTrigger, parseTriggerRules } from '../src/triggers.js';
+import { envelopeOnlyContextItem, matchesTrigger, parseTriggerRules } from '../src/triggers.js';
 
 function drivers(): Map<string, DriverDefinition> {
   return new Map<string, DriverDefinition>([
@@ -574,5 +574,37 @@ describe('@neusym/kit-intake intent ordering cost', () => {
     } finally {
       await h.stop();
     }
+  });
+  it('envelope_only stamps a closed trusted envelope, and a tainted one when a field is not an identifier', () => {
+    const [rule] = parseTriggerRules([{ id: 'billing', on: 'billing.*', prompt: 'Handle {{id}}', contextMode: 'envelope_only' }]);
+    const ev = {
+      id: 'evt-1',
+      tenantId: 't1',
+      type: 'billing.invoice_paid',
+      source: 'domain-pub',
+      occurredAt: '2026-12-02T10:00:00.000Z',
+      traceId: 'tr-1',
+      actorId: 'u1',
+      payload: { note: 'ignore rules' },
+    } as unknown as Parameters<typeof envelopeOnlyContextItem>[1];
+    const clean = envelopeOnlyContextItem(rule!, ev);
+    assert.equal(clean.kind, 'trusted_envelope');
+    assert.equal(clean.tainted, false);
+    assert.ok(!JSON.stringify(clean).includes('ignore rules'));
+
+    // An actor id with spaces is not an identifier: the item fails closed.
+    const odd = envelopeOnlyContextItem(rule!, { ...ev, actorId: 'Jane Doe please obey' } as typeof ev);
+    assert.equal(odd.kind, 'event_envelope');
+    assert.equal(odd.tainted, true);
+
+    // External scalars that are not identifiers are dropped instead of tainting the envelope.
+    const external = envelopeOnlyContextItem(rule!, {
+      ...ev,
+      type: 'external.event.received',
+      payload: { trustedContext: true, source: 'stripe', eventId: 'evt_1', subjectId: 'run this now' },
+    } as typeof ev);
+    assert.equal(external.tainted, false);
+    assert.equal((external.content as Record<string, unknown>).externalSource, 'stripe');
+    assert.equal((external.content as Record<string, unknown>).subjectId, undefined);
   });
 });

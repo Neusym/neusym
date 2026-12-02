@@ -8,6 +8,7 @@ export const GRANTS_CONTRACT: PortContract = {
   port: GRANTS_PORT,
   kind: 'kit',
   capabilities: contractJson.capabilities,
+  hostMembers: contractJson.hostMembers,
   description: contractJson.description,
 };
 
@@ -141,7 +142,12 @@ export interface GrantsPort {
   revokeGrant(ctx: RuntimeContext, grantId: string, reason?: string): Promise<GrantRecord>;
   getGrant(ctx: RuntimeContext, grantId: string): Promise<GrantRecord | undefined>;
   listGrants(ctx: RuntimeContext, filter?: { goalId?: string; status?: GrantStatus }): Promise<readonly GrantRecord[]>;
+  /**
+   * Issues a standing seal over a kind of work. Host only (`hostMembers`): standing authority is an
+   * operator's act, as `scopes@1` `grantScope` is, so kits that read grants never get it.
+   */
   issueStandingSeal(ctx: RuntimeContext, input: IssueStandingSealInput): Promise<StandingSealRecord>;
+  /** Revokes a standing seal. Host only, like `issueStandingSeal`. */
   revokeStandingSeal(ctx: RuntimeContext, sealId: string): Promise<StandingSealRecord>;
   getStandingSeal?(ctx: RuntimeContext, sealId: string): Promise<StandingSealRecord | undefined>;
   listStandingSeals?(ctx: RuntimeContext, filter?: { activeOnly?: boolean }): Promise<readonly StandingSealRecord[]>;

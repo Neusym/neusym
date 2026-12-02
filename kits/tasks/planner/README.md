@@ -63,6 +63,9 @@ A finite plan can run a build → verify → retry loop by itself:
   `taskId` or `runId` of the named step's latest task, `structuredField` (the value at `path` in that task's
   `structuredOutput`), or (`artifactId`, with `artifacts@1`) that task's newest artifact matching `contentType` /
   `kind` / `key`. It must name a step this one depends on, directly or not (`INVALID_STEP_REFERENCE` otherwise). A reference that finds nothing fails the step with `STEP_REFERENCE_UNRESOLVED`.
+  A `structuredField` copied from a step whose run was tainted gives the new task an `input_taint` marker, so its
+  executor runs it tainted (a model-free tool call included). `taskId`, `runId` and `artifactId` are platform ids
+  and carry no taint: a tool that opens the artifact sees that artifact's own trust flag.
 - **Step criteria.** `acceptanceCriteria` go onto the step's task (`tasks@1` `TaskAcceptanceCriterion`) and are checked
   on top of the goal's, so a verification step can require trusted evidence its build step does not have.
 - **Retries.** When a step with `retry` does not complete and has attempts left, it and the steps in `rerun` (which it

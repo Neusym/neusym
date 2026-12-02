@@ -6,6 +6,7 @@ import type {
   ReleaseRow,
   SnapshotView,
   StreamEvent,
+  TargetStateView,
   TaskRow,
   TaskTreeView,
 } from './client.js';
@@ -60,7 +61,15 @@ export type FormKind = 'new-agent' | 'new-env';
 
 export type Effect =
   | { readonly t: 'refresh' }
-  | { readonly t: 'decide'; readonly approval: ApprovalRow; readonly decision: 'approved' | 'rejected' }
+  | {
+      readonly t: 'decide';
+      readonly approval: ApprovalRow;
+      readonly decision: 'approved' | 'rejected';
+      /** For an approval bound to its target's state: the hash of the state the person was shown. */
+      readonly currentTargetStateHash?: string;
+    }
+  /** Reads the current target state of a bound approval, so the person approves what they saw. */
+  | { readonly t: 'reviewTarget'; readonly approval: ApprovalRow }
   | { readonly t: 'reconcile'; readonly opKey: string; readonly status: 'CONFIRMED' | 'REJECTED' }
   | { readonly t: 'sweep' }
   | { readonly t: 'rollback'; readonly name: string }
@@ -184,6 +193,7 @@ export type Msg =
   | { readonly t: 'tree'; readonly taskId: string; readonly view: TaskTreeView | undefined }
   | { readonly t: 'envs'; readonly envs: readonly Environment[] }
   | { readonly t: 'pickAgent'; readonly id: string; readonly name: string }
+  | { readonly t: 'targetState'; readonly approval: ApprovalRow; readonly view: TargetStateView | undefined }
   | { readonly t: 'log'; readonly text: string };
 
 // ---------------------------------------------------------------------------------------------

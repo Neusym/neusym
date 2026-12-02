@@ -53,6 +53,22 @@ export const CODE_DECLASSIFICATION_SCHEMA_FAILED = 'DECLASSIFICATION_SCHEMA_FAIL
  * denied the call it would serve. The error also carries the guard's own `guardCode` and `decidedBy`.
  */
 export const CODE_TARGET_STATE_READ_DENIED = 'TARGET_STATE_READ_DENIED' as const;
+/**
+ * `ToolsPort.readTargetState` refused: the arguments that identify the target (its
+ * `targetStateKeyFields`, else all of them) hold a redacted secret value, as an approval's stored
+ * arguments do, so a read would look at the wrong thing. Nothing is leased or read.
+ */
+export const CODE_TARGET_STATE_ARGS_REDACTED = 'TARGET_STATE_ARGS_REDACTED' as const;
+/**
+ * `ToolsPort.probeOperation` refused before leasing or probing: the read-only `action.authorize`
+ * precheck (as a `read` of the tool, without the operation key) denied it, for example a revoked
+ * scope, a tenant or actor mismatch or a policy denial. Carries the guard's `guardCode`/`decidedBy`.
+ */
+export const CODE_OPERATION_PROBE_DENIED = 'OPERATION_PROBE_DENIED' as const;
+/** An `execute`/`commit` call that lacks one of its tool's `opKeyFields`, so it has no business key. */
+export const CODE_OP_KEY_FIELD_MISSING = 'OP_KEY_FIELD_MISSING' as const;
+/** Prefix of the operation keys the gateway makes up for a write that has neither an `opKey` nor `opKeyFields`. */
+export const AUTO_OP_KEY_PREFIX = 'auto:' as const;
 
 /** Hard upper bound on `maxLength` for any declassified string field (characters). */
 export const MAX_DECLASSIFY_STRING_LENGTH = 256 as const;
@@ -63,7 +79,7 @@ export const MAX_DECLASSIFY_DEPTH = 4 as const;
 /** Default maximum serialized UTF-8 byte size for a declassified tool output payload. */
 export const DEFAULT_MAX_DECLASSIFY_BYTES = 8_192 as const;
 
-const DECLASSIFY_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+const DECLASSIFY_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
 /**
  * Declares that a `read`-effect tool transforms untrusted external inputs into strictly bounded,
@@ -227,8 +243,9 @@ export function findUnsafeDeclassificationSchema(
 /**
  * Checks runtime content constraints on a declassified payload beyond JSON Schema:
  * - Total serialized UTF-8 size must not exceed `maxBytes`.
- * - No string value may contain ASCII control characters (including newlines, carriage returns,
- *   tabs, or NUL bytes) that could smuggle multiline prompt-injection framing.
+ * - No string value may contain control characters (ASCII and C1, including newlines, carriage
+ *   returns, tabs, NUL bytes and NEL) or the Unicode line and paragraph separators (U+2028,
+ *   U+2029), any of which could smuggle multiline prompt-injection framing.
  */
 export function findDisallowedDeclassifiedContent(
   value: unknown,
@@ -326,6 +343,19 @@ export interface ToolInvokeEnv {
   readonly callId?: string;
   /** Idempotency / operation key supplied for this invocation, for forwarding to remotely idempotent APIs. */
   readonly opKey?: string;
+  /**
+   * For a tool that reads its target (`readTargetState`): the digest of the target state this call
+   * was authorized for (`ActionProposal.targetStateHash`), read just before `action.authorize`. A
+   * tool whose system supports a conditional write (an ETag, a version check) can send it, so a
+   * change after authorization fails the write instead of overwriting it.
+   */
+  readonly targetStateHash?: string;
+  /**
+   * True when the calling run's context is tainted (the request's `tainted`). A tool that starts
+   * other work (a delegated task, a queued job) carries it onto that work, so taint is never lost
+   * between runs. Absent when the caller did not say.
+   */
+  readonly tainted?: boolean;
 }
 
 export interface ToolProbeInput {
@@ -360,6 +390,18 @@ export interface ToolDefinition {
    */
   readonly idempotentByOpKey?: boolean;
   /**
+   * For an `execute` or `commit` tool: the top-level arguments that name the business operation
+   * (an invoice id and payment date, an order number). The gateway keys the call on them, as
+   * `<opKeyPrefix ?? tool name>:<sha256 of those fields>`, so the same operation is the same
+   * journal record whichever task, run or model call makes it, and a retry or a duplicate is
+   * replayed instead of done twice. A call missing one of them is refused (`OP_KEY_FIELD_MISSING`).
+   * Without it, a call with no `opKey` of its own gets an `auto:` key scoped to its task, run and
+   * model call id.
+   */
+  readonly opKeyFields?: readonly string[];
+  /** Prefix of keys built from `opKeyFields` (default: the tool name). */
+  readonly opKeyPrefix?: string;
+  /**
    * Opt-in marker for `read`-effect tools that have no side effects, never return `wait`, and are
    * safe to run concurrently alongside other `parallelSafe` read tools in a single harness turn.
    */
@@ -386,6 +428,13 @@ export interface ToolDefinition {
    * instead of acting on what nobody saw. Only called in live work.
    */
   readTargetState?(args: Record<string, unknown>, env: ToolInvokeEnv): unknown;
+  /**
+   * Top-level argument names that identify what `readTargetState` reads (an invoice id, a record
+   * key). A read from an approval's stored arguments, whose leased secret values are redacted,
+   * needs only these intact; without it, every argument must be. Declare them when a call's
+   * arguments may hold a secret that does not pick the target (a token, a password).
+   */
+  readonly targetStateKeyFields?: readonly string[];
   /**
    * Optional read-only remote reconciliation probe invoked on `UNKNOWN` journal records to settle
    * ambiguous external calls without human intervention.
@@ -415,6 +464,12 @@ export type ToolDescriptor = Readonly<Omit<ToolDefinition, 'execute' | 'readTarg
 export interface ToolInvocationRequest {
   toolName: string;
   args: Record<string, unknown>;
+  /**
+   * The operation key of an `execute`/`commit` call, which the journal records and replays it by.
+   * When absent the gateway sets one before any guard runs: from the tool's `opKeyFields`, else an
+   * `auto:` key from the task, run, `callId`, tool and arguments. Guards, `action.execute`
+   * intercepts and the tool (`ToolInvokeEnv.opKey`) all see that same key.
+   */
   opKey?: string;
   goalId?: string;
   goalRevision?: number;
@@ -443,6 +498,12 @@ export interface ToolInvocationResult {
   untrusted?: boolean;
   /** True when an allowlisted declassifying tool's output passed bounded schema validation and cleared `untrusted`. */
   declassified?: boolean;
+  /**
+   * True when the call's operation key was already CONFIRMED in `operations@1` for the same tool
+   * and arguments: the recorded outcome is returned and nothing runs again. Authorized as a read
+   * of that record, so no approval, grant or budget is spent a second time.
+   */
+  idempotentReplay?: boolean;
   /** For `denied` and `require_approval`: the deciding guard stage (`kit:stage`), authority kit or `kernel`. */
   decidedBy?: string;
   /**
@@ -478,6 +539,15 @@ export interface ActionCompletedPayload {
   readonly durationMs?: number;
   /** True when the invocation succeeded via workspace-allowlisted structured taint declassification. */
   readonly declassified?: boolean;
+  /** True when the recorded outcome of an already CONFIRMED operation was returned (nothing ran). */
+  readonly idempotentReplay?: boolean;
+  /**
+   * For a call that did not end `ok` (nor `require_approval`): a short hash of its arguments (keys
+   * sorted), so two failures can be told apart by what was asked without the arguments on the bus.
+   */
+  readonly argsHash?: string;
+  /** For such a call with a reason: a short hash of the reason with incidental detail normalized. */
+  readonly reasonHash?: string;
 }
 
 export interface ToolsPort {
@@ -502,7 +572,9 @@ export interface ToolsPort {
    * tool cannot read its target. The read leases the tool's credential and reaches the live system,
    * so it first runs the read-only `action.authorize` precheck that `invoke` runs (with `ctx`, the
    * tool and `args`): when that denies (a kill switch, a revoked grant, a policy denial), it rejects
-   * with `TARGET_STATE_READ_DENIED` and nothing is leased or read. A read that throws rejects with
+   * with `TARGET_STATE_READ_DENIED` and nothing is leased or read. When the arguments that pick the
+   * target hold a redacted value (`[REDACTED]`, as an approval's stored copy does), it rejects with
+   * `TARGET_STATE_ARGS_REDACTED` instead of reading the wrong thing. A read that throws rejects with
    * its message redacted and its `code` kept. Optional, so providers without target reads keep
    * compiling.
    */
@@ -510,8 +582,11 @@ export interface ToolsPort {
   /**
    * Executes a registered tool's read-only `probeOperation` hook (with credential leasing, secret
    * redaction, and optional allowlisted declassification) to reconcile an `UNKNOWN` operation.
-   * Undefined outside live work or for a tool without the hook. A probe that throws rejects with
-   * its message redacted and its `code` kept.
+   * Before leasing anything it runs the read-only `action.authorize` precheck as a `read` of the
+   * tool (a probe changes nothing, so a kill switch does not stop it; scope, tenant and policy
+   * guards do) and rejects with `OPERATION_PROBE_DENIED` when that denies. Undefined outside live
+   * work or for a tool without the hook. A probe that throws rejects with its message redacted
+   * and its `code` kept.
    */
   probeOperation?(ctx: RuntimeContext, toolName: string, input: ToolProbeInput): Promise<ToolProbeResult | undefined>;
 }

@@ -51,7 +51,8 @@ function settleVerdictQuorum(
   if (quorumMode === 'threshold') {
     const needed = Math.min(reviewerCount, Math.max(1, minApproveCount ?? reviewerCount));
     if (approveCount >= needed) return 'approved';
-    if (rejectCount >= needed && approveCount === 0) return 'rejected';
+    // Rejected once so many reviewers rejected that `needed` approvals can no longer be reached.
+    if (rejectCount > reviewerCount - needed) return 'rejected';
     return 'disagreed';
   }
   if (approveCount === reviewerCount) return 'approved';

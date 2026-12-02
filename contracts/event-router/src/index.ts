@@ -61,6 +61,8 @@ export interface RouteTargetSpec {
    * - `tainted_payload` (default): attaches the source event payload as `tainted: true`.
    * - `envelope_only`: attaches only kernel-stamped scalar envelope metadata (`tainted: false`)
    *   so clean downstream actors stay untainted and read raw data through a `declassifies` tool.
+   *   It is a tasks@1 `trusted_envelope` item; when a field is not an identifier-like scalar it is
+   *   attached tainted instead (`findUntrustedEnvelopeContent`).
    */
   readonly contextMode?: RouteContextMode;
 }

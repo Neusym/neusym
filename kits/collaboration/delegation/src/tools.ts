@@ -9,13 +9,73 @@ import {
   type DelegationPort,
 } from '@neusym/contract-delegation';
 import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
-import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import { spawnBatchInternal } from './batches.js';
-import { SIGNAL_WAITING } from './constants.js';
+import { TOOLS_PORT, type ToolInvokeEnv, type ToolsPort } from '@neusym/contract-tools';
+import type { ContextItem } from '@neusym/sdk';
+import { delegationTaintItem, spawnBatchInternal } from './batches.js';
+import { CODE_TAINTED_DELEGATION_FORBIDDEN, DELEGATION_CALLER_SOURCE, SIGNAL_WAITING } from './constants.js';
 import { codedError, formatFinishedDelegation, requireNonEmptyString, validateBatchItem } from './helpers.js';
 import { haltChildBestEffort } from './lifecycle.js';
 import { resolveWaitTimeoutMs } from './timeouts.js';
-import type { DelegationRuntime } from './types.js';
+import type { BatchItem, DelegationRuntime } from './types.js';
+
+/**
+ * Carries the calling run's taint onto the items a delegation tool starts, before any child exists.
+ *
+ * - Context items the calling model wrote are its output, never platform context: they get the
+ *   `delegation:caller` source (not a trusted one) and keep `tainted: true` if either side says so.
+ * - A tainted caller marks every child with the parent taint item (also added later from the parent
+ *   run's checkpoint; this covers taint picked up earlier in the same turn).
+ * - A tainted caller's `procedureInput` goes straight into a model-free executor's tool arguments.
+ *   It is refused unless the item's worker role is in `taintedProcedureInputRoles`: the child is
+ *   tainted either way, but refusing here stops the laundering attempt before it is a task at all.
+ */
+async function carryCallerTaint(
+  rt: DelegationRuntime,
+  env: ToolInvokeEnv,
+  parentTaskId: string,
+  items: readonly BatchItem[]
+): Promise<{ readonly items: BatchItem[] } | { readonly refusal: { untrusted: false; data: Record<string, unknown> } }> {
+  let tainted = env.tainted === true;
+  if (!tainted) {
+    const parentRun = await rt.tasks.getLatestRunForTask(env.ctx, parentTaskId);
+    tainted = parentRun?.checkpoint.tainted === true;
+  }
+  if (tainted) {
+    const forbidden = items.findIndex(
+      (item) =>
+        item.procedureInput !== undefined &&
+        (item.workerRole === undefined || !rt.taintedProcedureInputRoles.has(item.workerRole))
+    );
+    if (forbidden >= 0) {
+      const role = items[forbidden]!.workerRole;
+      return {
+        refusal: {
+          untrusted: false,
+          data: {
+            status: 'denied',
+            code: CODE_TAINTED_DELEGATION_FORBIDDEN,
+            reason: `This run's context is tainted, so it cannot hand a procedureInput to ${
+              role !== undefined ? `worker role "${role}"` : 'a task with no worker role'
+            } (item ${forbidden}); an operator may allow the role in taintedProcedureInputRoles.`,
+          },
+        },
+      };
+    }
+  }
+  const marker = tainted ? delegationTaintItem(env.ctx, parentTaskId) : undefined;
+  return {
+    items: items.map((item) => {
+      const callerItems: ContextItem[] = (item.contextItems ?? []).map((c) => ({
+        ...c,
+        source: DELEGATION_CALLER_SOURCE,
+        tenantId: env.ctx.tenantId,
+        tainted: tainted || c.tainted === true,
+      }));
+      if (marker) callerItems.push(marker);
+      return callerItems.length > 0 ? { ...item, contextItems: callerItems } : item;
+    }),
+  };
+}
 
 export function registerDelegationTools(rt: DelegationRuntime, delegationPort: DelegationPort): void {
   const { handles } = rt;
@@ -89,6 +149,8 @@ export function registerDelegationTools(rt: DelegationRuntime, delegationPort: D
 
         const res = await delegationPort.spawn(env.ctx, {
           parentTaskId,
+          // Taint picked up earlier in this turn is not on the parent's checkpoint yet.
+          ...(env.tainted === true ? { contextItems: [delegationTaintItem(env.ctx, parentTaskId)] } : {}),
           prompt: args.prompt as string,
           ...(typeof args.assignee === 'string' ? { assignee: args.assignee } : {}),
           ...(typeof args.arbiterId === 'string' ? { arbiterId: args.arbiterId } : {}),
@@ -182,23 +244,25 @@ export function registerDelegationTools(rt: DelegationRuntime, delegationPort: D
             },
           };
         }
+        const carried = await carryCallerTaint(rt, env, parentTaskId, [
+          {
+            prompt: args.prompt as string,
+            ...(typeof args.assignee === 'string' ? { assignee: args.assignee } : {}),
+            ...(typeof args.arbiterId === 'string' ? { arbiterId: args.arbiterId } : {}),
+            ...(typeof args.workerRole === 'string' ? { workerRole: args.workerRole } : {}),
+            ...(typeof args.agentDefId === 'string' ? { agentDefId: args.agentDefId } : {}),
+            ...(args.procedureInput !== undefined
+              ? { procedureInput: args.procedureInput as Readonly<Record<string, unknown>> }
+              : {}),
+            ...(env.ctx.runId !== undefined ? { parentRunId: env.ctx.runId } : {}),
+            ...(env.callId !== undefined ? { callId: env.callId } : {}),
+          },
+        ]);
+        if ('refusal' in carried) return carried.refusal;
         const res = await spawnBatchInternal(rt, env.ctx, {
           parentTaskId,
           ...(typeof args.batchKey === 'string' ? { batchKey: args.batchKey } : {}),
-          items: [
-            {
-              prompt: args.prompt as string,
-              ...(typeof args.assignee === 'string' ? { assignee: args.assignee } : {}),
-              ...(typeof args.arbiterId === 'string' ? { arbiterId: args.arbiterId } : {}),
-              ...(typeof args.workerRole === 'string' ? { workerRole: args.workerRole } : {}),
-              ...(typeof args.agentDefId === 'string' ? { agentDefId: args.agentDefId } : {}),
-              ...(args.procedureInput !== undefined
-                ? { procedureInput: args.procedureInput as Readonly<Record<string, unknown>> }
-                : {}),
-              ...(env.ctx.runId !== undefined ? { parentRunId: env.ctx.runId } : {}),
-              ...(env.callId !== undefined ? { callId: env.callId } : {}),
-            },
-          ],
+          items: carried.items,
         });
         if (!res.admitted) {
           return {
@@ -265,10 +329,12 @@ export function registerDelegationTools(rt: DelegationRuntime, delegationPort: D
           ...(env.ctx.runId !== undefined ? { parentRunId: env.ctx.runId } : {}),
           ...(env.callId !== undefined ? { callId: env.callId } : {}),
         }));
+        const carried = await carryCallerTaint(rt, env, parentTaskId, validatedItems);
+        if ('refusal' in carried) return carried.refusal;
         const res = await spawnBatchInternal(rt, env.ctx, {
           parentTaskId,
           ...(typeof args.batchKey === 'string' ? { batchKey: args.batchKey } : {}),
-          items: validatedItems,
+          items: carried.items,
         });
         if (!res.admitted) {
           return {

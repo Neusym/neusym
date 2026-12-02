@@ -14,7 +14,14 @@ import { NOTIFIER_PORT, type NotifierDriver } from '@neusym/contract-notifier';
 import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
 import { COMPLETION_NEEDS_RECONCILIATION, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
-import { EVENT_ACTION_COMPLETED, TOOLS_PORT, type ActionCompletedPayload, type ToolsPort } from '@neusym/contract-tools';
+import {
+  EVENT_ACTION_COMPLETED,
+  POINT_ACTION_AUTHORIZE,
+  TOOLS_POINTS,
+  TOOLS_PORT,
+  type ActionCompletedPayload,
+  type ToolsPort,
+} from '@neusym/contract-tools';
 import memoryBlobsDriver from '@neusym/driver-blobs-memory';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import scriptedModelDriver, { type ScriptedModel, type ScriptedTurn } from '@neusym/driver-model-scripted';
@@ -380,7 +387,7 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
           return { untrusted: false, data: { paymentId: `pay-${payments}`, to: args.to, amount: args.amount } };
         },
       });
-      const call = { toolName: 'bank.send_payment', args: { to: 'acme', amount: 120 } };
+      const call = { toolName: 'bank.send_payment', args: { to: 'acme', amount: 120 }, callId: 'pay-1' };
 
       // With approvals and action-gate both loaded, a commit with no grant waits for a person instead
       // of being denied for the grant only an approval can issue.
@@ -396,8 +403,14 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
       assert.equal((await tools.invoke(agentCtx, call)).status, 'ok');
       assert.equal(payments, 1);
 
-      // The approval and its single-use grant are spent: the same payment again needs a new approval.
-      const again = await tools.invoke(agentCtx, call);
+      // The same call made again (a retry) is the same operation: its recorded outcome comes back,
+      // without paying twice or asking anyone again.
+      const retried = await tools.invoke(agentCtx, call);
+      assert.deepEqual([retried.status, retried.idempotentReplay, retried.data?.paymentId], ['ok', true, 'pay-1']);
+      assert.equal(payments, 1);
+
+      // The approval and its single-use grant are spent: another payment of the same amount needs a new approval.
+      const again = await tools.invoke(agentCtx, { ...call, callId: 'pay-2' });
       assert.equal(again.status, 'require_approval');
       assert.equal(payments, 1);
     } finally {
@@ -748,8 +761,8 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
     );
   });
 
-  it('Rule 12 (Swap): replaces approvals with an alternative approvals@1 kit', async () => {
-    const altApprovals: KitDefinition = {
+  it('Rule 12 (Swap): replaces approvals with an alternative approvals@1 kit that brings its own approval guard', async () => {
+    const altApprovals = (withGuard: boolean): KitDefinition => ({
       manifest: {
         id: 'alt-approvals',
         version: '0.1.0',
@@ -760,12 +773,15 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
         owns: [],
         collections: [],
         runs: [],
-        contributes: [],
+        contributes: withGuard
+          ? [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'ask-a-person', phase: 'approval' }]
+          : [],
         events: { publishes: [], listens: [] },
         configSchema: EMPTY_CONFIG_SCHEMA,
       },
       contracts: {
         ports: [APPROVALS_CONTRACT],
+        points: TOOLS_POINTS,
       },
       create() {
         const stub: ApprovalsPort = {
@@ -785,11 +801,29 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
             return [];
           },
         };
-        return { ports: { [APPROVALS_PORT]: stub } };
+        return {
+          ports: { [APPROVALS_PORT]: stub },
+          ...(withGuard
+            ? {
+                guards: {
+                  'ask-a-person': (_c: unknown, proposal: { effect: string }) =>
+                    proposal.effect === 'commit'
+                      ? { decision: 'require_approval' as const, code: 'APPROVAL_REQUIRED', reason: 'A person decides commits.' }
+                      : { decision: 'abstain' as const },
+                },
+              }
+            : {}),
+        };
       },
-    };
+    });
 
-    const swapped = createCommitKits().map((k) => (k.manifest.id === 'approvals' ? altApprovals : k));
+    // An approvals@1 provider with no approval guard would leave commits unasked: Z8 refuses it.
+    await assert.rejects(
+      () => bootCommitWorkspace({ kits: createCommitKits().map((k) => (k.manifest.id === 'approvals' ? altApprovals(false) : k)) }),
+      /requires a guard in phase "approval" on "action.authorize"/
+    );
+
+    const swapped = createCommitKits().map((k) => (k.manifest.id === 'approvals' ? altApprovals(true) : k));
     const h = await bootCommitWorkspace({ kits: swapped });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });

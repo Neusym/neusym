@@ -1,10 +1,30 @@
 import type { OperationRecord } from '@neusym/contract-operations';
 import type { ActionAuthorizeInput, ActionExecuteOutput } from '@neusym/contract-tools';
-import { stableHash, StoreError } from '@neusym/sdk';
-import { ACTION_OUTPUT_ENVELOPE_KEYS } from './constants.js';
+import { sha256Hex, stableHash, StoreError, type StoredDoc } from '@neusym/sdk';
+import { ACTION_OUTPUT_ENVELOPE_KEYS, OPERATIONS_COLLECTION } from './constants.js';
 
+/**
+ * The document id an operation is journaled under: 128 bits of SHA-256 of its key, so distinct keys
+ * never share a record (review: the 53-bit hash this replaces could collide at scale).
+ */
 export function opDocId(opKey: string): string {
+  return `op_${sha256Hex(opKey).slice(0, 32)}`;
+}
+
+/** The id records written before `opDocId` used SHA-256 were stored under; read, never written. */
+export function legacyOpDocId(opKey: string): string {
   return `op_${stableHash(opKey)}`;
+}
+
+/** An operation's record: under its id, else under the id it had before (an older journal's record). */
+export async function findOperationDoc(
+  store: { get<T>(collection: string, id: string): Promise<StoredDoc<T> | undefined> },
+  opKey: string
+): Promise<StoredDoc<OperationRecord> | undefined> {
+  const current = await store.get<OperationRecord>(OPERATIONS_COLLECTION, opDocId(opKey));
+  if (current) return current;
+  const legacy = await store.get<OperationRecord>(OPERATIONS_COLLECTION, legacyOpDocId(opKey));
+  return legacy?.data.opKey === opKey ? legacy : undefined;
 }
 
 export function isCasConflict(err: unknown): boolean {

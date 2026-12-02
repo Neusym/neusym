@@ -10,6 +10,7 @@
   "requires": [],
   "optional": [
     "approvals@1",
+    "releases@1",
     "tasks@1"
   ],
   "capabilities": [

@@ -40,6 +40,15 @@ export const CONTEXT_KIND_EXTERNAL_DOC = 'external_doc' as const;
 export const CONTEXT_KIND_ATTACHMENT = 'attachment' as const;
 /** Context sources whose content may be read as instructions. Every other source is untrusted. */
 export const TRUSTED_CONTEXT_SOURCES: readonly string[] = ['system', 'user', 'policy'];
+/**
+ * `ContextItem.kind` of the marker on a task whose inputs (its prompt, its `procedureInput`) were
+ * written from tainted context: a plan copied a tainted step's output into it, or a tainted parent
+ * delegated it. Every executor starts that task's run tainted, including a model-free one, whose
+ * tool arguments are those inputs. Other tainted items only taint a run whose model reads them.
+ */
+export const CONTEXT_KIND_INPUT_TAINT = 'input_taint' as const;
+/** Kinds that mark a task's inputs tainted: `input_taint`, and `delegation_taint`, its older name. */
+export const INPUT_TAINT_CONTEXT_KINDS: readonly string[] = [CONTEXT_KIND_INPUT_TAINT, 'delegation_taint'];
 
 /** Reference to a blob-backed multimodal attachment on a `ContextItem`. */
 export interface BlobAttachmentRef {

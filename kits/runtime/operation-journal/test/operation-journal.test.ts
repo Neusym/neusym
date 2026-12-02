@@ -6,7 +6,12 @@ import {
   OPERATIONS_PORT,
   type OperationsPort,
 } from '@neusym/contract-operations';
-import { COMPLETION_NEEDS_RECONCILIATION, POINT_TASK_COMPLETE } from '@neusym/contract-tasks';
+import {
+  COMPLETION_NEEDS_RECONCILIATION,
+  EVENT_SIGNAL_RESOLVED,
+  POINT_TASK_COMPLETE,
+  TASKS_EVENTS,
+} from '@neusym/contract-tasks';
 import {
   ACTION_OUTCOME_NOT_STARTED,
   POINT_ACTION_AUTHORIZE,
@@ -20,8 +25,9 @@ import {
 } from '@neusym/contract-tools';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
-import type { DriverDefinition, KitDefinition } from '@neusym/sdk';
+import type { DriverDefinition, KitDefinition, RuntimeHandles, StoredDoc } from '@neusym/sdk';
 import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
+import { findOperationDoc, legacyOpDocId, opDocId } from '../src/helpers.js';
 import operationJournalKit from '../src/index.js';
 
 const drivers = (): Map<string, DriverDefinition> =>
@@ -292,6 +298,165 @@ describe('@neusym/kit-operation-journal (standalone isolation & operations@1 con
       await call(run1, ok);
       await call(run1Again, ok);
       assert.equal(executions, 5);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a fired op-probe timer probes its UNKNOWN operation and settles it, without a sweep', async () => {
+    const clock = new FakeClock();
+    let probeCalls = 0;
+    // Stands in for the scheduler: it publishes the signal.resolved a fired timer would.
+    let schedulerHandles: RuntimeHandles | undefined;
+    const stubKit: KitDefinition = {
+      manifest: {
+        id: 'tools-and-scheduler-stub',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [TOOLS_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [EVENT_SIGNAL_RESOLVED], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      contracts: { ports: [TOOLS_CONTRACT], events: TASKS_EVENTS },
+      create(handles) {
+        schedulerHandles = handles;
+        const desc: ToolDescriptor = {
+          name: 'crm.post',
+          description: 'Posts to the CRM',
+          effect: 'execute',
+          inputSchema: { type: 'object', properties: {} },
+          supportsProbe: true,
+        };
+        const toolsPort: ToolsPort = {
+          registerTool() {},
+          listTools: () => [desc],
+          getTool: (name) => (name === 'crm.post' ? desc : undefined),
+          async invoke() {
+            return { status: 'ok', data: {}, untrusted: true };
+          },
+          async probeOperation() {
+            probeCalls++;
+            return { status: 'CONFIRMED', data: { posted: true } };
+          },
+        };
+        return { ports: { [TOOLS_PORT]: toolsPort } };
+      },
+    };
+    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', clock, driverDefinitions: drivers(), extraKits: [stubKit] });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', taskId: 'task-1', runId: 'run-1' });
+      await assert.rejects(
+        h.kernel.runIntercepts<ActionExecuteInput, ActionExecuteOutput>(
+          POINT_ACTION_EXECUTE,
+          ctx,
+          { toolName: 'crm.post', effect: 'execute', args: {}, opKey: 'crm:post-1' },
+          async () => {
+            throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+          }
+        )
+      );
+      const ops = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
+      assert.equal((await ops.getByOpKey(ctx, 'crm:post-1'))?.status, 'UNKNOWN');
+
+      // The scheduler fires the timer: nothing else runs, and the operation settles.
+      clock.advance(1000);
+      await schedulerHandles!.storeFor(ctx).commit({
+        events: [
+          {
+            type: EVENT_SIGNAL_RESOLVED,
+            source: 'tools-and-scheduler-stub',
+            traceId: ctx.traceId,
+            payload: { kind: 'timer', ref: 'op-probe:crm:post-1:1' },
+          },
+        ],
+      });
+      await h.kernel.drainEvents('tenant-a');
+      assert.equal(probeCalls, 1);
+      assert.equal((await ops.getByOpKey(ctx, 'crm:post-1'))?.status, 'CONFIRMED');
+
+      // A late or repeated timer for a settled operation does nothing.
+      await schedulerHandles!.storeFor(ctx).commit({
+        events: [{ type: EVENT_SIGNAL_RESOLVED, source: 'tools-and-scheduler-stub', traceId: ctx.traceId, payload: { kind: 'timer', ref: 'op-probe:crm:post-1:2' } }],
+      });
+      await h.kernel.drainEvents('tenant-a');
+      assert.equal(probeCalls, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('requireBusinessOpKeyOnWrite refuses a write keyed auto:, at authorize and at execute', async () => {
+    const h = await bootKitInIsolation(operationJournalKit, {
+      level: 'execute',
+      driverDefinitions: drivers(),
+      kitConfig: { requireBusinessOpKeyOnWrite: true },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1', taskId: 't-1', runId: 'r-1' });
+      const authorize = (opKey: string | undefined, effect: 'execute' | 'read' = 'execute') =>
+        h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, {
+          toolName: 'erp.post',
+          effect,
+          args: { amount: 5 },
+          ...(opKey !== undefined ? { opKey } : {}),
+        });
+      assert.equal((await authorize('auto:0123456789abcdef01234567')).code, 'BUSINESS_OP_KEY_REQUIRED');
+      assert.equal((await authorize(undefined)).code, 'BUSINESS_OP_KEY_REQUIRED');
+      assert.notEqual((await authorize('pay:INV-1')).decision, 'deny');
+      assert.notEqual((await authorize(undefined, 'read')).decision, 'deny', 'reads need no key');
+
+      let executions = 0;
+      await assert.rejects(
+        h.kernel.runIntercepts<ActionExecuteInput, ActionExecuteOutput>(
+          POINT_ACTION_EXECUTE,
+          ctx,
+          { toolName: 'erp.post', effect: 'execute', args: { amount: 5 } },
+          async () => {
+            executions++;
+            return { untrusted: false, data: {} };
+          }
+        ),
+        { code: 'BUSINESS_OP_KEY_REQUIRED' }
+      );
+      assert.equal(executions, 0);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('journals under a SHA-256 document id and still finds a record an older journal wrote', async () => {
+    assert.match(opDocId('pay:INV-1'), /^op_[0-9a-f]{32}$/);
+    assert.notEqual(opDocId('pay:INV-1'), legacyOpDocId('pay:INV-1'));
+    const docs = new Map<string, unknown>();
+    const store = {
+      async get<T>(_collection: string, id: string) {
+        return docs.has(id) ? ({ id, version: 3, data: docs.get(id) } as unknown as StoredDoc<T>) : undefined;
+      },
+    };
+    docs.set(legacyOpDocId('pay:INV-1'), { opKey: 'pay:INV-1', status: 'CONFIRMED' });
+    assert.equal((await findOperationDoc(store, 'pay:INV-1'))?.id, legacyOpDocId('pay:INV-1'));
+    // A legacy id holding another key (a collision of the old hash) is not taken for this one.
+    docs.set(legacyOpDocId('pay:INV-2'), { opKey: 'something-else', status: 'CONFIRMED' });
+    assert.equal(await findOperationDoc(store, 'pay:INV-2'), undefined);
+    docs.set(opDocId('pay:INV-1'), { opKey: 'pay:INV-1', status: 'UNKNOWN' });
+    assert.equal((await findOperationDoc(store, 'pay:INV-1'))?.id, opDocId('pay:INV-1'), 'the current id wins');
+  });
+
+  it('requireDurableStore refuses to start on a store that forgets on restart', async () => {
+    await assert.rejects(
+      () => bootKitInIsolation(operationJournalKit, { level: 'execute', driverDefinitions: drivers(), kitConfig: { requireDurableStore: true } }),
+      { code: 'DURABLE_STORE_REQUIRED' }
+    );
+    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', driverDefinitions: drivers() });
+    try {
+      const store = h.kernel.deployment.drivers.find((d) => d.port === 'store@1');
+      assert.equal(store?.capabilities?.includes('durable') ?? false, false, 'the memory store is not durable');
     } finally {
       await h.stop();
     }

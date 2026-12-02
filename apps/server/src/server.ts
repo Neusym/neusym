@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from 'node:http';
+import { createServer as createTlsServer, type Server as TlsServer } from 'node:https';
 import { A2A_PORT, type A2aPort } from '@neusym/contract-a2a';
 import type { A2aMessage } from '@neusym/contract-a2a-transport';
 import {
@@ -126,9 +127,11 @@ import {
 } from '@neusym/contract-proposals';
 import {
   RELEASES_PORT,
+  type CanaryPolicy,
   type ReleaseGateCriteria,
   type ReleaseState,
   type ReleasesPort,
+  type StartCanaryInput,
 } from '@neusym/contract-releases';
 import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@neusym/contract-rules';
 import { SAGA_PORT, type SagaPort, type SagaStatus } from '@neusym/contract-saga';
@@ -160,7 +163,7 @@ import {
   type WorkspaceTaskTreeNode,
   type WorkspaceUiPort,
 } from '@neusym/contract-workspace-ui';
-import type { Kernel } from '@neusym/kernel';
+import type { Kernel, KernelReadiness } from '@neusym/kernel';
 import {
   isValidSessionId,
   readEventPath,
@@ -186,6 +189,9 @@ import {
   RetentionTargetUnavailableError,
   type RetentionTarget,
 } from '@neusym/operator';
+import { createClientAddressResolver } from './client-address.js';
+import { PROMETHEUS_CONTENT_TYPE, ServerMetrics } from './metrics.js';
+import { createMemoryRateLimiter, type RateLimitDecision, type ServerRateLimiter } from './rate-limit.js';
 import { createServerIds, serverSystemClock } from './workspace.js';
 
 export type ServerRole = 'operator' | 'approver' | 'client';
@@ -242,6 +248,12 @@ export interface ServerWorkerLoopOptions {
   readonly refill?: boolean;
   readonly limit?: number;
   readonly onError?: (err: unknown) => void;
+  /**
+   * Tenants each tick sweeps (`sweepUnknown`, stalled saga compensations) from the start, before
+   * any of them makes a request. The tenants of `tokens` and `webhooks` are swept too, and every
+   * tenant that authenticates (an OIDC bearer included) is added as it is seen.
+   */
+  readonly tenantIds?: readonly string[];
 }
 
 export interface ServerRateLimitOptions {
@@ -275,7 +287,10 @@ export interface OperatorServerOptions {
    * with the request's method and path (no query string). Without it the error is lost. A throwing
    * listener is ignored.
    */
-  readonly onInternalError?: (err: unknown, request: { readonly method: string; readonly path: string }) => void;
+  readonly onInternalError?: (
+    err: unknown,
+    request: { readonly method: string; readonly path: string; readonly requestId?: string }
+  ) => void;
   /** Registered HMAC-signed webhook sources keyed by `:source` path segment. */
   readonly webhooks?: Readonly<Record<string, WebhookSourceConfig>>;
   readonly clock?: Clock;
@@ -292,6 +307,18 @@ export interface OperatorServerOptions {
   readonly maxConcurrentRequests?: number;
   /** Per-client fixed-window rate limit (default: 600 req / 60s; pass `false` to disable). */
   readonly rateLimit?: ServerRateLimitOptions | false;
+  /**
+   * Counts requests instead of the in-process fixed window `rateLimit` configures: one backed by a
+   * store all replicas share makes the limit hold across them. Ignored when `rateLimit` is `false`. A
+   * limiter that throws lets the request through and is reported to `onInternalError`.
+   */
+  readonly rateLimiter?: ServerRateLimiter;
+  /**
+   * Reverse proxies (addresses or CIDR ranges) whose `X-Forwarded-For` is believed. Behind them the
+   * client address that rate limits key on is the right-most address in the header that is not one
+   * of them; from anyone else the header is ignored. Default: none (the socket's peer is the client).
+   */
+  readonly trustedProxies?: readonly string[];
   /** Session-owner bindings remembered per tenant before the least recently used goes (default 10_000). */
   readonly maxTrackedSessionsPerTenant?: number;
   /** HTTP server headersTimeout in ms (default: 15_000). */
@@ -306,7 +333,10 @@ export interface OperatorServerOptions {
   readonly exposePublicAgentCard?: boolean;
   /** Largest artifact body served by `GET /artifacts/:id/content` in bytes (default: 1_048_576). */
   readonly maxArtifactResponseBytes?: number;
-  /** Poll interval for `GET /events/stream` in ms (default: 1_000). */
+  /**
+   * Fallback poll interval for `GET /events/stream` in ms (default: 15_000). A stream reads as soon as
+   * the kernel says its tenant's log changed (`watchEvents`); the poll only catches what no hint named.
+   */
   readonly eventStreamPollMs?: number;
   /** Maximum concurrent SSE streams across all tenants (default: 64). */
   readonly maxEventStreams?: number;
@@ -323,12 +353,43 @@ export interface OperatorServerOptions {
    * `?role=` (the workspace's worker-pool `allowedRoles` and tasks `allowedCreateRoles`).
    */
   readonly queueRoles?: readonly string[];
+  /**
+   * Bearer token a Prometheus scraper sends to `GET /metrics`; without it the route answers 404. A
+   * token of its own, apart from the principals: it reads process-wide counts only, never a
+   * tenant's data, and an operator token of one tenant cannot read counts that cover the others.
+   */
+  readonly metricsToken?: string;
+  /**
+   * Serves HTTPS with this certificate and key instead of plain HTTP. Without it, put a
+   * TLS-terminating proxy (or a service mesh sidecar) in front of anything but loopback.
+   */
+  readonly tls?: ServerTlsOptions;
+  /** Time each driver gets to answer a `GET /readyz` check before it counts as not ready (default 2_000 ms). */
+  readonly readinessTimeoutMs?: number;
+  /**
+   * Told when `GET /readyz` turns ready or not ready, or what fails changes, with each failing
+   * check's code and message (the probe's response names the checks only). A throwing listener is ignored.
+   */
+  readonly onReadinessChange?: (ready: boolean, failures: readonly ReadinessFailure[]) => void;
+}
+
+/** A check `GET /readyz` found failing: a bound driver (its port name), the worker loop, or the server itself. */
+export interface ReadinessFailure {
+  readonly check: string;
+  readonly code: string;
+  readonly message: string;
 }
 
 /** Runs one server worker pass: drains pending cross-process events, fires due timers, sweeps unknown ops & stalled sagas, then runs queued worker jobs. */
 export async function runServerWorkerTick(
   kernel: Kernel,
-  options?: { readonly limit?: number; readonly refill?: boolean; readonly tenantIds?: readonly string[] }
+  options?: {
+    readonly limit?: number;
+    readonly refill?: boolean;
+    readonly tenantIds?: readonly string[];
+    /** Told when one tenant's sweep fails; the other tenants are still swept. */
+    readonly onTenantError?: (tenantId: string, err: unknown) => void;
+  }
 ): Promise<{ readonly timersLeased: number; readonly tasksLeased: number }> {
   await kernel.settleEvents();
   await kernel.drainEvents();
@@ -344,14 +405,19 @@ export async function runServerWorkerTick(
     if (operations?.sweepUnknown || sagaPort?.resumeStalledCompensations) {
       let sweptAny = false;
       for (const tenantId of options.tenantIds) {
-        const ctx = kernel.createContext({ tenantId, actorId: 'system:sweeper' });
-        if (operations?.sweepUnknown) {
-          const swept = await operations.sweepUnknown(ctx);
-          if (swept.confirmed > 0 || swept.rejected > 0) sweptAny = true;
-        }
-        if (sagaPort?.resumeStalledCompensations) {
-          const resumed = await sagaPort.resumeStalledCompensations(ctx);
-          if (resumed.scanned > 0) sweptAny = true;
+        // One tenant's failure (its store, a probe that throws) never stops the others' sweep.
+        try {
+          const ctx = kernel.createContext({ tenantId, actorId: 'system:sweeper' });
+          if (operations?.sweepUnknown) {
+            const swept = await operations.sweepUnknown(ctx);
+            if (swept.confirmed > 0 || swept.rejected > 0) sweptAny = true;
+          }
+          if (sagaPort?.resumeStalledCompensations) {
+            const resumed = await sagaPort.resumeStalledCompensations(ctx);
+            if (resumed.scanned > 0) sweptAny = true;
+          }
+        } catch (err) {
+          options.onTenantError?.(tenantId, err);
         }
       }
       if (sweptAny) {
@@ -379,9 +445,18 @@ export async function runServerWorkerTick(
 }
 
 export interface OperatorServerHandle {
+  /** The listening server: an `https` one (whose API this type covers) when `tls` was given. */
   readonly server: Server;
   listen(port?: number, host?: string): Promise<{ host: string; port: number; url: string }>;
   close(): Promise<void>;
+  /** Swaps in a renewed certificate and key for new connections (with `tls` only; otherwise throws). */
+  setTls(tls: ServerTlsOptions): void;
+}
+
+/** PEM certificate chain and private key for serving HTTPS directly (no TLS-terminating proxy). */
+export interface ServerTlsOptions {
+  readonly cert: string | Buffer;
+  readonly key: string | Buffer;
 }
 
 const DEFAULT_REPLAY_WINDOW_MS = 300_000;
@@ -397,7 +472,18 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_ARTIFACT_RESPONSE_BYTES = 1_048_576;
-const DEFAULT_EVENT_STREAM_POLL_MS = 1_000;
+/** Events one read of a stream takes; a full page is followed by another read at once. */
+const EVENT_STREAM_PAGE = 200;
+/** A stream reads when the kernel says its tenant's log changed; this poll only catches what no hint named. */
+const DEFAULT_EVENT_STREAM_POLL_MS = 15_000;
+const DEFAULT_READINESS_TIMEOUT_MS = 2_000;
+/** An `X-Request-Id` a caller sends is kept when it looks like an id; otherwise the server makes one. */
+const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+/** A readiness answer younger than this is reused: probes from many load balancers cost one check. */
+const READINESS_REUSE_MS = 1_000;
+/** The `UNKNOWN` operations count is read again at most this often, and for at most this many tenants. */
+const OPERATIONS_UNKNOWN_REUSE_MS = 15_000;
+const OPERATIONS_UNKNOWN_MAX_TENANTS = 200;
 const DEFAULT_MAX_EVENT_STREAMS = 64;
 const DEFAULT_MAX_EVENT_STREAMS_PER_TENANT = 8;
 const DEFAULT_MAX_EVENT_STREAM_SECONDS = 900;
@@ -668,6 +754,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'PLAN_TRIAL_DENIED':
     case 'SELF_APPROVAL_FORBIDDEN':
     case 'STANDING_SEAL_REQUIRED':
+    case 'TARGET_STATE_READ_DENIED':
     case 'TASK_ACTOR_MISMATCH':
     case 'WORKER_ROLE_NOT_CREATABLE':
       return new HttpError(403, code, msg);
@@ -692,9 +779,12 @@ export function mapDomainError(err: unknown): HttpError {
     case 'A2A_CARD_HASH_MISMATCH':
     case 'APPROVAL_STALE':
     case 'APPROVAL_TARGET_STATE_CHANGED':
+    case 'TARGET_STATE_ARGS_REDACTED':
     case 'APPROVAL_NOT_PENDING':
     case 'APPROVAL_EXPIRED':
     case 'BUDGET_DURATION_EXCEEDED':
+    case 'CANARY_APPROVAL_REQUIRED':
+    case 'CANARY_NOT_ACTIVE':
     case 'CAS_CONFLICT':
     case 'DISPUTE_ALREADY_RESOLVED':
     case 'EVAL_GATE_REQUIRED':
@@ -860,46 +950,75 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   }
   const activeStreams = new Set<ActiveEventStream>();
   const activeStreamsByTenant = new Map<string, Set<ActiveEventStream>>();
+  // Streams to wake when the kernel says their tenant's log changed, by tenant. The kernel can be
+  // swapped by a reload, so the hint is followed on whichever kernel is current.
+  const streamWakers = new Map<string, Set<() => void>>();
+  let watchedKernel: Kernel | undefined;
+  let unwatchKernel: (() => void) | undefined;
+  const followKernel = (): void => {
+    if (watchedKernel === kernel) return;
+    unwatchKernel?.();
+    watchedKernel = kernel;
+    unwatchKernel =
+      typeof kernel.watchEvents === 'function'
+        ? kernel.watchEvents((tenantId) => {
+            for (const wake of [...(streamWakers.get(tenantId) ?? [])]) wake();
+          })
+        : undefined;
+  };
+  /** Moves the worker loop's queue wakeups to the current kernel (set while the loop runs). */
+  let followQueues: (() => void) | undefined;
+  const useKernel = (next: Kernel): void => {
+    if (next === kernel) return;
+    kernel = next;
+    if (watchedKernel !== undefined) followKernel();
+    followQueues?.();
+  };
   let closing = false;
-  const rateLimitCfg =
+  const rateLimiter: ServerRateLimiter | undefined =
     options.rateLimit === false
       ? undefined
-      : {
+      : (options.rateLimiter ??
+        createMemoryRateLimiter({
           windowMs: Math.max(1, options.rateLimit?.windowMs ?? DEFAULT_RATE_LIMIT_WINDOW_MS),
           maxRequests: Math.max(1, options.rateLimit?.maxRequests ?? DEFAULT_RATE_LIMIT_MAX_REQUESTS),
           maxBuckets: Math.max(1, options.rateLimit?.maxBuckets ?? DEFAULT_RATE_LIMIT_MAX_BUCKETS),
-        };
-  const rateBuckets = new Map<string, { windowStartMs: number; count: number }>();
+        }));
+  const clientAddress = createClientAddressResolver(options.trustedProxies ?? []);
   let inFlightRequests = 0;
+  const metrics = new ServerMetrics();
+  const metricsTokenHash =
+    options.metricsToken !== undefined && options.metricsToken.trim().length > 0 ? sha256Buf(options.metricsToken.trim()) : undefined;
+  /** The route each request matched, for the request counter. */
+  const routeOfRequest = new WeakMap<IncomingMessage, string>();
+  const requestIdOf = new WeakMap<IncomingMessage, string>();
+  /** The worker loop: whether it runs, and whether its latest tick failed. */
+  let workerLoopRunning = false;
+  let lastWorkerTickFailed = false;
 
-  const checkRateLimit = (bucketKey: string, res: ServerResponse): void => {
-    if (!rateLimitCfg) return;
-    const now = clock.nowMs();
-    const existing = rateBuckets.get(bucketKey);
-    if (existing && now - existing.windowStartMs < rateLimitCfg.windowMs) {
-      if (existing.count >= rateLimitCfg.maxRequests) {
-        const retryAfterSec = Math.max(1, Math.ceil((existing.windowStartMs + rateLimitCfg.windowMs - now) / 1000));
-        res.setHeader('retry-after', String(retryAfterSec));
-        throw new HttpError(429, 'RATE_LIMITED', 'Too many requests; retry later.');
+  const checkRateLimit = async (bucketKey: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (!rateLimiter) return;
+    let decision: RateLimitDecision;
+    try {
+      decision = await rateLimiter.hit(bucketKey, clock.nowMs());
+    } catch (err) {
+      // A limiter that cannot answer (its shared store is down) lets the request through: the limit
+      // guards against floods, and refusing everyone would be the outage it guards against.
+      try {
+        options.onInternalError?.(err, {
+          method: req.method ?? '',
+          path: (req.url ?? '').split('?', 1)[0]!,
+          ...(requestIdOf.has(req) ? { requestId: requestIdOf.get(req)! } : {}),
+        });
+      } catch {
+        // A failing listener changes nothing.
       }
-      existing.count++;
-      // Refresh LRU order
-      rateBuckets.delete(bucketKey);
-      rateBuckets.set(bucketKey, existing);
       return;
     }
-    if (existing) rateBuckets.delete(bucketKey);
-    if (rateBuckets.size >= rateLimitCfg.maxBuckets) {
-      for (const [k, v] of rateBuckets) {
-        if (now - v.windowStartMs >= rateLimitCfg.windowMs) rateBuckets.delete(k);
-        if (rateBuckets.size < rateLimitCfg.maxBuckets) break;
-      }
-      if (rateBuckets.size >= rateLimitCfg.maxBuckets) {
-        const oldest = rateBuckets.keys().next().value;
-        if (oldest !== undefined) rateBuckets.delete(oldest);
-      }
+    if (!decision.allowed) {
+      res.setHeader('retry-after', String(Math.max(1, Math.ceil(decision.retryAfterMs / 1000))));
+      throw new HttpError(429, 'RATE_LIMITED', 'Too many requests; retry later.');
     }
-    rateBuckets.set(bucketKey, { windowStartMs: now, count: 1 });
   };
 
   const webhooks = options.webhooks ?? {};
@@ -947,6 +1066,121 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     ),
   });
 
+  /**
+   * The tenants the worker loop sweeps: configured ones, those of the static tokens and webhooks,
+   * and every tenant seen authenticating since the server started (so an OIDC-only deployment, with
+   * no static tokens, still has its UNKNOWN operations and stalled sagas settled).
+   */
+  const activeTenants = new Set<string>([
+    ...Object.values(options.tokens ?? {}).map((p) => p.tenantId),
+    ...Object.values(options.webhooks ?? {}).map((w) => w.tenantId),
+    ...(options.workerLoop?.tenantIds ?? []),
+  ]);
+
+  // ---- readiness (`GET /readyz`) and metrics (`GET /metrics`) ----
+  const readinessTimeoutMs = Math.max(1, options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS);
+  interface ReadinessAnswer {
+    readonly ready: boolean;
+    readonly checks: Readonly<Record<string, 'ok' | 'failed'>>;
+    readonly failures: readonly ReadinessFailure[];
+  }
+  let readinessReuse: { readonly atMs: number; readonly answer: Promise<ReadinessAnswer> } | undefined;
+  let lastReadinessKey: string | undefined;
+  const readinessNow = async (): Promise<ReadinessAnswer> => {
+    const checks: Record<string, 'ok' | 'failed'> = {};
+    const failures: ReadinessFailure[] = [];
+    const fail = (check: string, code: string, message: string): void => {
+      checks[check] = 'failed';
+      failures.push({ check, code, message });
+    };
+    if (closing) fail('server', 'SERVER_CLOSING', 'The server is shutting down.');
+    let kernelReadiness: KernelReadiness | undefined;
+    try {
+      kernelReadiness =
+        typeof kernel.checkReadiness === 'function' ? await kernel.checkReadiness({ timeoutMs: readinessTimeoutMs }) : undefined;
+    } catch (err) {
+      fail('kernel', 'NOT_READY', err instanceof Error ? err.message : String(err));
+    }
+    for (const driver of kernelReadiness?.drivers ?? []) {
+      if (driver.ready) checks[driver.port] = 'ok';
+      else fail(driver.port, driver.code ?? 'NOT_READY', `${driver.driverId}: ${driver.message ?? 'not ready'}`);
+    }
+    if (kernelReadiness && !kernelReadiness.ready && kernelReadiness.drivers.every((d) => d.ready)) {
+      fail('kernel', 'KERNEL_NOT_RUNNING', 'The kernel is not booted, or is stopping.');
+    }
+    if (options.workerLoop?.enabled) {
+      if (!workerLoopRunning) fail('worker', 'WORKER_LOOP_STOPPED', 'The worker loop is not running.');
+      else if (lastWorkerTickFailed) fail('worker', 'WORKER_TICK_FAILED', 'The latest worker loop tick failed.');
+      else checks.worker = 'ok';
+    }
+    const answer: ReadinessAnswer = { ready: failures.length === 0, checks, failures };
+    const key = JSON.stringify(failures.map((f) => [f.check, f.code]));
+    if (key !== lastReadinessKey) {
+      const first = lastReadinessKey === undefined;
+      lastReadinessKey = key;
+      if (!(first && answer.ready)) {
+        try {
+          options.onReadinessChange?.(answer.ready, failures);
+        } catch {
+          // A failing listener never changes the probe's answer.
+        }
+      }
+    }
+    return answer;
+  };
+  const readiness = (): Promise<ReadinessAnswer> => {
+    const nowMs = clock.nowMs();
+    if (readinessReuse && nowMs - readinessReuse.atMs < READINESS_REUSE_MS && nowMs >= readinessReuse.atMs) {
+      return readinessReuse.answer;
+    }
+    const answer = readinessNow();
+    readinessReuse = { atMs: nowMs, answer };
+    return answer;
+  };
+
+  let operationsUnknownReuse: { readonly atMs: number; readonly count: Promise<number | undefined> } | undefined;
+  const operationsUnknown = (): Promise<number | undefined> => {
+    const nowMs = clock.nowMs();
+    if (operationsUnknownReuse && nowMs - operationsUnknownReuse.atMs < OPERATIONS_UNKNOWN_REUSE_MS && nowMs >= operationsUnknownReuse.atMs) {
+      return operationsUnknownReuse.count;
+    }
+    const count = (async (): Promise<number | undefined> => {
+      const operations = kernel.getPort<OperationsPort>(OPERATIONS_PORT);
+      if (!operations) return undefined;
+      let total = 0;
+      for (const tenantId of [...activeTenants].sort().slice(0, OPERATIONS_UNKNOWN_MAX_TENANTS)) {
+        try {
+          const ctx = kernel.createContext({ tenantId, actorId: 'system:metrics' });
+          total += (await operations.listOperations(ctx, { status: 'UNKNOWN' })).length;
+        } catch {
+          // One tenant's failure leaves the others counted.
+        }
+      }
+      return total;
+    })();
+    operationsUnknownReuse = { atMs: nowMs, count };
+    return count;
+  };
+
+  const serveMetrics = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (!metricsTokenHash) throw new HttpError(404, 'NOT_FOUND', 'Route GET /metrics not found.');
+    const auth = headerValue(req, 'authorization');
+    const presented = auth?.startsWith('Bearer ') ? auth.slice('Bearer '.length).trim() : '';
+    if (!timingSafeEqual(sha256Buf(presented), metricsTokenHash)) {
+      throw new HttpError(401, 'UNAUTHORIZED', 'Missing or wrong metrics token.');
+    }
+    const body = metrics.render({
+      sseActiveStreams: activeStreams.size,
+      ...(await operationsUnknown().then((n) => (n !== undefined ? { operationsUnknown: n } : {}))),
+    });
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      'content-type': PROMETHEUS_CONTENT_TYPE,
+      'content-length': Buffer.byteLength(body, 'utf8'),
+    });
+    res.end(body);
+  };
+
   const authenticate = async (req: IncomingMessage): Promise<ServerPrincipal> => {
     const auth = headerValue(req, 'authorization');
     if (!auth || !auth.startsWith('Bearer ')) {
@@ -979,6 +1213,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     if (!matched) {
       throw new HttpError(401, 'UNAUTHORIZED', 'Invalid Bearer token.');
     }
+    activeTenants.add(matched.tenantId);
     return matched;
   };
 
@@ -1115,6 +1350,44 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     });
   };
 
+  /**
+   * The hash an approval decision is checked against: what the server reads of the call's target
+   * now, never only what the client says it saw. For an approval bound to its target's state the
+   * server reads it itself (`tools@1` `readTargetState`, with the same precheck a call runs). A
+   * client that also sends `currentTargetStateHash` must have seen this same state; if it saw
+   * another one, nothing is decided and it is told to read the state again. A live state that
+   * differs from the one bound at request time is passed on, so `approvals@1` marks the request
+   * stale (409 `APPROVAL_TARGET_STATE_CHANGED`). Unbound approvals keep whatever the client sent.
+   */
+  const liveTargetStateHash = async (
+    ctx: RuntimeContext,
+    approvalId: string,
+    shownHash: string | undefined
+  ): Promise<string | undefined> => {
+    const approval = await kernel.getPort<ApprovalsPort>(APPROVALS_PORT)?.getApproval(ctx, approvalId);
+    if (approval?.status !== 'pending' || approval.targetStateHash === undefined) return shownHash;
+    const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
+    if (!tools?.readTargetState) {
+      throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TOOLS_PORT}" with readTargetState is not loaded.`);
+    }
+    const reading = await tools.readTargetState(ctx, approval.toolName, { ...approval.args });
+    if (!reading) {
+      throw new HttpError(
+        409,
+        'TARGET_STATE_UNREADABLE',
+        `Approval "${approvalId}" is bound to the state of what "${approval.toolName}" would change, which cannot be read now; it cannot be approved until it can.`
+      );
+    }
+    if (shownHash !== undefined && shownHash !== reading.hash && reading.hash === approval.targetStateHash) {
+      throw new HttpError(
+        409,
+        'APPROVAL_TARGET_STATE_CHANGED',
+        `The target state you were shown is not the current one: read it again (GET /approvals/${approvalId}/target-state) before approving.`
+      );
+    }
+    return reading.hash;
+  };
+
   const handleWebhook = async (req: IncomingMessage, res: ServerResponse, source: string): Promise<void> => {
     const cfg = Object.hasOwn(webhooks, source) ? webhooks[source] : undefined;
     if (!cfg || (cfg.secret !== undefined && (typeof cfg.secret !== 'string' || cfg.secret.trim().length === 0))) {
@@ -1194,7 +1467,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       if (!safeStringEqual(sigHeader, boundSig)) {
         throw new HttpError(401, 'WEBHOOK_SIGNATURE_INVALID', 'Webhook HMAC signature verification failed.');
       }
-      const replayDecision = webhookReplay.admit(source, eventId, tsMs, nowMs);
+      const replayDecision = await webhookReplay.admit(source, eventId, tsMs, nowMs);
       if (replayDecision === 'replay') {
         throw new HttpError(409, 'WEBHOOK_REPLAY', `Webhook event "${eventId}" for "${source}" was already processed.`);
       }
@@ -1329,7 +1602,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (options.getKernel) {
-      kernel = options.getKernel();
+      useKernel(options.getKernel());
     }
     const method = (req.method ?? 'GET').toUpperCase();
     const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -1345,8 +1618,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       throw new HttpError(404, 'NOT_FOUND', `Route ${method} ${parsedUrl.pathname} not found.`);
     }
     const { policy, params } = matched;
+    routeOfRequest.set(req, policy.id);
 
     if (policy.auth === 'public') {
+      if (policy.id === 'readyz') {
+        const answer = await readiness();
+        sendJson(res, answer.ready ? 200 : 503, { status: answer.ready ? 'ready' : 'not_ready', checks: answer.checks });
+        return;
+      }
+      // `health` and `livez`: the process is up and answering.
       sendJson(res, 200, { status: 'ok' });
       return;
     }
@@ -1357,16 +1637,21 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     }
     inFlightRequests++;
     try {
-      const clientIp = req.socket?.remoteAddress ?? 'unknown';
+      const clientIp = clientAddress(req);
+      if (policy.auth === 'metrics_token') {
+        await checkRateLimit(`ip:${clientIp}`, req, res);
+        await serveMetrics(req, res);
+        return;
+      }
       if (policy.auth === 'webhook_hmac') {
-        checkRateLimit(`webhook:${params.source!}:${clientIp}`, res);
+        await checkRateLimit(`webhook:${params.source!}:${clientIp}`, req, res);
         await handleWebhook(req, res, params.source!);
         return;
       }
 
       // Apply IP-level guard before auth so unauthenticated floods cannot hammer JWKS/token checks,
       // then apply a principal-scoped bucket once authenticated.
-      checkRateLimit(`ip:${clientIp}`, res);
+      await checkRateLimit(`ip:${clientIp}`, req, res);
       if (policy.id === 'a2a.agent_card' && options.exposePublicAgentCard === true && !req.headers.authorization) {
         const a2a = kernel.getPort<A2aPort>(A2A_PORT);
         if (!a2a) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${A2A_PORT}" is not loaded.`);
@@ -1375,7 +1660,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         return;
       }
       const principal = await authenticate(req);
-      checkRateLimit(`principal:${principal.tenantId}:${principal.actorId}`, res);
+      await checkRateLimit(`principal:${principal.tenantId}:${principal.actorId}`, req, res);
       if (policy.roles && policy.roles.length > 0) {
         requireRole(principal, policy.roles);
       }
@@ -1437,12 +1722,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const goalId = parsedUrl.searchParams.get('goalId')?.trim() || undefined;
         const afterId = parsedUrl.searchParams.get('afterId')?.trim() || undefined;
         const includeTrials = privileged && parsedUrl.searchParams.get('includeTrials') === 'true';
+        // Held-out replay tasks (shadow mode) hold evaluation cases: only an operator may list them.
+        const includeShadow = principal.roles.includes('operator') && parsedUrl.searchParams.get('includeShadow') === 'true';
         const filter: ListTasksFilter = {
           ...(status !== undefined ? { status } : {}),
           ...(goalId ? { goalId } : {}),
           ...(workerRoleParam ? { workerRole: workerRoleParam } : {}),
           ...(privileged ? (requestedActorId ? { actorId: requestedActorId } : {}) : { actorId: principal.actorId }),
           ...(includeTrials ? { includeTrials: true } : {}),
+          ...(includeShadow ? { includeShadow: true } : {}),
           ...(limit !== undefined ? { limit } : {}),
           ...(afterId ? { afterId } : {}),
         };
@@ -1543,7 +1831,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         if (!tasks) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TASKS_PORT}" is not loaded.`);
         const ctx = makeContext(principal, req);
         const task = await tasks.getTask(ctx, params.id!);
-        if (!task) throw new HttpError(404, 'TASK_NOT_FOUND', `Task "${params.id}" was not found.`);
+        // A held-out replay task (shadow mode) is shown to operators only, as in GET /tasks.
+        if (!task || ((task.mode ?? 'live') !== 'live' && !principal.roles.includes('operator'))) {
+          throw new HttpError(404, 'TASK_NOT_FOUND', `Task "${params.id}" was not found.`);
+        }
         if (!isPrivilegedPrincipal(principal) && task.actorId !== principal.actorId) {
           throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" cannot read another actor's task.`);
         }
@@ -1735,14 +2026,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const approvals = kernel.getPort<ApprovalsPort>(APPROVALS_PORT);
         if (!approvals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${APPROVALS_PORT}" is not loaded.`);
         const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        const ctx = makeContext(principal, req);
+        const shownHash = typeof body.currentTargetStateHash === 'string' ? body.currentTargetStateHash : undefined;
+        const currentTargetStateHash =
+          body.decision === 'approved' ? await liveTargetStateHash(ctx, params.id!, shownHash) : shownHash;
         const input: DecideApprovalInput = {
           decision: body.decision as 'approved' | 'rejected',
           ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
-          ...(typeof body.currentTargetStateHash === 'string'
-            ? { currentTargetStateHash: body.currentTargetStateHash }
-            : {}),
+          ...(currentTargetStateHash !== undefined ? { currentTargetStateHash } : {}),
         };
-        const ctx = makeContext(principal, req);
         const approval = await approvals.decideApproval(ctx, params.id!, input);
         await kernel.settleEvents();
         sendJson(res, 200, { approval });
@@ -2014,6 +2306,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         let streamClosed = false;
         let released = false;
         let polling = false;
+        // A hint (or a full page) came while a read was running: read again when it ends.
+        let readAgain = false;
         let waitingForDrain = false;
         let pollTimer: ReturnType<typeof setInterval> | undefined;
         let keepAliveTimer: ReturnType<typeof setInterval> | undefined;
@@ -2026,6 +2320,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             clearTimeout(drainTimer);
             drainTimer = undefined;
           }
+          // Reads stopped while the client caught up; what came meanwhile goes now.
+          void runPoll();
         };
 
         const stop = () => {
@@ -2044,6 +2340,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             maxAgeTimer = undefined;
           }
           res.removeListener('drain', onDrain);
+          const wakers = streamWakers.get(principal.tenantId);
+          if (wakers) {
+            wakers.delete(wake);
+            if (wakers.size === 0) streamWakers.delete(principal.tenantId);
+          }
         };
 
         const release = () => {
@@ -2102,28 +2403,47 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         };
 
         const runPoll = async (): Promise<void> => {
-          if (streamClosed || polling || waitingForDrain) return;
+          if (streamClosed || waitingForDrain) return;
+          if (polling) {
+            readAgain = true;
+            return;
+          }
           polling = true;
           try {
-            const events = await kernel.readEvents(principal.tenantId, {
-              afterSeq: cursor,
-              limit: 200,
-            });
-            for (const ev of events) {
-              if (streamClosed) break;
-              cursor = ev.seq;
-              const projected = projectStreamEvent(ev);
-              const frame = `id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(projected)}\n\n`;
-              if (!writeChunk(frame)) break;
-            }
+            do {
+              readAgain = false;
+              const events = await kernel.readEvents(principal.tenantId, {
+                afterSeq: cursor,
+                limit: EVENT_STREAM_PAGE,
+              });
+              for (const ev of events) {
+                if (streamClosed) break;
+                cursor = ev.seq;
+                const projected = projectStreamEvent(ev);
+                const frame = `id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(projected)}\n\n`;
+                if (!writeChunk(frame)) break;
+              }
+              // A full page means more may be waiting.
+              if (events.length === EVENT_STREAM_PAGE) readAgain = true;
+            } while (readAgain && !streamClosed && !waitingForDrain);
           } catch {
             streamHandle.close(true);
           } finally {
             polling = false;
           }
         };
+        const wake = (): void => {
+          void runPoll();
+        };
 
         activeStreams.add(streamHandle);
+        followKernel();
+        let wakers = streamWakers.get(principal.tenantId);
+        if (!wakers) {
+          wakers = new Set<() => void>();
+          streamWakers.set(principal.tenantId, wakers);
+        }
+        wakers.add(wake);
         let bucket = activeStreamsByTenant.get(principal.tenantId);
         if (!bucket) {
           bucket = new Set<ActiveEventStream>();
@@ -2350,6 +2670,21 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const proposal = await proposals.getProposal(makeContext(principal, req), params.id!);
         if (!proposal) throw new HttpError(404, 'PROPOSAL_NOT_FOUND', `Proposal "${params.id}" was not found.`);
         sendJson(res, 200, { proposal });
+        return;
+      }
+
+      case 'proposals.route_defects': {
+        const proposals = kernel.getPort<ProposalsPort>(PROPOSALS_PORT);
+        if (!proposals?.routeDefectsToTargets) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${PROPOSALS_PORT}" does not route defects to targets.`);
+        }
+        const rawLimit = parsedUrl.searchParams.get('limit');
+        const limit = rawLimit === null ? undefined : Number(rawLimit);
+        if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+          throw new HttpError(400, 'INVALID_URL', 'Query parameter "limit" must be a positive integer.');
+        }
+        const routes = await proposals.routeDefectsToTargets(makeContext(principal, req), limit !== undefined ? { limit } : {});
+        sendJson(res, 200, { routes });
         return;
       }
 
@@ -2640,6 +2975,50 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           releaseId: params.id!,
           reason: body.reason.trim(),
         });
+        await kernel.settleEvents();
+        sendJson(res, 200, { release });
+        return;
+      }
+
+      case 'releases.canary.start': {
+        const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
+        if (!releases?.startCanary) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" with startCanary is not loaded.`);
+        }
+        const raw = await readRawBody(req, maxBodyBytes);
+        const body = raw.trim().length > 0 ? parseJsonBody(raw) : {};
+        const input: StartCanaryInput = {
+          releaseId: params.id!,
+          ...(typeof body.evalRunId === 'string' ? { evalRunId: body.evalRunId } : {}),
+          ...(body.criteria !== null && typeof body.criteria === 'object' ? { criteria: body.criteria as ReleaseGateCriteria } : {}),
+          ...(body.allowCostIncrease === true ? { allowCostIncrease: true } : {}),
+          ...(body.policy !== null && typeof body.policy === 'object' ? { policy: body.policy as Partial<CanaryPolicy> } : {}),
+        };
+        const release = await releases.startCanary(makeContext(principal, req), input);
+        await kernel.settleEvents();
+        sendJson(res, 200, { release });
+        return;
+      }
+
+      case 'releases.canary.get': {
+        const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
+        if (!releases) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" is not loaded.`);
+        const [release] = await releases.listReleases(makeContext(principal, req), { name: params.name!, state: 'canary' });
+        if (!release) throw new HttpError(404, 'RELEASE_NOT_FOUND', `Release name "${params.name}" has no release in canary.`);
+        sendJson(res, 200, { release });
+        return;
+      }
+
+      case 'releases.canary.abort': {
+        const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
+        if (!releases?.abortCanary) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" with abortCanary is not loaded.`);
+        }
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.reason !== 'string' || body.reason.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_RELEASE', 'Canary abort reason must be a non-empty string.');
+        }
+        const release = await releases.abortCanary(makeContext(principal, req), { name: params.name!, reason: body.reason.trim() });
         await kernel.settleEvents();
         sendJson(res, 200, { release });
         return;
@@ -4741,7 +5120,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         }
         try {
           const outcome = await options.reloadWorkspace();
-          kernel = outcome.kernel;
+          useKernel(outcome.kernel);
           sendJson(res, 200, {
             reloaded: true,
             generation: outcome.generation,
@@ -4760,6 +5139,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       }
 
       case 'health':
+      case 'livez':
+      case 'readyz':
+      case 'metrics':
       case 'webhooks.receive':
         throw new HttpError(404, 'NOT_FOUND', `Route ${method} ${parsedUrl.pathname} not found.`);
 
@@ -4770,12 +5152,26 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     }
   };
 
-  const server = createServer((req, res) => {
+  const onRequest: RequestListener = (req, res) => {
+    // Each request has an id, sent back as X-Request-Id and given to onInternalError: the caller's
+    // own when it sends a well-formed one, so a client or proxy can follow its request through.
+    const offeredRequestId = headerValue(req, 'x-request-id')?.trim();
+    const requestId =
+      offeredRequestId !== undefined && REQUEST_ID_RE.test(offeredRequestId) ? offeredRequestId : randomBytes(12).toString('hex');
+    requestIdOf.set(req, requestId);
+    res.setHeader('x-request-id', requestId);
+    res.once('close', () => {
+      metrics.countRequest((req.method ?? '').toUpperCase(), routeOfRequest.get(req) ?? 'unmatched', res.statusCode);
+    });
     void handleRequest(req, res).catch((err) => {
       const httpErr = mapDomainError(err);
       if (!(err instanceof HttpError) && httpErr.status >= 500) {
         try {
-          options.onInternalError?.(err, { method: req.method ?? '', path: (req.url ?? '').split('?', 1)[0]! });
+          options.onInternalError?.(err, {
+            method: req.method ?? '',
+            path: (req.url ?? '').split('?', 1)[0]!,
+            requestId,
+          });
         } catch {
           // A failing listener must not keep the client from its response.
         }
@@ -4786,7 +5182,12 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         res.end();
       }
     });
-  });
+  };
+  const tlsServer: TlsServer | undefined = options.tls
+    ? createTlsServer({ cert: options.tls.cert, key: options.tls.key, minVersion: 'TLSv1.2' }, onRequest)
+    : undefined;
+  // An https server has the http server's API (timeouts, closeIdleConnections, address); one type serves both.
+  const server: Server = tlsServer ? (tlsServer as unknown as Server) : createServer(onRequest);
   server.headersTimeout = options.headersTimeoutMs ?? DEFAULT_HEADERS_TIMEOUT_MS;
   server.requestTimeout = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   server.keepAliveTimeout = options.keepAliveTimeoutMs ?? DEFAULT_KEEP_ALIVE_TIMEOUT_MS;
@@ -4815,12 +5216,6 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             const refill = options.workerLoop.refill ?? true;
             const limit = options.workerLoop.limit;
             const onError = options.workerLoop.onError;
-            const knownTenantIds = [
-              ...new Set([
-                ...Object.values(options.tokens ?? {}).map((p) => p.tenantId),
-                ...Object.values(options.webhooks ?? {}).map((w) => w.tenantId),
-              ]),
-            ];
 
             let currentBackoffMs = minIntervalMs;
             let wakeRequested = false;
@@ -4835,19 +5230,31 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             const runTick = () => {
               if (closing) return;
               if (options.getKernel) {
-                kernel = options.getKernel();
+                useKernel(options.getKernel());
               }
               if (workerTickInFlight) {
                 wakeRequested = true;
                 return;
               }
               wakeRequested = false;
+              const tickStartedMs = performance.now();
+              const tickEnded = (failed: boolean): void => {
+                lastWorkerTickFailed = failed;
+                metrics.observeWorkerTick((performance.now() - tickStartedMs) / 1000, failed);
+              };
               workerTickInFlight = runServerWorkerTick(kernel, {
                 refill,
                 ...(limit !== undefined ? { limit } : {}),
-                ...(knownTenantIds.length > 0 ? { tenantIds: knownTenantIds } : {}),
+                ...(activeTenants.size > 0 ? { tenantIds: [...activeTenants].sort() } : {}),
+                ...(onError !== undefined
+                  ? {
+                      onTenantError: (tenantId: string, err: unknown) =>
+                        onError(Object.assign(new Error(`sweep of tenant "${tenantId}" failed: ${err instanceof Error ? err.message : String(err)}`), { cause: err, tenantId })),
+                    }
+                  : {}),
               })
                 .then((res) => {
+                  tickEnded(false);
                   const didWork = res.timersLeased > 0 || res.tasksLeased > 0;
                   if (didWork || wakeRequested) {
                     currentBackoffMs = minIntervalMs;
@@ -4858,6 +5265,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
                   }
                 })
                 .catch((err) => {
+                  tickEnded(true);
                   onError?.(err);
                   currentBackoffMs = Math.min(maxIntervalMs, currentBackoffMs * 2);
                   scheduleNext(currentBackoffMs);
@@ -4867,8 +5275,21 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
                 });
             };
 
-            const queueDriver = kernel.getPort<QueueDriver>(QUEUE_PORT);
-            if (queueDriver?.subscribe) {
+            // Queue notifications wake the loop at once. A reload swaps the kernel and closes the
+            // old one's queue, so the subscriptions follow whichever kernel is current.
+            let subscribedQueue: QueueDriver | undefined;
+            followQueues = () => {
+              const queueDriver = kernel.getPort<QueueDriver>(QUEUE_PORT);
+              if (closing || queueDriver === subscribedQueue) return;
+              for (const unsub of queueUnsubscribes.splice(0)) {
+                try {
+                  unsub();
+                } catch {
+                  // The retired kernel's queue may already be closed.
+                }
+              }
+              subscribedQueue = queueDriver;
+              if (!queueDriver?.subscribe) return;
               const watchedQueues = [
                 TASK_QUEUE,
                 ...new Set((options.queueRoles ?? []).filter((r) => r.length > 0)).values(),
@@ -4886,21 +5307,32 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
                   })
                 );
               }
-            }
+              // Work queued while no subscription listened is picked up now.
+              if (subscribedQueue !== undefined && !workerTickInFlight) scheduleNext(0);
+            };
+            followQueues();
 
+            workerLoopRunning = true;
             scheduleNext(minIntervalMs);
           }
           const addr = server.address() as { address: string; port: number };
           resolvePromise({
             host: addr.address,
             port: addr.port,
-            url: `http://${addr.address}:${addr.port}`,
+            url: `${tlsServer ? 'https' : 'http'}://${addr.address.includes(':') ? `[${addr.address}]` : addr.address}:${addr.port}`,
           });
         });
       });
     },
+    setTls(tls) {
+      if (!tlsServer) throw new Error('setTls needs a server created with tls.');
+      tlsServer.setSecureContext({ cert: tls.cert, key: tls.key });
+    },
     async close() {
       closing = true;
+      workerLoopRunning = false;
+      unwatchKernel?.();
+      unwatchKernel = undefined;
       for (const unsub of queueUnsubscribes.splice(0)) {
         try {
           unsub();

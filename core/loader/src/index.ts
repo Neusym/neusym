@@ -60,6 +60,12 @@ import {
   type ResolvedWorkspaceDomain,
 } from './domain-packs.js';
 import {
+  startSecretRefresh,
+  type DriverSecretSet,
+  type LeasedDriverSecret,
+  type RefreshingVault,
+} from './secret-refresh.js';
+import {
   parseMarkdownFrontmatter,
   parseYaml,
   type ParsedMarkdownDocument,
@@ -1534,6 +1540,9 @@ export function selectNeededDriverPorts(options: {
   return selected;
 }
 
+/** How long a driver's `vault:` secret lease is asked to last, at boot and at each refresh. */
+const DEFAULT_SECRET_TTL_SECONDS = 300;
+
 export interface InstantiateDriversOptions {
   profile: ProfileManifest;
   /** Driver definitions keyed by short port name (e.g. `store`, `bus`, `vault`, `model`). */
@@ -1547,6 +1556,18 @@ export interface InstantiateDriversOptions {
   bootstrapSecrets?: Readonly<Record<string, string | undefined>>;
   /** Per-port non-serializable runtime/test injections (e.g. `{ model: { turns: [...] } }`). */
   runtimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** Keeping drivers' `vault:` secrets alive after boot (see `startSecretRefresh`). */
+  secretRefresh?: SecretRefreshSettings;
+}
+
+export interface SecretRefreshSettings {
+  /** Default true: renew (or lease again) drivers' vault secrets before their leases run out. */
+  readonly enabled?: boolean;
+  /** Lease length asked for at boot and at each refresh (default 300 s). */
+  readonly ttlSeconds?: number;
+  /** Refresh once this share of a lease's remaining life has passed (default 0.7). */
+  readonly refreshAt?: number;
+  readonly onError?: (err: Error, portName: string) => void;
 }
 
 export interface LoadedDrivers {
@@ -1555,9 +1576,7 @@ export interface LoadedDrivers {
   stop(): Promise<void>;
 }
 
-interface VaultLike {
-  lease(key: string, ttlSeconds: number): Promise<{ value: string }>;
-}
+type VaultLike = RefreshingVault;
 
 /**
  * Instantiates drivers from a profile binding map in dependency order (Rule 9):
@@ -1579,6 +1598,8 @@ export async function instantiateDriversFromProfile(
   const instancesByVersionedPort = new Map<string, unknown>();
   const bound = new Map<string, BoundDriverEntry>();
   const createdPorts: string[] = [];
+  const secretTtlSeconds = options.secretRefresh?.ttlSeconds ?? DEFAULT_SECRET_TTL_SECONDS;
+  const secretSets: DriverSecretSet[] = [];
 
   try {
     for (const portName of orderedPorts) {
@@ -1609,6 +1630,7 @@ export async function instantiateDriversFromProfile(
 
       // Resolve declared secrets (`vault:KEY` required, `vault?:KEY` optional, `env:KEY` optional)
       const resolvedSecrets: Record<string, string> = {};
+      const leasedSecrets: LeasedDriverSecret[] = [];
       for (const [secretName, ref] of Object.entries(mergedSecretsSpec)) {
         if (ref.startsWith('env:')) {
           const envKey = ref.slice('env:'.length);
@@ -1636,8 +1658,9 @@ export async function instantiateDriversFromProfile(
               );
             }
             try {
-              const leased = await vaultInstance.lease(vaultKey, 300);
+              const leased = await vaultInstance.lease(vaultKey, secretTtlSeconds);
               resolvedSecrets[secretName] = leased.value;
+              leasedSecrets.push({ secretName, vaultKey, lease: leased });
             } catch (err) {
               // `vault?:` tolerates only a missing key (the vault@1 contract reports one with code
               // VAULT_KEY_NOT_FOUND); a broken or misconfigured vault still fails boot.
@@ -1680,6 +1703,9 @@ export async function instantiateDriversFromProfile(
 
       const instance = await def.create(env, resolvedConfig);
       instancesByVersionedPort.set(def.manifest.port, instance);
+      if (leasedSecrets.length > 0) {
+        secretSets.push({ portName, driverId: def.manifest.id, instance, secrets: { ...resolvedSecrets }, leased: leasedSecrets });
+      }
       bound.set(portName, {
         manifest: def.manifest,
         instance,
@@ -1706,12 +1732,25 @@ export async function instantiateDriversFromProfile(
     throw err;
   }
 
+  // Drivers' vault secrets are renewed (or leased again and handed over) before their leases run out.
+  const vaultForRefresh = instancesByVersionedPort.get('vault@1') as VaultLike | undefined;
+  const refresher =
+    options.secretRefresh?.enabled !== false && vaultForRefresh && secretSets.length > 0
+      ? startSecretRefresh(vaultForRefresh, secretSets, {
+          clock: options.clock,
+          ttlSeconds: secretTtlSeconds,
+          ...(options.secretRefresh?.refreshAt !== undefined ? { refreshAt: options.secretRefresh.refreshAt } : {}),
+          ...(options.secretRefresh?.onError !== undefined ? { onError: options.secretRefresh.onError } : {}),
+        })
+      : undefined;
+
   return {
     drivers: bound,
     orderedPorts,
     // review #22: one driver failing to flush or close never keeps the others (the store, closed
     // last) open; every failure is reported together once all drivers were asked to stop.
     async stop() {
+      await refresher?.stop();
       const errors: unknown[] = [];
       for (const portName of [...orderedPorts].reverse()) {
         const inst = bound.get(portName)?.instance as DriverInstance | undefined;
@@ -1749,6 +1788,8 @@ export interface LoadDriversFromProfileOptions {
   runtimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   /** Optional pre-import verifier invoked before each driver package is imported. */
   verifyPackage?: VerifyPackageFn;
+  /** Keeping drivers' `vault:` secrets alive after boot (renewed, or leased again and handed over). */
+  secretRefresh?: SecretRefreshSettings;
   /**
    * Shared set of verified `contract.json` paths so each contract is verified once per boot. A path
    * joins it only after its check passed; loaders sharing the set wait on a check in progress.
@@ -1797,6 +1838,7 @@ export async function loadDriversFromProfile(
     ids: options.ids,
     bootstrapSecrets: options.bootstrapSecrets,
     runtimeOverrides: options.runtimeOverrides,
+    ...(options.secretRefresh !== undefined ? { secretRefresh: options.secretRefresh } : {}),
   });
 }
 

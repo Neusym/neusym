@@ -11,6 +11,7 @@ import { POINT_CONTEXT_BUILD, POINT_HARNESS_STEP } from '@neusym/contract-execut
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { PLANNER_PORT, PLAN_STEP_STALLED, type PlannerPort } from '@neusym/contract-planner';
 import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { WORKING_STATE_PORT, type WorkingStatePort } from '@neusym/contract-working-state';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryQueueDriver from '@neusym/driver-queue-memory';
@@ -242,6 +243,57 @@ describe('@neusym/kit-convergence (contract suite + guards + planner integration
         ledger.attempts.map((a) => a.stageReached),
         ['build', 'verify']
       );
+    } finally {
+      await h.stop();
+    }
+  });
+  it('tells tool failures apart by arguments and reason, and marks a task tracked on its own converged when it completes', async () => {
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      kits: [tasksKit, goalsKit, budgetKit, schedulerKit, convergenceKit, plannerKit, toolGatewayKit, allowCompleteKit],
+      kitConfigs: { convergence: { autoTrackToolFailures: true, autoTrackTaskFailures: true, maxSameSawRepeats: 2 } },
+      grants: { contextIssuer: ['scheduler'] },
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['queue', memoryQueueDriver],
+      ]),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const conv = h.kernel.requirePort<ConvergencePort>(CONVERGENCE_PORT);
+      tools.registerTool({
+        name: 'fetch_page',
+        description: 'Fetches a page.',
+        effect: 'read',
+        inputSchema: { type: 'object', properties: { url: { type: 'string' } } },
+        execute: (args) => {
+          throw new Error(`timeout after 3${String(args.url).length}ms reading ${String(args.url)}`);
+        },
+      });
+      const task = await tasks.createTask(ctx, { prompt: 'Read two pages' });
+      const inTask = h.kernel.createContext({ tenantId: 't1', actorId: 'agent', taskId: task.id });
+      const call = async (url: string) => {
+        await tools.invoke(inTask, { toolName: 'fetch_page', args: { url } });
+        await h.kernel.drainEvents('t1');
+      };
+
+      // Two pages failing: different arguments, so no repeat.
+      await call('https://a.example/one');
+      await call('https://a.example/two');
+      assert.equal((await conv.getLedger(ctx, task.id))?.status, 'active');
+      // The same page failing again (only its timing differs) is the repeat that stalls.
+      await call('https://a.example/one');
+      assert.equal((await conv.getLedger(ctx, task.id))?.status, 'stalled');
+
+      // The task completes after all: tracked on its own, its scope converged.
+      tasks.registerExecutor(async (runCtx, t) => (await tasks.completeTask(runCtx, t.id, { output: 'done' })).task);
+      assert.equal((await tasks.runTask(ctx, task.id)).status, 'completed');
+      await h.kernel.drainEvents('t1');
+      assert.equal((await conv.getLedger(ctx, task.id))?.status, 'converged');
     } finally {
       await h.stop();
     }

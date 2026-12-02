@@ -45,7 +45,7 @@ An environment is a world agents work in, the rules they work under, and the che
 | Rules | The level and the kits that enforce it: budgets, approvals, untrusted-text defense, the journal, review | `workspace.yaml`: `level`, `kits`, `grants` |
 | World and tools | One domain's terms, rules, skills, connectors and MCP tools | Domain packs: `pack.yaml` and its domain files |
 | Checks | Tasks paired with a check each, run by the `evals` kit | Trial suites in a pack |
-| Backends | Where state, files, secrets and sandboxes live: SQLite and Docker on a laptop, Postgres and Firecracker in production | `profile` (`test`, `local`, `self-host`) and `bindingOverrides` |
+| Backends | Where state, files, secrets and sandboxes live: SQLite and Docker on a laptop, Postgres, S3 and OpenBao in production (Firecracker microVMs in preview) | `profile` (`test`, `local`, `self-host`) and `bindingOverrides` |
 | Lock | A SHA-256 digest of every package and domain file, so code that changed after review does not load | `neusym.lock.json`, written by `neusym lock` |
 
 Kits are the parts: each kit adds one rule or capability, and an environment loads only the kits it lists. This repository holds the runtime and the kits, not finished environments. Those belong to one domain each and live in their own repositories ([Domain Packs and Connectors](./docs/guides/domain-packs-and-connectors.md)); `examples/` holds two reference ones.
@@ -61,7 +61,7 @@ flowchart LR
     PACKS["Domain packs<br/>terms · rules · tools · MCP"] --> HOSTS["CLI · HTTP server · terminal UI"]
     HOSTS --> CORE["Kernel, SDK and loader<br/>open contracts: ports, extension points, events"]
     CORE --> KITS["Kits in nine categories<br/>safety · tools · knowledge · runtime · ..."]
-    CORE --> DRIVERS["Drivers, one slot per port<br/>SQLite · Docker · MCP on a laptop<br/>Postgres · S3 · OpenBao · Firecracker in production"]
+    CORE --> DRIVERS["Drivers, one slot per port<br/>SQLite · Docker · MCP on a laptop<br/>Postgres · S3 · OpenBao in production"]
 ```
 
 [Architecture](./docs/concepts/architecture.md) explains the parts, and [Authority and Safety](./docs/concepts/authority-and-safety.md) explains the checks.
@@ -148,10 +148,10 @@ An environment for a real domain lives in its own repository and uses Neusym as 
 
 ## Licensing & Open-Core Editions
 
-Every package is either open source or Enterprise, and CI keeps the line clean: no open-source package depends on an Enterprise one (`npm run check:licensing`). [Open-Core Editions](./docs/guides/open-core-editions.md) lists every package.
+Every package is either open source or Enterprise: **146** open source (`Apache-2.0`) and **30** Enterprise (`LICENSE-EE`), besides 3 private examples and test scenarios that are not published. CI keeps the line clean: no open-source package depends on an Enterprise one (`npm run check:licensing`). [Open-Core Editions](./docs/guides/open-core-editions.md) lists every package.
 
 - **Open source (`Apache-2.0`, [LICENSE](./LICENSE)):** the core packages, every contract, the schemas, the CLI, the server, the terminal UI, the environment builder, the `test` and `local` profiles with their drivers, the kits for every level from `review` to `commit`, and both examples.
-- **Enterprise Edition (commercial, `LICENSE-EE`):** the `self-host` profile and its production drivers (Postgres, S3, OpenBao, OIDC, OpenTelemetry, webhook notifier, Firecracker, A2A over HTTP), and kits for automated improvement (`proposals`, `release-manager`, `memory-consolidation`), governance and cross-system work (`policy-engine`, `supply-chain`, `saga`, `a2a-bridge`, `event-router`), richer knowledge (`knowledge-graph`, `search-graph`, `lineage`, `digital-twin`), reasoning (`reasoner`, `solver`, `simulation`), models (`model-router`, `model-registry`) and `browser-agent`.
+- **Enterprise Edition (commercial, `LICENSE-EE`):** the `self-host` profile and its production drivers (Postgres, S3, OpenBao, OIDC, OpenTelemetry, webhook notifier, A2A over HTTP, and Firecracker in preview: its launcher does not start VMs yet), and kits for automated improvement (`proposals`, `release-manager`, `memory-consolidation`), governance and cross-system work (`policy-engine`, `supply-chain`, `saga`, `a2a-bridge`, `event-router`), richer knowledge (`knowledge-graph`, `search-graph`, `lineage`, `digital-twin`), reasoning (`reasoner`, `solver`, `simulation`), models (`model-router`, `model-registry`) and `browser-agent` (which runs a browser driver you provide, such as the Playwright one in `deploy/browser-driver`; its bundled driver is a stand-in that loads no page).
 
 ---
 

@@ -39,15 +39,28 @@ bindingOverrides:
 
 `self-host` comes from `@neusym/profiles-ee` (Enterprise, in `profiles-ee/`). It keeps state, events, the queue and search in one Postgres database, files in S3-compatible storage and secrets in OpenBao or Vault. People sign in through your OIDC provider, traces go to an OpenTelemetry collector, and notices go out as signed webhooks.
 
-Only `OPENBAO_TOKEN` comes from the process environment; the vault driver signs in with it. The other secrets are read from OpenBao: `DATABASE_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `MODEL_API_KEY`, `NOTIFIER_SECRET` and, optionally, `OIDC_CLIENT_SECRET`. By default each is the `value` field at a path with its own name in the KV v2 mount `secret` (see the OpenBao driver for other layouts). A missing required secret stops the boot, for example `Driver "vault-openbao" requires bootstrap secret "OPENBAO_TOKEN" (vault:OPENBAO_TOKEN), which is not set.` The profile's addresses (`https://vault.internal`, `https://sso.internal` and the like) are placeholders; point them at your services with `bindingOverrides`.
+The vault driver signs in to OpenBao with AppRole: role id `neusym` (in the profile) and the secret id from `OPENBAO_SECRET_ID`, the only secret the process environment holds. In Kubernetes, `authMode: kubernetes` signs in with the pod's service account instead and needs no secret at all. The other secrets are read from OpenBao: `DATABASE_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `MODEL_API_KEY`, `NOTIFIER_SECRET` and, optionally, `OIDC_CLIENT_SECRET`. By default each is the `value` field at a path with its own name in the KV v2 mount `secret` (see the OpenBao driver for other layouts). A missing required secret stops the boot, for example `Driver "vault-openbao" requires bootstrap secret "OPENBAO_SECRET_ID" (vault:OPENBAO_SECRET_ID), which is not set.`
+
+Every address in the profile is an HTTPS name under `.internal`: `vault.internal`, `sso.internal` (OIDC issuer), `s3.internal` (S3-compatible storage, path-style, region `us-east-1`), `otel.internal` (OTLP/HTTP), `llm.internal` (the model) and `hooks.internal` (the notifier). The compose stack below serves the first four under those names. Elsewhere, point each at your service with `bindingOverrides`; for AWS S3, set `blobs.config.endpoint` to your region's endpoint and `pathStyle: false`.
+
+The secrets are leased for 300 seconds and kept alive while the process runs: at 70% of a lease the loader renews it (a dynamic credential keeps its value) or, for a KV secret, reads it again. A value that changed (a rotated key) is handed to the driver if it can take one: the S3 blobs driver takes new keys; the Postgres store does not, so rotate its database password with a restart. A driver that cannot take a new value is reported as a process warning and keeps the old one until it stops working.
 
 ### Try it on one machine
 
-`profiles-ee/docker-compose.self-host.yml` starts Postgres 16 (port 5432: stop a local Postgres first), MinIO (9000), OpenBao in dev mode (8200), Dex for OIDC (5556) and an OpenTelemetry collector (4318). Its development passwords and OpenBao root token are in the file. It does not start Neusym, create the `neusym-blobs` bucket or store the secrets in OpenBao. Point `vault.config.addr`, `blobs.config.endpoint`, `telemetry.config.endpoint` and `identity.config.issuer` at it (the server always loads `identity@1`), and `model.config.baseUrl` and `notifier.config.url` at your own model endpoint and webhook receiver.
+`profiles-ee/docker-compose.self-host.yml` runs `neusym-server` (built from `deploy/self-host/Containerfile`) with Postgres 16, MinIO with an Object Lock bucket, OpenBao in server mode (unsealed, filled with the secrets and an AppRole for the server by an init step), Dex for OIDC, an OpenTelemetry collector, and Caddy serving them all under the profile's `.internal` names with a local CA the server trusts. The profile opens there unchanged; only the model endpoint (`llm`) and the notifier's receiver are yours to add.
 
 ```bash
-docker compose -f profiles-ee/docker-compose.self-host.yml up -d
+docker compose -f profiles-ee/docker-compose.self-host.yml up -d --build
+curl -s http://127.0.0.1:3000/readyz
 ```
+
+Its passwords, tokens and OpenBao unseal key are development values. `deploy/self-host/README.md` lists each service, how to sign in, and what to change before sharing it.
+
+### Kubernetes
+
+`deploy/helm/neusym` runs the same image as a Deployment: non-root with a read-only root filesystem, liveness on `/livez` and readiness on `/readyz`, the environment as a ConfigMap, OpenBao sign-in with the pod's service account, and `neusym db migrate` as a pre-upgrade job. Ingress, autoscaling, a disruption budget and External Secrets are options.
+
+Each server also brings the schemas up to date as it starts. To do it once before a new version rolls out, run `neusym db migrate <dir>` with the same environment the server gets (the Helm chart runs it as a pre-upgrade job).
 
 ### More than one process
 
@@ -66,17 +79,19 @@ neusym-server ./my-env --watch --webhooks webhooks.json
 neusym-server listening on http://127.0.0.1:3000 (level: review)
 ```
 
-`--host` and `--port` default to `127.0.0.1` and `3000`. `--watch` runs a work loop: it fires due timers, runs queued tasks (with `worker-pool`) and sweeps `UNKNOWN` writes whose tool can check its own outcome. `--worker-interval-ms` is the loop's longest idle pause (default 2000), and `--seed-tenant <id>` (repeatable) names the tenants that get the packs' seed data (default: `NEUSYM_TENANT_ID`). The [server README](../../apps/server/README.md) lists every route and environment variable.
+`--host` and `--port` default to `127.0.0.1` and `3000`; the server speaks plain HTTP unless `NEUSYM_TLS_CERT_FILE` and `NEUSYM_TLS_KEY_FILE` name a certificate and key, so off loopback either set those or put a TLS-terminating proxy in front. `--watch` runs a work loop: it fires due timers, runs queued tasks (with `worker-pool`) and sweeps `UNKNOWN` writes whose tool can check its own outcome. `--worker-interval-ms` is the loop's longest idle pause (default 2000), and `--seed-tenant <id>` (repeatable) names the tenants that get the packs' seed data (default: `NEUSYM_TENANT_ID`). The [server README](../../apps/server/README.md) lists every route and environment variable.
 
 ### Sign-in and roles
 
-Every route except `GET /health` and `POST /webhooks/:source` needs `Authorization: Bearer <token>`. `NEUSYM_OPERATOR_TOKEN` is a static token for actor `operator` in tenant `NEUSYM_TENANT_ID` (default `default`), with all three roles. Other tokens go to the `identity@1` driver. `identity-local-token` (`test`, `local`) accepts `LOCAL_API_TOKEN`, with all three roles by default; with it, the server will not start unless `LOCAL_API_TOKEN` or `NEUSYM_OPERATOR_TOKEN` is set. `identity-oidc` (Enterprise) checks a JWT against your provider's published keys and reads the tenant from `tenant_id`, the person from `sub` and the roles from `roles`, which `roleMap` can rename (OIDC driver).
+Every route except the probes (`GET /livez`, `/readyz`, `/health`), `GET /metrics` (its own scrape token, `NEUSYM_METRICS_TOKEN`) and `POST /webhooks/:source` needs `Authorization: Bearer <token>`. `NEUSYM_OPERATOR_TOKEN` is a static token for actor `operator` in tenant `NEUSYM_TENANT_ID` (default `default`), with all three roles. Other tokens go to the `identity@1` driver. `identity-local-token` (`test`, `local`) accepts `LOCAL_API_TOKEN`, with all three roles by default; with it, the server will not start unless `LOCAL_API_TOKEN` or `NEUSYM_OPERATOR_TOKEN` is set. `identity-oidc` (Enterprise) checks a JWT against your provider's published keys and reads the tenant from `tenant_id`, the person from `sub` and the roles from `roles`, which `roleMap` can rename (OIDC driver).
 
 A `client` starts work and sees its own tasks, an `approver` decides approvals and reads most records, and an `operator` can do everything. [`route-policy.ts`](../../apps/server/src/route-policy.ts) gives each route its roles. A request that matches no route gets `404`, and a route whose kit is not loaded answers `503 PORT_UNAVAILABLE`. A token may also carry `permissions` such as `approvals:decide`, which only narrow its roles.
 
 | Routes | For | Roles |
 |---|---|---|
-| `/health`, `/webhooks/:source` | readiness; signed events from other systems | anyone; HMAC signature |
+| `/livez`, `/readyz`, `/health` | the process answers; the store, vault, identity provider and worker loop can serve | anyone |
+| `/metrics` | Prometheus counts, no tenant labels | the scrape token |
+| `/webhooks/:source` | signed events from other systems | HMAC signature |
 | `/tasks` | create, run, cancel and list tasks | any role; a client sees only its own |
 | `/waiting`, `/approvals`, `/audit`, `/events/stream` | what waits on a person, decisions, audit chain, live events | approver, operator |
 | `/budget`, `/grants` | kill switch, spending caps, grants and seals | approver reads, operator changes |
@@ -108,7 +123,7 @@ The sender signs `<source>.<timestamp>.<eventId>.<body>` with HMAC-SHA256 and se
 
 ## Coding agents without network or keys
 
-`cli-executor` runs an external coding-agent CLI in a `runner-docker` session (or `runner-firecracker`, Enterprise), which has no network. If that agent calls a paid model API, a proxy on the host can add the key, so the key never enters the sandbox. Neusym does not ship that proxy; it provides three hooks for one you run:
+`cli-executor` runs an external coding-agent CLI in a `runner-docker` session (or `runner-firecracker`, Enterprise and still in preview), which has no network. If that agent calls a paid model API, a proxy on the host can add the key, so the key never enters the sandbox. Neusym does not ship that proxy; it provides three hooks for one you run:
 
 - The runner attaches one host Unix socket to the session; `runner-docker` mounts it at `/run/neusym-relay/proxy.sock`. Its folder must be in the runner's `allowedRelaySocketDirs`, which is empty (relay off) by default.
 - Host code that embeds the server (`openServerWorkspace`) can pass `relaySocketProvider` in `runtimeOverrides.runner` to open one socket per session. Neusym calls it with the session's tenant, run, task and budget scope, so the proxy does not have to trust the container.

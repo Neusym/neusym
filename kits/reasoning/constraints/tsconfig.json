@@ -8,6 +8,7 @@
     { "path": "../../../core/sdk" },
     { "path": "../../../contracts/constraints" },
     { "path": "../../../contracts/executor" },
+    { "path": "../../../contracts/releases" },
     { "path": "../../../contracts/tasks" },
     { "path": "../../../core/testkit" },
     { "path": "../../../drivers/store/memory" },

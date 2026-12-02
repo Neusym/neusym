@@ -1,6 +1,7 @@
 import type { RulesPort } from '@neusym/contract-rules';
 import { shadowKey } from './helpers.js';
 import {
+  deactivateRuleTable,
   getActiveRuleTable,
   getRuleTable,
   listActiveRuleTables,
@@ -19,6 +20,7 @@ export function createRulesPort(rt: RulesRuntime): RulesPort {
     setActiveRuleTable: (ctx, input) => setActiveRuleTable(rt, ctx, input),
     getActiveRuleTable: (ctx, name) => getActiveRuleTable(rt, ctx, name),
     listActiveRuleTables: (ctx) => listActiveRuleTables(rt, ctx),
+    deactivateRuleTable: (ctx, name) => deactivateRuleTable(rt, ctx, name),
     async setShadowRuleTableOverride(ctx, ruleTableVersionId) {
       const key = shadowKey(ctx);
       if (ruleTableVersionId === undefined) {

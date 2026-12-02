@@ -508,6 +508,7 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
           const t = doc.data;
           if (filter.status !== undefined && t.status !== filter.status) continue;
           if (!filter.includeTrials && t.evalTrial !== undefined) continue;
+          if (!filter.includeShadow && t.mode !== undefined && t.mode !== 'live') continue;
           if (filter.goalId !== undefined && t.goalId !== filter.goalId) continue;
           if (filter.workerRole !== undefined && t.workerRole !== filter.workerRole) continue;
           if (filter.actorId !== undefined && t.actorId !== filter.actorId) continue;

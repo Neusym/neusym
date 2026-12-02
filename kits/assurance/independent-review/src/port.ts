@@ -24,12 +24,15 @@ import {
   COLLECTION,
   INDEPENDENT_REVIEW_KIT,
   MAX_CAS_ATTEMPTS,
+  MAX_REF_SUMMARY_CHARS,
   MAX_REQUESTER_NOTES_CHARS,
+  MAX_SUBJECT_REFS,
+  REVIEW_READ_INSTRUCTIONS,
   REVIEW_TIMEOUT_TIMER_PREFIX,
   VALID_SUBJECT_KINDS,
 } from './constants.js';
 import { codedError, isCasConflict, pickLatestForBinding } from './helpers.js';
-import { ensureReviewGoal, loadArtifactDigests } from './reviews.js';
+import { assertDistinctReviewerModels, ensureReviewGoal, loadArtifactDigests } from './reviews.js';
 import type { IndependentReviewRuntime } from './types.js';
 
 export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
@@ -53,6 +56,7 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
           : rt.quorumMode;
       const minApproveCount = input.minApproveCount ?? rt.minApproveCount;
       const requireDistinct = input.requireDistinctAgentDefs ?? rt.requireDistinctAgentDefs;
+      const requireDistinctModels = input.requireDistinctModels ?? rt.requireDistinctModels;
       const candidateDefs = (input.reviewerAgentDefIds ?? reviewerAgentDefIds)
         .map((s) => s.trim())
         .filter(Boolean);
@@ -96,6 +100,36 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
       const reviewId = ctx.nextId('rev');
       const reviewGoalId = await ensureReviewGoal(rt, ctx);
 
+      // What reviewers need to find the work: platform facts in the trusted subject (id, digest,
+      // kind, size, a well-formed content type) and the producer's own words about each artifact
+      // (its key and metadata summary) in a separate untrusted item.
+      const described = await Promise.all(
+        artifactDigests.slice(0, MAX_SUBJECT_REFS).map((d) => artifacts.getArtifact(ctx, d.artifactId))
+      );
+      const artifactFacts = described.flatMap((a) =>
+        a
+          ? [
+              {
+                artifactId: a.id,
+                kind: a.kind,
+                sizeBytes: a.sizeBytes,
+                ...(/^[\w.+-]{1,64}\/[\w.+-]{1,64}$/.test(a.contentType) ? { contentType: a.contentType } : {}),
+              },
+            ]
+          : []
+      );
+      const producerRefs = described.flatMap((a) =>
+        a
+          ? [
+              {
+                artifactId: a.id,
+                key: a.key.slice(0, MAX_REF_SUMMARY_CHARS),
+                ...(typeof a.metadata?.summary === 'string' ? { summary: a.metadata.summary.slice(0, MAX_REF_SUMMARY_CHARS) } : {}),
+              },
+            ]
+          : []
+      );
+
       // Zero producer conversation history: reviewers receive ONLY immutable artifact digests,
       // trusted evidence digests, args digest, and explicit review instructions.
       const reviewContextItems: ContextItem[] = [
@@ -111,11 +145,22 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
             subjectId,
             bindingHash,
             artifactDigests,
+            ...(artifactFacts.length > 0 ? { artifacts: artifactFacts, howToRead: REVIEW_READ_INSTRUCTIONS } : {}),
             trustedEvidence: evidenceDigests,
             ...(argsHash !== undefined ? { argsHash } : {}),
           },
         },
       ];
+      if (producerRefs.length > 0) {
+        reviewContextItems.push({
+          id: `review-subject-refs:${reviewId}`,
+          source: 'review:producer',
+          tenantId: ctx.tenantId,
+          kind: 'review_subject_refs',
+          tainted: true,
+          content: { artifacts: producerRefs },
+        });
+      }
 
       const requesterNotes = input.requesterNotes?.trim();
       if (requesterNotes !== undefined && requesterNotes.length > 0) {
@@ -135,22 +180,17 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
           ? input.instructions.trim()
           : `Independently review ${input.subjectKind} "${subjectId}" (binding ${bindingHash.slice(0, 12)}) and return a structured JSON verdict.`;
 
+      // Reviewer task ids are fixed by the review id, so the record (which the verdict handler looks
+      // up) is saved before any reviewer can start and finish.
       const reviewerTaskIds: string[] = [];
       const usedAgentDefIds: string[] = [];
+      const reviewerSpecs: { readonly id: string; readonly agentDefId?: string }[] = [];
       for (let idx = 0; idx < reviewerCount; idx++) {
-        const agentDefId =
-          assignedDefs.length > 0 ? assignedDefs[idx % assignedDefs.length] : undefined;
+        const agentDefId = assignedDefs.length > 0 ? assignedDefs[idx % assignedDefs.length] : undefined;
         if (agentDefId !== undefined) usedAgentDefIds.push(agentDefId);
-        const child = await tasks.createTask(ctx, {
-          id: `${reviewId}-r${idx + 1}`,
-          prompt: `${basePrompt}\nYou are independent reviewer #${idx + 1} of ${reviewerCount}.`,
-          contextItems: reviewContextItems,
-          outputSchema: REVIEW_VERDICT_OUTPUT_SCHEMA,
-          ...(reviewGoalId !== undefined ? { goalId: reviewGoalId } : {}),
-          ...(reviewerRole !== undefined ? { workerRole: reviewerRole } : {}),
-          ...(agentDefId !== undefined ? { agentDefId } : {}),
-        });
-        reviewerTaskIds.push(child.id);
+        const id = `${reviewId}-r${idx + 1}`;
+        reviewerTaskIds.push(id);
+        reviewerSpecs.push({ id, ...(agentDefId !== undefined ? { agentDefId } : {}) });
       }
 
       const parentTaskId =
@@ -194,6 +234,7 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         quorumMode,
         ...(minApproveCount !== undefined ? { minApproveCount } : {}),
         ...(requireDistinct ? { requireDistinctAgentDefs: true } : {}),
+        ...(requireDistinctModels ? { requireDistinctModels: true } : {}),
         ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
         reviewerVerdicts: [],
         status: 'pending',
@@ -201,7 +242,11 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         updatedAt: now,
       };
 
-      await handles.storeFor(ctx).commit({
+      if (requireDistinctModels) {
+        await assertDistinctReviewerModels(rt, ctx, reviewerSpecs.map((r) => r.agentDefId), parentTaskId);
+      }
+      const store = handles.storeFor(ctx);
+      await store.commit({
         writes: [
           {
             kind: 'put',
@@ -212,6 +257,40 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
           },
         ],
       });
+
+      const created: string[] = [];
+      try {
+        for (const [idx, spec] of reviewerSpecs.entries()) {
+          const child = await tasks.createTask(ctx, {
+            id: spec.id,
+            prompt: `${basePrompt}\nYou are independent reviewer #${idx + 1} of ${reviewerCount}.`,
+            contextItems: reviewContextItems,
+            outputSchema: REVIEW_VERDICT_OUTPUT_SCHEMA,
+            ...(reviewGoalId !== undefined ? { goalId: reviewGoalId } : {}),
+            ...(reviewerRole !== undefined ? { workerRole: reviewerRole } : {}),
+            ...(spec.agentDefId !== undefined ? { agentDefId: spec.agentDefId } : {}),
+          });
+          created.push(child.id);
+        }
+      } catch (err) {
+        // A review whose reviewers could not all be created is withdrawn: its record is deleted and
+        // the reviewers already created are halted, so no partial review is ever decided.
+        for (const id of created) {
+          await tasks
+            .transitionTask(ctx, id, 'halted', {
+              haltCode: 'REVIEW_WITHDRAWN',
+              haltReason: `Review "${record.id}" was withdrawn: not all of its reviewers could be created.`,
+            })
+            .catch(() => undefined);
+        }
+        const saved = await store.get<ReviewRequestRecord>(COLLECTION, record.id);
+        if (saved) {
+          await store
+            .commit({ writes: [{ kind: 'delete', collection: COLLECTION, id: record.id, expectedVersion: saved.version }] })
+            .catch(() => undefined);
+        }
+        throw err;
+      }
 
       const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
       if (scheduler && expiresAtMs !== undefined) {

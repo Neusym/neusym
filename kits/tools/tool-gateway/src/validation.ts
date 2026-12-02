@@ -58,6 +58,29 @@ export function assertValidToolDefinition(tool: ToolDefinition): void {
   if (tool.idempotentByOpKey !== undefined && typeof tool.idempotentByOpKey !== 'boolean') {
     throw new Error(`Tool "${tool.name}" idempotentByOpKey must be a boolean.`);
   }
+  if (tool.opKeyFields !== undefined) {
+    if (tool.effect !== 'execute' && tool.effect !== 'commit') {
+      throw new Error(`Tool "${tool.name}" may only declare opKeyFields on execute or commit tools.`);
+    }
+    if (
+      !Array.isArray(tool.opKeyFields) ||
+      tool.opKeyFields.length === 0 ||
+      tool.opKeyFields.some((k) => typeof k !== 'string' || k.length === 0)
+    ) {
+      throw new Error(`Tool "${tool.name}" opKeyFields must be a non-empty array of argument names.`);
+    }
+  }
+  if (tool.opKeyPrefix !== undefined && (typeof tool.opKeyPrefix !== 'string' || tool.opKeyPrefix.trim().length === 0)) {
+    throw new Error(`Tool "${tool.name}" opKeyPrefix must be a non-empty string.`);
+  }
+  if (
+    tool.targetStateKeyFields !== undefined &&
+    (!Array.isArray(tool.targetStateKeyFields) ||
+      tool.targetStateKeyFields.length === 0 ||
+      tool.targetStateKeyFields.some((k) => typeof k !== 'string' || k.length === 0))
+  ) {
+    throw new Error(`Tool "${tool.name}" targetStateKeyFields must be a non-empty array of argument names.`);
+  }
   if (tool.parallelSafe !== undefined) {
     if (tool.parallelSafe !== true) {
       throw new Error(`Tool "${tool.name}" parallelSafe must be true when set.`);

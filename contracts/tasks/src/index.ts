@@ -52,6 +52,55 @@ export const COMPLETION_NEEDS_RECONCILIATION = 'OPERATION_OUTCOME_UNKNOWN' as co
 export const TASK_PROMPT_CONTEXT_KIND = 'prompt' as const;
 export const TASK_PROMPT_ITEM_ID_PREFIX = 'prompt:' as const;
 
+/**
+ * Context item kind of a closed event envelope: what a kit stamped from a delivered event (its id,
+ * type, source, time, actor, route, codes), never payload text. Its `content` is a flat object of
+ * identifier-like scalars only (see `findUntrustedEnvelopeContent`), so it cannot carry
+ * instructions, and `injection-guard` leaves one that passes the check clean. That check, not the
+ * producer, is what makes it safe: an item that fails it is tainted wherever it came from.
+ */
+export const TASK_TRUSTED_ENVELOPE_CONTEXT_KIND = 'trusted_envelope' as const;
+export const MAX_ENVELOPE_FIELDS = 24 as const;
+export const MAX_ENVELOPE_ARRAY_ITEMS = 32 as const;
+/** A string an envelope may hold: 1-128 identifier characters, no whitespace or free text. */
+export const ENVELOPE_STRING_RE = /^[A-Za-z0-9._:@/+=,#~-]{1,128}$/;
+
+/** Whether `value` may stand in an envelope: an identifier-like string, a finite number or a boolean. */
+export function isEnvelopeScalar(value: unknown): boolean {
+  return (
+    (typeof value === 'string' && ENVELOPE_STRING_RE.test(value)) ||
+    (typeof value === 'number' && Number.isFinite(value)) ||
+    typeof value === 'boolean'
+  );
+}
+
+/**
+ * Why `content` is not a closed envelope (empty when it is): it must be a plain object of at most
+ * `MAX_ENVELOPE_FIELDS` fields, each an envelope scalar or an array of at most
+ * `MAX_ENVELOPE_ARRAY_ITEMS` identifier-like strings. Nested objects and free text are refused.
+ */
+export function findUntrustedEnvelopeContent(content: unknown): string[] {
+  if (content === null || typeof content !== 'object' || Array.isArray(content)) {
+    return ['envelope content must be a plain object'];
+  }
+  const issues: string[] = [];
+  const entries = Object.entries(content);
+  if (entries.length > MAX_ENVELOPE_FIELDS) issues.push(`envelope has ${entries.length} fields (max ${MAX_ENVELOPE_FIELDS})`);
+  for (const [key, value] of entries) {
+    if (!ENVELOPE_STRING_RE.test(key)) {
+      issues.push(`envelope field name ${JSON.stringify(key.slice(0, 40))} is not an identifier`);
+    } else if (Array.isArray(value)) {
+      if (value.length > MAX_ENVELOPE_ARRAY_ITEMS) issues.push(`envelope field "${key}" has more than ${MAX_ENVELOPE_ARRAY_ITEMS} items`);
+      if (!value.every((v) => typeof v === 'string' && ENVELOPE_STRING_RE.test(v))) {
+        issues.push(`envelope field "${key}" holds something other than identifier strings`);
+      }
+    } else if (!isEnvelopeScalar(value)) {
+      issues.push(`envelope field "${key}" is not an identifier-like scalar`);
+    }
+  }
+  return issues;
+}
+
 /** Allowed worker role identifiers for per-role queue routing. */
 export const WORKER_ROLE_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const CODE_INVALID_WORKER_ROLE = 'INVALID_WORKER_ROLE' as const;
@@ -590,6 +639,11 @@ export interface ListTasksFilter {
   readonly actorId?: string;
   /** When true, includes live sandbox trial tasks (`evalTrial !== undefined`); defaults to false. */
   readonly includeTrials?: boolean;
+  /**
+   * When true, includes tasks created in a non-live mode (an `evals` replay of a held-out case is
+   * `shadow`); defaults to false, so a held-out case's prompt never shows up in a task listing.
+   */
+  readonly includeShadow?: boolean;
   /** Maximum records returned (defaults to 50, capped at 200), ordered by descending `id`. */
   readonly limit?: number;
   /** Keyset cursor: returns only tasks with `id < afterId` in descending `id` order. */
@@ -1079,7 +1133,7 @@ export function buildTasksContractCases(
         }),
     },
     {
-      name: 'listTasks filters by status, goalId, workerRole, actorId, excludes trials by default, and paginates with afterId',
+      name: 'listTasks filters by status, goalId, workerRole, actorId, excludes trials and shadow tasks by default, and paginates with afterId',
       run: () =>
         withFixture(async ({ tasks, ctx }) => {
           if (!tasks.listTasks) return;
@@ -1111,6 +1165,11 @@ export function buildTasksContractCases(
           const page2 = await tasks.listTasks(ctx, { includeTrials: true, limit: 2, afterId: page1[1]!.id });
           assert.equal(page2.length, 1);
           assert.ok(page2[0]!.id < page1[1]!.id);
+
+          // A held-out replay task (created in shadow mode) is not listed unless asked for.
+          const shadow = await tasks.createTask({ ...ctx, mode: 'shadow' }, { id: 'list-t-4', prompt: 'Held-out case' });
+          assert.equal((await tasks.listTasks(ctx)).some((t) => t.id === shadow.id), false, 'shadow excluded by default');
+          assert.equal((await tasks.listTasks(ctx, { includeShadow: true })).some((t) => t.id === shadow.id), true);
         }),
     },
   ];

@@ -82,13 +82,14 @@ describe('@neusym/cli waiting module', () => {
       assert.equal((await executeCommand(session, 'waiting', [])).stdout, 'waiting (default): nothing pending.');
 
       // An approval bound to its target's state: neusym approve shows the state and takes its hash back.
+      let invoiceAmount = 75;
       const tools = session.port<ToolsPort>(TOOLS_PORT)!;
       tools.registerTool({
         name: 'bank.pay_invoice',
         description: 'Pay an invoice',
         effect: 'commit',
         inputSchema: { type: 'object', required: ['invoiceId'], additionalProperties: false, properties: { invoiceId: { type: 'string', minLength: 1 } } },
-        readTargetState: () => ({ invoiceId: 'INV-3', amount: 75 }),
+        readTargetState: () => ({ invoiceId: 'INV-3', amount: invoiceAmount }),
         execute: () => ({ untrusted: false, data: { paid: 75 } }),
       });
       const payer = session.kernel.createContext({ tenantId: session.tenantId, actorId: 'agent-1', taskId: 'task-3' });
@@ -99,6 +100,13 @@ describe('@neusym/cli waiting module', () => {
       );
       assert.match(shown, /"amount": 75/);
       const hash = /--target-state ([0-9a-f]{64})/.exec(shown)![1]!;
+      // A hash that is not the current state's is refused, and the request stays pending.
+      invoiceAmount = 7500;
+      await assert.rejects(
+        () => executeCommand(session, 'approve', [held.wait!.ref, '--as', 'alice', '--target-state', hash]),
+        /is not the current state/
+      );
+      invoiceAmount = 75;
       assert.match((await executeCommand(session, 'approve', [held.wait!.ref, '--as', 'alice', '--target-state', hash])).stdout, /approved by alice/);
 
       // review #95: the approval's grant is on the audit chain; its head is handed out to keep elsewhere.

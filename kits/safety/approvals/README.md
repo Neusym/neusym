@@ -20,7 +20,7 @@ Human-in-the-loop approval kit (`approvals@1`) binding approval requests to exac
 
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
-| `action.authorize` | `guard` | `commit-approval` | `policy` | No |
+| `action.authorize` | `guard` | `commit-approval` | `approval` | No |
 
 ## Events
 

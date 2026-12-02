@@ -273,3 +273,22 @@ export async function verifyEd25519Signature(
     return false;
   }
 }
+
+/**
+ * Failure text with its incidental detail replaced, for fingerprinting a failure before hashing it:
+ * two runs of the same failure that differ only in timestamps (`2026-12-02T10:00:01Z`, `10:00:01`),
+ * durations (`34ms`, `1.5s`), temporary paths (`/tmp/...`, `/var/folders/...`), UUIDs or hex ids of
+ * 8+ characters (with at least one digit and one letter) normalize to the same text. Whitespace runs
+ * collapse to one space.
+ */
+export function normalizeFailureText(text: string): string {
+  return text
+    .replace(/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?/g, '<time>')
+    .replace(/\b\d{1,2}:\d{2}:\d{2}(?:[.,]\d+)?\b/g, '<time>')
+    .replace(/\b\d+(?:\.\d+)?\s?(?:ns|us|µs|ms|s|sec|secs|seconds?|min|mins|minutes?)\b/g, '<duration>')
+    .replace(/(?:\/private)?\/(?:tmp|var\/folders|var\/tmp)\/[^\s'"`),;]+/g, '<tmp>')
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<uuid>')
+    .replace(/\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{8,}\b/gi, '<hex>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}

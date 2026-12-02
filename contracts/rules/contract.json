@@ -10,7 +10,7 @@
   "events": [
     {
       "type": "rules.changed",
-      "description": "Emitted when a versioned rule table is registered or activated. Payload: { tableId, name, domain, version, action }."
+      "description": "Emitted when a versioned rule table is registered, activated or deactivated. Payload: { tableId, name, domain, version, action }."
     }
   ]
 }

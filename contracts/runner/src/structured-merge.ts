@@ -103,6 +103,10 @@ const ECMASCRIPT_EXTENSIONS = new Set([
   '.tsx',
 ]);
 
+function isJsxExtension(ext: string): boolean {
+  return ext === '.jsx' || ext === '.tsx';
+}
+
 function getExtension(relPath: string): string {
   const slash = relPath.lastIndexOf('/');
   const base = slash >= 0 ? relPath.slice(slash + 1) : relPath;
@@ -338,6 +342,10 @@ function mergeJson3Way(base: string, ours: string, theirs: string): StructuredMe
 // ---------------------------------------------------------------------------
 
 interface ParsedImport {
+  /** `import`, or an `export { ... }` list (re-exported `from` a module, or local when `specifier` is ''). */
+  readonly statement?: 'import' | 'export';
+  /** An import attributes clause as written, e.g. `with { type: 'json' }`. */
+  readonly attributes?: string;
   readonly isTypeOnly: boolean;
   readonly specifier: string;
   readonly quote: "'" | '"';
@@ -359,6 +367,19 @@ interface TopLevelUnit {
   readonly startLine: number;
   readonly endLine: number;
   readonly importInfo?: ParsedImport;
+  /** The whitespace between the previous unit and this one, written back by a merge. */
+  readonly leading: string;
+  /** A function declaration without a body: an overload signature (or `declare function`). */
+  readonly signatureOnly?: boolean;
+  /** For overloads grouped into one unit: each signature, then the implementation, as written. */
+  readonly overloadParts?: readonly OverloadPart[];
+}
+
+interface OverloadPart {
+  readonly leading: string;
+  readonly text: string;
+  readonly normalizedText: string;
+  readonly signature: boolean;
 }
 
 const REGEX_PRECEDING_KEYWORDS = new Set([
@@ -401,11 +422,158 @@ function countNewlines(text: string, start: number, end: number): number {
   return n;
 }
 
+const JSX_NAME_RE = /^[A-Za-z_$][\w$.:-]*/;
+const JSX_START_AFTER = new Set(['', '(', '[', '{', ':', ';', ',', '=', '!', '?', '&', '|', '>']);
+
+function skipWhitespace(src: string, i: number): number {
+  while (i < src.length && /\s/.test(src[i]!)) i++;
+  return i;
+}
+
+/**
+ * Index just past the `{...}` expression container that starts at `src[start] === '{'` inside JSX,
+ * or `undefined` when it never closes. Strings, template literals, comments and nested JSX inside
+ * it are skipped whole, so their braces do not count.
+ */
+function scanJsxExpression(src: string, start: number): number | undefined {
+  let depth = 0;
+  let last = '';
+  let i = start;
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (ch === '/' && src[i + 1] === '/') {
+      while (i < src.length && src[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      const close = src.indexOf('*/', i + 2);
+      if (close < 0) return undefined;
+      i = close + 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      i++;
+      while (i < src.length && src[i] !== ch) i += src[i] === '\\' ? 2 : 1;
+      i++;
+      last = ch;
+      continue;
+    }
+    if (ch === '`') {
+      i++;
+      while (i < src.length && src[i] !== '`') {
+        if (src[i] === '\\') i += 2;
+        else if (src[i] === '$' && src[i + 1] === '{') {
+          const end = scanJsxExpression(src, i + 1);
+          if (end === undefined) return undefined;
+          i = end;
+        } else i++;
+      }
+      i++;
+      last = '`';
+      continue;
+    }
+    if (ch === '<' && (isIdentStart(src[i + 1] ?? '') || src[i + 1] === '>') && JSX_START_AFTER.has(last)) {
+      const end = scanJsxElement(src, i);
+      if (end !== undefined) {
+        i = end;
+        last = ')';
+        continue;
+      }
+    }
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+    if (!/\s/.test(ch)) last = isIdentPart(ch) ? 'w' : ch;
+    i++;
+  }
+  return undefined;
+}
+
+/**
+ * Index just past the JSX element (or fragment) that starts at `src[start] === '<'`, or `undefined`
+ * when the text there is not one (a TypeScript generic such as `<T,>(x: T) => x`, a comparison).
+ * Element text is not code: an apostrophe in `<p>Don't</p>` opens no string.
+ */
+function scanJsxElement(src: string, start: number): number | undefined {
+  let i = start + 1;
+  let name = '';
+  if (src[i] !== '>') {
+    const m = JSX_NAME_RE.exec(src.slice(i, i + 256));
+    if (!m) return undefined;
+    name = m[0];
+    i += name.length;
+  }
+  for (;;) {
+    i = skipWhitespace(src, i);
+    const ch = src[i];
+    if (ch === undefined) return undefined;
+    if (ch === '/' && src[i + 1] === '>') return i + 2;
+    if (ch === '>') {
+      i++;
+      break;
+    }
+    if (ch === '{') {
+      const end = scanJsxExpression(src, i);
+      if (end === undefined) return undefined;
+      i = end;
+      continue;
+    }
+    const attr = JSX_NAME_RE.exec(src.slice(i, i + 256));
+    if (!attr) return undefined;
+    i = skipWhitespace(src, i + attr[0].length);
+    if (src[i] !== '=') continue;
+    i = skipWhitespace(src, i + 1);
+    const v = src[i];
+    if (v === '"' || v === "'") {
+      const close = src.indexOf(v, i + 1);
+      if (close < 0) return undefined;
+      i = close + 1;
+    } else if (v === '{') {
+      const end = scanJsxExpression(src, i);
+      if (end === undefined) return undefined;
+      i = end;
+    } else if (v === '<') {
+      const end = scanJsxElement(src, i);
+      if (end === undefined) return undefined;
+      i = end;
+    } else {
+      return undefined;
+    }
+  }
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (ch === '{') {
+      const end = scanJsxExpression(src, i);
+      if (end === undefined) return undefined;
+      i = end;
+      continue;
+    }
+    if (ch === '<') {
+      if (src[i + 1] === '/') {
+        let k = skipWhitespace(src, i + 2);
+        const closing = JSX_NAME_RE.exec(src.slice(k, k + 256))?.[0] ?? '';
+        if (closing !== name) return undefined;
+        k = skipWhitespace(src, k + closing.length);
+        return src[k] === '>' ? k + 1 : undefined;
+      }
+      const end = scanJsxElement(src, i);
+      if (end === undefined) return undefined;
+      i = end;
+      continue;
+    }
+    i++;
+  }
+  return undefined;
+}
+
 /**
  * Strips comments/string contents (replacing with spaces while keeping newlines) for safe structural
- * keyword inspection, without misparsing comments or strings.
+ * keyword inspection, without misparsing comments or strings. With `jsx` (`.jsx`/`.tsx` sources), a
+ * JSX element in expression position is blanked whole, its text and attributes included.
  */
-function stripCommentsAndStrings(src: string): string {
+function stripCommentsAndStrings(src: string, jsx = false): string {
   const out: string[] = [];
   let i = 0;
   const len = src.length;
@@ -442,6 +610,22 @@ function stripCommentsAndStrings(src: string): string {
         i++;
       }
       continue;
+    }
+
+    // JSX element (only in .jsx/.tsx): its text is not code, so blank it whole.
+    if (
+      jsx &&
+      ch === '<' &&
+      (isIdentStart(next ?? '') || next === '>') &&
+      (JSX_START_AFTER.has(lastNonWsToken) || REGEX_PRECEDING_KEYWORDS.has(lastNonWsToken))
+    ) {
+      const end = scanJsxElement(src, i);
+      if (end !== undefined) {
+        for (let k = i; k < end; k++) out.push(src[k] === '\n' ? '\n' : ' ');
+        i = end;
+        lastNonWsToken = ')';
+        continue;
+      }
     }
 
     // Single or double quoted string
@@ -601,8 +785,8 @@ function parseImportStatement(text: string): ParsedImport | undefined {
   const body = hasSemicolon ? trimmed.slice(0, -1).trim() : trimmed;
   if (!/^import\b/.test(body)) return undefined;
 
-  // Side-effect import: import 'mod'
-  const sideEffectMatch = /^import\s+(['"])([^'"]+)\1$/.exec(body);
+  // Side-effect import: import 'mod' (optionally with an attributes clause)
+  const sideEffectMatch = /^import\s+(['"])([^'"]+)\1(?:\s+((?:with|assert)\s*\{[^{}]*\}))?$/.exec(body);
   if (sideEffectMatch) {
     return {
       isTypeOnly: false,
@@ -611,11 +795,13 @@ function parseImportStatement(text: string): ParsedImport | undefined {
       hasSemicolon,
       sideEffectOnly: true,
       namedImports: [],
+      ...(sideEffectMatch[3] !== undefined ? { attributes: sideEffectMatch[3].replace(/\s+/g, ' ') } : {}),
     };
   }
 
-  const fromMatch = /^import\s+(type\s+)?([\s\S]+?)\s+from\s+(['"])([^'"]+)\3$/.exec(body);
+  const fromMatch = /^import\s+(type\s+)?([\s\S]+?)\s+from\s+(['"])([^'"]+)\3(?:\s+((?:with|assert)\s*\{[^{}]*\}))?$/.exec(body);
   if (!fromMatch) return undefined;
+  const attributes = fromMatch[5]?.replace(/\s+/g, ' ');
   const isTypeOnly = Boolean(fromMatch[1]);
   const clause = fromMatch[2]!.trim();
   const quote = fromMatch[3] as "'" | '"';
@@ -656,19 +842,52 @@ function parseImportStatement(text: string): ParsedImport | undefined {
     quote,
     hasSemicolon,
     sideEffectOnly: false,
+    ...(attributes !== undefined ? { attributes } : {}),
     ...(defaultImport !== undefined ? { defaultImport } : {}),
     ...(namespaceImport !== undefined ? { namespaceImport } : {}),
     namedImports,
   };
 }
 
+/**
+ * Parses an export list: `export { a, b as c }` (local), `export { a } from 'm'` or
+ * `export type { T } from 'm'` (re-exports), into the same shape as an import so the two sides'
+ * names merge as a set. `undefined` for any other export.
+ */
+function parseExportListStatement(text: string): ParsedImport | undefined {
+  const trimmed = text.trim();
+  const hasSemicolon = trimmed.endsWith(';');
+  const body = hasSemicolon ? trimmed.slice(0, -1).trim() : trimmed;
+  const m = /^export\s+(type\s+)?\{([^{}]*)\}(?:\s*from\s+(['"])([^'"]+)\3(?:\s+((?:with|assert)\s*\{[^{}]*\}))?)?$/.exec(body);
+  if (!m) return undefined;
+  return {
+    statement: 'export',
+    isTypeOnly: Boolean(m[1]),
+    specifier: m[4] ?? '',
+    quote: (m[3] as "'" | '"' | undefined) ?? "'",
+    hasSemicolon,
+    sideEffectOnly: false,
+    ...(m[5] !== undefined ? { attributes: m[5].replace(/\s+/g, ' ') } : {}),
+    namedImports: m[2]!
+      .split(',')
+      .map((part) => part.trim().replace(/\s+/g, ' '))
+      .filter((part) => part.length > 0),
+  };
+}
+
 function formatImport(info: ParsedImport): string {
   const semi = info.hasSemicolon ? ';' : '';
   const q = info.quote;
-  if (info.sideEffectOnly) {
-    return `import ${q}${info.specifier}${q}${semi}`;
-  }
+  const attrs = info.attributes !== undefined ? ` ${info.attributes}` : '';
   const typeKw = info.isTypeOnly ? 'type ' : '';
+  if (info.statement === 'export') {
+    const names = [...new Set(info.namedImports)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const from = info.specifier !== '' ? ` from ${q}${info.specifier}${q}${attrs}` : '';
+    return `export ${typeKw}{ ${names.join(', ')} }${from}${semi}`;
+  }
+  if (info.sideEffectOnly) {
+    return `import ${q}${info.specifier}${q}${attrs}${semi}`;
+  }
   const parts: string[] = [];
   if (info.defaultImport) parts.push(info.defaultImport);
   if (info.namespaceImport) parts.push(info.namespaceImport);
@@ -676,7 +895,7 @@ function formatImport(info: ParsedImport): string {
     const sorted = [...new Set(info.namedImports)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     parts.push(`{ ${sorted.join(', ')} }`);
   }
-  return `import ${typeKw}${parts.join(', ')} from ${q}${info.specifier}${q}${semi}`;
+  return `import ${typeKw}${parts.join(', ')} from ${q}${info.specifier}${q}${attrs}${semi}`;
 }
 
 function mergeParsedImports(
@@ -717,7 +936,8 @@ function mergeParsedImports(
 
   const def = pickSingle(base?.defaultImport, ours.defaultImport, theirs.defaultImport);
   const ns = pickSingle(base?.namespaceImport, ours.namespaceImport, theirs.namespaceImport);
-  if (!def.ok || !ns.ok) {
+  const attrs = pickSingle(base?.attributes, ours.attributes, theirs.attributes);
+  if (!def.ok || !ns.ok || !attrs.ok) {
     return {
       ok: false,
       conflict: {
@@ -766,11 +986,13 @@ function mergeParsedImports(
   return {
     ok: true,
     text: formatImport({
+      ...(ours.statement !== undefined ? { statement: ours.statement } : {}),
+      ...(attrs.value !== undefined ? { attributes: attrs.value } : {}),
       isTypeOnly: ours.isTypeOnly,
       specifier: ours.specifier,
       quote: base?.quote ?? ours.quote,
       hasSemicolon: base?.hasSemicolon ?? ours.hasSemicolon,
-      sideEffectOnly: !def.value && !ns.value && mergedNamed.size === 0,
+      sideEffectOnly: ours.statement !== 'export' && !def.value && !ns.value && mergedNamed.size === 0,
       ...(def.value !== undefined ? { defaultImport: def.value } : {}),
       ...(ns.value !== undefined ? { namespaceImport: ns.value } : {}),
       namedImports: [...mergedNamed],
@@ -782,14 +1004,19 @@ function mergeParsedImports(
  * Segments a JS/TS file into top-level structural units (imports, declarations with attached
  * leading comments, and top-level statements).
  */
-function segmentEcmaScriptUnits(src: string): TopLevelUnit[] {
-  const masked = stripCommentsAndStrings(src);
+function segmentEcmaScriptUnits(src: string, jsx = false): TopLevelUnit[] {
+  const masked = stripCommentsAndStrings(src, jsx);
   const len = src.length;
   const units: TopLevelUnit[] = [];
 
   let i = 0;
-  let stmtIndex = 0;
+  let prevEnd = 0;
   const seenKeys = new Map<string, number>();
+  const leadingAt = (start: number, text: string): string => {
+    const lead = src.slice(prevEnd, start);
+    prevEnd = start + text.length;
+    return lead;
+  };
 
   const uniqueKey = (rawKey: string): string => {
     const count = seenKeys.get(rawKey) ?? 0;
@@ -832,11 +1059,13 @@ function segmentEcmaScriptUnits(src: string): TopLevelUnit[] {
         if (blankComment.length > 0) {
           const startLine = 1 + countNewlines(src, 0, unitStart);
           const endLine = 1 + countNewlines(src, 0, p);
+          const text = src.slice(unitStart, p).trimEnd();
           units.push({
             key: uniqueKey(`comment:${sha256Hex(blankComment).slice(0, 12)}`),
             unitKind: 'stmt',
             exported: false,
-            text: src.slice(unitStart, p).trimEnd(),
+            leading: leadingAt(unitStart, text),
+            text,
             normalizedText: blankComment,
             startLine,
             endLine,
@@ -856,11 +1085,13 @@ function segmentEcmaScriptUnits(src: string): TopLevelUnit[] {
       if (trailing.length > 0) {
         const startLine = 1 + countNewlines(src, 0, unitStart);
         const endLine = 1 + countNewlines(src, 0, len);
+        const text = src.slice(unitStart).trimEnd();
         units.push({
           key: uniqueKey(`comment:${sha256Hex(trailing).slice(0, 12)}`),
           unitKind: 'stmt',
           exported: false,
-          text: src.slice(unitStart).trimEnd(),
+          leading: leadingAt(unitStart, text),
+          text,
           normalizedText: trailing,
           startLine,
           endLine,
@@ -869,14 +1100,17 @@ function segmentEcmaScriptUnits(src: string): TopLevelUnit[] {
       break;
     }
 
-    // Scan from codeStart until the end of this top-level statement/declaration
-    let j = codeStart;
+    // Decorators (`@Name`, `@a.b(...)`, stacked) belong to the declaration that follows them.
+    const declStart = codeStart + leadingDecoratorLength(masked.slice(codeStart));
+
+    // Scan from the declaration until the end of this top-level statement/declaration
+    let j = declStart;
     let braceDepth = 0;
     let parenDepth = 0;
     let bracketDepth = 0;
     let sawTopBrace = false;
     let sawEquals = false;
-    const headSnippet = masked.slice(codeStart, Math.min(len, codeStart + 120)).trimStart();
+    const headSnippet = masked.slice(declStart, Math.min(len, declStart + 120)).trimStart();
     const isBlockDecl =
       /^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\b|class\b|interface\b|enum\b|namespace\b)/.test(
         headSnippet
@@ -954,13 +1188,18 @@ function segmentEcmaScriptUnits(src: string): TopLevelUnit[] {
     }
 
     const rawText = src.slice(unitStart, j).trimEnd();
+    const leading = leadingAt(unitStart, rawText);
     const codeText = src.slice(codeStart, j).trim();
     const codeMasked = masked.slice(codeStart, j).trim();
     const startLine = 1 + countNewlines(src, 0, unitStart);
     const endLine = 1 + countNewlines(src, 0, j);
 
-    // Classify unit
-    const parsedImport = /^import\b/.test(codeMasked) ? parseImportStatement(codeText) : undefined;
+    // Classify unit (decorators, when present, are part of the declaration's text)
+    const declMasked = masked.slice(declStart, j).trim();
+    const declCode = src.slice(declStart, j).trim();
+    const parsedImport = /^import\b/.test(declMasked) ? parseImportStatement(declCode) : undefined;
+    const parsedExportList = parsedImport ? undefined : /^export\s+(?:type\s+)?\{/.test(declMasked) ? parseExportListStatement(declCode) : undefined;
+    const exportAll = /^export\s+(?:type\s+)?\*\s*(?:as\s+([A-Za-z_$][\w$]*)\s+)?from\s+(['"])([^'"]+)\2/.exec(declCode);
     if (parsedImport) {
       const importKey = uniqueKey(
         `${parsedImport.isTypeOnly ? 'import-type' : 'import'}:${parsedImport.specifier}`
@@ -969,14 +1208,40 @@ function segmentEcmaScriptUnits(src: string): TopLevelUnit[] {
         key: importKey,
         unitKind: 'import',
         exported: false,
+        leading,
         text: rawText,
         normalizedText: codeText,
         startLine,
         endLine,
         importInfo: parsedImport,
       });
+    } else if (parsedExportList) {
+      // One unit per list (per module for re-exports), whose names merge as a set.
+      const listKey = `${parsedExportList.isTypeOnly ? 'export-type' : 'export'}-list:${parsedExportList.specifier}`;
+      units.push({
+        key: uniqueKey(listKey),
+        unitKind: 'import',
+        exported: true,
+        leading,
+        text: rawText,
+        normalizedText: codeText,
+        startLine,
+        endLine,
+        importInfo: parsedExportList,
+      });
+    } else if (exportAll) {
+      units.push({
+        key: uniqueKey(`export-all:${exportAll[1] ?? '*'}:${exportAll[3]}`),
+        unitKind: 'decl',
+        exported: true,
+        leading,
+        text: rawText,
+        normalizedText: codeText,
+        startLine,
+        endLine,
+      });
     } else {
-      const decl = classifyDeclaration(codeMasked);
+      const decl = classifyDeclaration(declMasked);
       if (decl) {
         const prefix = decl.exported ? 'export' : 'local';
         units.push({
@@ -985,17 +1250,37 @@ function segmentEcmaScriptUnits(src: string): TopLevelUnit[] {
           exported: decl.exported,
           declKind: decl.kind,
           symbolName: decl.name,
+          leading,
+          text: rawText,
+          normalizedText: codeText,
+          startLine,
+          endLine,
+          ...(decl.kind === 'function' && !sawTopBrace ? { signatureOnly: true } : {}),
+        });
+      } else if (destructuredDeclaration(declMasked, declCode)) {
+        // `export const { a, b } = obj;` is keyed by what it destructures, so adding a name is an
+        // edit of this declaration; its names are the symbol it declares.
+        const d = destructuredDeclaration(declMasked, declCode)!;
+        units.push({
+          key: uniqueKey(`${d.exported ? 'export' : 'local'}:destructure:${sha256Hex(d.source).slice(0, 12)}`),
+          unitKind: 'decl',
+          exported: d.exported,
+          declKind: 'variable',
+          symbolName: d.names.join(','),
+          leading,
           text: rawText,
           normalizedText: codeText,
           startLine,
           endLine,
         });
       } else {
-        stmtIndex++;
+        // An anonymous statement is keyed by its content: an edit is a removal plus an addition,
+        // which the merge resolves (see mergeEcmaScript3Way).
         units.push({
-          key: uniqueKey(`stmt:${stmtIndex}:${sha256Hex(codeText).slice(0, 10)}`),
+          key: uniqueKey(`stmt:${sha256Hex(codeText).slice(0, 16)}`),
           unitKind: 'stmt',
           exported: false,
+          leading,
           text: rawText,
           normalizedText: codeText,
           startLine,
@@ -1007,7 +1292,143 @@ function segmentEcmaScriptUnits(src: string): TopLevelUnit[] {
     i = j;
   }
 
-  return units;
+  return groupOverloads(units);
+}
+
+/**
+ * Length of the decorators (`@Name`, `@a.b(...)`, stacked, with the whitespace after them) at the
+ * start of `masked` (comments and strings already blanked); 0 when there are none.
+ */
+function leadingDecoratorLength(masked: string): number {
+  let at = 0;
+  while (masked[at] === '@') {
+    let d = at + 1;
+    while (d < masked.length && (isIdentPart(masked[d]!) || masked[d] === '.')) d++;
+    if (masked[d] === '(') {
+      let depth = 0;
+      while (d < masked.length) {
+        if (masked[d] === '(') depth++;
+        else if (masked[d] === ')') {
+          depth--;
+          if (depth === 0) {
+            d++;
+            break;
+          }
+        }
+        d++;
+      }
+    }
+    while (d < masked.length && /\s/.test(masked[d]!)) d++;
+    at = d;
+  }
+  return at;
+}
+
+/**
+ * Reads a destructuring declaration (`[export] const { a, b: c, ...rest } = source;` or `[...]`):
+ * whether it is exported, the names it binds and its normalized source expression.
+ */
+function destructuredDeclaration(
+  declMasked: string,
+  declCode: string
+): { readonly exported: boolean; readonly names: readonly string[]; readonly source: string } | undefined {
+  const m = /^(export\s+)?(?:declare\s+)?(?:const|let|var)\s*([{[])/.exec(declMasked);
+  if (!m) return undefined;
+  const open = m[0].length - 1;
+  const close = m[2] === '{' ? '}' : ']';
+  let depth = 0;
+  let end = -1;
+  for (let k = open; k < declMasked.length; k++) {
+    const ch = declMasked[k];
+    if (ch === '{' || ch === '[') depth++;
+    else if (ch === '}' || ch === ']') {
+      depth--;
+      if (depth === 0) {
+        if (ch !== close) return undefined;
+        end = k;
+        break;
+      }
+    }
+  }
+  if (end < 0) return undefined;
+  const assign = /^\s*(?::[^=]*)?=\s*([\s\S]*?);?\s*$/.exec(declCode.slice(end + 1));
+  if (!assign) return undefined;
+  const names = declCode
+    .slice(open + 1, end)
+    .split(',')
+    .map((part) => part.replace(/^\s*\.\.\./, '').split('=')[0]!.split(':').pop()!.trim())
+    .filter((name) => /^[A-Za-z_$][\w$]*$/.test(name));
+  return { exported: Boolean(m[1]), names, source: assign[1]!.replace(/\s+/g, ' ') };
+}
+
+/**
+ * Joins a function's overload signatures with the declaration that follows them into one unit
+ * under the first one's key, so adding an overload is an edit of that function rather than a
+ * renumbering of every declaration of its name.
+ */
+function groupOverloads(units: readonly TopLevelUnit[]): TopLevelUnit[] {
+  const partOf = (u: TopLevelUnit, leading: string): OverloadPart => ({
+    leading,
+    text: u.text,
+    normalizedText: u.normalizedText,
+    signature: u.signatureOnly === true,
+  });
+  const out: TopLevelUnit[] = [];
+  for (const u of units) {
+    const prev = out[out.length - 1];
+    if (
+      prev?.signatureOnly === true &&
+      u.unitKind === 'decl' &&
+      u.declKind === 'function' &&
+      u.symbolName === prev.symbolName &&
+      u.exported === prev.exported
+    ) {
+      const { signatureOnly: _sig, ...prevRest } = prev;
+      out[out.length - 1] = {
+        ...prevRest,
+        text: `${prev.text}${u.leading}${u.text}`,
+        normalizedText: `${prev.normalizedText}\n${u.normalizedText}`,
+        endLine: u.endLine,
+        overloadParts: [...(prev.overloadParts ?? [partOf(prev, '')]), partOf(u, u.leading)],
+        ...(u.signatureOnly === true ? { signatureOnly: true } : {}),
+      };
+      continue;
+    }
+    out.push(u);
+  }
+  return out;
+}
+
+/**
+ * Merges two sides' edits of one overloaded function: the signatures as an ordered set (a
+ * signature either side removed goes, one either side added is kept, before the implementation),
+ * the implementation 3-way. `undefined` when the implementations conflict.
+ */
+function mergeOverloadGroup(
+  base: readonly OverloadPart[],
+  ours: readonly OverloadPart[],
+  theirs: readonly OverloadPart[]
+): string | undefined {
+  const sigs = (parts: readonly OverloadPart[]) => parts.filter((p) => p.signature);
+  const impl = (parts: readonly OverloadPart[]) => parts.find((p) => !p.signature);
+  const baseSigs = new Set(sigs(base).map((p) => p.normalizedText));
+  const theirsSigs = new Set(sigs(theirs).map((p) => p.normalizedText));
+  const oursSigs = new Set(sigs(ours).map((p) => p.normalizedText));
+  const kept = sigs(ours).filter((p) => !baseSigs.has(p.normalizedText) || theirsSigs.has(p.normalizedText));
+  const added = sigs(theirs).filter((p) => !baseSigs.has(p.normalizedText) && !oursSigs.has(p.normalizedText));
+  const bImpl = impl(base);
+  const oImpl = impl(ours);
+  const tImpl = impl(theirs);
+  let mergedImpl: OverloadPart | undefined;
+  if (oImpl?.text === tImpl?.text || tImpl?.text === bImpl?.text) mergedImpl = oImpl;
+  else if (oImpl?.text === bImpl?.text) mergedImpl = tImpl;
+  else if (bImpl && oImpl && tImpl) {
+    const inner = mergeText3Way(bImpl.text, oImpl.text, tImpl.text);
+    if (!inner.ok) return undefined;
+    mergedImpl = { ...oImpl, text: inner.merged };
+  } else return undefined;
+  const parts = [...kept, ...added, ...(mergedImpl ? [mergedImpl] : [])];
+  return parts.map((p, idx) => (idx === 0 ? p.text : `${p.leading.includes('\n') ? p.leading : '\n'}${p.text}`)).join('');
 }
 
 function classifyDeclaration(
@@ -1047,13 +1468,35 @@ function classifyDeclaration(
   return undefined;
 }
 
-function mergeEcmaScript3Way(base: string, ours: string, theirs: string): StructuredMerge3WayResult {
-  const baseUnits = segmentEcmaScriptUnits(base);
-  const oursUnits = segmentEcmaScriptUnits(ours);
-  const theirsUnits = segmentEcmaScriptUnits(theirs);
+function mergeEcmaScript3Way(base: string, ours: string, theirs: string, jsx: boolean): StructuredMerge3WayResult {
+  const baseUnits = segmentEcmaScriptUnits(base, jsx);
+  const oursUnits = segmentEcmaScriptUnits(ours, jsx);
+  const theirsUnits = segmentEcmaScriptUnits(theirs, jsx);
 
   // If segmentation failed to identify any meaningful structure, fall back to text 3-way merge.
   if (baseUnits.length === 0 && oursUnits.length === 0 && theirsUnits.length === 0) {
+    const fb = mergeText3Way(base, ours, theirs);
+    return fb.ok ? { ok: true, merged: fb.merged, strategyUsed: 'text-merge-3way' } : { ok: false, conflicts: fb.conflicts };
+  }
+
+  // Anonymous statements are keyed by their content, so an edit looks like a removal plus an
+  // addition, and a reorder keeps every key. When both sides change statements, or either side
+  // reorders them, the merge cannot pair the edits safely: it merges the file by lines instead,
+  // where overlapping edits come back as conflicts.
+  const statementKeys = (units: readonly TopLevelUnit[]) => units.filter((u) => u.unitKind === 'stmt').map((u) => u.key);
+  const baseStmtKeys = statementKeys(baseUnits);
+  const baseStmtSet = new Set(baseStmtKeys);
+  const statementChange = (units: readonly TopLevelUnit[]): 'none' | 'edit' | 'reorder' => {
+    const keys = statementKeys(units);
+    const keySet = new Set(keys);
+    const kept = keys.filter((k) => baseStmtSet.has(k));
+    const baseKept = baseStmtKeys.filter((k) => keySet.has(k));
+    if (kept.some((k, idx) => baseKept[idx] !== k)) return 'reorder';
+    return kept.length !== baseStmtKeys.length || kept.length !== keys.length ? 'edit' : 'none';
+  };
+  const oursStmt = statementChange(oursUnits);
+  const theirsStmt = statementChange(theirsUnits);
+  if (oursStmt === 'reorder' || theirsStmt === 'reorder' || (oursStmt === 'edit' && theirsStmt === 'edit')) {
     const fb = mergeText3Way(base, ours, theirs);
     return fb.ok ? { ok: true, merged: fb.merged, strategyUsed: 'text-merge-3way' } : { ok: false, conflicts: fb.conflicts };
   }
@@ -1093,7 +1536,7 @@ function mergeEcmaScript3Way(base: string, ours: string, theirs: string): Struct
 
   const conflicts: StructuredMergeConflict[] = [];
   const emittedKeys = new Set<string>();
-  const mergedUnits: Array<{ readonly unitKind: TopLevelUnit['unitKind']; readonly text: string }> = [];
+  const mergedUnits: Array<{ readonly unitKind: TopLevelUnit['unitKind']; readonly text: string; readonly leading: string }> = [];
 
   // Reconcile duplicate new keys across ours and theirs before emitting slots
   const oursNewByKey = new Map<string, TopLevelUnit>();
@@ -1105,16 +1548,16 @@ function mergeEcmaScript3Way(base: string, ours: string, theirs: string): Struct
     if (!baseIndexByKey.has(u.key)) theirsNewByKey.set(u.key, u);
   }
 
-  const mergedNewByKey = new Map<string, { readonly unitKind: TopLevelUnit['unitKind']; readonly text: string }>();
+  const mergedNewByKey = new Map<string, { readonly unitKind: TopLevelUnit['unitKind']; readonly text: string; readonly leading: string }>();
   for (const [key, oUnit] of oursNewByKey) {
     const tUnit = theirsNewByKey.get(key);
     if (!tUnit) continue;
     if (oUnit.text === tUnit.text) {
-      mergedNewByKey.set(key, { unitKind: oUnit.unitKind, text: oUnit.text });
+      mergedNewByKey.set(key, { unitKind: oUnit.unitKind, text: oUnit.text, leading: oUnit.leading });
     } else if (oUnit.unitKind === 'import' && tUnit.unitKind === 'import' && oUnit.importInfo && tUnit.importInfo) {
       const mImp = mergeParsedImports(undefined, oUnit.importInfo, tUnit.importInfo, key, oUnit.startLine, oUnit.endLine);
       if (mImp.ok) {
-        mergedNewByKey.set(key, { unitKind: 'import', text: mImp.text });
+        mergedNewByKey.set(key, { unitKind: 'import', text: mImp.text, leading: oUnit.leading });
       } else {
         conflicts.push(mImp.conflict);
       }
@@ -1137,13 +1580,13 @@ function mergeEcmaScript3Way(base: string, ours: string, theirs: string): Struct
       if (emittedKeys.has(u.key)) continue;
       emittedKeys.add(u.key);
       const shared = mergedNewByKey.get(u.key);
-      mergedUnits.push(shared ?? { unitKind: u.unitKind, text: u.text });
+      mergedUnits.push(shared ?? { unitKind: u.unitKind, text: u.text, leading: u.leading });
     }
     for (const u of tList) {
       if (emittedKeys.has(u.key)) continue;
       emittedKeys.add(u.key);
       const shared = mergedNewByKey.get(u.key);
-      mergedUnits.push(shared ?? { unitKind: u.unitKind, text: u.text });
+      mergedUnits.push(shared ?? { unitKind: u.unitKind, text: u.text, leading: u.leading });
     }
   };
 
@@ -1190,11 +1633,11 @@ function mergeEcmaScript3Way(base: string, ours: string, theirs: string): Struct
     const o = oUnit!;
     const t = tUnit!;
     if (o.text === t.text) {
-      mergedUnits.push({ unitKind: o.unitKind, text: o.text });
+      mergedUnits.push({ unitKind: o.unitKind, text: o.text, leading: o.leading });
     } else if (o.text === bUnit.text) {
-      mergedUnits.push({ unitKind: t.unitKind, text: t.text });
+      mergedUnits.push({ unitKind: t.unitKind, text: t.text, leading: t.leading });
     } else if (t.text === bUnit.text) {
-      mergedUnits.push({ unitKind: o.unitKind, text: o.text });
+      mergedUnits.push({ unitKind: o.unitKind, text: o.text, leading: o.leading });
     } else if (
       bUnit.unitKind === 'import' &&
       bUnit.importInfo &&
@@ -1203,15 +1646,23 @@ function mergeEcmaScript3Way(base: string, ours: string, theirs: string): Struct
     ) {
       const mImp = mergeParsedImports(bUnit.importInfo, o.importInfo, t.importInfo, bUnit.key, bUnit.startLine, bUnit.endLine);
       if (mImp.ok) {
-        mergedUnits.push({ unitKind: 'import', text: mImp.text });
+        mergedUnits.push({ unitKind: 'import', text: mImp.text, leading: o.leading });
       } else {
         conflicts.push(mImp.conflict);
       }
+    } else if (
+      bUnit.overloadParts &&
+      o.overloadParts &&
+      t.overloadParts &&
+      mergeOverloadGroup(bUnit.overloadParts, o.overloadParts, t.overloadParts) !== undefined
+    ) {
+      const text = mergeOverloadGroup(bUnit.overloadParts, o.overloadParts, t.overloadParts)!;
+      mergedUnits.push({ unitKind: bUnit.unitKind, text, leading: o.leading });
     } else {
       // Both sides edited the same entity: attempt inner 3-way text merge within the entity.
       const inner = mergeText3Way(bUnit.text, o.text, t.text);
       if (inner.ok) {
-        mergedUnits.push({ unitKind: bUnit.unitKind, text: inner.merged });
+        mergedUnits.push({ unitKind: bUnit.unitKind, text: inner.merged, leading: o.leading });
       } else {
         for (const c of inner.conflicts) {
           conflicts.push({
@@ -1233,14 +1684,13 @@ function mergeEcmaScript3Way(base: string, ours: string, theirs: string): Struct
     return { ok: false, conflicts };
   }
 
+  // Each unit is written with the whitespace that preceded it on its side, so untouched regions
+  // keep their layout. A unit placed after another without a line break of its own gets one, so
+  // two statements never run together on one line.
   const outParts: string[] = [];
   for (let i = 0; i < mergedUnits.length; i++) {
     const cur = mergedUnits[i]!;
-    if (i > 0) {
-      const prev = mergedUnits[i - 1]!;
-      // Keep consecutive import lines tightly separated by a single newline; separate declarations with a blank line.
-      outParts.push(prev.unitKind === 'import' && cur.unitKind === 'import' ? '\n' : '\n\n');
-    }
+    if (i > 0) outParts.push(cur.leading.includes('\n') ? cur.leading : `\n${cur.leading}`);
     outParts.push(cur.text);
   }
   const trailingNewline = base.endsWith('\n') || ours.endsWith('\n') || theirs.endsWith('\n');
@@ -1287,7 +1737,7 @@ export function mergeStructured3Way(
     return mergeJson3Way(base, ours, theirs);
   }
   if (ECMASCRIPT_EXTENSIONS.has(ext)) {
-    return mergeEcmaScript3Way(base, ours, theirs);
+    return mergeEcmaScript3Way(base, ours, theirs, isJsxExtension(ext));
   }
   if (polyDriver) {
     return polyDriver.merge3Way(base, ours, theirs);
@@ -1435,22 +1885,27 @@ export function extractExportedSymbols(relPath: string, content: string): readon
     return polyDriver ? polyDriver.extractExportedSymbols(relPath, content) : [];
   }
 
-  const units = segmentEcmaScriptUnits(content);
+  const jsx = isJsxExtension(ext);
+  const units = segmentEcmaScriptUnits(content, jsx);
   const out: ExportedSymbolDescriptor[] = [];
 
   for (const unit of units) {
     if (!unit.exported || !unit.symbolName || !unit.declKind) continue;
-    const masked = stripCommentsAndStrings(unit.normalizedText);
+    // Decorators are part of the unit's text, not of the declaration's shape.
+    const fullMasked = stripCommentsAndStrings(unit.normalizedText, jsx);
+    const decoratorLength = leadingDecoratorLength(fullMasked);
+    const masked = fullMasked.slice(decoratorLength);
+    const declText = unit.normalizedText.slice(decoratorLength);
     let kind = unit.declKind;
     let signature = '';
 
     if (kind === 'function') {
-      signature = extractFunctionSignature(masked, unit.normalizedText);
+      signature = extractFunctionSignature(masked, declText);
     } else if (kind === 'variable') {
       // Detect arrow / function expression exports (`export const foo = (a, b) => ...`)
       const eqIdx = masked.indexOf('=');
       const rhsMasked = eqIdx >= 0 ? masked.slice(eqIdx + 1).trimStart() : '';
-      const rhsRaw = eqIdx >= 0 ? unit.normalizedText.slice(eqIdx + 1).trimStart() : '';
+      const rhsRaw = eqIdx >= 0 ? declText.slice(eqIdx + 1).trimStart() : '';
       if (/^(?:async\s+)?(?:\(|[A-Za-z_$][A-Za-z0-9_$]*\s*=>|function\b)/.test(rhsMasked)) {
         kind = 'function';
         signature = extractFunctionSignature(rhsMasked, rhsRaw);
@@ -1474,19 +1929,22 @@ export function extractExportedSymbols(relPath: string, content: string): readon
       }
       signature = `class:{${[...new Set(methods)].sort().join(';')}}`;
     } else if (kind === 'interface' || kind === 'type' || kind === 'enum') {
-      signature = unit.normalizedText.replace(/\s+/g, ' ').trim();
+      signature = declText.replace(/\s+/g, ' ').trim();
     } else {
       signature = 'default';
     }
 
-    out.push({
-      name: unit.symbolName,
-      kind,
-      signature,
-      bodySha256: sha256Hex(unit.normalizedText.replace(/\s+/g, ' ').trim()),
-      startLine: unit.startLine,
-      endLine: unit.endLine,
-    });
+    // A destructuring declaration declares each of its names.
+    for (const name of unit.symbolName.split(',')) {
+      out.push({
+        name,
+        kind,
+        signature,
+        bodySha256: sha256Hex(unit.normalizedText.replace(/\s+/g, ' ').trim()),
+        startLine: unit.startLine,
+        endLine: unit.endLine,
+      });
+    }
   }
 
   return out;
@@ -1625,8 +2083,8 @@ export function checkSymbolWriteScope(
     return [`${relPath}#<unsupported-language>`];
   }
 
-  const beforeUnits = segmentEcmaScriptUnits(beforeText);
-  const afterUnits = segmentEcmaScriptUnits(afterText);
+  const beforeUnits = segmentEcmaScriptUnits(beforeText, isJsxExtension(ext));
+  const afterUnits = segmentEcmaScriptUnits(afterText, isJsxExtension(ext));
   const violations: string[] = [];
 
   const beforeDecls = new Map<string, TopLevelUnit>();
@@ -1636,14 +2094,17 @@ export function checkSymbolWriteScope(
   const beforeImports: TopLevelUnit[] = [];
   const afterImports: TopLevelUnit[] = [];
 
+  // An export list changes what the file exposes, so it is checked like a top-level statement
+  // (fail closed), not like an import an allowed edit may add.
+  const isImport = (u: TopLevelUnit) => u.unitKind === 'import' && u.importInfo?.statement !== 'export';
   for (const u of beforeUnits) {
     if (u.unitKind === 'decl' && u.symbolName) beforeDecls.set(u.symbolName, u);
-    else if (u.unitKind === 'import') beforeImports.push(u);
+    else if (isImport(u)) beforeImports.push(u);
     else beforeStmts.push(u.normalizedText);
   }
   for (const u of afterUnits) {
     if (u.unitKind === 'decl' && u.symbolName) afterDecls.set(u.symbolName, u);
-    else if (u.unitKind === 'import') afterImports.push(u);
+    else if (isImport(u)) afterImports.push(u);
     else afterStmts.push(u.normalizedText);
   }
 

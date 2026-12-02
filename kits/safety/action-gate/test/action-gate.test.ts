@@ -4,13 +4,14 @@ import {
   buildGrantsContractCases,
   CODE_STANDING_SEAL_COMMIT_FORBIDDEN,
   EVENT_STANDING_SEAL_CHANGED,
+  GRANTS_CONTRACT,
   GRANTS_PORT,
   type GrantsPort,
 } from '@neusym/contract-grants';
 import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
-import type { DriverDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type RuntimeHandles } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import actionGateKit from '../src/index.js';
 
@@ -179,6 +180,42 @@ describe('@neusym/kit-action-gate (standalone isolation & grants@1 contract)', (
 
       // A revoke still lands on an ended grant: an operator's denial is recorded whatever the grant's state.
       assert.equal((await grants.revokeGrant(ctx, single.id, 'operator')).status, 'revoked');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a kit reading grants@1 cannot issue or revoke a standing seal; the host can', async () => {
+    let reader: RuntimeHandles | undefined;
+    const readerKit: KitDefinition = {
+      manifest: {
+        id: 'grant-reader',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [GRANTS_PORT],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { ports: [GRANTS_CONTRACT] },
+      create: (handles) => {
+        reader = handles;
+        return {};
+      },
+    };
+    const h = await bootKitInIsolation(actionGateKit, { level: 'execute', driverDefinitions: drivers(), extraKits: [readerKit] });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'ops-1' });
+      const seal = await h.kernel.requirePort<GrantsPort>(GRANTS_PORT).issueStandingSeal(ctx, { workKind: 'nightly', tools: ['crm.update'] });
+      const viaKit = reader!.requirePort<GrantsPort>(GRANTS_PORT) as Partial<GrantsPort>;
+      assert.equal(viaKit.issueStandingSeal, undefined);
+      assert.equal(viaKit.revokeStandingSeal, undefined);
+      assert.equal((await viaKit.getStandingSeal!(ctx, seal.id))?.active, true);
     } finally {
       await h.stop();
     }

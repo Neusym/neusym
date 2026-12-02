@@ -12,7 +12,7 @@ export interface RulesChangedPayload {
   readonly name: string;
   readonly domain: string;
   readonly version: number;
-  readonly action: 'registered' | 'activated';
+  readonly action: 'registered' | 'activated' | 'deactivated';
 }
 
 export const RULES_CONTRACT: PortContract = {
@@ -101,6 +101,12 @@ export interface RulesPort {
   setActiveRuleTable(ctx: RuntimeContext, input: ActivateRuleTableInput): Promise<ActiveRuleTablePointer>;
   getActiveRuleTable(ctx: RuntimeContext, name: string): Promise<ActiveRuleTablePointer | undefined>;
   listActiveRuleTables(ctx: RuntimeContext): Promise<readonly RuleTableVersionRecord[]>;
+  /**
+   * Switches the tenant's active version of `name` off, so none of its rules are enforced any more.
+   * Returns the pointer that was removed, or `undefined` when nothing was active (no event then).
+   * A static table of the same name from kit config is not tenant state and applies again.
+   */
+  deactivateRuleTable?(ctx: RuntimeContext, name: string): Promise<ActiveRuleTablePointer | undefined>;
   /**
    * Binds an inactive candidate rule table version for shadow-mode evaluation under `ctx.traceId`
    * without mutating the live active pointer. Pass `undefined` to clear. Ignored in live mode.

@@ -263,8 +263,13 @@ export class App {
         case 'refresh':
           await this.refreshNow();
           return;
+        case 'reviewTarget': {
+          const view = await c.targetState(effect.approval.id);
+          this.dispatch({ t: 'targetState', approval: effect.approval, view });
+          return;
+        }
         case 'decide':
-          await c.decide(effect.approval, effect.decision, `${effect.decision} in neusym-tui`);
+          await c.decide(effect.approval, effect.decision, `${effect.decision} in neusym-tui`, effect.currentTargetStateHash);
           this.ok(`${effect.decision === 'approved' ? 'Approved' : 'Rejected'} ${effect.approval.toolName}.`);
           return;
         case 'reconcile':

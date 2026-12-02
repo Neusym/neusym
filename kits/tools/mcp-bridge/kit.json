@@ -134,7 +134,7 @@
               "type": "boolean"
             },
             "idempotentByOpKey": {
-              "description": "Marks an \"execute\" or \"commit\" tool as remotely idempotent by opKey; requires opKeyArgName so the remote server receives the opKey.",
+              "description": "Marks an \"execute\" or \"commit\" tool as remotely idempotent by opKey; requires opKeyArgName or forwardHttpIdempotencyKey so the remote server receives the opKey.",
               "type": "boolean"
             },
             "opKeyArgName": {
@@ -187,6 +187,97 @@
                   "description": "Maps each remote reader parameter name to a commit argument key or dotted path.",
                   "type": "object",
                   "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "timeoutMs": {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 300000
+                }
+              }
+            },
+            "forwardHttpIdempotencyKey": {
+              "description": "For an \"execute\" or \"commit\" tool: also send the call's operation key (env.opKey) to the transport as the HTTP Idempotency-Key header, for servers (or API gateways) that deduplicate writes by it. Counts as forwarding the key for idempotentByOpKey.",
+              "type": "boolean"
+            },
+            "opKeyFields": {
+              "description": "For an \"execute\" or \"commit\" tool: the arguments that name the business operation; the gateway keys the call on them (tools@1 opKeyFields).",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "probeReader": {
+              "description": "Remote MCP status read for an \"execute\" or \"commit\" tool, so operation-journal can settle an UNKNOWN write without a person: called with the operation key in opKeyArgName (plus argMap fields of the original call), its result's statusField maps to CONFIRMED, REJECTED or PENDING.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "remoteName",
+                "schemaSha256",
+                "opKeyArgName",
+                "statusField",
+                "confirmedValues",
+                "rejectedValues"
+              ],
+              "properties": {
+                "server": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "remoteName": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "schemaSha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "opKeyArgName": {
+                  "description": "Reader argument that receives the operation key.",
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "argMap": {
+                  "description": "Extra reader arguments: reader parameter name to an argument key or dotted path of the original call (its stored copy, with secrets redacted).",
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "statusField": {
+                  "description": "Key or dotted path of the status in the reader's JSON result.",
+                  "type": "string",
+                  "minLength": 1
+                },
+                "confirmedValues": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "Status values meaning the write happened."
+                },
+                "rejectedValues": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": "Status values meaning the write definitely did not happen."
+                },
+                "pendingValues": {
+                  "description": "Status values meaning not settled yet. Any other value is also treated as pending.",
+                  "type": "array",
+                  "items": {
                     "type": "string",
                     "minLength": 1
                   }

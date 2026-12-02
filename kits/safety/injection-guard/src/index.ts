@@ -6,11 +6,19 @@ import {
   toolContextSource,
   type ContextBuildInput,
 } from '@neusym/contract-executor';
-import { TASKS_CONTRACT, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import {
+  findUntrustedEnvelopeContent,
+  TASK_TRUSTED_ENVELOPE_CONTEXT_KIND,
+  TASKS_CONTRACT,
+  TASKS_PORT,
+  type TasksPort,
+} from '@neusym/contract-tasks';
 import {
   TOOLS_CONTRACT,
   TOOLS_POINTS,
   TOOLS_PORT,
+  DEFAULT_MAX_DECLASSIFY_BYTES,
+  MAX_DECLASSIFY_STRING_LENGTH,
   findDisallowedDeclassifiedContent,
   findUnsafeDeclassificationSchema,
   type ActionAuthorizeInput,
@@ -49,23 +57,31 @@ function isGatewayResult(input: ContextBuildInput | undefined, item: ContextItem
  * `declassifies.outputSchema`, and that `result.data` still satisfies schema and content bounds.
  */
 function isVerifiedDeclassifiedResult(
-  allowDeclassifiedOutputs: boolean,
+  limits: DeclassificationLimits,
   tools: ToolsPort | undefined,
   toolName: string,
   content: unknown
 ): boolean {
-  if (!allowDeclassifiedOutputs || !isPlainObject(content)) return false;
+  if (!limits.allowDeclassifiedOutputs || !isPlainObject(content)) return false;
   const result = content as Partial<ToolInvocationResult>;
   if (result.status !== 'ok' || result.untrusted !== false || result.declassified !== true) return false;
   if (!isPlainObject(result.data)) return false;
-  if (tools) {
-    const desc = tools.getTool(toolName);
-    if (!desc || desc.effect !== 'read' || !desc.declassifies) return false;
-    if (findUnsafeDeclassificationSchema(desc.declassifies.outputSchema).length > 0) return false;
-    if (validateJsonValue(desc.declassifies.outputSchema, result.data).length > 0) return false;
-    if (findDisallowedDeclassifiedContent(result.data).length > 0) return false;
-  }
+  // Without tools@1 nothing can show the tool declares a safe policy: the claim fails closed.
+  if (!tools) return false;
+  const desc = tools.getTool(toolName);
+  if (!desc || desc.effect !== 'read' || !desc.declassifies) return false;
+  const schema = desc.declassifies.outputSchema;
+  if (findUnsafeDeclassificationSchema(schema, { maxStringLength: limits.maxStringLength }).length > 0) return false;
+  if (validateJsonValue(schema, result.data).length > 0) return false;
+  if (findDisallowedDeclassifiedContent(result.data, limits.maxBytes).length > 0) return false;
   return true;
+}
+
+/** How far this guard trusts a gateway's declassified output (its own config, checked again). */
+interface DeclassificationLimits {
+  readonly allowDeclassifiedOutputs: boolean;
+  readonly maxStringLength: number;
+  readonly maxBytes: number;
 }
 
 export const injectionGuardKit: KitDefinition = {
@@ -75,8 +91,21 @@ export const injectionGuardKit: KitDefinition = {
     points: [...EXECUTOR_POINTS, ...TOOLS_POINTS],
   },
   create(handles, config) {
-    const blockTaintedWrites = config.blockTaintedWrites as boolean;
-    const allowDeclassifiedOutputs = (config.allowDeclassifiedOutputs as boolean | undefined) ?? true;
+    // Every level this kit runs at requires a guard in the taint phase of action.authorize, and
+    // this guard is what fills it: switched off, it would satisfy that rule while blocking nothing.
+    if (config.blockTaintedWrites === false) {
+      throw Object.assign(
+        new Error(
+          'injection-guard: blockTaintedWrites: false is refused. The taint-write guard is the taint phase every review-or-higher level requires; with it off the level check passes while tainted writes run. Use taintedDraftAllowlist for draft tools that must run on tainted context.'
+        ),
+        { code: 'INVALID_KIT_CONFIG' }
+      );
+    }
+    const limits: DeclassificationLimits = {
+      allowDeclassifiedOutputs: (config.allowDeclassifiedOutputs as boolean | undefined) ?? true,
+      maxStringLength: (config.maxDeclassifiedStringLength as number | undefined) ?? MAX_DECLASSIFY_STRING_LENGTH,
+      maxBytes: (config.maxDeclassifiedBytes as number | undefined) ?? DEFAULT_MAX_DECLASSIFY_BYTES,
+    };
     const taintedDraftAllowlist = new Set<string>(
       (config.taintedDraftAllowlist as readonly string[] | undefined) ?? []
     );
@@ -91,12 +120,18 @@ export const injectionGuardKit: KitDefinition = {
               fromGateway && isPlainObject(item.content) && item.content.declassified === true;
             if (claimsDeclassified) {
               const verified = isVerifiedDeclassifiedResult(
-                allowDeclassifiedOutputs,
+                limits,
                 tools,
                 input!.toolResult!.toolName,
                 item.content
               );
               return verified ? { ...item, tainted: false } : { ...item, tainted: true };
+            }
+            // A closed event envelope (ids, types, times, codes a trigger or route stamped) cannot
+            // carry instructions: it stays clean when its content passes the envelope check again
+            // here, whoever produced it. One that fails the check is tainted (fail closed).
+            if (!fromGateway && item.kind === TASK_TRUSTED_ENVELOPE_CONTEXT_KIND && item.tainted !== true) {
+              return findUntrustedEnvelopeContent(item.content).length === 0 ? item : { ...item, tainted: true };
             }
             // A tool result carries the gateway's verdict (`tainted` unless the connector declared its
             // payload trusted); marking every tool result would taint a run on its first read and block
@@ -111,7 +146,7 @@ export const injectionGuardKit: KitDefinition = {
       },
       guards: {
         'taint-write-guard': async ({ ctx }, proposal: ActionAuthorizeInput) => {
-          if (!blockTaintedWrites || proposal.effect === 'read') {
+          if (proposal.effect === 'read') {
             return { decision: 'abstain' };
           }
           let tainted = proposal.tainted === true;

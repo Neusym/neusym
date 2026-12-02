@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { A2A_PORT, type A2aPort } from '@neusym/contract-a2a';
+import { A2A_DELEGATE_TOOL, A2A_PORT, type A2aPort } from '@neusym/contract-a2a';
 import { BLACKBOARD_PORT, type BlackboardPort } from '@neusym/contract-blackboard';
 import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
 import { MEMORY_PORT, type MemoryClaimRecord, type MemoryPort } from '@neusym/contract-memory';
@@ -195,6 +195,8 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
             { text: 'Status: healthy.' },
             // Turn 5: explicit releases evaluate call
             { text: 'Status: healthy.' },
+            // Turn 6: evaluation of the canary candidate
+            { text: 'Status: healthy.' },
           ],
         },
       },
@@ -295,6 +297,30 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
 
       const listedReleases = await executeCommand(session, 'releases', ['--name', 'assistant'], 'list');
       assert.match(listedReleases.stdout, new RegExp(baseRelease.id));
+
+      // A canary through the CLI: started on an evaluated candidate, inspected and stopped by name.
+      const canaryDef = await executor.registerAgentDef(setupCtx, { name: 'assistant', instructions: 'Answer with the exact status.' });
+      const canaryCandidate = await releases.createCandidate(setupCtx, { name: 'assistant', agentDefId: canaryDef.id });
+      await executeCommand(session, 'releases', [canaryCandidate.id, '--suite', 'held-gate'], 'evaluate');
+      await assert.rejects(() => executeCommand(session, 'releases', ['start', canaryCandidate.id], 'canary'), /--as <actorId>/);
+      const started = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'releases',
+            ['start', canaryCandidate.id, '--as', 'ops-1', '--stages', '10,100', '--min-samples', '5', '--json'],
+            'canary'
+          )
+        ).stdout
+      ) as { release: ReleaseRecord };
+      assert.deepEqual([started.release.state, started.release.canary?.currentStagePercent], ['canary', 10]);
+      assert.match((await executeCommand(session, 'releases', ['status', 'assistant'], 'canary')).stdout, /canary stage 1: 10%/);
+      const stopped = JSON.parse(
+        (await executeCommand(session, 'releases', ['abort', 'assistant', '--as', 'ops-1', '--reason', 'error budget', '--json'], 'canary'))
+          .stdout
+      ) as { release: ReleaseRecord };
+      assert.equal(stopped.release.state, 'rolled_back');
+      await assert.rejects(() => executeCommand(session, 'releases', ['status', 'assistant'], 'canary'), /no release in canary/);
     } finally {
       await session.close();
       rmSync(dir, { recursive: true, force: true });
@@ -1119,6 +1145,57 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
     }
   });
 
+  it(
+    'refuses to switch a constraint set live directly while release-manager is loaded',
+    { skip: !hasProposalsAndReleases && 'EE release-manager kit not present in OSS checkout' },
+    async () => {
+      const dir = createWorkspace({
+        level: 'review',
+        profile: 'test',
+        kits: [
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-diagnostics@0.1.0',
+          '@neusym/kit-evals@0.1.0',
+          '@neusym/kit-release-manager@0.1.0',
+          '@neusym/kit-constraints@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+      });
+      const session = await openWorkspace(dir, { fallbackRoot: repoRoot, env: {} });
+      try {
+        const cFile = join(dir, 'constraints.json');
+        writeFileSync(cFile, JSON.stringify({ name: 'gated', entries: [{ id: 'c1', kind: 'never', rule: 'Never skip review.' }] }));
+        const gated = (err: unknown) => (err as { code?: unknown }).code === 'RELEASE_GATE_REQUIRED';
+        // register --activate is refused before anything is recorded.
+        await assert.rejects(executeCommand(session, 'constraints', ['--file', cFile, '--activate', '--json'], 'register'), gated);
+        const none = JSON.parse((await executeCommand(session, 'constraints', ['--name', 'gated', '--json'], 'list')).stdout) as {
+          constraintSets: unknown[];
+        };
+        assert.equal(none.constraintSets.length, 0);
+
+        // Registering is fine; switching the version live is the release manager's job.
+        const reg = JSON.parse((await executeCommand(session, 'constraints', ['--file', cFile, '--json'], 'register')).stdout) as {
+          constraintSet: { id: string };
+        };
+        await assert.rejects(executeCommand(session, 'constraints', [reg.constraintSet.id, '--json'], 'activate'), gated);
+        const after = JSON.parse((await executeCommand(session, 'constraints', ['--name', 'gated', '--json'], 'list')).stdout) as {
+          active: unknown;
+        };
+        assert.equal(after.active, null);
+      } finally {
+        await session.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  );
+
   it('supports blackboard contracts/notes, sagas list/get/compensate, and a2a card/exchanges', async () => {
     const dir = createWorkspace({
       level: 'execute',
@@ -1287,8 +1364,10 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
 
       // Verify a2a card & exchanges when EE kit-a2a-bridge is present
       if (hasA2aBridgeKit) {
+        // Outbound delegation is an execute action (it goes through tools@1 even when called on
+        // the port), so the workspace that makes one is at execute level, with a grant for it.
         const a2aDir = createWorkspace({
-          level: 'review',
+          level: 'execute',
           profile: 'test',
           kits: [
             '@neusym/kit-tenancy@0.1.0',
@@ -1297,8 +1376,15 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
             '@neusym/kit-budget@0.1.0',
             '@neusym/kit-tasks@0.1.0',
             '@neusym/kit-intake@0.1.0',
+            '@neusym/kit-goals@0.1.0',
+            '@neusym/kit-artifacts@0.1.0',
+            '@neusym/kit-validators@0.1.0',
+            '@neusym/kit-completion-gate@0.1.0',
             '@neusym/kit-tool-gateway@0.1.0',
             '@neusym/kit-harness@0.1.0',
+            '@neusym/kit-action-gate@0.1.0',
+            '@neusym/kit-operation-journal@0.1.0',
+            '@neusym/kit-audit-ledger@0.1.0',
             '@neusym/kit-a2a-bridge@0.1.0',
           ],
           drivers: {
@@ -1344,6 +1430,9 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
             externalTaskId: 'ext-cli-in-1',
             message: { role: 'user', parts: [{ kind: 'text', text: 'Inspect status' }] },
           });
+          await a2aSession.kernel
+            .requirePort<GrantsPort>(GRANTS_PORT)
+            .issueGrant(a2aSession.newContext({ actorId: 'ops-1' }), { actorId: 'caller-1', tools: [A2A_DELEGATE_TOOL], effects: ['execute'] });
           await a2aPort.delegateOutboundTask(a2aSession.newContext({ actorId: 'caller-1' }), {
             peerId: 'peer-a',
             idempotencyKey: 'cli-out-1',

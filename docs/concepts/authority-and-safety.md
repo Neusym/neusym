@@ -14,7 +14,7 @@ The `level` line in `workspace.yaml` sets the most an agent may do. Each level k
 | `review` | `read` | Spend caps on model steps and tool calls; a block on writes after untrusted text; tenant walls on context, calls and answers; secret redaction in context and a secret check on answers; an identity check on incoming triggers |
 | `draft` | up to `draft` | Goals and saved artifacts; a kit that must explicitly allow each task completion; validators on completions and calls |
 | `execute` | up to `execute` | Grants, the operation journal and the audit ledger; a kit that must explicitly allow each tool call |
-| `commit` | up to `commit` | Human approvals, and a notifier to reach the approver |
+| `commit` | up to `commit` | Human approvals with a guard in the `approval` phase that asks for them, and a notifier to reach the approver |
 
 The level names ports and guard phases, never kits ([contracts/levels/contract.json](../../contracts/levels/contract.json), rules Z5 to Z8), and plan fails when no loaded kit fills one. At run time the kernel adds two checks of its own. A call above the level is refused before any kit sees it, as here in a `review` environment:
 
@@ -59,7 +59,7 @@ At `commit` level, `approvals` puts every `commit` call in front of a person. Th
 
 - the tool, its effect and a digest of the exact arguments (the stored copy is redacted);
 - the goal and its revision: if the goal is revised or closed, the approval goes stale (`APPROVAL_STALE`);
-- the current state of the target, when the tool can read it (`readTargetState`). The approver passes the hash of the state they checked (`--target-state`); if the target changes before the call runs, a new request opens;
+- the current state of the target, when the tool can read it (`readTargetState`). The approver passes the hash of the state they checked (`--target-state`), and the state is read again when they decide: a hash that is not the current state's is refused, and a target that changed since the request makes it stale. Over HTTP the server reads the target itself and never takes the client's word for it. If the target changes before the call runs, a new request opens, and the tool receives the hash it was authorized for (`targetStateHash`) to make a conditional write. A tool whose arguments may hold a secret names the arguments that pick its target (`targetStateKeyFields`), since the stored copy is redacted;
 - the operation key, the task and the person who asked.
 
 | `approvals` setting | Default | Effect |
@@ -139,9 +139,11 @@ Text from outside, such as a web page, an email or a tool result, may carry inst
 │  ├─ ✗ tool.call refund_payment  denied  TAINTED_WRITE_BLOCKED  by injection-guard:taint-write-guard  3ms
 ```
 
-The guard reads the run's saved state, so leaving the flag off a call does not get around it. `taintedDraftAllowlist` lets named `draft` tools run in a tainted run, never `execute` or `commit` ones; `blockTaintedWrites: false` turns the guard off.
+The guard reads the run's saved state, so leaving the flag off a call does not get around it. `taintedDraftAllowlist` lets named `draft` tools run in a tainted run, never `execute` or `commit` ones. The guard cannot be switched off: `blockTaintedWrites: false` is refused at boot, since the guard is the taint phase every level from `review` up requires. A tool output that claims to be declassified is checked again here, against this guard's own limits, and fails closed when `tools@1` is not loaded.
 
 To use facts from untrusted documents, declassify them. A `read` tool declares `declassifies.outputSchema`, and `tool-gateway`'s `declassificationAllowlist` names the tool. Its output stays trusted only if it fits: a closed object, every string limited by `enum`, `const` or a `maxLength` of at most 256, arrays with `maxItems`, no newlines or control characters, 8 KB in total by default. Anything else is quarantined (`DECLASSIFICATION_SCHEMA_FAILED`). This keeps a clean run clean; it never cleans a run that is already tainted.
+
+The `delegation` kit builds such tools for you, as Reader/Actor extractors: each entry in its `extractors` config (a name, a reader prompt, an input schema and the bounded `outputSchema`) becomes a `read` tool. A call starts an isolated reader child with that output schema: it may read the untrusted document (its own run is tainted), but every non-read call made in it, or in anything it delegates, is refused (`READER_WRITE_FORBIDDEN`), so it never writes and no write credential is leased for it. The calling run waits on the reader, then gets its output checked against the schema and the content rules (`READER_OUTPUT_INVALID` otherwise); with the extractor named in `declassificationAllowlist`, the output reaches the clean caller declassified.
 
 ## Secrets, tenants and the kill switch
 

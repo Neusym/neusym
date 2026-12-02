@@ -8,10 +8,30 @@ import {
 import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
-import { isActionNotStarted, TOOLS_PORT, type ActionExecuteInput, type ActionExecuteOutput, type ToolsPort } from '@neusym/contract-tools';
+import {
+  ACTION_OUTCOME_NOT_STARTED,
+  AUTO_OP_KEY_PREFIX,
+  isActionNotStarted,
+  TOOLS_PORT,
+  type ActionExecuteInput,
+  type ActionExecuteOutput,
+  type ToolsPort,
+} from '@neusym/contract-tools';
 import { stableHash, type KitInstance, type RuntimeContext, type TenantStoreView } from '@neusym/sdk';
-import { OPERATION_JOURNAL_KIT, OPERATION_SIGNAL_KIND, OPERATIONS_COLLECTION } from './constants.js';
-import { isCasConflict, isDefinitiveRejection, isWriteEffect, opDocId, resolveExistingOperation } from './helpers.js';
+import {
+  CODE_BUSINESS_OP_KEY_REQUIRED,
+  OPERATION_JOURNAL_KIT,
+  OPERATION_SIGNAL_KIND,
+  OPERATIONS_COLLECTION,
+} from './constants.js';
+import {
+  findOperationDoc,
+  isCasConflict,
+  isDefinitiveRejection,
+  isWriteEffect,
+  opDocId,
+  resolveExistingOperation,
+} from './helpers.js';
 import type { OperationJournalRuntime } from './types.js';
 
 export function createOperationJournalIntercepts(rt: OperationJournalRuntime): NonNullable<KitInstance['intercepts']> {
@@ -40,11 +60,18 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
       // taken for retries of each other forever.
       const autoScope =
         ctx.taskId === undefined && ctx.runId === undefined ? ['trace', ctx.traceId] : [ctx.taskId ?? '', ctx.runId ?? ''];
-      const opKey = input.opKey ?? `auto:${stableHash([...autoScope, input.toolName, paramsHash]).slice(0, 16)}`;
+      const opKey = input.opKey ?? `${AUTO_OP_KEY_PREFIX}${stableHash([...autoScope, input.toolName, paramsHash]).slice(0, 16)}`;
+      // Also here, for a write that reached this stage without going through action.authorize.
+      if (rt.requireBusinessOpKeyOnWrite && opKey.startsWith(AUTO_OP_KEY_PREFIX)) {
+        throw Object.assign(
+          new Error(`"${input.toolName}" (${input.effect}) has no business operation key: give the call an opKey, or the tool opKeyFields.`),
+          { code: CODE_BUSINESS_OP_KEY_REQUIRED, outcome: ACTION_OUTCOME_NOT_STARTED }
+        );
+      }
       const docId = opDocId(opKey);
 
       // 1. Check for existing journal record (idempotency replay / param-mismatch / unknown guard)
-      const existing = await store.get<OperationRecord>(OPERATIONS_COLLECTION, docId);
+      const existing = await findOperationDoc(store, opKey);
       if (existing) {
         return resolveExistingOperation(existing.data, input.toolName, paramsHash);
       }

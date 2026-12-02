@@ -31,7 +31,6 @@ import {
   HALT_LEASE_LOST,
   POINT_CONTEXT_BUILD,
   POINT_HARNESS_STEP,
-  type AgentDefRecord,
   type AgentToolCalledPayload,
   type ContextBuildInput,
   type HarnessStepInput,
@@ -69,7 +68,7 @@ import {
   type KitDriverPort,
   type RuntimeContext,
 } from '@neusym/sdk';
-import { getActiveAgentDef, getAgentDef, pinRunManifest } from './agent-defs.js';
+import { pinAgentDefForRun, pinRunManifest } from './agent-defs.js';
 import {
   ARCHIVE_CONTENT_TYPE,
   CLI_ERROR_SPAN,
@@ -89,6 +88,7 @@ import {
   RAW_STREAM_CONTENT_TYPE,
   STATE_FORMAT,
 } from './constants.js';
+import { deadlockYieldPause, leaseRefusalAction, releaseRunLeases } from './lease-refusal.js';
 import {
   decodeBase64Utf8,
   deterministicSessionRefusal,
@@ -171,45 +171,9 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
   }
 
   // 2. Pin agent definition and run manifest
-  let pinnedAgentDef: AgentDefRecord | undefined;
-  let pinnedReleaseId: string | undefined = run.checkpoint.releaseId;
-  if (run.checkpoint.agentDefId !== undefined) {
-    pinnedAgentDef = await getAgentDef(rt, ctx, run.checkpoint.agentDefId);
-    if (!pinnedAgentDef) {
-      return tasks.transitionTask(ctx, task.id, 'failed', {
-        haltCode: 'AGENT_DEF_NOT_FOUND',
-        haltReason: `Agent definition "${run.checkpoint.agentDefId}" pinned on run "${run.id}" was not found.`,
-      });
-    }
-  } else if (task.agentDefId !== undefined) {
-    pinnedAgentDef = await getAgentDef(rt, ctx, task.agentDefId);
-    if (!pinnedAgentDef) {
-      return tasks.transitionTask(ctx, task.id, 'failed', {
-        haltCode: 'AGENT_DEF_NOT_FOUND',
-        haltReason: `Agent definition "${task.agentDefId}" requested by task "${task.id}" was not found.`,
-      });
-    }
-    if ((ctx.mode ?? 'live') === 'live') {
-      const activeNamed = await getActiveAgentDef(rt, ctx, pinnedAgentDef.name);
-      if (activeNamed?.agentDefId === pinnedAgentDef.id) {
-        pinnedReleaseId = activeNamed.releaseId;
-      }
-    }
-  } else {
-    const defaultActive = await getActiveAgentDef(rt, ctx);
-    if (defaultActive) {
-      pinnedAgentDef = await getAgentDef(rt, ctx, defaultActive.agentDefId);
-      if (!pinnedAgentDef) {
-        return tasks.transitionTask(ctx, task.id, 'failed', {
-          haltCode: 'AGENT_DEF_NOT_FOUND',
-          haltReason: `Active agent definition "${defaultActive.agentDefId}" was not found.`,
-        });
-      }
-      if ((ctx.mode ?? 'live') === 'live') {
-        pinnedReleaseId = defaultActive.releaseId;
-      }
-    }
-  }
+  const pinned = await pinAgentDefForRun(rt, ctx, task, run);
+  if ('haltCode' in pinned) return tasks.transitionTask(ctx, task.id, 'failed', pinned);
+  const { pinnedAgentDef, pinnedReleaseId } = pinned;
 
   const instructions = pinnedAgentDef?.instructions ?? '';
   const instructionsSha256 = sha256Hex(instructions);
@@ -490,28 +454,26 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       });
     }
     if (!acq.ok) {
-      const conflictHolders = acq.conflictsWith.map((c) => c.holderRunId).join(', ');
-      const reason = `Path lease conflict on scope "${leaseSpec.resourceScope}" (held by ${conflictHolders || 'another run'}).`;
-      if (leaseConflictBehavior === 'requeue') {
+      const refusal = leaseRefusalAction(acq, leaseSpec.resourceScope, leaseConflictBehavior);
+      if (refusal.releaseOwnLeases) await releaseRunLeases(blackboard, ctx, task.id, run.id);
+      if (refusal.kind === 'requeue') {
         const requeues = (leaseRequeues?.step === step ? leaseRequeues.count : 0) + 1;
         if (requeues > maxLeaseRequeues) {
           return tasks.transitionTask(ctx, task.id, 'halted', {
             haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
-            haltReason: `Step ${step} conflicted on blackboard lease ${requeues} times in a row (limit ${maxLeaseRequeues}): ${reason}`,
+            haltReason: `Step ${step} conflicted on blackboard lease ${requeues} times in a row (limit ${maxLeaseRequeues}): ${refusal.reason}`,
           });
         }
         leaseRequeues = { step, count: requeues };
         await tasks.saveCheckpoint(ctx, run.id, snapshot());
+        if (refusal.releaseOwnLeases) await deadlockYieldPause(run.id, requeues);
         return tasks.transitionTask(ctx, task.id, 'queued', {
-          haltCode: CODE_RESOURCE_LOCK_CONFLICT,
-          haltReason: reason,
+          haltCode: refusal.haltCode,
+          haltReason: refusal.reason,
           requeues,
         });
       }
-      return tasks.transitionTask(ctx, task.id, 'failed', {
-        haltCode: CODE_RESOURCE_LOCK_CONFLICT,
-        haltReason: reason,
-      });
+      return tasks.transitionTask(ctx, task.id, 'failed', { haltCode: refusal.haltCode, haltReason: refusal.reason });
     }
     heldLease = acq.lease;
     if (leaseRequeues !== undefined) {
@@ -999,11 +961,12 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     //      may have lapsed between watchdog ticks, during openSession or export, or been taken.
     if (watchdogAbort === undefined && heldLease !== undefined && blackboard !== undefined) {
       const stillHeld = await blackboard.renewLease(ctx, heldLease.id, effectiveLeaseTtlMs);
-      if (stillHeld === undefined) {
+      // Held means the same acquisition: a provider that reused the id would show a new token.
+      if (stillHeld === undefined || stillHeld.fencingToken !== heldLease.fencingToken) {
         watchdogAbort = {
           kind: 'blackboard_lease',
           code: CODE_RESOURCE_LOCK_CONFLICT,
-          reason: `Blackboard lease "${heldLease.id}" on scope "${heldLease.resourceScope}" was no longer held when the run finished.`,
+          reason: `Blackboard lease "${heldLease.id}" on scope "${heldLease.resourceScope}" was no longer held (token ${heldLease.fencingToken}) when the run finished.`,
         };
       } else {
         heldLease = stillHeld;

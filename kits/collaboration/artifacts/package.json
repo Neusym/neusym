@@ -17,6 +17,7 @@
     "@neusym/contract-artifacts": "^0.1.0",
     "@neusym/contract-blobs": "^0.1.0",
     "@neusym/contract-secrets": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0",
     "@neusym/contract-tools": "^0.1.0"
   },
   "devDependencies": {

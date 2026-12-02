@@ -3,6 +3,13 @@ import type { ExecutionMode } from './context.js';
 import type { CollectionSpec } from './manifests.js';
 
 export type StoreCapability = 'durable' | 'fencing' | 'dialect:sqlite' | 'dialect:postgres';
+
+/**
+ * The kernel store slot's port name, as `handles.deployment.drivers` lists it. Kits never bind the
+ * slot themselves (they use `handles.storeFor`); this names it when a kit checks what the bound
+ * store guarantees.
+ */
+export const STORE_SLOT_PORT = 'store@1' as const;
 export type RecoveryMode = 'normal' | 'restore';
 
 export type StoreErrorCode =

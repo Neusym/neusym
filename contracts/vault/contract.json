@@ -11,12 +11,16 @@
   ],
   "members": [
     "lease",
+    "renew",
     "revoke",
     "redact"
   ],
-  "readMembers": ["redact"],
+  "readMembers": [
+    "redact"
+  ],
   "tenantBinding": {
     "lease": "none",
+    "renew": "none",
     "revoke": "none",
     "redact": "none"
   }

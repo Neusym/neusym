@@ -1,4 +1,5 @@
 import { APPROVALS_CONTRACT } from '@neusym/contract-approvals';
+import { RELEASES_CONTRACT } from '@neusym/contract-releases';
 import { INTAKE_POINTS } from '@neusym/contract-intake';
 import {
   RULES_CONTRACT,
@@ -24,7 +25,7 @@ export type { DeclarativeRule, DeclarativeRuleCondition, DeclarativeRuleTable };
 export const rulesKit: KitDefinition = {
   manifest: RULES_KIT,
   contracts: {
-    ports: [RULES_CONTRACT, APPROVALS_CONTRACT, TASKS_CONTRACT],
+    ports: [RULES_CONTRACT, APPROVALS_CONTRACT, RELEASES_CONTRACT, TASKS_CONTRACT],
     points: [...INTAKE_POINTS, ...TASKS_POINTS, ...TOOLS_POINTS],
     events: RULES_EVENTS,
   },

@@ -335,7 +335,7 @@ describe('Kernel tracing: spans around every extension point, stage and kit unit
     await h.stop();
   });
 
-  it('hands every kit the same frozen description of the deployment: level, kits and drivers by version', async () => {
+  it('hands every kit the same frozen description of the deployment: level, kits and drivers by version and capability', async () => {
     let handles!: RuntimeHandles;
     const h = await boot([runnerKit((x) => (handles = x)), voterKit]);
     assert.deepEqual(handles.deployment, {
@@ -345,8 +345,18 @@ describe('Kernel tracing: spans around every extension point, stage and kit unit
         { id: 'voter', version: '0.1.0' },
       ],
       drivers: [
-        { port: 'bus@1', id: inprocBusDriver.manifest.id, version: inprocBusDriver.manifest.version },
-        { port: 'store@1', id: memoryStoreDriver.manifest.id, version: memoryStoreDriver.manifest.version },
+        {
+          port: 'bus@1',
+          id: inprocBusDriver.manifest.id,
+          version: inprocBusDriver.manifest.version,
+          capabilities: [...(inprocBusDriver.manifest.capabilities ?? [])].sort(),
+        },
+        {
+          port: 'store@1',
+          id: memoryStoreDriver.manifest.id,
+          version: memoryStoreDriver.manifest.version,
+          capabilities: ['fencing'],
+        },
       ],
     });
     assert.equal(h.kernel.deployment, handles.deployment);
