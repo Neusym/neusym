@@ -195,6 +195,8 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
             { text: 'Status: healthy.' },
             // Turn 5: explicit releases evaluate call
             { text: 'Status: healthy.' },
+            // Turn 6: evaluation of the canary candidate
+            { text: 'Status: healthy.' },
           ],
         },
       },
@@ -295,6 +297,30 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
 
       const listedReleases = await executeCommand(session, 'releases', ['--name', 'assistant'], 'list');
       assert.match(listedReleases.stdout, new RegExp(baseRelease.id));
+
+      // A canary through the CLI: started on an evaluated candidate, inspected and stopped by name.
+      const canaryDef = await executor.registerAgentDef(setupCtx, { name: 'assistant', instructions: 'Answer with the exact status.' });
+      const canaryCandidate = await releases.createCandidate(setupCtx, { name: 'assistant', agentDefId: canaryDef.id });
+      await executeCommand(session, 'releases', [canaryCandidate.id, '--suite', 'held-gate'], 'evaluate');
+      await assert.rejects(() => executeCommand(session, 'releases', ['start', canaryCandidate.id], 'canary'), /--as <actorId>/);
+      const started = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'releases',
+            ['start', canaryCandidate.id, '--as', 'ops-1', '--stages', '10,100', '--min-samples', '5', '--json'],
+            'canary'
+          )
+        ).stdout
+      ) as { release: ReleaseRecord };
+      assert.deepEqual([started.release.state, started.release.canary?.currentStagePercent], ['canary', 10]);
+      assert.match((await executeCommand(session, 'releases', ['status', 'assistant'], 'canary')).stdout, /canary stage 1: 10%/);
+      const stopped = JSON.parse(
+        (await executeCommand(session, 'releases', ['abort', 'assistant', '--as', 'ops-1', '--reason', 'error budget', '--json'], 'canary'))
+          .stdout
+      ) as { release: ReleaseRecord };
+      assert.equal(stopped.release.state, 'rolled_back');
+      await assert.rejects(() => executeCommand(session, 'releases', ['status', 'assistant'], 'canary'), /no release in canary/);
     } finally {
       await session.close();
       rmSync(dir, { recursive: true, force: true });

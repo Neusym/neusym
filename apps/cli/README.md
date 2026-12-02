@@ -78,7 +78,7 @@ Every command except `plan`, `lock`, `kit` and `migrate` boots the workspace (ap
 | `neusym eval trial-status\|trial-cancel <dir> <evalRunId> [--json]` | Reads or cancels a trial run. |
 | `neusym defects define\|tag\|list <dir> ...` | Manages the defect taxonomy and tags runs with defects. |
 | `neusym proposals list\|get\|draft\|reject <dir> ...` | Lists, inspects diffs of, drafts (from corrections and/or defects; `--target-kind agent_def\|skill\|rule_table\|model_route\|constraint_set`, `--target-name`, `--auto-route`, `--trial-max-cost`), or rejects versioned proposals. |
-| `neusym releases list\|get\|evaluate\|promote\|rollback\|revoke <dir> ...` | Manages release candidates, evaluates against held-out replay/trial suites, and promotes (`--allow-cost-increase`, `--bootstrap`), rolls back, or revokes releases. |
+| `neusym releases list\|get\|evaluate\|promote\|rollback\|revoke\|canary <dir> ...` | Manages release candidates, evaluates against held-out replay/trial suites, and promotes (`--allow-cost-increase`, `--bootstrap`), rolls back, or revokes releases; `canary start <releaseId>` (`--stages`, `--min-samples`, `--max-error-delta`, `--max-cost-ratio`, `--auto-promote`), `canary status <name>` and `canary abort <name> --reason` run a staged rollout. |
 | `neusym simulate <dir> (--file <candidates.json> [--id id] [--goal id] [--goal-revision n] \| --get <id>) [--as actorId] [--json]` | Runs dry-run candidate trajectory simulations without live writes, approvals, or live budget consumption. |
 
 ### Memory Governance, Kill Switch & Retention
