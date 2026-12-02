@@ -1101,6 +1101,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const validRoles = new Set<ServerRole>(['operator', 'approver', 'client']);
   /** Per-process producer tokens registered lazily for authenticated `POST /events/ingest` API actors. */
   const apiProducerTokens = new Map<string, string>();
+  /**
+   * The sources each `intake@1` instance was given a token for: a reload boots a new kernel whose
+   * intake knows none of them, so a token is registered again on every intake it is used with.
+   */
+  const apiProducersRegistered = new WeakMap<IntakePort, Set<string>>();
 
   // Authenticated session ownership (§7 #17): tenantId -> sessionId -> actorId. review #21: bounded
   // per tenant and evicted least-recently-used within it, so one tenant's traffic never evicts
@@ -5041,9 +5046,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         if (producerToken === undefined && source === defaultApiSource) {
           // Authenticated operator ingesting under their own `api:<actorId>` source uses a server-bound token.
           const tok = apiProducerTokens.get(source) ?? randomBytes(24).toString('hex');
-          if (!apiProducerTokens.has(source)) {
-            apiProducerTokens.set(source, tok);
+          apiProducerTokens.set(source, tok);
+          let registered = apiProducersRegistered.get(intake);
+          if (registered === undefined) {
+            registered = new Set();
+            apiProducersRegistered.set(intake, registered);
+          }
+          if (!registered.has(source)) {
             intake.registerTrustedProducer(source, tok);
+            registered.add(source);
           }
           producerToken = tok;
         }
