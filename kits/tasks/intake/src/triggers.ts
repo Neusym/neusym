@@ -5,6 +5,11 @@ import {
   type TriggerContextMode,
 } from '@neusym/contract-intake';
 import {
+  ENVELOPE_STRING_RE,
+  findUntrustedEnvelopeContent,
+  TASK_TRUSTED_ENVELOPE_CONTEXT_KIND,
+} from '@neusym/contract-tasks';
+import {
   EVENT_WILDCARD,
   matchesEventTypeList,
   matchesEventWhere,
@@ -61,7 +66,8 @@ export interface TriggerRule {
    * Context attachment mode:
    * - `tainted_payload` (default): attaches the full event payload stamped as `tainted: true`.
    * - `envelope_only`: attaches only kernel-stamped scalar envelope metadata with `tainted: false`
-   *   so clean acting runs can start untainted and read untrusted data through a `declassifies` tool.
+   *   (a tasks@1 `trusted_envelope`, kept clean by `injection-guard`) so clean acting runs can start
+   *   untainted and read untrusted data through a `declassifies` tool.
    */
   readonly contextMode?: TriggerContextMode;
   /** Minimum milliseconds between admissions for the same `(rule.id, groupKey)`. */
@@ -180,11 +186,12 @@ export function extractTriggerDebounceKey(rule: TriggerRule, ev: StoredEvent): s
   return undefined;
 }
 
+/** An external scalar the envelope may carry: an identifier-like string, else nothing (dropped). */
 function safeScalarString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   if (trimmed.length === 0 || trimmed.length > SAFE_SCALAR_ID_MAX_CHARS) return undefined;
-  return trimmed;
+  return ENVELOPE_STRING_RE.test(trimmed) ? trimmed : undefined;
 }
 
 /** The event as the task sees it when `contextMode === 'tainted_payload'` (default). */
@@ -202,6 +209,10 @@ export function eventContextItem(rule: TriggerRule, ev: StoredEvent): ContextIte
  * Clean envelope-only context item (`tainted: false`): contains ONLY kernel-stamped envelope fields
  * (and, when `external.event.received` came from an authenticated `trustedContextProducers` source,
  * bounded scalar identifiers). Never carries raw untrusted payload text.
+ *
+ * It is a `trusted_envelope` item (tasks@1), which `injection-guard` keeps clean. A field that is not
+ * an identifier-like scalar (an actor id with spaces, an odd event source) fails that check: the item
+ * is then a tainted `event_envelope` instead, never a clean one with free text in it.
  */
 export function envelopeOnlyContextItem(rule: TriggerRule, ev: StoredEvent): ContextItem {
   const envelope: Record<string, unknown> = {
@@ -228,12 +239,13 @@ export function envelopeOnlyContextItem(rule: TriggerRule, ev: StoredEvent): Con
       if (intentKey !== undefined) envelope.intentKey = intentKey;
     }
   }
+  const closed = findUntrustedEnvelopeContent(envelope).length === 0;
   return {
     id: ev.id,
     source: `${EVENT_TRIGGER_SOURCE_PREFIX}${rule.id}`,
     tenantId: ev.tenantId,
-    kind: 'event_envelope',
+    kind: closed ? TASK_TRUSTED_ENVELOPE_CONTEXT_KIND : 'event_envelope',
     content: envelope,
-    tainted: false,
+    tainted: !closed,
   };
 }
