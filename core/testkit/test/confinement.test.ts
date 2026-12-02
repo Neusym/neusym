@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
+import { runInDelivery, runInGuardPhase } from '@neusym/kernel';
 import {
   EMPTY_CONFIG_SCHEMA,
   narrowestCapture,
@@ -343,6 +344,56 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
       assert.equal(driver.writes, 0);
       // Outside a guard the same method works.
       assert.equal(prober.requirePort<KitDriverPort<WritingProbe>>(PROBE_PORT).poke(ctx), 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a host that re-enters a guard phase or delivery depth after a hop gets the kernel checks of that frame', async () => {
+    class WritingProbe extends Probe {
+      writes = 0;
+      poke(): number {
+        return ++this.writes;
+      }
+    }
+    const writingProbe: DriverDefinition<WritingProbe> = {
+      ...(probeDriver as unknown as DriverDefinition<WritingProbe>),
+      contract: {
+        port: PROBE_PORT,
+        kind: 'driver',
+        members: ['ping', 'poke'],
+        readMembers: ['ping'],
+        tenantBinding: { ping: 'none', poke: 'none' },
+      },
+      create: (env) => new WritingProbe(env.requireDriver<StoreSlot>('store@1')),
+    };
+    let prober!: RuntimeHandles;
+    const h = await boot([probeKit((x) => (prober = x))], {
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['probe', writingProbe],
+      ]),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const probe = prober.requirePort<KitDriverPort<WritingProbe>>(PROBE_PORT);
+      const frame = { point: 'probe.check', kitId: 'prober', stage: 'only' };
+      // A worker's call back arrives outside the guard's async chain: re-entered, it is read-only.
+      assert.throws(() => runInGuardPhase(frame, () => probe.poke(ctx)), { code: 'PHASE1_WRITE_FORBIDDEN' });
+      assert.equal(runInGuardPhase(frame, () => probe.ping(ctx)), 'pong');
+      await assert.rejects(
+        runInGuardPhase(frame, () =>
+          prober.storeFor(ctx).commit({ writes: [{ kind: 'put', collection: 'probe_docs', id: 'x', data: {} }] })
+        ),
+        { code: 'PHASE1_WRITE_FORBIDDEN' }
+      );
+      // ... and a call back made while handling a delivery commits at least that deep.
+      const res = await runInDelivery(3, () =>
+        prober.storeFor(ctx).commit({ events: [{ type: 'probe.noted', source: 'prober', traceId: ctx.traceId, payload: {} }] })
+      );
+      assert.equal(res.events[0]!.depth, 3);
+      assert.equal(probe.poke(ctx), 1, 'outside the frame the same call works');
     } finally {
       await h.stop();
     }
