@@ -1,3 +1,8 @@
+import { checkSchemaPattern, unsafeSchemaPattern } from './schema-pattern.js';
+
+// How long a schema `pattern`, and a string checked against one, may be (ReDoS bounds; see schema-pattern.ts).
+export { MAX_PATTERN_INPUT_LENGTH, MAX_SCHEMA_PATTERN_LENGTH } from './schema-pattern.js';
+
 export type ConfigFieldType = 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object';
 
 export interface ConfigPropertySchema {
@@ -117,15 +122,9 @@ function validateValue(
       errors.push(`${path}: length ${value.length} is less than minLength ${schema.minLength}.`);
     }
     if (schema.pattern !== undefined) {
-      let re: RegExp | undefined;
-      try {
-        re = new RegExp(schema.pattern);
-      } catch {
-        errors.push(`${path}: invalid schema pattern ${JSON.stringify(schema.pattern)}.`);
-      }
-      if (re && !re.test(value)) {
-        errors.push(`${path}: value ${JSON.stringify(value)} does not match pattern ${schema.pattern}.`);
-      }
+      // A broken, unsafe (schema-pattern.ts) or unmatched pattern fails closed.
+      const failed = checkSchemaPattern(schema.pattern, value);
+      if (failed) errors.push(`${path}: ${failed}.`);
     }
   }
 
@@ -358,11 +357,8 @@ export function findUnsupportedJsonSchema(schema: unknown, path = '$'): readonly
       if (typeof node.pattern !== 'string') {
         issues.push(`${at}.pattern: must be a string.`);
       } else {
-        try {
-          new RegExp(node.pattern);
-        } catch {
-          issues.push(`${at}.pattern: invalid regular expression.`);
-        }
+        const unsafe = unsafeSchemaPattern(node.pattern);
+        if (unsafe) issues.push(`${at}.pattern: ${unsafe}.`);
       }
     }
     if (node.properties !== undefined) {
@@ -409,16 +405,10 @@ export function validateJsonValue(schema: JsonSchema, value: unknown, path = '$'
         errors.push(`${at}: length ${v.length} is greater than maxLength ${node.maxLength}.`);
       }
       if (typeof node.pattern === 'string') {
-        let re: RegExp | undefined;
-        try {
-          re = new RegExp(node.pattern);
-        } catch {
-          // A schema with a broken pattern fails closed: the value is refused, never let through.
-          errors.push(`${at}: invalid schema pattern ${JSON.stringify(node.pattern)}.`);
-        }
-        if (re && !re.test(v)) {
-          errors.push(`${at}: value ${JSON.stringify(v)} does not match pattern ${node.pattern}.`);
-        }
+        // A schema with a broken pattern fails closed: the value is refused, never let through. So does
+        // one that could backtrack catastrophically, and a value too long to check (schema-pattern.ts).
+        const failed = checkSchemaPattern(node.pattern, v);
+        if (failed) errors.push(`${at}: ${failed}.`);
       }
     }
     if (typeof v === 'number') {
@@ -471,11 +461,8 @@ export function validateConfigSchemaDefaults(schema: ConfigSchema, subject = 'co
   const errors: string[] = [];
   const checkProp = (prop: ConfigPropertySchema, path: string): void => {
     if (prop.pattern !== undefined) {
-      try {
-        new RegExp(prop.pattern);
-      } catch {
-        errors.push(`${path}.pattern: invalid regular expression ${JSON.stringify(prop.pattern)}.`);
-      }
+      const unsafe = unsafeSchemaPattern(prop.pattern);
+      if (unsafe) errors.push(`${path}.pattern: ${unsafe} ${JSON.stringify(prop.pattern)}.`);
     }
     if ('default' in prop && prop.default !== undefined) {
       validateValue(prop, prop.default, `${path}.default`, errors);
