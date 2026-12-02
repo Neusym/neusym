@@ -92,7 +92,7 @@ Every command except `plan`, `lock`, `kit` and `migrate` boots the workspace (ap
 | `neusym sagas list\|get\|compensate\|resume-stalled <dir> ...` | Lists, inspects, or triggers reverse-order compensation on durable sagas; `resume-stalled [--limit n]` takes over `compensating` sagas whose lease expired (`saga@1`, Enterprise). |
 | `neusym a2a card\|exchanges <dir> ...` | Inspects the local A2A v1.0 Agent Card and inbound/outbound peer exchanges (`a2a@1`, Enterprise). |
 | `neusym reviews list\|request\|resolve <dir> ...` | Lists, initiates, or resolves context-isolated independent reviews (`review@1`). |
-| `neusym constraints list\|register\|activate <dir> ...` | Lists, registers, and activates versioned deterministic constraint sets (`constraints@1`). |
+| `neusym constraints list\|register\|activate <dir> ...` | Lists, registers, and activates versioned deterministic constraint sets (`constraints@1`). While `releases@1` is loaded, `activate` and `register --activate` are refused with `RELEASE_GATE_REQUIRED`: a version goes live by promoting a release. |
 | `neusym convergence show\|reset <dir> <scopeId> [--as actorId]` | Inspects or resets stage-aware convergence stagnation state (`convergence@1`). |
 | `neusym reversibility list\|upsert <dir> ...` | Lists or upserts 3-tier undo-price reversibility policies (`reversibility@1`). |
 | `neusym goals create\|list\|get <dir> ...` · `neusym plans create\|list\|get\|status <dir> ...` | Creates and inspects goals and their plans (`plans create --file [--continue-on-step-failure]` takes steps with `procedureInput`). |

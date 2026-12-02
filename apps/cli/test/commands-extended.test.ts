@@ -1145,6 +1145,57 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
     }
   });
 
+  it(
+    'refuses to switch a constraint set live directly while release-manager is loaded',
+    { skip: !hasProposalsAndReleases && 'EE release-manager kit not present in OSS checkout' },
+    async () => {
+      const dir = createWorkspace({
+        level: 'review',
+        profile: 'test',
+        kits: [
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-diagnostics@0.1.0',
+          '@neusym/kit-evals@0.1.0',
+          '@neusym/kit-release-manager@0.1.0',
+          '@neusym/kit-constraints@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+      });
+      const session = await openWorkspace(dir, { fallbackRoot: repoRoot, env: {} });
+      try {
+        const cFile = join(dir, 'constraints.json');
+        writeFileSync(cFile, JSON.stringify({ name: 'gated', entries: [{ id: 'c1', kind: 'never', rule: 'Never skip review.' }] }));
+        const gated = (err: unknown) => (err as { code?: unknown }).code === 'RELEASE_GATE_REQUIRED';
+        // register --activate is refused before anything is recorded.
+        await assert.rejects(executeCommand(session, 'constraints', ['--file', cFile, '--activate', '--json'], 'register'), gated);
+        const none = JSON.parse((await executeCommand(session, 'constraints', ['--name', 'gated', '--json'], 'list')).stdout) as {
+          constraintSets: unknown[];
+        };
+        assert.equal(none.constraintSets.length, 0);
+
+        // Registering is fine; switching the version live is the release manager's job.
+        const reg = JSON.parse((await executeCommand(session, 'constraints', ['--file', cFile, '--json'], 'register')).stdout) as {
+          constraintSet: { id: string };
+        };
+        await assert.rejects(executeCommand(session, 'constraints', [reg.constraintSet.id, '--json'], 'activate'), gated);
+        const after = JSON.parse((await executeCommand(session, 'constraints', ['--name', 'gated', '--json'], 'list')).stdout) as {
+          active: unknown;
+        };
+        assert.equal(after.active, null);
+      } finally {
+        await session.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  );
+
   it('supports blackboard contracts/notes, sagas list/get/compensate, and a2a card/exchanges', async () => {
     const dir = createWorkspace({
       level: 'execute',
