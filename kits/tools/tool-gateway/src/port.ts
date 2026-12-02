@@ -8,7 +8,15 @@ import {
   type ToolInvocationResult,
   type ToolsPort,
 } from '@neusym/contract-tools';
-import { StoreError, validateJsonValue, type JsonSchema, type RuntimeContext } from '@neusym/sdk';
+import {
+  normalizeFailureText,
+  sha256Hex,
+  stableJson,
+  StoreError,
+  validateJsonValue,
+  type JsonSchema,
+  type RuntimeContext,
+} from '@neusym/sdk';
 import { TOOL_CALL_SPAN, TOOL_GATEWAY_KIT } from './constants.js';
 import { deepFreeze, describeTool, redactedError, redactedTargetKeys } from './helpers.js';
 import { invokeTool, probeRegisteredTool, readsTargetState, readTarget } from './invoke.js';
@@ -118,7 +126,9 @@ export function createToolsPort(rt: ToolGatewayRuntime): ToolsPort {
             span.setError(result.code ?? result.status);
           }
 
-          // Every exit is recorded, so refused and failed calls are as visible as successful ones.
+          // Every exit is recorded, so refused and failed calls are as visible as successful ones. A
+          // failed call carries hashes of what was asked and why it failed, never the text itself.
+          const failed = result.status !== 'ok' && result.status !== 'require_approval';
           const outcome: ActionCompletedPayload = {
             toolName: request.toolName,
             ...(effect !== undefined ? { effect } : {}),
@@ -131,6 +141,10 @@ export function createToolsPort(rt: ToolGatewayRuntime): ToolsPort {
             durationMs: Math.max(0, span.ctx.nowMs() - startedMs),
             ...(result.declassified === true ? { declassified: true } : {}),
             ...(result.idempotentReplay === true ? { idempotentReplay: true } : {}),
+            ...(failed ? { argsHash: sha256Hex(stableJson(request.args ?? {})).slice(0, 16) } : {}),
+            ...(failed && result.reason !== undefined
+              ? { reasonHash: sha256Hex(normalizeFailureText(result.reason)).slice(0, 16) }
+              : {}),
           };
           try {
             await handles.storeFor(span.ctx).commit({

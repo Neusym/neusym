@@ -541,6 +541,13 @@ export interface ActionCompletedPayload {
   readonly declassified?: boolean;
   /** True when the recorded outcome of an already CONFIRMED operation was returned (nothing ran). */
   readonly idempotentReplay?: boolean;
+  /**
+   * For a call that did not end `ok` (nor `require_approval`): a short hash of its arguments (keys
+   * sorted), so two failures can be told apart by what was asked without the arguments on the bus.
+   */
+  readonly argsHash?: string;
+  /** For such a call with a reason: a short hash of the reason with incidental detail normalized. */
+  readonly reasonHash?: string;
 }
 
 export interface ToolsPort {

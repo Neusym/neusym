@@ -39,7 +39,7 @@
   "events": [
     {
       "type": "action.completed",
-      "description": "Emitted when a tool/action invocation ends, whatever its outcome (ok, invalid_args, denied, require_approval, quarantined or error), with the deciding guard and code."
+      "description": "Emitted when a tool/action invocation ends, whatever its outcome (ok, invalid_args, denied, require_approval, quarantined or error), with the deciding guard and code; a call that failed also carries hashes of its arguments and reason (argsHash, reasonHash)."
     }
   ]
 }
