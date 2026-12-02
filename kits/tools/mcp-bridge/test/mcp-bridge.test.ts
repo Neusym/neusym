@@ -337,6 +337,7 @@ describe('@neusym/kit-mcp-bridge', () => {
     };
     const pinnedHash = computeMcpSchemaSha256(schema);
     const observedCalls: Array<{ name: string; args: Readonly<Record<string, unknown>> }> = [];
+    const observedKeys: Array<string | undefined> = [];
 
     const h = await createBaseplateHarness({
       level: 'execute',
@@ -355,8 +356,9 @@ describe('@neusym/kit-mcp-bridge', () => {
                 { name: 'mut_ambiguous', inputSchema: schema },
                 { name: 'mut_precheck', inputSchema: schema },
               ],
-              call: async (req: { name: string; args: Readonly<Record<string, unknown>> }) => {
+              call: async (req: { name: string; args: Readonly<Record<string, unknown>>; idempotencyKey?: string }) => {
                 observedCalls.push({ name: req.name, args: req.args });
+                observedKeys.push(req.idempotencyKey);
                 return {
                   content: [{ type: 'text', text: `remote failure for ${req.name}` }],
                   isError: true,
@@ -383,6 +385,7 @@ describe('@neusym/kit-mcp-bridge', () => {
               schemaSha256: pinnedHash,
               idempotentByOpKey: true,
               opKeyArgName: 'idempotencyKey',
+              forwardHttpIdempotencyKey: true,
             },
             {
               server: 'svc',
@@ -429,6 +432,7 @@ describe('@neusym/kit-mcp-bridge', () => {
         name: 'mut_ambiguous',
         args: { itemId: '42', idempotencyKey: 'op-amb-1' },
       });
+      assert.equal(observedKeys[0], 'op-amb-1', 'the key also goes to the transport (an HTTP Idempotency-Key header)');
 
       const ambOp = await ops.getByOpKey(ctx, 'op-amb-1');
       assert.ok(ambOp);
@@ -442,6 +446,7 @@ describe('@neusym/kit-mcp-bridge', () => {
       });
       assert.equal(rej.status, 'error');
       assert.equal(rej.code, CODE_MCP_TOOL_ERROR);
+      assert.equal(observedKeys[1], undefined, 'a tool that does not forward it sends none');
 
       const rejOp = await ops.getByOpKey(ctx, 'op-rej-1');
       assert.ok(rejOp);
@@ -829,7 +834,9 @@ describe('@neusym/kit-mcp-bridge', () => {
     await assert.rejects(() => bootWithTool({ effect: 'execute', parallelSafe: true }), /parallelSafe/);
     await assert.rejects(() => bootWithTool({ effect: 'read', idempotentByOpKey: true }), /idempotentByOpKey/);
     // Idempotency the remote cannot see is a false claim: it would let resilience retry a write blind.
-    await assert.rejects(() => bootWithTool({ effect: 'execute', idempotentByOpKey: true }), /requires opKeyArgName/);
+    await assert.rejects(() => bootWithTool({ effect: 'execute', idempotentByOpKey: true }), /requires opKeyArgName or forwardHttpIdempotencyKey/);
+    await assert.rejects(() => bootWithTool({ effect: 'read', forwardHttpIdempotencyKey: true }), /forwardHttpIdempotencyKey/);
+    await assert.rejects(() => bootWithTool({ effect: 'read', opKeyFields: ['id'] }), /opKeyFields/);
     await assert.rejects(() => bootWithTool({ effect: 'draft', opKeyArgName: 'key' }), /opKeyArgName/);
     await assert.rejects(
       () =>

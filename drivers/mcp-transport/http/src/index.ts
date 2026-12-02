@@ -1,6 +1,8 @@
 import {
+  CODE_MCP_INVALID_IDEMPOTENCY_KEY,
   CODE_MCP_SERVER_UNKNOWN,
   CODE_MCP_TOOL_NOT_FOUND,
+  MCP_IDEMPOTENCY_KEY_HEADER,
   computeMcpSchemaSha256,
   MCP_TRANSPORT_CONTRACT,
   type McpCallToolRequest,
@@ -218,13 +220,15 @@ export function createHttpMcpTransportDriver(
   const buildHeaders = (
     serverName: string,
     spec: HttpMcpServerConfig,
-    sessionId: string | undefined
+    sessionId: string | undefined,
+    extra?: Readonly<Record<string, string>>
   ): Record<string, string> => {
     const headers: Record<string, string> = {
       Accept: 'application/json, text/event-stream',
       'Content-Type': 'application/json',
       'MCP-Protocol-Version': spec.protocolVersion ?? '2025-03-26',
       ...(spec.headers ?? {}),
+      ...(extra ?? {}),
     };
     if (sessionId) {
       headers['Mcp-Session-Id'] = sessionId;
@@ -251,7 +255,8 @@ export function createHttpMcpTransportDriver(
     session: HttpSessionState,
     body: Record<string, unknown>,
     timeoutMs: number,
-    externalSignal?: AbortSignal
+    externalSignal?: AbortSignal,
+    extraHeaders?: Readonly<Record<string, string>>
   ): Promise<Response> => {
     const controller = new AbortController();
     let timedOut = false;
@@ -271,7 +276,7 @@ export function createHttpMcpTransportDriver(
       }
     }
 
-    const headers = buildHeaders(serverName, spec, session.sessionId);
+    const headers = buildHeaders(serverName, spec, session.sessionId, extraHeaders);
     try {
       const response = await fetchFn(url, {
         method: 'POST',
@@ -307,7 +312,8 @@ export function createHttpMcpTransportDriver(
     method: string,
     params: Record<string, unknown>,
     timeoutMs: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    extraHeaders?: Readonly<Record<string, string>>
   ): Promise<{ status: number; result?: unknown; expiredSession?: boolean }> => {
     const id = nextRpcId++;
     const response = await sendRaw(
@@ -317,7 +323,8 @@ export function createHttpMcpTransportDriver(
       session,
       { jsonrpc: '2.0', id, method, params },
       timeoutMs,
-      signal
+      signal,
+      extraHeaders
     );
 
     if (response.status === 404 && session.sessionId) {
@@ -444,12 +451,13 @@ export function createHttpMcpTransportDriver(
     method: string,
     params: Record<string, unknown>,
     timeoutMsOverride?: number,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    extraHeaders?: Readonly<Record<string, string>>
   ): Promise<unknown> => {
     for (let attempt = 0; attempt < 2; attempt++) {
       const { spec, url, session } = await ensureSession(tenantId, serverName, signal);
       const timeoutMs = timeoutMsOverride ?? spec.requestTimeoutMs ?? 30_000;
-      const res = await rpcCall(serverName, spec, url, session, method, params, timeoutMs, signal);
+      const res = await rpcCall(serverName, spec, url, session, method, params, timeoutMs, signal, extraHeaders);
       if (res.expiredSession && attempt === 0) {
         session.initialized = false;
         session.initPromise = undefined;
@@ -511,13 +519,22 @@ export function createHttpMcpTransportDriver(
     },
 
     async callTool(request: McpCallToolRequest): Promise<McpCallToolResult> {
+      // The operation key travels as a header, so a server (or a gateway in front of it) that
+      // deduplicates writes recognizes a retry of the same call.
+      if (request.idempotencyKey !== undefined && !/^[\x21-\x7e]{1,255}$/.test(request.idempotencyKey)) {
+        throw codedError(
+          CODE_MCP_INVALID_IDEMPOTENCY_KEY,
+          `MCP HTTP call to "${request.server}" has an idempotency key that is not 1-255 visible ASCII characters.`
+        );
+      }
       const result = await callWithSessionRetry(
         request.tenantId,
         request.server,
         'tools/call',
         { name: request.name, arguments: request.args },
         request.timeoutMs,
-        request.signal
+        request.signal,
+        request.idempotencyKey !== undefined ? { [MCP_IDEMPOTENCY_KEY_HEADER]: request.idempotencyKey } : undefined
       );
       if (!isPlainObject(result)) {
         throw codedError(

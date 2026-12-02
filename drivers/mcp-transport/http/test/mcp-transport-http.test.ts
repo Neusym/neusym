@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { describe, it } from 'node:test';
 import {
   buildMcpTransportContractCases,
+  CODE_MCP_INVALID_IDEMPOTENCY_KEY,
   CODE_MCP_TOOL_NOT_FOUND,
   computeMcpSchemaSha256,
 } from '@neusym/contract-mcp-transport';
@@ -17,12 +18,14 @@ interface TestMcpHttpServer {
   readonly url: string;
   readonly deletedSessions: string[];
   readonly authHeaders: string[];
+  readonly idempotencyKeys: string[];
   close(): Promise<void>;
 }
 
 async function startFakeMcpHttpServer(options: { sseForCall?: boolean } = {}): Promise<TestMcpHttpServer> {
   const deletedSessions: string[] = [];
   const authHeaders: string[] = [];
+  const idempotencyKeys: string[] = [];
   let sessionSeq = 0;
 
   const readJson = (req: IncomingMessage): Promise<Record<string, unknown>> =>
@@ -41,6 +44,8 @@ async function startFakeMcpHttpServer(options: { sseForCall?: boolean } = {}): P
 
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     if (req.headers.authorization) authHeaders.push(req.headers.authorization);
+    const idem = req.headers['idempotency-key'];
+    if (typeof idem === 'string') idempotencyKeys.push(idem);
     if (req.method === 'DELETE') {
       const sid = req.headers['mcp-session-id'];
       if (typeof sid === 'string') deletedSessions.push(sid);
@@ -175,6 +180,7 @@ async function startFakeMcpHttpServer(options: { sseForCall?: boolean } = {}): P
     url: `http://127.0.0.1:${port}/mcp`,
     deletedSessions,
     authHeaders,
+    idempotencyKeys,
     close: () => new Promise<void>((resolveClose) => server.close(() => resolveClose())),
   };
 }
@@ -267,6 +273,22 @@ describe('@neusym/driver-mcp-transport-http (mcp-transport@1 contract & Streamab
 
       await transport.close();
       assert.deepEqual(srv.deletedSessions, ['mcp-ses-1']);
+    } finally {
+      await srv.close();
+    }
+  });
+  it('sends a call\'s idempotency key as the Idempotency-Key header, and refuses one that could not be a header', async () => {
+    const srv = await startFakeMcpHttpServer();
+    try {
+      const transport = createHttpMcpTransportDriver({ servers: { billing: { url: srv.url, allowInsecureHttp: true } } });
+      await transport.callTool({ tenantId: 't1', server: 'billing', name: 'billing.invoice', args: { invoiceId: 'INV-1' }, idempotencyKey: 'pay:abc123' });
+      await transport.callTool({ tenantId: 't1', server: 'billing', name: 'billing.invoice', args: { invoiceId: 'INV-2' } });
+      assert.deepEqual(srv.idempotencyKeys, ['pay:abc123'], 'only the call that has a key sends one');
+      await assert.rejects(
+        () => transport.callTool({ tenantId: 't1', server: 'billing', name: 'billing.invoice', args: {}, idempotencyKey: 'bad\r\nX-Evil: 1' }),
+        { code: CODE_MCP_INVALID_IDEMPOTENCY_KEY }
+      );
+      await transport.close?.();
     } finally {
       await srv.close();
     }
