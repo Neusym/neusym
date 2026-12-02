@@ -1,4 +1,5 @@
 import { CODE_TRIGGER_COOLDOWN, TRIGGER_CONTEXT_SOURCE_PREFIX, type TriggerInput } from '@neusym/contract-intake';
+import { findUntrustedEnvelopeContent, TASK_TRUSTED_ENVELOPE_CONTEXT_KIND } from '@neusym/contract-tasks';
 import type { ContextItem, RuntimeContext, StoredEvent, WriteOp } from '@neusym/sdk';
 import {
   INTAKE_RATE_BUCKETS_COLLECTION,
@@ -22,7 +23,10 @@ export const stampContextItems = (
 ): ContextItem[] =>
   (trigger.contextItems ?? []).map((item) =>
     (authenticated && rt.trustedContextProducers.has(trigger.source)) ||
-    (allowCleanEnvelope && item.kind === 'event_envelope' && item.tainted === false)
+    (allowCleanEnvelope &&
+      item.kind === TASK_TRUSTED_ENVELOPE_CONTEXT_KIND &&
+      item.tainted === false &&
+      findUntrustedEnvelopeContent(item.content).length === 0)
       ? item
       : {
           ...item,
