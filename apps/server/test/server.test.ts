@@ -1601,7 +1601,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     const kernel = Object.create(ws.kernel, {
       getPort: { value: (port: string) => (port === APPROVALS_PORT ? broken : ws.kernel.getPort(port)) },
     }) as typeof ws.kernel;
-    const seen: { err: unknown; method: string; path: string }[] = [];
+    const seen: { err: unknown; method: string; path: string; requestId?: string }[] = [];
     let throwInListener = false;
     const srv = createOperatorServer({
       kernel,
@@ -1617,7 +1617,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       const res = await fetch(`${url}/approvals?status=pending`, { headers: auth });
       assert.equal(res.status, 500);
       assert.deepEqual(await res.json(), { error: 'INTERNAL_ERROR', message: 'Internal server error.' });
-      assert.deepEqual(seen, [{ err: failure, method: 'GET', path: '/approvals' }]);
+      assert.deepEqual(seen, [{ err: failure, method: 'GET', path: '/approvals', requestId: res.headers.get('x-request-id') }]);
 
       // Errors the server raises on purpose (here a 401) are the client's answer, not an internal failure.
       assert.equal((await fetch(`${url}/approvals`)).status, 401);

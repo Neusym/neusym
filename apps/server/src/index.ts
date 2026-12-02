@@ -12,6 +12,7 @@ import {
   type ServerPrincipal,
   type WebhookSourceConfig,
 } from './server.js';
+import { createServerLogger, serverLogFormatFrom } from './log.js';
 import { openServerWorkspace } from './workspace.js';
 
 export * from './workspace.js';
@@ -20,6 +21,7 @@ export * from './route-policy.js';
 export * from './metrics.js';
 export * from './client-address.js';
 export * from './rate-limit.js';
+export * from './log.js';
 // Kept in @neusym/operator, shared with the CLI; re-exported where they were before.
 export {
   applyDomainSeeds,
@@ -196,12 +198,6 @@ export function describeDeliveryIssue(issue: DeliveryIssue): string {
   return `event delivery for tenant "${issue.tenantId}": ${parts.length > 0 ? parts.join('; ') : 'failed'}${retry}`;
 }
 
-/** Writes a timestamped line to stderr for a failure no client sees, with the error's stack when there is one. */
-function logServerError(what: string, err?: unknown): void {
-  const detail = err === undefined ? '' : `\n${err instanceof Error ? (err.stack ?? err.message) : String(err)}`;
-  console.error(`${new Date().toISOString()} ${what}${detail}`);
-}
-
 /** Registers every configured webhook source's producer token on `intake@1` when loaded. */
 export function registerWebhookProducers(
   kernel: Kernel,
@@ -218,6 +214,8 @@ export function registerWebhookProducers(
 }
 
 async function main(): Promise<void> {
+  // Failures no client sees go to stderr, the rest to stdout: text lines, or JSON with NEUSYM_LOG_FORMAT=json.
+  const log = createServerLogger(serverLogFormatFrom(process.env.NEUSYM_LOG_FORMAT));
   const args = process.argv.slice(2);
   const wsDir = args[0];
   if (!wsDir) {
@@ -265,7 +263,7 @@ async function main(): Promise<void> {
       const opened = await openServerWorkspace(resolve(wsDir), {
         fallbackRoot,
         ...(seedTenants !== undefined ? { seedTenants } : {}),
-        onDeliveryIssue: (issue) => logServerError(describeDeliveryIssue(issue), issue.error),
+        onDeliveryIssue: (issue) => log.error(describeDeliveryIssue(issue), issue.error, { tenantId: issue.tenantId }),
       });
       if (webhooks !== undefined) {
         try {
@@ -302,10 +300,12 @@ async function main(): Promise<void> {
   const reloadWorkspace = async () => {
     try {
       const outcome = await supervisor.reload();
-      console.log(`neusym-server reloaded the workspace: generation ${outcome.generation} (level: ${outcome.level})`);
+      log.info(`neusym-server reloaded the workspace: generation ${outcome.generation} (level: ${outcome.level})`, {
+        generation: outcome.generation,
+      });
       return outcome;
     } catch (err) {
-      logServerError('workspace reload failed; the previous generation keeps serving', err);
+      log.error('workspace reload failed; the previous generation keeps serving', err);
       throw err;
     }
   };
@@ -323,15 +323,20 @@ async function main(): Promise<void> {
     ids: ws.ids,
     queueRoles: ws.queueRoles,
     ...(webhooks !== undefined ? { webhooks } : {}),
-    onInternalError: (err, request) => logServerError(`${request.method} ${request.path} failed with 500`, err),
+    onInternalError: (err, request) =>
+      log.error(`${request.method} ${request.path} failed with 500`, err, {
+        method: request.method,
+        path: request.path,
+        requestId: request.requestId,
+      }),
     ...(process.env.NEUSYM_METRICS_TOKEN?.trim() ? { metricsToken: process.env.NEUSYM_METRICS_TOKEN.trim() } : {}),
     ...(trustedProxies.length > 0 ? { trustedProxies } : {}),
     onReadinessChange: (ready, failures) =>
-      logServerError(
-        ready
-          ? 'readiness: ready'
-          : `readiness: not ready: ${failures.map((f) => `${f.check} ${f.code}: ${f.message}`).join('; ')}`
-      ),
+      ready
+        ? log.info('readiness: ready')
+        : log.error(`readiness: not ready: ${failures.map((f) => `${f.check} ${f.code}: ${f.message}`).join('; ')}`, undefined, {
+            failing: failures.map((f) => f.check).join(','),
+          }),
     ...(watch
       ? {
           workerLoop: {
@@ -339,7 +344,7 @@ async function main(): Promise<void> {
             ...(intervalMs !== undefined ? { intervalMs } : {}),
             // The tenants the workspace was seeded for are swept from the start.
             ...(seedTenants !== undefined ? { tenantIds: seedTenants } : {}),
-            onError: (err: unknown) => logServerError('worker tick failed', err),
+            onError: (err: unknown) => log.error('worker tick failed', err),
           },
         }
       : {}),
@@ -351,7 +356,7 @@ async function main(): Promise<void> {
     await supervisor.close();
     throw err;
   }
-  console.log(`neusym-server listening on ${bound.url} (level: ${ws.level})`);
+  log.info(`neusym-server listening on ${bound.url} (level: ${ws.level})`, { url: bound.url, level: ws.level });
 
   let shuttingDown = false;
   const shutdown = async () => {

@@ -117,7 +117,7 @@ Every response sets strict security headers (`Content-Security-Policy: default-s
 
 **Rate limits behind a proxy.** Requests are counted per client address (`rateLimit`, 600 a minute by default), then per principal once authenticated. Behind a reverse proxy every request comes from the proxy, so list it in `trustedProxies` (`NEUSYM_TRUSTED_PROXIES`, addresses or CIDR ranges, comma-separated): from those peers only, `X-Forwarded-For` is read from the right and the first address that is not a trusted proxy is the client. From any other peer the header is ignored, so a client cannot pick its own bucket. The counts live in the process by default; a host running replicas can pass `rateLimiter`, a `ServerRateLimiter` backed by a store they share, so the limit holds across them (a limiter that throws lets the request through and is reported to `onInternalError`).
 
-An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and the error itself goes to `createOperatorServer`'s `onInternalError(err, { method, path })`. `neusym-server` writes those to stderr with a timestamp and stack, together with failed `--watch` worker ticks (`workerLoop.onError`) and failed automatic event deliveries (`openServerWorkspace`'s `onDeliveryIssue`).
+An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and the error itself goes to `createOperatorServer`'s `onInternalError(err, { method, path, requestId })`. Every response carries `X-Request-Id`: the caller's own when it sends a well-formed one (up to 128 of `A-Z a-z 0-9 . _ : -`), else one the server makes, so a client or proxy can find its request in the logs. `neusym-server` writes those errors to stderr with their stack, together with failed `--watch` worker ticks (`workerLoop.onError`), failed automatic event deliveries (`openServerWorkspace`'s `onDeliveryIssue`), readiness changes and reloads: as timestamped text lines, or with `NEUSYM_LOG_FORMAT=json` one JSON object per line (`time`, `level`, `msg`, fields such as `requestId` and `tenantId`, and `err` with `name`, `message`, `code`, `stack`).
 
 | Code | Status | Typical Cause |
 |---|---|---|
@@ -156,6 +156,7 @@ An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and t
 | `NEUSYM_SUPPLY_CHAIN_TENANT_ID` | Tenant whose vetting records `checkInstall` reads (default `NEUSYM_TENANT_ID`, then `default`); also the boot-migration tenant when no seed tenants are given. |
 | `NEUSYM_WEBHOOKS_JSON` | Inline webhook source config when `--webhooks <file>` is not supplied. |
 | `NEUSYM_METRICS_TOKEN` | Turns on `GET /metrics` for scrapers sending `Authorization: Bearer <this token>`. |
+| `NEUSYM_LOG_FORMAT` | `json` writes one JSON object per log line instead of text. |
 | `NEUSYM_TRUSTED_PROXIES` | Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` names the client for rate limits (`trustedProxies`). |
 
 Programmatic options on `openServerWorkspace(dir, options)` take precedence over environment variables.
