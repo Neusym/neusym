@@ -33,6 +33,13 @@ export const QUEUE_JOBS_COLLECTION = '__queue_jobs';
  * recreated slot could match an enqueue's stale `expectedVersion`. Kept, its version only rises.
  */
 export const QUEUE_OPEN_COLLECTION = '__queue_open';
+/**
+ * One document per queue (its id is the queue's name) that leases counting against a per-tenant cap
+ * (`maxPerTenant`) take turns on: each such lease writes it along with the job, at the version it
+ * read before counting the queue's active leases, so a lease that counted before another capped lease
+ * wrote fails its write (compare-and-set) and counts again.
+ */
+export const QUEUE_TURNS_COLLECTION = '__queue_turns';
 
 type Job = QueueJob<unknown>;
 type JobDoc = StoredDoc<Job>;
@@ -139,6 +146,7 @@ export class SqliteQueue implements QueueDriver {
         ],
       },
       { name: QUEUE_OPEN_COLLECTION, indexes: [] },
+      { name: QUEUE_TURNS_COLLECTION, indexes: [] },
     ]);
   }
 
@@ -225,60 +233,81 @@ export class SqliteQueue implements QueueDriver {
     const maxPerTenant =
       options.maxPerTenant !== undefined && options.maxPerTenant > 0 ? Math.floor(options.maxPerTenant) : undefined;
 
-    const readyDocs = await store.query<Job>(QUEUE_STORE_TENANT, QUEUE_JOBS_COLLECTION, {
-      index: 'by_queue_status',
-      values: [queue, 'ready'],
-    });
-    const leasedDocs = await store.query<Job>(QUEUE_STORE_TENANT, QUEUE_JOBS_COLLECTION, {
-      index: 'by_queue_status',
-      values: [queue, 'leased'],
-    });
-
-    const activeByTenant = new Map<string, number>();
-    if (maxPerTenant !== undefined) {
-      for (const doc of leasedDocs) {
-        if (isActivelyLeased(doc.data, nowMs)) {
-          activeByTenant.set(doc.data.tenantId, (activeByTenant.get(doc.data.tenantId) ?? 0) + 1);
-        }
-      }
-    }
-
-    const sortedCandidates = [...readyDocs, ...leasedDocs]
-      .filter((doc) => (options.tenantId === undefined || doc.data.tenantId === options.tenantId) && isLeasable(doc.data, nowMs))
-      .sort((a, b) => byPriorityAndAvailability(a.data, b.data));
-    const candidates = orderCandidateDocs(sortedCandidates, options.fairness);
-
+    const turnVersion = (): Promise<number> =>
+      store.get(QUEUE_STORE_TENANT, QUEUE_TURNS_COLLECTION, queue).then((turn) => turn?.version ?? 0);
     const leases: JobLease<T>[] = [];
-    for (const doc of candidates) {
-      if (leases.length >= limit) break;
-      const job = normalizeJob(doc.data);
-      try {
-        if (job.status === 'leased' && job.attempts >= job.maxAttempts) {
-          await this.closeJob(doc, { ...withoutLease(job), status: 'dead', lastError: `lease expired after attempt ${job.attempts}` });
-          continue;
+    // Jobs this call leased: with leaseMs 0 they look expired at once, and are not taken twice.
+    const takenIds = new Set<string>();
+    for (let round = 1; leases.length < limit; round++) {
+      // A capped lease reads the queue's turn before it counts the active leases, and writes every
+      // job it takes along with the turn at that version (see QUEUE_TURNS_COLLECTION).
+      let turn = maxPerTenant !== undefined ? await turnVersion() : undefined;
+
+      const readyDocs = await store.query<Job>(QUEUE_STORE_TENANT, QUEUE_JOBS_COLLECTION, {
+        index: 'by_queue_status',
+        values: [queue, 'ready'],
+      });
+      const leasedDocs = await store.query<Job>(QUEUE_STORE_TENANT, QUEUE_JOBS_COLLECTION, {
+        index: 'by_queue_status',
+        values: [queue, 'leased'],
+      });
+
+      const activeByTenant = new Map<string, number>();
+      if (maxPerTenant !== undefined) {
+        for (const doc of leasedDocs) {
+          if (isActivelyLeased(doc.data, nowMs)) {
+            activeByTenant.set(doc.data.tenantId, (activeByTenant.get(doc.data.tenantId) ?? 0) + 1);
+          }
         }
-        if (maxPerTenant !== undefined) {
-          const heldCount = activeByTenant.get(job.tenantId) ?? 0;
-          if (heldCount >= maxPerTenant) continue;
-        }
-        const leased: Job = {
-          ...job,
-          status: 'leased',
-          attempts: job.attempts + 1,
-          epoch: job.epoch + 1,
-          leasedBy: options.workerId,
-          leaseExpiresAtMs: nowMs + leaseMs,
-          updatedAt: clock.nowIso(),
-        };
-        await this.write(doc, leased);
-        if (maxPerTenant !== undefined && leaseMs > 0) {
-          activeByTenant.set(job.tenantId, (activeByTenant.get(job.tenantId) ?? 0) + 1);
-        }
-        leases.push(this.leaseOf<T>(leased));
-      } catch (err) {
-        // Another worker took or closed this job first: try the next one
-        if (!isCasConflict(err)) throw err;
       }
+
+      const sortedCandidates = [...readyDocs, ...leasedDocs]
+        .filter((doc) => (options.tenantId === undefined || doc.data.tenantId === options.tenantId) && isLeasable(doc.data, nowMs))
+        .sort((a, b) => byPriorityAndAvailability(a.data, b.data));
+      const candidates = orderCandidateDocs(sortedCandidates, options.fairness);
+
+      let recount = false;
+      for (const doc of candidates) {
+        if (leases.length >= limit) break;
+        if (takenIds.has(doc.id)) continue;
+        const job = normalizeJob(doc.data);
+        try {
+          if (job.status === 'leased' && job.attempts >= job.maxAttempts) {
+            await this.closeJob(doc, { ...withoutLease(job), status: 'dead', lastError: `lease expired after attempt ${job.attempts}` });
+            continue;
+          }
+          if (maxPerTenant !== undefined) {
+            const heldCount = activeByTenant.get(job.tenantId) ?? 0;
+            if (heldCount >= maxPerTenant) continue;
+          }
+          const leased: Job = {
+            ...job,
+            status: 'leased',
+            attempts: job.attempts + 1,
+            epoch: job.epoch + 1,
+            leasedBy: options.workerId,
+            leaseExpiresAtMs: nowMs + leaseMs,
+            updatedAt: clock.nowIso(),
+          };
+          await this.write(doc, leased, turn !== undefined ? { queue, version: turn } : undefined);
+          if (turn !== undefined) turn += 1;
+          if (maxPerTenant !== undefined && leaseMs > 0) {
+            activeByTenant.set(job.tenantId, (activeByTenant.get(job.tenantId) ?? 0) + 1);
+          }
+          takenIds.add(job.id);
+          leases.push(this.leaseOf<T>(leased));
+        } catch (err) {
+          // Another worker took or closed this job first: try the next one
+          if (!isCasConflict(err)) throw err;
+          // Or another capped lease wrote since the counts were read: count again
+          if (turn !== undefined && (await turnVersion()) !== turn) {
+            recount = true;
+            break;
+          }
+        }
+      }
+      // A lease that keeps losing its turn gives back what it has; the leases that won took jobs.
+      if (!recount || round >= MAX_CAS_ATTEMPTS) break;
     }
     return leases;
   }
@@ -400,11 +429,15 @@ export class SqliteQueue implements QueueDriver {
     }
   }
 
-  private async write(doc: JobDoc, next: Job): Promise<void> {
-    await this.options.store.commit({
-      tenantId: QUEUE_STORE_TENANT,
-      writes: [{ kind: 'put', collection: QUEUE_JOBS_COLLECTION, id: doc.id, data: next as unknown as Record<string, unknown>, expectedVersion: doc.version }],
-    });
+  /** Writes the job at the version read; a capped lease also moves the queue's turn on from the version it read. */
+  private async write(doc: JobDoc, next: Job, turn?: { queue: string; version: number }): Promise<void> {
+    const writes: WriteOp[] = [
+      { kind: 'put', collection: QUEUE_JOBS_COLLECTION, id: doc.id, data: next as unknown as Record<string, unknown>, expectedVersion: doc.version },
+    ];
+    if (turn) {
+      writes.push({ kind: 'put', collection: QUEUE_TURNS_COLLECTION, id: turn.queue, data: { queue: turn.queue }, expectedVersion: turn.version });
+    }
+    await this.options.store.commit({ tenantId: QUEUE_STORE_TENANT, writes });
   }
 
   private async closeJob(doc: JobDoc, next: Job): Promise<void> {

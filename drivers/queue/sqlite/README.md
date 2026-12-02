@@ -2,6 +2,8 @@
 
 Durable leased work queue kept in the local store database: jobs are store documents changed by compare-and-set, so workers and processes sharing the file never both hold one job.
 
+- **Per-tenant caps:** leases that pass `maxPerTenant` on one queue take turns on the queue's document in `__queue_turns`: each writes it with the job it takes, at the version it read before counting the queue's active leases, so a lease that counted before another capped lease wrote fails its write and counts again. Two processes leasing at once cannot both see room and exceed the cap.
+
 ## Manifest Overview
 
 | Field | Value |
