@@ -1,7 +1,8 @@
 import { CODE_MCP_SCHEMA_DRIFT } from '@neusym/contract-mcp-transport';
-import { ACTION_OUTCOME_NOT_STARTED } from '@neusym/contract-tools';
+import { ACTION_OUTCOME_NOT_STARTED, type ToolProbeResult } from '@neusym/contract-tools';
 import { readOwnDottedPath } from '@neusym/sdk';
 import { CODE_MCP_DECLASSIFY_EXTRACT_FAILED, MAX_ERROR_SUMMARY_CHARS } from './constants.js';
+import type { McpProbeReaderConfig } from './types.js';
 
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -137,4 +138,36 @@ export function mapReaderArgs(
     }
   }
   return mapped;
+}
+
+/**
+ * What a probe reader's parsed result says about the write: its `statusField` value in
+ * `confirmedValues` or `rejectedValues` settles it; any other value (one of `pendingValues`, or one
+ * nobody listed) leaves it pending, never guessed. The parsed result is returned as the outcome
+ * data (untrusted unless the gateway declassifies it).
+ */
+export function probeOutcomeOf(parsed: unknown, probe: McpProbeReaderConfig): ToolProbeResult {
+  const found = isPlainRecord(parsed) ? readOwnDottedPath(parsed, probe.statusField) : { found: false as const };
+  const value = found.found && (typeof found.value === 'string' || typeof found.value === 'number') ? String(found.value) : undefined;
+  const data = isPlainRecord(parsed) ? parsed : undefined;
+  if (value !== undefined && probe.confirmedValues.includes(value)) {
+    return { status: 'CONFIRMED', ...(data !== undefined ? { data } : {}) };
+  }
+  if (value !== undefined && probe.rejectedValues.includes(value)) {
+    return {
+      status: 'REJECTED',
+      errorCode: 'MCP_REMOTE_REJECTED',
+      reason: `The remote reports the operation as "${value}".`,
+      ...(data !== undefined ? { data } : {}),
+    };
+  }
+  return {
+    status: 'PENDING',
+    reason:
+      value === undefined
+        ? `The probe result has no "${probe.statusField}" status.`
+        : probe.pendingValues?.includes(value) === true
+          ? `The remote reports the operation as "${value}" (pending).`
+          : `The remote reports the operation as "${value}", which is neither confirmed nor rejected.`,
+  };
 }

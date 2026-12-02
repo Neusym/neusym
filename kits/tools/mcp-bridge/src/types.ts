@@ -17,6 +17,23 @@ export interface McpTargetStateReaderConfig {
   readonly timeoutMs?: number;
 }
 
+/** A remote status read that settles an `UNKNOWN` write of an `execute`/`commit` tool (`probeOperation`). */
+export interface McpProbeReaderConfig {
+  readonly server?: string;
+  readonly remoteName: string;
+  readonly schemaSha256: string;
+  /** Reader argument that receives the operation key. */
+  readonly opKeyArgName: string;
+  /** Extra reader arguments from the original call's (redacted) stored arguments. */
+  readonly argMap?: Readonly<Record<string, string>>;
+  /** Key or dotted path of the status in the reader's JSON result. */
+  readonly statusField: string;
+  readonly confirmedValues: readonly string[];
+  readonly rejectedValues: readonly string[];
+  readonly pendingValues?: readonly string[];
+  readonly timeoutMs?: number;
+}
+
 export interface McpBridgedToolConfig {
   readonly server: string;
   readonly remoteName: string;
@@ -34,6 +51,7 @@ export interface McpBridgedToolConfig {
   readonly opKeyFields?: readonly string[];
   readonly declassifies?: McpDeclassifiesConfig;
   readonly targetStateReader?: McpTargetStateReaderConfig;
+  readonly probeReader?: McpProbeReaderConfig;
 }
 
 export interface McpBridgeRuntime {
