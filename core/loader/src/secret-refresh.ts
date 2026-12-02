@@ -44,8 +44,10 @@ export interface SecretRefresher {
   stop(): Promise<void>;
 }
 
-/** Shortest wait between refreshes, and the wait after a failed one. */
+/** Shortest wait between refreshes. */
 const MIN_DELAY_MS = 50;
+/** A failed round is tried again at half the time left before the next refresh, within these bounds. */
+const RETRY_MIN_DELAY_MS = 1_000;
 const RETRY_DELAY_MS = 30_000;
 
 function codeOf(err: unknown): unknown {
@@ -59,10 +61,10 @@ function defaultReport(err: Error, portName: string): void {
 /**
  * Keeps the secrets drivers were given from the vault alive: once `refreshAt` of a lease's remaining
  * life has passed, each lease is renewed (`vault.renew`, keeping its value), or, when the vault cannot
- * renew it, the key is leased again. A value that changed goes to the driver through its
- * `updateSecrets` hook, and the leases it replaces are revoked afterwards. A driver without the hook
+ * renew it, the key is leased again. The values that changed go to the driver together through its
+ * `updateSecrets` hook, and the leases they replace are revoked afterwards. A driver without the hook
  * cannot take a new value: that is reported and its secrets are no longer refreshed (it keeps the old
- * ones until they stop working). A failed refresh is reported and tried again later.
+ * ones until they stop working). A failed refresh changes nothing, is reported and is tried again later.
  */
 export function startSecretRefresh(
   vault: RefreshingVault,
@@ -97,11 +99,27 @@ export function startSecretRefresh(
     return Number.isFinite(soonest) ? (soonest - options.clock.nowMs()) * refreshAt : RETRY_DELAY_MS;
   };
 
+  /** A lease that already ran out must not turn retries into a busy loop against the vault. */
+  const retryDelay = (set: DriverSecretSet): number => Math.min(RETRY_DELAY_MS, Math.max(RETRY_MIN_DELAY_MS, nextDelay(set) / 2));
+
+  /** Revokes leases the driver never took; they hold credentials no one will use. */
+  const discard = async (leases: readonly HeldSecretLease[]): Promise<void> => {
+    for (const lease of leases) await vault.revoke?.(lease.leaseId).catch(() => undefined);
+  };
+
+  /**
+   * One round for one driver, all or nothing for its changed values: every lease is renewed or
+   * leased again first, and only then does the driver get the new values, all of them in one
+   * `updateSecrets` call. The set's leases and secrets change only after the driver took them. A
+   * round that fails part way (a vault error on one key, or `updateSecrets` throwing) leaves the
+   * driver and the set as they were, revokes the leases it fetched for nothing, and is tried again,
+   * so a driver with two secrets (an access key and its secret key) never gets one new and one old.
+   * A renewal keeps a lease's value, so it is kept even when the round fails.
+   */
   const refresh = async (set: DriverSecretSet): Promise<void> => {
     if (stopped) return;
-    const replaced: HeldSecretLease[] = [];
-    const fresh: HeldSecretLease[] = [];
-    const changedNames: string[] = [];
+    /** Leases fetched again this round (a renewal keeps the value, so it is kept at once). */
+    const fetched = new Map<LeasedDriverSecret, HeldSecretLease>();
     try {
       for (const item of set.leased) {
         if (vault.renew) {
@@ -112,41 +130,49 @@ export function startSecretRefresh(
             if (codeOf(err) !== 'VAULT_LEASE_NOT_RENEWABLE') throw err;
           }
         }
-        const next = await vault.lease(item.vaultKey, options.ttlSeconds);
-        if (next.value !== item.lease.value) {
-          replaced.push(item.lease);
-          fresh.push(next);
-          changedNames.push(item.secretName);
-        }
-        item.lease = next;
+        fetched.set(item, await vault.lease(item.vaultKey, options.ttlSeconds));
       }
     } catch (err) {
+      await discard([...fetched.values()]);
       report(err, set.portName);
-      schedule(set, Math.min(RETRY_DELAY_MS, Math.max(MIN_DELAY_MS, nextDelay(set) / 2)));
+      schedule(set, retryDelay(set));
       return;
     }
-    if (changedNames.length > 0) {
+
+    const changed = [...fetched].filter(([item, lease]) => lease.value !== item.lease.value);
+    if (changed.length > 0) {
       const update = (set.instance as DriverInstance | null | undefined)?.updateSecrets;
       if (typeof update !== 'function') {
         report(
           new Error(
-            `driver "${set.driverId}" was given new values for ${changedNames.join(', ')} but has no updateSecrets hook; it keeps the old values until they stop working.`
+            `driver "${set.driverId}" was given new values for ${changed.map(([item]) => item.secretName).join(', ')} but has no updateSecrets hook; it keeps the old values until they stop working.`
           ),
           set.portName
         );
-        for (const lease of fresh) await vault.revoke?.(lease.leaseId).catch(() => undefined);
+        await discard([...fetched.values()]);
         return;
       }
-      for (const name of changedNames) set.secrets[name] = set.leased.find((l) => l.secretName === name)!.lease.value;
+      const next = { ...set.secrets };
+      for (const [item, lease] of changed) next[item.secretName] = lease.value;
       try {
-        await update.call(set.instance, Object.freeze({ ...set.secrets }));
+        await update.call(set.instance, Object.freeze({ ...next }));
       } catch (err) {
+        await discard([...fetched.values()]);
         report(err, set.portName);
-        schedule(set, RETRY_DELAY_MS);
+        schedule(set, retryDelay(set));
         return;
       }
-      for (const lease of replaced) await vault.revoke?.(lease.leaseId).catch(() => undefined);
+      Object.assign(set.secrets, next);
     }
+    // The driver holds the new values (or none changed): the set follows, and the leases replaced
+    // by new values are revoked. A lease read again with the same value (a KV secret) just takes
+    // the old one's place.
+    const replaced: HeldSecretLease[] = [];
+    for (const [item, lease] of fetched) {
+      if (lease.value !== item.lease.value) replaced.push(item.lease);
+      item.lease = lease;
+    }
+    await discard(replaced);
     schedule(set, nextDelay(set));
   };
 
