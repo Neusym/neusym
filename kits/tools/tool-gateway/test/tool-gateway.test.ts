@@ -5,6 +5,7 @@ import {
   type ActionCompletedPayload,
   buildToolsContractCases,
   CODE_DECLASSIFICATION_SCHEMA_FAILED,
+  CODE_OPERATION_PROBE_DENIED,
   CODE_TARGET_STATE_ARGS_REDACTED,
   CODE_TARGET_STATE_READ_DENIED,
   EVENT_ACTION_COMPLETED,
@@ -1009,6 +1010,90 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
       await h.stop();
     }
   });
+  it('probeOperation runs the read-only precheck before it leases: a scope denial stops it, a write-only kill switch does not', async () => {
+    let leases = 0;
+    let probes = 0;
+    const fakeSecrets: SecretsPort = {
+      async registerRef() {},
+      async leaseForTarget(_ctx, target) {
+        leases++;
+        return { leaseId: `l${leases}`, refId: 'r1', target, secretValue: 'erp-secret', expiresAtMs: 999999 };
+      },
+      redactText: (_ctx, s) => s,
+      redactValue: <T>(_ctx: unknown, v: T) => v,
+      containsSecret: () => false,
+    };
+    let scopeRevoked = false;
+    const seenProposals: Array<{ effect: string; opKey?: string }> = [];
+    const policyKit: KitDefinition = {
+      manifest: {
+        id: 'scope-and-kill-switch',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'scope', phase: 'policy' }],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      create: () => ({
+        guards: {
+          scope: (_c: unknown, proposal: { effect: string; opKey?: string }) => {
+            seenProposals.push({ effect: proposal.effect, ...(proposal.opKey !== undefined ? { opKey: proposal.opKey } : {}) });
+            if (scopeRevoked) return { decision: 'deny', code: 'SCOPE_REVOKED', reason: 'The scope was revoked.' };
+            // A kill switch stops writes only.
+            if (proposal.effect !== 'read') return { decision: 'deny', code: 'KILL_SWITCH_ACTIVE', reason: 'Kill switch engaged.' };
+            return { decision: 'abstain' };
+          },
+        },
+      }),
+    };
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      level: 'review',
+      driverDefinitions: drivers(),
+      extraKits: [policyKit],
+      stubPorts: { [SECRETS_PORT]: fakeSecrets },
+    });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'sweeper' });
+      tools.registerTool({
+        name: 'erp.post',
+        description: 'Posts an invoice to the ERP.',
+        effect: 'commit',
+        credentialTarget: 'erp-api',
+        inputSchema: { type: 'object', properties: { invoiceId: { type: 'string' } } },
+        execute: () => ({ data: { posted: true } }),
+        probeOperation: () => {
+          probes++;
+          return { status: 'CONFIRMED' };
+        },
+      });
+      const probeInput = { opKey: 'op-1', args: { invoiceId: 'INV-1' }, paramsHash: 'h-1' };
+
+      // The precheck is a read without the operation key: the kill switch lets it settle the outcome.
+      assert.equal((await tools.probeOperation!(ctx, 'erp.post', probeInput))?.status, 'CONFIRMED');
+      assert.deepEqual(seenProposals.at(-1), { effect: 'read' });
+      assert.deepEqual([leases, probes], [1, 1]);
+
+      scopeRevoked = true;
+      await assert.rejects(tools.probeOperation!(ctx, 'erp.post', probeInput), (err: unknown) => {
+        const e = err as { code?: unknown; guardCode?: unknown; decidedBy?: unknown };
+        assert.equal(e.code, CODE_OPERATION_PROBE_DENIED);
+        assert.equal(e.guardCode, 'SCOPE_REVOKED');
+        assert.equal(e.decidedBy, 'scope-and-kill-switch:scope');
+        return true;
+      });
+      assert.deepEqual([leases, probes], [1, 1], 'a denied probe leases and probes nothing');
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('probeOperation leases and releases the credential, redacts, declassifies only when allowlisted, and stays live-only', async () => {
     const SECRET = 'probe-secret-77';
     const leased: string[] = [];

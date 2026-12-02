@@ -59,6 +59,12 @@ export const CODE_TARGET_STATE_READ_DENIED = 'TARGET_STATE_READ_DENIED' as const
  * arguments do, so a read would look at the wrong thing. Nothing is leased or read.
  */
 export const CODE_TARGET_STATE_ARGS_REDACTED = 'TARGET_STATE_ARGS_REDACTED' as const;
+/**
+ * `ToolsPort.probeOperation` refused before leasing or probing: the read-only `action.authorize`
+ * precheck (as a `read` of the tool, without the operation key) denied it, for example a revoked
+ * scope, a tenant or actor mismatch or a policy denial. Carries the guard's `guardCode`/`decidedBy`.
+ */
+export const CODE_OPERATION_PROBE_DENIED = 'OPERATION_PROBE_DENIED' as const;
 
 /** Hard upper bound on `maxLength` for any declassified string field (characters). */
 export const MAX_DECLASSIFY_STRING_LENGTH = 256 as const;
@@ -538,8 +544,11 @@ export interface ToolsPort {
   /**
    * Executes a registered tool's read-only `probeOperation` hook (with credential leasing, secret
    * redaction, and optional allowlisted declassification) to reconcile an `UNKNOWN` operation.
-   * Undefined outside live work or for a tool without the hook. A probe that throws rejects with
-   * its message redacted and its `code` kept.
+   * Before leasing anything it runs the read-only `action.authorize` precheck as a `read` of the
+   * tool (a probe changes nothing, so a kill switch does not stop it; scope, tenant and policy
+   * guards do) and rejects with `OPERATION_PROBE_DENIED` when that denies. Undefined outside live
+   * work or for a tool without the hook. A probe that throws rejects with its message redacted
+   * and its `code` kept.
    */
   probeOperation?(ctx: RuntimeContext, toolName: string, input: ToolProbeInput): Promise<ToolProbeResult | undefined>;
 }
