@@ -28,6 +28,15 @@ const kernel = {
   netAllowed: false,
   knownLiterals: null,
 };
+// Drivers load no code at runtime either; they may import node: modules, read the clock, and use the
+// network when their manifest says so.
+const driver = {
+  pkgRel: 'drivers/store/d',
+  rule: rules.layers['drivers/*/*'],
+  pkgDeps: new Set(['@neusym/sdk', '@neusym/contract-store', 'pg']),
+  netAllowed: true,
+  knownLiterals: null,
+};
 const contract = {
   pkgRel: 'contracts/c',
   rule: rules.layers['contracts/*'],
@@ -337,6 +346,39 @@ const longer = 'model.called.extra'; const prefix = \`task.\${kind}\`;
 const ratio = a / b / c;
 const cb: Function = noop; type F = Function; const isFn = x instanceof Function;
 ctx.eval(x); const ev = { eval: 1 }; const name = 'eval.completed'; // eval('x') new Function()
+`,
+    expect: [],
+  },
+  {
+    name: 'drivers: no runtime module loading, code built at runtime or shared built-in changes',
+    layer: driver,
+    code: `const pg = await import('pg');
+const req = process.getBuiltinModule('module').createRequire(import.meta.url);
+export const run = (s: string) => eval(s);
+export const make = (s: string) => (() => {}).constructor(s);
+Object.setPrototypeOf(Array.prototype, null);
+`,
+    expect: [
+      '1: runtime module loading (import())',
+      '2: disallowed import "node:module" via process.getBuiltinModule()',
+      '2: runtime module loading (process.getBuiltinModule)',
+      '2: runtime module loading (createRequire)',
+      '3: code built at runtime (eval)',
+      '4: code built at runtime (.constructor',
+      '5: mutation of a shared built-in or its prototype (Object.setPrototypeOf(Array.prototype, ...))',
+    ],
+  },
+  {
+    name: 'drivers: static imports of node: modules and declared packages, the clock and a declared network stay clean',
+    layer: driver,
+    code: `import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import pg from 'pg';
+import type { StorePort } from '@neusym/contract-store';
+export const now = () => Date.now();
+export const get = (url: string) => fetch(url);
+export class DriverError extends Error { constructor(m: string) { super(m); Object.setPrototypeOf(this, new.target.prototype); } }
+export { readFileSync, join, pg };
 `,
     expect: [],
   },

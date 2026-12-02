@@ -86,7 +86,8 @@
         "node:os"
       ],
       "allowNetwork": "from-manifest",
-      "allowNonDeterminism": true
+      "allowNonDeterminism": true,
+      "dynamicImport": false
     },
     "kits/*/*": {
       "allowImports": [
