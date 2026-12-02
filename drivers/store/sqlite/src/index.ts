@@ -58,6 +58,7 @@ const VERSIONED_MIGRATIONS: readonly { version: number; file: string }[] = [
   { version: 3, file: '003_event_backbone.sql' },
   { version: 4, file: '004_event_session.sql' },
   { version: 5, file: '005_document_tombstones.sql' },
+  { version: 6, file: '006_event_and_dedupe_indexes.sql' },
 ];
 
 const EVENT_COLUMNS =
@@ -488,6 +489,7 @@ export class SqliteStore implements StoreDriver {
 
       // 3. Check dedupeKey (and prune expired dedupe keys for this tenant)
       if (request.dedupeKey) {
+        // The expression matches dedupe_keys_by_expiry (migration 6), so only expired keys are read.
         this.db
           .prepare(`DELETE FROM dedupe_keys WHERE tenant_id = ? AND CAST(expires_at AS INTEGER) <= ?`)
           .run(request.tenantId, nowMs);

@@ -212,7 +212,36 @@ describe('@neusym/driver-store-sqlite (contract suite + durability PRAGMAs)', ()
       const check = new DatabaseSync(dbPath);
       const version = check.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get() as { value: string };
       check.close();
-      assert.equal(version.value, '5');
+      assert.equal(version.value, '6');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('schema v6: a type read, a prune and the expired dedupe keys are found by index, not by reading the tenant', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-sqlite-v6-'));
+    const dbPath = join(dir, 'state.db');
+    try {
+      const clock = createClock();
+      const store = createSqliteStore({ path: dbPath, clock, ids: createIds() });
+      await store.commit({ tenantId: 't1', dedupeKey: { key: 'k1', ttlMs: 1_000 }, events: [{ type: 'a', source: 'p', traceId: 'tr', payload: {} }] });
+      clock.advance(2_000);
+      // The expired key is cleared by the next commit with a dedupe key, and the key applies again.
+      const again = await store.commit({ tenantId: 't1', dedupeKey: { key: 'k1', ttlMs: 1_000 }, events: [{ type: 'b', source: 'p', traceId: 'tr', payload: {} }] });
+      assert.equal(again.deduplicated, false);
+      assert.deepEqual((await store.readEvents({ tenantId: 't1', types: ['b'] })).map((e) => e.type), ['b']);
+      await store.close();
+
+      const db = new DatabaseSync(dbPath);
+      try {
+        const plan = (sql: string): string =>
+          (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[]).map((r) => r.detail).join(' | ');
+        assert.match(plan(`DELETE FROM dedupe_keys WHERE tenant_id = 't1' AND CAST(expires_at AS INTEGER) <= 5`), /USING INDEX dedupe_keys_by_expiry/);
+        assert.match(plan(`SELECT seq FROM events WHERE seq > 0 AND tenant_id = 't1' AND type IN ('b') ORDER BY seq LIMIT 1`), /USING (COVERING )?INDEX events_by_type/);
+        assert.match(plan(`DELETE FROM events WHERE tenant_id = 't1' AND occurred_at < 'x'`), /USING (COVERING )?INDEX events_by_time/);
+      } finally {
+        db.close();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
