@@ -15,6 +15,7 @@
           "taint",
           "tenant",
           "policy",
+          "approval",
           "authority",
           "validate"
         ]

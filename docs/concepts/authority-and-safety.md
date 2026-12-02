@@ -14,7 +14,7 @@ The `level` line in `workspace.yaml` sets the most an agent may do. Each level k
 | `review` | `read` | Spend caps on model steps and tool calls; a block on writes after untrusted text; tenant walls on context, calls and answers; secret redaction in context and a secret check on answers; an identity check on incoming triggers |
 | `draft` | up to `draft` | Goals and saved artifacts; a kit that must explicitly allow each task completion; validators on completions and calls |
 | `execute` | up to `execute` | Grants, the operation journal and the audit ledger; a kit that must explicitly allow each tool call |
-| `commit` | up to `commit` | Human approvals, and a notifier to reach the approver |
+| `commit` | up to `commit` | Human approvals with a guard in the `approval` phase that asks for them, and a notifier to reach the approver |
 
 The level names ports and guard phases, never kits ([contracts/levels/contract.json](../../contracts/levels/contract.json), rules Z5 to Z8), and plan fails when no loaded kit fills one. At run time the kernel adds two checks of its own. A call above the level is refused before any kit sees it, as here in a `review` environment:
 
