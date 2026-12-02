@@ -184,6 +184,12 @@ export interface DriverCreateEnv {
 export interface DriverInstance {
   flush?(): Promise<void> | void;
   close?(): Promise<void> | void;
+  /**
+   * Takes new values of the driver's secrets (all of them, as `env.secrets` had them) when a secret
+   * leased from the vault was replaced (rotated, or a dynamic credential re-issued). A driver without
+   * it keeps the values it started with until they stop working.
+   */
+  updateSecrets?(secrets: Readonly<Record<string, string>>): Promise<void> | void;
 }
 
 /**
