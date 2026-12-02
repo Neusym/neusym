@@ -824,4 +824,33 @@ describe('@neusym/server M4 cockpit routes (task tree, artifacts, goals, budget 
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('pushes an event to its stream as soon as it commits, without waiting for the fallback poll', async () => {
+    const dir = createCockpitWorkspaceDir();
+    const ws = await openServerWorkspace(dir, { fallbackRoot: repoRoot });
+    const tasksPort = ws.kernel.requirePort<TasksPort>(TASKS_PORT);
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      tokens: { 'op-t1': { tenantId: 't1', actorId: 'op-1', roles: ['operator'] } },
+      rateLimit: false,
+      eventStreamPollMs: 600_000,
+    });
+    const client = new SseClient();
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      assert.equal(await client.connect(`${url}/events/stream`, 'op-t1'), 200);
+      const started = Date.now();
+      const task = await tasksPort.createTask(ws.kernel.createContext({ tenantId: 't1', actorId: 'op-1' }), { prompt: 'pushed' });
+      await client.readUntil(
+        (evs) => evs.some((e) => (e.data?.payload as { taskId?: string } | undefined)?.taskId === task.id),
+        3_000
+      );
+      assert.ok(Date.now() - started < 3_000);
+    } finally {
+      await client.close();
+      await srv.close();
+      await ws.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

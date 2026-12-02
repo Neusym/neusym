@@ -314,7 +314,10 @@ export interface OperatorServerOptions {
   readonly exposePublicAgentCard?: boolean;
   /** Largest artifact body served by `GET /artifacts/:id/content` in bytes (default: 1_048_576). */
   readonly maxArtifactResponseBytes?: number;
-  /** Poll interval for `GET /events/stream` in ms (default: 1_000). */
+  /**
+   * Fallback poll interval for `GET /events/stream` in ms (default: 15_000). A stream reads as soon as
+   * the kernel says its tenant's log changed (`watchEvents`); the poll only catches what no hint named.
+   */
   readonly eventStreamPollMs?: number;
   /** Maximum concurrent SSE streams across all tenants (default: 64). */
   readonly maxEventStreams?: number;
@@ -416,7 +419,10 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_ARTIFACT_RESPONSE_BYTES = 1_048_576;
-const DEFAULT_EVENT_STREAM_POLL_MS = 1_000;
+/** Events one read of a stream takes; a full page is followed by another read at once. */
+const EVENT_STREAM_PAGE = 200;
+/** A stream reads when the kernel says its tenant's log changed; this poll only catches what no hint named. */
+const DEFAULT_EVENT_STREAM_POLL_MS = 15_000;
 const DEFAULT_MAX_EVENT_STREAMS = 64;
 const DEFAULT_MAX_EVENT_STREAMS_PER_TENANT = 8;
 const DEFAULT_MAX_EVENT_STREAM_SECONDS = 900;
@@ -883,6 +889,26 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   }
   const activeStreams = new Set<ActiveEventStream>();
   const activeStreamsByTenant = new Map<string, Set<ActiveEventStream>>();
+  // Streams to wake when the kernel says their tenant's log changed, by tenant. The kernel can be
+  // swapped by a reload, so the hint is followed on whichever kernel is current.
+  const streamWakers = new Map<string, Set<() => void>>();
+  let watchedKernel: Kernel | undefined;
+  let unwatchKernel: (() => void) | undefined;
+  const followKernel = (): void => {
+    if (watchedKernel === kernel) return;
+    unwatchKernel?.();
+    watchedKernel = kernel;
+    unwatchKernel =
+      typeof kernel.watchEvents === 'function'
+        ? kernel.watchEvents((tenantId) => {
+            for (const wake of [...(streamWakers.get(tenantId) ?? [])]) wake();
+          })
+        : undefined;
+  };
+  const useKernel = (next: Kernel): void => {
+    kernel = next;
+    if (watchedKernel !== undefined) followKernel();
+  };
   let closing = false;
   const rateLimitCfg =
     options.rateLimit === false
@@ -1402,7 +1428,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (options.getKernel) {
-      kernel = options.getKernel();
+      useKernel(options.getKernel());
     }
     const method = (req.method ?? 'GET').toUpperCase();
     const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
@@ -2094,6 +2120,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         let streamClosed = false;
         let released = false;
         let polling = false;
+        // A hint (or a full page) came while a read was running: read again when it ends.
+        let readAgain = false;
         let waitingForDrain = false;
         let pollTimer: ReturnType<typeof setInterval> | undefined;
         let keepAliveTimer: ReturnType<typeof setInterval> | undefined;
@@ -2106,6 +2134,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             clearTimeout(drainTimer);
             drainTimer = undefined;
           }
+          // Reads stopped while the client caught up; what came meanwhile goes now.
+          void runPoll();
         };
 
         const stop = () => {
@@ -2124,6 +2154,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             maxAgeTimer = undefined;
           }
           res.removeListener('drain', onDrain);
+          const wakers = streamWakers.get(principal.tenantId);
+          if (wakers) {
+            wakers.delete(wake);
+            if (wakers.size === 0) streamWakers.delete(principal.tenantId);
+          }
         };
 
         const release = () => {
@@ -2182,28 +2217,47 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         };
 
         const runPoll = async (): Promise<void> => {
-          if (streamClosed || polling || waitingForDrain) return;
+          if (streamClosed || waitingForDrain) return;
+          if (polling) {
+            readAgain = true;
+            return;
+          }
           polling = true;
           try {
-            const events = await kernel.readEvents(principal.tenantId, {
-              afterSeq: cursor,
-              limit: 200,
-            });
-            for (const ev of events) {
-              if (streamClosed) break;
-              cursor = ev.seq;
-              const projected = projectStreamEvent(ev);
-              const frame = `id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(projected)}\n\n`;
-              if (!writeChunk(frame)) break;
-            }
+            do {
+              readAgain = false;
+              const events = await kernel.readEvents(principal.tenantId, {
+                afterSeq: cursor,
+                limit: EVENT_STREAM_PAGE,
+              });
+              for (const ev of events) {
+                if (streamClosed) break;
+                cursor = ev.seq;
+                const projected = projectStreamEvent(ev);
+                const frame = `id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(projected)}\n\n`;
+                if (!writeChunk(frame)) break;
+              }
+              // A full page means more may be waiting.
+              if (events.length === EVENT_STREAM_PAGE) readAgain = true;
+            } while (readAgain && !streamClosed && !waitingForDrain);
           } catch {
             streamHandle.close(true);
           } finally {
             polling = false;
           }
         };
+        const wake = (): void => {
+          void runPoll();
+        };
 
         activeStreams.add(streamHandle);
+        followKernel();
+        let wakers = streamWakers.get(principal.tenantId);
+        if (!wakers) {
+          wakers = new Set<() => void>();
+          streamWakers.set(principal.tenantId, wakers);
+        }
+        wakers.add(wake);
         let bucket = activeStreamsByTenant.get(principal.tenantId);
         if (!bucket) {
           bucket = new Set<ActiveEventStream>();
@@ -4880,7 +4934,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         }
         try {
           const outcome = await options.reloadWorkspace();
-          kernel = outcome.kernel;
+          useKernel(outcome.kernel);
           sendJson(res, 200, {
             reloaded: true,
             generation: outcome.generation,
@@ -4968,7 +5022,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             const runTick = () => {
               if (closing) return;
               if (options.getKernel) {
-                kernel = options.getKernel();
+                useKernel(options.getKernel());
               }
               if (workerTickInFlight) {
                 wakeRequested = true;
@@ -5040,6 +5094,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     },
     async close() {
       closing = true;
+      unwatchKernel?.();
+      unwatchKernel = undefined;
       for (const unsub of queueUnsubscribes.splice(0)) {
         try {
           unsub();
