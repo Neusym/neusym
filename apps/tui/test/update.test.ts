@@ -79,10 +79,33 @@ describe('the kill switch and cancel', () => {
 describe('the waiting screen', () => {
   const waiting = () => loaded({ screen: 'waiting' });
 
-  it('approves the selected approval after showing it', () => {
-    const asked = press(waiting(), ch('a'));
+  it('reads a bound approval\'s current target state, shows it, and approves with the hash of what was shown', () => {
+    // APPROVALS[0] is bound to its target's state: approving first reads it.
+    const reading = press(waiting(), ch('a'));
+    assert.equal(reading.model.modal, undefined);
+    assert.deepEqual(reading.effects, [{ t: 'reviewTarget', approval: APPROVALS[0] }]);
+    const shown = update(reading.model, {
+      t: 'targetState',
+      approval: APPROVALS[0]!,
+      view: { state: { schema: 'v7' }, hash: 'live-hash', changed: false },
+    });
+    assert.equal(shown.model.modal?.kind, 'confirm');
+    assert.ok(shown.model.modal?.kind === 'confirm' && shown.model.modal.body.some((l) => l.includes('"schema": "v7"')));
+    assert.deepEqual(press(shown.model, k('enter')).effects, [
+      { t: 'decide', approval: APPROVALS[0], decision: 'approved', currentTargetStateHash: 'live-hash' },
+    ]);
+    // A state that changed is shown as such; one that cannot be read is never approved blind.
+    const changed = update(reading.model, { t: 'targetState', approval: APPROVALS[0]!, view: { state: {}, hash: 'h2', changed: true } });
+    assert.ok(changed.model.modal?.kind === 'confirm' && changed.model.modal.danger);
+    const unreadable = update(reading.model, { t: 'targetState', approval: APPROVALS[0]!, view: undefined });
+    assert.equal(unreadable.model.modal, undefined);
+    assert.equal(unreadable.model.toast?.kind, 'error');
+  });
+
+  it('approves an unbound approval after showing it', () => {
+    const asked = press(waiting(), k('down'), ch('a'));
     assert.equal(asked.model.modal?.kind, 'confirm');
-    assert.deepEqual(press(asked.model, k('enter')).effects, [{ t: 'decide', approval: APPROVALS[0], decision: 'approved' }]);
+    assert.deepEqual(press(asked.model, k('enter')).effects, [{ t: 'decide', approval: APPROVALS[1], decision: 'approved' }]);
   });
 
   it('rejects the second approval and reconciles an operation', () => {
