@@ -214,6 +214,40 @@ describe('a reload while work is running', () => {
     }
   });
 
+  it('an operator ingesting under its own api:<actor> source is still trusted after a reload', async () => {
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-reload-ingest-'));
+    writeWorkspace(wsDir);
+    const supervisor = new KernelSupervisor({
+      openWorkspace: () => openServerWorkspace(wsDir, { fallbackRoot: repoRoot }),
+    });
+    await supervisor.start();
+    const srv = createOperatorServer({
+      kernel: supervisor.kernel,
+      workspace: supervisor,
+      tokens: { op: { tenantId: 't-ingest', actorId: 'op', roles: ['operator'] } },
+    });
+    const bound = await srv.listen(0, '127.0.0.1');
+    const ingest = (eventId: string) =>
+      fetch(`${bound.url}/events/ingest`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer op', 'content-type': 'application/json' },
+        body: JSON.stringify({ eventId, eventType: 'sync.completed', payload: { n: 1 } }),
+      });
+    try {
+      const before = await ingest('ev-before');
+      assert.equal(before.status, 202, await before.text());
+      const outcome = await supervisor.reload();
+      await outcome.retired;
+      // The new kernel's intake never saw the server's token for api:op: it is registered again.
+      const after = await ingest('ev-after');
+      assert.equal(after.status, 202, await after.text());
+    } finally {
+      await srv.close();
+      await supervisor.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
   it('an event stream follows a reload made outside any request (as SIGHUP does)', async () => {
     const wsDir = mkdtempSync(join(tmpdir(), 'neusym-reload-sse-'));
     writeWorkspace(wsDir);
