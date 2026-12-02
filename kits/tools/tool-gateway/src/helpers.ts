@@ -82,3 +82,8 @@ export function redactedTargetKeys(descriptor: ToolDescriptor, args: Readonly<Re
   const keys = descriptor.targetStateKeyFields ?? Object.keys(args);
   return keys.filter((k) => Object.hasOwn(args, k) && holdsRedactedValue(args[k]));
 }
+
+/** Whether `toolName` is one of `patterns`: an exact name, or a `prefix.*` namespace. */
+export function matchesToolPattern(toolName: string, patterns: readonly string[]): boolean {
+  return patterns.some((p) => (p.endsWith('.*') ? toolName.startsWith(p.slice(0, -1)) : p === toolName));
+}

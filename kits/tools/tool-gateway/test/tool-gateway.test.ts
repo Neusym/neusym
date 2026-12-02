@@ -785,6 +785,52 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
     }
   });
 
+  it('requireAllowlistForTrustedRead honors a tool\'s own untrusted: false only for allowlisted tools', async () => {
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      level: 'review',
+      driverDefinitions: drivers(),
+      kitConfig: {
+        requireAllowlistForTrustedRead: true,
+        trustedReadAllowlist: ['crm.lookup', 'delegation.*'],
+        declassificationAllowlist: ['web.extract'],
+      },
+    });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const register = (name: string, extra: Record<string, unknown> = {}) =>
+        tools.registerTool({
+          name,
+          description: name,
+          effect: 'read',
+          inputSchema: { type: 'object', properties: {} },
+          execute: () => ({ data: { id: 'x1' }, untrusted: false }),
+          ...extra,
+        });
+      register('crm.lookup');
+      register('delegation.status');
+      register('vendor.connector');
+      register('web.extract', {
+        declassifies: {
+          outputSchema: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['id'],
+            properties: { id: { type: 'string', maxLength: 8 } },
+          },
+        },
+      });
+      const untrusted = async (name: string) => (await tools.invoke(ctx, { toolName: name, args: {} })).untrusted;
+      assert.equal(await untrusted('crm.lookup'), false);
+      assert.equal(await untrusted('delegation.status'), false, 'a namespace pattern matches');
+      assert.equal(await untrusted('vendor.connector'), true, 'a connector outside the allowlist cannot vouch for itself');
+      const extracted = await tools.invoke(ctx, { toolName: 'web.extract', args: {} });
+      assert.deepEqual([extracted.untrusted, extracted.declassified], [false, true], 'declassification still clears its output');
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('passes the target state hash a call was authorized for to the tool, so it can write conditionally', async () => {
     let seenHash: string | undefined = 'unset';
     const allowAll: KitDefinition = {
