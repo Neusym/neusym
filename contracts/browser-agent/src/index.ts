@@ -17,6 +17,11 @@ export const CODE_BROWSER_ACT_UNSUPPORTED = 'BROWSER_ACT_UNSUPPORTED' as const;
  * kit), so nothing could put the action through `action.authorize`.
  */
 export const CODE_BROWSER_ACT_UNGUARDED = 'BROWSER_ACT_UNGUARDED' as const;
+/**
+ * The kit was given neither a real browser driver (`headlessCommand`) nor `standIn: true`, so it
+ * has nothing to run: it refuses to start rather than answer with pages nobody loaded.
+ */
+export const CODE_BROWSER_DRIVER_NOT_CONFIGURED = 'BROWSER_DRIVER_NOT_CONFIGURED' as const;
 
 export const BROWSER_AGENT_CONTRACT: PortContract = {
   port: BROWSER_AGENT_PORT,
