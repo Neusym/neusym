@@ -1506,12 +1506,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const goalId = parsedUrl.searchParams.get('goalId')?.trim() || undefined;
         const afterId = parsedUrl.searchParams.get('afterId')?.trim() || undefined;
         const includeTrials = privileged && parsedUrl.searchParams.get('includeTrials') === 'true';
+        // Held-out replay tasks (shadow mode) hold evaluation cases: only an operator may list them.
+        const includeShadow = principal.roles.includes('operator') && parsedUrl.searchParams.get('includeShadow') === 'true';
         const filter: ListTasksFilter = {
           ...(status !== undefined ? { status } : {}),
           ...(goalId ? { goalId } : {}),
           ...(workerRoleParam ? { workerRole: workerRoleParam } : {}),
           ...(privileged ? (requestedActorId ? { actorId: requestedActorId } : {}) : { actorId: principal.actorId }),
           ...(includeTrials ? { includeTrials: true } : {}),
+          ...(includeShadow ? { includeShadow: true } : {}),
           ...(limit !== undefined ? { limit } : {}),
           ...(afterId ? { afterId } : {}),
         };
@@ -1612,7 +1615,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         if (!tasks) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TASKS_PORT}" is not loaded.`);
         const ctx = makeContext(principal, req);
         const task = await tasks.getTask(ctx, params.id!);
-        if (!task) throw new HttpError(404, 'TASK_NOT_FOUND', `Task "${params.id}" was not found.`);
+        // A held-out replay task (shadow mode) is shown to operators only, as in GET /tasks.
+        if (!task || ((task.mode ?? 'live') !== 'live' && !principal.roles.includes('operator'))) {
+          throw new HttpError(404, 'TASK_NOT_FOUND', `Task "${params.id}" was not found.`);
+        }
         if (!isPrivilegedPrincipal(principal) && task.actorId !== principal.actorId) {
           throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" cannot read another actor's task.`);
         }
