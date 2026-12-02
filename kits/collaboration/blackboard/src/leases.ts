@@ -3,7 +3,15 @@ import type { RuntimeContext, WriteOp } from '@neusym/sdk';
 import kitManifestJson from '../kit.json' with { type: 'json' };
 import { LEASES_COLLECTION, LOCKS_COLLECTION } from './constants.js';
 import { clearWaitEdgesForRun } from './deadlock-and-sync.js';
-import { casRetryDelay, isCasConflict, lockDocId, makeChangedPayload, toPublicLease } from './helpers.js';
+import {
+  casRetryDelay,
+  fencingCounterOf,
+  isCasConflict,
+  lockDocData,
+  lockDocId,
+  makeChangedPayload,
+  toPublicLease,
+} from './helpers.js';
 import { holdsLease } from './lease-rules.js';
 import type { BlackboardRuntime, LockDoc, StoredLeaseDoc } from './types.js';
 
@@ -57,7 +65,7 @@ export async function releaseLeaseInternal(
         kind: 'put',
         collection: LOCKS_COLLECTION,
         id: lockId,
-        data: { resourceScope: scope, leases: remaining },
+        data: lockDocData(scope, remaining, fencingCounterOf(lockDoc.data)),
         expectedVersion: lockDoc.version,
       });
     }

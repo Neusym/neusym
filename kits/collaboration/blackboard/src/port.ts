@@ -42,7 +42,9 @@ import {
   casRetryDelay,
   codedError,
   contractDocId,
+  fencingCounterOf,
   isCasConflict,
+  lockDocData,
   lockDocId,
   makeChangedPayload,
   makeContractChangedPayload,
@@ -144,6 +146,7 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
         let resultingLease: PathLease;
         let action: BlackboardChangedAction;
         const absorbedIds: string[] = [];
+        let fencingCounter = fencingCounterOf(lockDoc?.data);
 
         if (sameRunOverlapping.length > 0) {
           const primary = sameRunOverlapping[0]!;
@@ -156,6 +159,8 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
             primary.expiresAtMs
           );
           const effectiveTaskId = holderTaskId ?? primary.holderTaskId;
+          // Extending a lease keeps its token; a lease from before tokens gets one now.
+          if (primary.fencingToken === 0) fencingCounter++;
           resultingLease = {
             id: primary.id,
             resourceScope,
@@ -165,6 +170,7 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
             ...(input.mode !== undefined || primary.mode !== undefined ? { mode } : {}),
             acquiredAtMs: primary.acquiredAtMs,
             expiresAtMs: Math.max(maxExistingExpiry, now + ttlMs),
+            fencingToken: primary.fencingToken === 0 ? fencingCounter : primary.fencingToken,
           };
           action = 'renewed';
           for (let i = 1; i < sameRunOverlapping.length; i++) {
@@ -177,6 +183,7 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
               `Resource scope "${resourceScope}" already holds the maximum of ${MAX_LEASES_PER_SCOPE} live leases.`
             );
           }
+          fencingCounter++;
           resultingLease = {
             id: ctx.nextId('lease'),
             resourceScope,
@@ -186,6 +193,7 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
             ...(input.mode !== undefined ? { mode } : {}),
             acquiredAtMs: now,
             expiresAtMs: now + ttlMs,
+            fencingToken: fencingCounter,
           };
           action = 'acquired';
         }
@@ -196,7 +204,7 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
             kind: 'put',
             collection: LOCKS_COLLECTION,
             id: lockId,
-            data: { resourceScope, leases: nextLeases },
+            data: lockDocData(resourceScope, nextLeases, fencingCounter),
             expectedVersion,
           },
           {
@@ -294,7 +302,7 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
             kind: 'put',
             collection: LOCKS_COLLECTION,
             id: lockId,
-            data: { resourceScope: scope, leases: [...remaining, renewed] },
+            data: lockDocData(scope, [...remaining, renewed], fencingCounterOf(lockDoc.data)),
             expectedVersion: lockDoc.version,
           },
           {
@@ -491,7 +499,7 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
             kind: 'put',
             collection: LOCKS_COLLECTION,
             id: lockId,
-            data: { resourceScope, leases: lockDoc?.data.leases ?? [] },
+            data: lockDocData(resourceScope, lockDoc?.data.leases ?? [], fencingCounterOf(lockDoc?.data)),
             expectedVersion: lockDoc ? lockDoc.version : 0,
           });
         }
@@ -565,41 +573,57 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
       if (!scope || !key) return undefined;
       const store = handles.storeFor(ctx);
       const id = contractDocId(scope, key);
-      const existingDoc = await store.get<StoredContractDoc>(CONTRACTS_COLLECTION, id);
-      if (!existingDoc) return undefined;
-
       const redactor = getRedactor(rt, ctx);
       const safeReason = redactor ? redactor(reason.trim() || 'invalidated') : (reason.trim() || 'invalidated');
-      const nextVersion = existingDoc.data.version + 1;
-      const updated: BlackboardContractRecord = {
-        ...toPublicContract(existingDoc.data),
-        frozen: false,
-        status: 'invalidated',
-        version: nextVersion,
-        invalidationReason: safeReason,
-        updatedAtMs: ctx.nowMs(),
-      };
 
-      await store.commit({
-        writes: [
-          {
-            kind: 'put',
-            collection: CONTRACTS_COLLECTION,
-            id,
-            data: { ...updated, tenantId: ctx.tenantId },
-            expectedVersion: existingDoc.version,
-          },
-        ],
-        events: [
-          {
-            type: EVENT_BLACKBOARD_CONTRACT_CHANGED,
-            source: kitManifestJson.id,
-            traceId: ctx.traceId,
-            payload: makeContractChangedPayload(updated, 'invalidated'),
-          },
-        ],
-      });
-      return updated;
+      for (let attempt = 0; attempt < maxCasRetries; attempt++) {
+        const existingDoc = await store.get<StoredContractDoc>(CONTRACTS_COLLECTION, id);
+        if (!existingDoc) return undefined;
+        // Like a revision, an agent (a call made inside a run) cannot undo what the system fixed.
+        if (existingDoc.data.authorKind === 'system' && ctx.runId !== undefined) {
+          throw codedError(
+            CODE_CONTRACT_FROZEN,
+            `Contract "${key}" on scope "${scope}" was published by the system and cannot be invalidated by an agent.`
+          );
+        }
+        const updated: BlackboardContractRecord = {
+          ...toPublicContract(existingDoc.data),
+          frozen: false,
+          status: 'invalidated',
+          version: existingDoc.data.version + 1,
+          invalidationReason: safeReason,
+          updatedAtMs: ctx.nowMs(),
+        };
+        try {
+          await store.commit({
+            writes: [
+              {
+                kind: 'put',
+                collection: CONTRACTS_COLLECTION,
+                id,
+                data: { ...updated, tenantId: ctx.tenantId },
+                expectedVersion: existingDoc.version,
+              },
+            ],
+            events: [
+              {
+                type: EVENT_BLACKBOARD_CONTRACT_CHANGED,
+                source: kitManifestJson.id,
+                traceId: ctx.traceId,
+                payload: makeContractChangedPayload(updated, 'invalidated'),
+              },
+            ],
+          });
+          return updated;
+        } catch (err) {
+          if (isCasConflict(err) && attempt + 1 < maxCasRetries) {
+            await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}:${id}`);
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw codedError('CAS_CONFLICT', `Unable to invalidate contract "${key}" on scope "${scope}" after ${maxCasRetries} retries.`);
     },
 
     async putNote(ctx: RuntimeContext, input: PutNoteInput): Promise<BlackboardNoteRecord> {
@@ -631,59 +655,70 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
       }
 
       const store = handles.storeFor(ctx);
-      const now = ctx.nowMs();
       const id = noteDocId(resourceScope, key);
-      const existingDoc = await store.get<StoredNoteDoc>(NOTES_COLLECTION, id);
+      // A concurrent write of the same note retries on the newer version (last writer wins).
+      for (let attempt = 0; ; attempt++) {
+        const now = ctx.nowMs();
+        const existingDoc = await store.get<StoredNoteDoc>(NOTES_COLLECTION, id);
 
-      if (!existingDoc) {
-        const scopeDocs = await store.query<StoredNoteDoc>(NOTES_COLLECTION, {
-          index: 'by_scope',
-          values: [resourceScope],
-          limit: MAX_NOTES_PER_SCOPE + 1,
-        });
-        const liveCount = scopeDocs.filter((d) => d.data.expiresAtMs === undefined || d.data.expiresAtMs > now).length;
-        if (liveCount >= MAX_NOTES_PER_SCOPE) {
-          throw codedError(
-            CODE_BLACKBOARD_NOTE_LIMIT,
-            `Resource scope "${resourceScope}" reached maximum of ${MAX_NOTES_PER_SCOPE} discovery notes.`
-          );
+        if (!existingDoc) {
+          const scopeDocs = await store.query<StoredNoteDoc>(NOTES_COLLECTION, {
+            index: 'by_scope',
+            values: [resourceScope],
+            limit: MAX_NOTES_PER_SCOPE + 1,
+          });
+          const liveCount = scopeDocs.filter((d) => d.data.expiresAtMs === undefined || d.data.expiresAtMs > now).length;
+          if (liveCount >= MAX_NOTES_PER_SCOPE) {
+            throw codedError(
+              CODE_BLACKBOARD_NOTE_LIMIT,
+              `Resource scope "${resourceScope}" reached maximum of ${MAX_NOTES_PER_SCOPE} discovery notes.`
+            );
+          }
+        }
+
+        let expiresAtMs: number | undefined;
+        if (input.ttlMs !== undefined) {
+          if (typeof input.ttlMs !== 'number' || !Number.isFinite(input.ttlMs) || input.ttlMs < MIN_LEASE_TTL_MS) {
+            throw codedError('INVALID_NOTE_TTL', `Note ttlMs must be >= ${MIN_LEASE_TTL_MS} ms.`);
+          }
+          expiresAtMs = now + Math.floor(input.ttlMs);
+        }
+
+        const record: BlackboardNoteRecord = {
+          id,
+          resourceScope,
+          key,
+          kind: input.kind,
+          data: safeData,
+          ...(ctx.runId !== undefined ? { authorRunId: ctx.runId } : {}),
+          ...(ctx.taskId !== undefined ? { authorTaskId: ctx.taskId } : {}),
+          ...(ctx.actorId !== undefined ? { authorActorId: ctx.actorId } : {}),
+          createdAtMs: existingDoc ? existingDoc.data.createdAtMs : now,
+          updatedAtMs: now,
+          ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
+        };
+
+        try {
+          await store.commit({
+            writes: [
+              {
+                kind: 'put',
+                collection: NOTES_COLLECTION,
+                id,
+                data: { ...record, tenantId: ctx.tenantId },
+                expectedVersion: existingDoc ? existingDoc.version : 0,
+              },
+            ],
+          });
+          return record;
+        } catch (err) {
+          if (isCasConflict(err) && attempt + 1 < maxCasRetries) {
+            await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}:${id}`);
+            continue;
+          }
+          throw err;
         }
       }
-
-      let expiresAtMs: number | undefined;
-      if (input.ttlMs !== undefined) {
-        if (typeof input.ttlMs !== 'number' || !Number.isFinite(input.ttlMs) || input.ttlMs < MIN_LEASE_TTL_MS) {
-          throw codedError('INVALID_NOTE_TTL', `Note ttlMs must be >= ${MIN_LEASE_TTL_MS} ms.`);
-        }
-        expiresAtMs = now + Math.floor(input.ttlMs);
-      }
-
-      const record: BlackboardNoteRecord = {
-        id,
-        resourceScope,
-        key,
-        kind: input.kind,
-        data: safeData,
-        ...(ctx.runId !== undefined ? { authorRunId: ctx.runId } : {}),
-        ...(ctx.taskId !== undefined ? { authorTaskId: ctx.taskId } : {}),
-        ...(ctx.actorId !== undefined ? { authorActorId: ctx.actorId } : {}),
-        createdAtMs: existingDoc ? existingDoc.data.createdAtMs : now,
-        updatedAtMs: now,
-        ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
-      };
-
-      await store.commit({
-        writes: [
-          {
-            kind: 'put',
-            collection: NOTES_COLLECTION,
-            id,
-            data: { ...record, tenantId: ctx.tenantId },
-            expectedVersion: existingDoc ? existingDoc.version : 0,
-          },
-        ],
-      });
-      return record;
     },
 
     async listNotes(ctx: RuntimeContext, filter?: ListNotesFilter): Promise<readonly BlackboardNoteRecord[]> {
