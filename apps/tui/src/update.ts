@@ -479,6 +479,11 @@ function normalKey(m: Model, key: Key): Update {
       if (row.kind === 'approval') {
         const a = row.approval;
         const decision = ch === 'a' ? 'approved' : 'rejected';
+        // An approval bound to its target's state is approved for the state the person sees now:
+        // read it first, and confirm with it on screen (the `targetState` message).
+        if (decision === 'approved' && a.targetStateHash !== undefined) {
+          return { model: toast(m, `Reading the current state of what ${a.toolName} would change…`, 'info'), effects: [{ t: 'reviewTarget', approval: a }] };
+        }
         const args = a.args !== undefined ? JSON.stringify(a.args).slice(0, 300) : '';
         return confirm(
           m,
@@ -562,6 +567,29 @@ export function update(m: Model, msg: Msg): Update {
     }
     case 'pickAgent':
       return same(toast({ ...m, agentDefId: msg.id }, `Prompt runs ${msg.name}.`, 'ok'));
+    case 'targetState': {
+      const a = msg.approval;
+      if (msg.view === undefined) {
+        return same(toast(m, `The state of what ${a.toolName} would change cannot be read now, so it cannot be approved yet.`, 'error'));
+      }
+      const shown = JSON.stringify(msg.view.state, null, 2) ?? 'null';
+      const lines = shown.split('\n');
+      return confirm(
+        m,
+        `Approve ${a.toolName} for this state?`,
+        [
+          ...(a.args !== undefined ? [JSON.stringify(a.args).slice(0, 300)] : []),
+          msg.view.changed
+            ? 'It CHANGED since the request was made: approving marks this request stale, and the call asks again.'
+            : 'Current state of what it would change:',
+          ...lines.slice(0, 12),
+          ...(lines.length > 12 ? [`… ${lines.length - 12} more line(s)`] : []),
+          `state ${msg.view.hash.slice(0, 12)} · requires ${a.requiredApprovers ?? 1} approver(s)`,
+        ],
+        [{ t: 'decide', approval: a, decision: 'approved', currentTargetStateHash: msg.view.hash }],
+        msg.view.changed
+      );
+    }
     case 'log': {
       const events = [...m.events, { seq: 0, at: new Date(m.nowMs).toISOString(), type: 'log', text: msg.text }];
       if (events.length > EVENT_RING) events.splice(0, events.length - EVENT_RING);

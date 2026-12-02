@@ -75,15 +75,21 @@ describe('NeusymClient', () => {
     await assert.rejects(new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl }).tasks(), (err: unknown) => err instanceof ApiError && err.status === 0 && err.code === 'NETWORK');
   });
 
-  it('binds an approval to its target state only when approving', async () => {
-    const { fetchImpl, calls } = fakeFetch(() => json(200, {}));
+  it('approves for the target state the person was shown, never the hash stored at request time', async () => {
+    const { fetchImpl, calls } = fakeFetch((c) =>
+      c.method === 'GET' ? json(200, { targetState: { state: { v: 2 }, hash: 'live', changed: true } }) : json(200, {})
+    );
     const client = new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl });
     const approval: ApprovalRow = { id: 'a/1', status: 'pending', toolName: 'deploy', targetStateHash: 'abc' };
+    assert.deepEqual(await client.targetState(approval.id), { state: { v: 2 }, hash: 'live', changed: true });
+    assert.equal(calls[0]?.url, 'http://h/approvals/a%2F1/target-state');
+    await client.decide(approval, 'approved', 'ok', 'live');
     await client.decide(approval, 'approved', 'ok');
-    await client.decide(approval, 'rejected', 'no');
-    assert.equal(calls[0]?.url, 'http://h/approvals/a%2F1/decide');
-    assert.deepEqual(calls[0]?.body, { decision: 'approved', reason: 'ok', currentTargetStateHash: 'abc' });
-    assert.deepEqual(calls[1]?.body, { decision: 'rejected', reason: 'no' });
+    await client.decide(approval, 'rejected', 'no', 'live');
+    assert.equal(calls[1]?.url, 'http://h/approvals/a%2F1/decide');
+    assert.deepEqual(calls[1]?.body, { decision: 'approved', reason: 'ok', currentTargetStateHash: 'live' });
+    assert.deepEqual(calls[2]?.body, { decision: 'approved', reason: 'ok' });
+    assert.deepEqual(calls[3]?.body, { decision: 'rejected', reason: 'no' });
   });
 
   it('maps the other actions onto the routes the console used', async () => {
