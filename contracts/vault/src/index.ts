@@ -23,6 +23,12 @@ export interface SecretLease {
 
 export interface VaultDriver {
   lease(key: string, ttlSeconds: number): Promise<SecretLease>;
+  /**
+   * Extends a lease this driver issued by `ttlSeconds`, keeping its value: a dynamic credential stays
+   * valid without being replaced. Refused with `VAULT_LEASE_NOT_RENEWABLE` for a lease that holds
+   * nothing renewable (a static secret, an unknown or expired id); lease the key again instead.
+   */
+  renew?(leaseId: string, ttlSeconds: number): Promise<SecretLease>;
   revoke?(leaseId: string): Promise<void>;
   /** Redacts any known leased secret values from an arbitrary string. */
   redact(input: string): string;
