@@ -2,6 +2,8 @@
 
 Immutable, versioned deliverable storage (`artifacts@1`) backed by SHA-256 content-addressed `blobs@1` with trust declarations (`trusted: true`) and optional `artifacts.save` / `artifacts.read` agent tools.
 
+What evaluation work saves (a run in a non-live mode, such as an `evals` replay, or a task of a sandbox trial, read through optional `tasks@1`) is marked `evalInternal`. A live task's run never reads or lists it, so held-out cases and their outputs cannot leak into the work they judge; evaluation work and callers outside any task (the host, operators) still see it. The same content saved by live work is its own artifact.
+
 ## Manifest Overview
 
 | Field | Value |

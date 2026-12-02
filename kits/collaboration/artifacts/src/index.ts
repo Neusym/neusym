@@ -14,6 +14,7 @@ import {
 } from '@neusym/contract-artifacts';
 import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsKitPort } from '@neusym/contract-blobs';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { TASKS_CONTRACT, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import {
   StoreError,
@@ -65,11 +66,26 @@ function isTextContentType(contentType: string): boolean {
 export const artifactsKit: KitDefinition = {
   manifest: ARTIFACTS_KIT,
   contracts: {
-    ports: [ARTIFACTS_CONTRACT, BLOBS_CONTRACT, SECRETS_CONTRACT, TOOLS_CONTRACT],
+    ports: [ARTIFACTS_CONTRACT, BLOBS_CONTRACT, SECRETS_CONTRACT, TASKS_CONTRACT, TOOLS_CONTRACT],
     events: ARTIFACTS_EVENTS,
   },
   create(handles) {
     const blobs = handles.requirePort<BlobsKitPort>(BLOBS_PORT);
+
+    /**
+     * Whether `ctx` (and the task it names) is evaluation work: a non-live mode, or a task that is a
+     * sandbox trial or was created in a non-live mode. What such work saves is `evalInternal`; only
+     * such work (or a caller outside any task) may see it.
+     */
+    const isEvalWork = async (ctx: RuntimeContext, taskId: string | undefined): Promise<boolean> => {
+      if ((ctx.mode ?? 'live') !== 'live') return true;
+      if (taskId === undefined) return false;
+      const task = await handles.getPort<TasksPort>(TASKS_PORT)?.getTask(ctx, taskId);
+      return task !== undefined && (task.evalTrial !== undefined || (task.mode ?? 'live') !== 'live');
+    };
+    /** Whether `ctx` may see evaluation artifacts: anything outside a task run, or evaluation work. */
+    const seesEvalArtifacts = async (ctx: RuntimeContext): Promise<boolean> =>
+      ctx.taskId === undefined || (await isEvalWork(ctx, ctx.taskId));
 
     const artifactsPort: ArtifactsPort = {
       async saveArtifact(ctx: RuntimeContext, input: SaveArtifactInput): Promise<SaveArtifactResult> {
@@ -111,6 +127,7 @@ export const artifactsKit: KitDefinition = {
 
         const store = handles.storeFor(ctx);
         const hId = headDocId(key);
+        const evalInternal = await isEvalWork(ctx, input.taskId ?? ctx.taskId);
 
         for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
           const existingHead = await store.get<ArtifactHead>(ARTIFACT_HEADS_COLLECTION, hId);
@@ -123,7 +140,11 @@ export const artifactsKit: KitDefinition = {
             existingHead.data.latestKind === kind
           ) {
             const latest = await store.get<ArtifactRecord>(ARTIFACTS_COLLECTION, existingHead.data.latestArtifactId);
-            if (latest && (latest.data.trusted === true) === (input.trusted === true)) {
+            if (
+              latest &&
+              (latest.data.trusted === true) === (input.trusted === true) &&
+              (latest.data.evalInternal === true) === evalInternal
+            ) {
               return { artifact: latest.data, deduplicated: true };
             }
           }
@@ -149,6 +170,7 @@ export const artifactsKit: KitDefinition = {
             ...(input.evidenceIds !== undefined ? { evidenceIds: [...input.evidenceIds] } : {}),
             ...(safeMetadata !== undefined ? { metadata: safeMetadata } : {}),
             ...(input.trusted === true ? { trusted: true as const } : {}),
+            ...(evalInternal ? { evalInternal: true as const } : {}),
             ...(existingHead ? { previousVersionId: existingHead.data.latestArtifactId } : {}),
             createdAt: now,
           };
@@ -218,6 +240,7 @@ export const artifactsKit: KitDefinition = {
 
       async getArtifact(ctx: RuntimeContext, id: string): Promise<ArtifactRecord | undefined> {
         const doc = await handles.storeFor(ctx).get<ArtifactRecord>(ARTIFACTS_COLLECTION, id);
+        if (doc?.data.evalInternal === true && !(await seesEvalArtifacts(ctx))) return undefined;
         return doc?.data;
       },
 
@@ -239,6 +262,7 @@ export const artifactsKit: KitDefinition = {
         const head = await store.get<ArtifactHead>(ARTIFACT_HEADS_COLLECTION, headDocId(trimmedKey));
         if (!head) return undefined;
         const doc = await store.get<ArtifactRecord>(ARTIFACTS_COLLECTION, head.data.latestArtifactId);
+        if (doc?.data.evalInternal === true && !(await seesEvalArtifacts(ctx))) return undefined;
         return doc?.data;
       },
 
@@ -247,7 +271,11 @@ export const artifactsKit: KitDefinition = {
         const docs = await handles
           .storeFor(ctx)
           .query<ArtifactRecord>(ARTIFACTS_COLLECTION, { index: 'by_key', values: [trimmedKey] });
-        return docs.map((d) => d.data).sort((a, b) => a.version - b.version);
+        const seesEval = await seesEvalArtifacts(ctx);
+        return docs
+          .map((d) => d.data)
+          .filter((a) => seesEval || a.evalInternal !== true)
+          .sort((a, b) => a.version - b.version);
       },
 
       async listArtifacts(ctx: RuntimeContext, filter?: ListArtifactsFilter): Promise<readonly ArtifactRecord[]> {
@@ -265,7 +293,9 @@ export const artifactsKit: KitDefinition = {
                 ? { index: 'by_goal', values: [filter.goalId] as const }
                 : { index: 'by_tenant', values: [ctx.tenantId] as const };
 
+        const seesEval = await seesEvalArtifacts(ctx);
         const matches = (a: ArtifactRecord): boolean => {
+          if (a.evalInternal === true && !seesEval) return false;
           if (filterKey !== undefined && a.key !== filterKey) return false;
           if (filter?.taskId !== undefined && a.taskId !== filter.taskId) return false;
           if (filter?.goalId !== undefined && a.goalId !== filter.goalId) return false;
