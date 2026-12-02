@@ -640,6 +640,8 @@ export class Kernel {
   private bootFailed = false;
   /** Hosts told when a tenant's event log may have grown (`watchEvents`). */
   private readonly eventWatchers = new Set<(tenantId: string) => void>();
+  /** Per tenant: the end of its latest `migrateTenant` run (settled, never rejecting), while one runs. */
+  private readonly tenantMigrations = new Map<string, Promise<void>>();
   /**
    * The clock, ids and sleep every context the kernel issues carries, and every checked copy gets
    * back: the kernel's own, so no copy hands another kit a clock or ids of the caller's choosing.
@@ -885,8 +887,47 @@ export class Kernel {
     return this.resilience.snapshot(kitId);
   }
 
-  /** Plans or applies sequential kit schema migrations for `tenantId` across all versioned kits. */
+  /**
+   * Plans or applies sequential kit schema migrations for `tenantId` across all versioned kits, as
+   * boot does for its `migrationTenants`. A host that serves tenants it learns of after boot (an OIDC
+   * tenant on its first request) calls it before the tenant's first work: an unstamped tenant counts
+   * as version 1, so data a kit already wrote for it at a newer version would be migrated again.
+   * Runs for one tenant wait for each other, so callers that onboard the same tenant at once run its
+   * migrations once (the others find nothing to apply) instead of taking each other's fence. Only
+   * on a booted kernel; `stop()` waits for runs in flight before it closes the store.
+   */
   async migrateTenant(
+    tenantId: string,
+    options?: { readonly dryRun?: boolean }
+  ): Promise<readonly KitMigrationPlanReport[]> {
+    if (this.stopping || this.stopped) {
+      throw Object.assign(new Error('This kernel is stopping or stopped; it migrates no more tenants.'), {
+        code: 'KERNEL_STOPPED',
+      });
+    }
+    if (!this.booted) {
+      throw Object.assign(new Error('Boot the kernel before migrating a tenant: boot registers the collections migrations use.'), {
+        code: 'KERNEL_NOT_BOOTED',
+      });
+    }
+    if (typeof tenantId !== 'string' || tenantId.trim().length === 0) {
+      throw new StoreError('TENANT_REQUIRED', 'A non-empty tenantId is required to migrate a tenant.');
+    }
+    const previous = this.tenantMigrations.get(tenantId) ?? Promise.resolve();
+    const run = previous.then(() => this.applyKitMigrations(tenantId, options));
+    const settled = run.then(
+      () => undefined,
+      () => undefined
+    );
+    this.tenantMigrations.set(tenantId, settled);
+    void settled.then(() => {
+      if (this.tenantMigrations.get(tenantId) === settled) this.tenantMigrations.delete(tenantId);
+    });
+    return run;
+  }
+
+  /** Runs (or with `dryRun`, plans) every versioned kit's migrations for `tenantId`, providers first. */
+  private async applyKitMigrations(
     tenantId: string,
     options?: { readonly dryRun?: boolean }
   ): Promise<readonly KitMigrationPlanReport[]> {
@@ -1177,7 +1218,7 @@ export class Kernel {
     if (hasVersionedKits) {
       const migrationTenants = this.options.migrationTenants ?? ['default'];
       for (const tid of migrationTenants) {
-        await this.migrateTenant(tid);
+        await this.applyKitMigrations(tid);
       }
     }
 
@@ -1217,9 +1258,9 @@ export class Kernel {
   /**
    * Stops what the kernel itself runs, for stop() and for a boot that failed: automatic delivery first
    * (the bus watch and pending retries; what they would retry stays in the log for the next start),
-   * then, once deliveries in flight have ended (they run kit handlers), `kits` newest first, then the
-   * span writes. One failing step must not leave the rest running: every step runs, and the failures
-   * are returned.
+   * then, once deliveries and tenant migrations in flight have ended (they run kit handlers and kit
+   * migration steps), `kits` newest first, then the span writes. One failing step must not leave the
+   * rest running: every step runs, and the failures are returned.
    */
   private async stopRunningParts(kits: readonly KitInstance[]): Promise<unknown[]> {
     this.stopping = true;
@@ -1240,6 +1281,8 @@ export class Kernel {
       await attempt(() => stopWatch());
     }
     await attempt(() => this.settleEvents());
+    // A tenant migration still running finishes before the kits stop and the store closes under it.
+    await attempt(() => Promise.all([...this.tenantMigrations.values()]));
     for (const instance of [...kits].reverse()) {
       await attempt(() => instance.stop?.());
     }

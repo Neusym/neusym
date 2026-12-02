@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   bootKernel,
+  Kernel,
   CODE_KIT_MIGRATION_FENCE_CONFLICT,
   CODE_KIT_MIGRATION_MISSING,
   CODE_KIT_SCHEMA_DOWNGRADE_FORBIDDEN,
@@ -399,5 +400,95 @@ describe('runKitMigrationsForTenant: steps run under the migration fence', () =>
       { code: CODE_KIT_MIGRATION_FENCE_CONFLICT }
     );
     assert.equal(await store.get('t1', ITEMS, 'x'), undefined);
+  });
+});
+
+describe('kernel.migrateTenant: bringing a tenant the boot did not migrate up to date', () => {
+  async function bootCatalog(migrate: KitMigration['migrate']) {
+    const clock = new FakeClock();
+    const ids = new SeqIdGenerator();
+    const store = createMemoryStore({ clock, ids });
+    const bus = await inprocBusDriver.create(
+      { clock, ids, secrets: {}, requireDriver: () => store as never, getDriver: () => store as never },
+      {}
+    );
+    const kit: KitDefinition = {
+      manifest: {
+        id: 'catalog',
+        version: '0.2.0',
+        dataSchemaVersion: 2,
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [{ name: 'catalog_items', indexes: [] }],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      migrations: [{ fromVersion: 1, toVersion: 2, migrate }],
+      create: () => ({}),
+    };
+    const kernel = new Kernel({
+      level: 'review',
+      profile: PROFILE,
+      kits: [kit],
+      drivers: new Map<string, BoundDriverEntry>([
+        ['store', { manifest: memoryStoreDriver.manifest, instance: store }],
+        ['bus', { manifest: inprocBusDriver.manifest, instance: bus }],
+      ]),
+      clock,
+      ids,
+      levelRules: [],
+      migrationTenants: [],
+    });
+    return { kernel, store };
+  }
+
+  it('runs once for callers that ask at the same time, and is refused before boot and once stopping', async () => {
+    let runs = 0;
+    const { kernel, store } = await bootCatalog(async (kitStore) => {
+      runs++;
+      await new Promise((resolve) => setImmediate(resolve));
+      await kitStore.commit({ writes: [{ kind: 'put', collection: 'catalog_items', id: `run-${runs}`, data: {} }] });
+    });
+    await assert.rejects(kernel.migrateTenant('t-new'), { code: 'KERNEL_NOT_BOOTED' });
+    await kernel.boot();
+    try {
+      // Two requests of a tenant the host just met, each onboarding it.
+      const [first, second] = await Promise.all([kernel.migrateTenant('t-new'), kernel.migrateTenant('t-new')]);
+      assert.equal(runs, 1);
+      assert.deepEqual([first[0]?.applied, second[0]?.applied], [true, false]);
+      const stamped = await store.get<{ version: number }>('t-new', KIT_SCHEMA_VERSIONS_COLLECTION, 'catalog');
+      assert.equal(stamped?.data.version, 2);
+      await assert.rejects(kernel.migrateTenant(' '), { code: 'TENANT_REQUIRED' });
+    } finally {
+      await kernel.stop();
+    }
+    await assert.rejects(kernel.migrateTenant('t-other'), { code: 'KERNEL_STOPPED' });
+  });
+
+  it('stop() waits for a migration in flight before it closes the store', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const { kernel, store } = await bootCatalog(async (kitStore) => {
+      await gate;
+      await kitStore.commit({ writes: [{ kind: 'put', collection: 'catalog_items', id: 'late', data: {} }] });
+    });
+    await kernel.boot();
+    const migration = kernel.migrateTenant('t-slow');
+    let stopped = false;
+    const stopping = kernel.stop().then(() => {
+      stopped = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(stopped, false, 'the store stays open while the migration runs');
+    release();
+    assert.equal((await migration)[0]?.applied, true);
+    await stopping;
+    assert.equal(stopped, true);
+    assert.ok(await store.get('t-slow', 'catalog_items', 'late'));
   });
 });
