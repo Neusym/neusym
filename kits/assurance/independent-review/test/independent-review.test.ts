@@ -137,6 +137,18 @@ describe('@neusym/kit-independent-review (contract suite + isolation + completio
         const serialized = JSON.stringify({ prompt: rTask.prompt, contextItems: rTask.contextItems });
         assert.doesNotMatch(serialized, /PRODUCER_PRIVATE/);
       }
+      // Reviewers are told what to read and how: platform facts in the trusted subject, the
+      // producer's own naming of the artifact in an untrusted item.
+      const reviewer = (await tasks.getTask(ctx, req.reviewerTaskIds[0]!))!;
+      const subject = reviewer.contextItems.find((c) => c.kind === 'review_subject')!;
+      assert.equal(subject.tainted, false);
+      assert.deepEqual((subject.content as { artifacts: unknown[] }).artifacts, [
+        { artifactId: saved.artifact.id, kind: 'data', sizeBytes: saved.artifact.sizeBytes, contentType: 'application/json' },
+      ]);
+      assert.match(String((subject.content as { howToRead: string }).howToRead), /artifacts\.read/);
+      const refs = reviewer.contextItems.find((c) => c.kind === 'review_subject_refs')!;
+      assert.equal(refs.tainted, true);
+      assert.deepEqual(refs.content, { artifacts: [{ artifactId: saved.artifact.id, key: 'candidate' }] });
 
       // Unanimous rejection feeds findings into convergence
       verdicts.set(req.reviewerTaskIds[0]!, {

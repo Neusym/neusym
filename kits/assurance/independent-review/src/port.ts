@@ -24,7 +24,10 @@ import {
   COLLECTION,
   INDEPENDENT_REVIEW_KIT,
   MAX_CAS_ATTEMPTS,
+  MAX_REF_SUMMARY_CHARS,
   MAX_REQUESTER_NOTES_CHARS,
+  MAX_SUBJECT_REFS,
+  REVIEW_READ_INSTRUCTIONS,
   REVIEW_TIMEOUT_TIMER_PREFIX,
   VALID_SUBJECT_KINDS,
 } from './constants.js';
@@ -97,6 +100,36 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
       const reviewId = ctx.nextId('rev');
       const reviewGoalId = await ensureReviewGoal(rt, ctx);
 
+      // What reviewers need to find the work: platform facts in the trusted subject (id, digest,
+      // kind, size, a well-formed content type) and the producer's own words about each artifact
+      // (its key and metadata summary) in a separate untrusted item.
+      const described = await Promise.all(
+        artifactDigests.slice(0, MAX_SUBJECT_REFS).map((d) => artifacts.getArtifact(ctx, d.artifactId))
+      );
+      const artifactFacts = described.flatMap((a) =>
+        a
+          ? [
+              {
+                artifactId: a.id,
+                kind: a.kind,
+                sizeBytes: a.sizeBytes,
+                ...(/^[\w.+-]{1,64}\/[\w.+-]{1,64}$/.test(a.contentType) ? { contentType: a.contentType } : {}),
+              },
+            ]
+          : []
+      );
+      const producerRefs = described.flatMap((a) =>
+        a
+          ? [
+              {
+                artifactId: a.id,
+                key: a.key.slice(0, MAX_REF_SUMMARY_CHARS),
+                ...(typeof a.metadata?.summary === 'string' ? { summary: a.metadata.summary.slice(0, MAX_REF_SUMMARY_CHARS) } : {}),
+              },
+            ]
+          : []
+      );
+
       // Zero producer conversation history: reviewers receive ONLY immutable artifact digests,
       // trusted evidence digests, args digest, and explicit review instructions.
       const reviewContextItems: ContextItem[] = [
@@ -112,11 +145,22 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
             subjectId,
             bindingHash,
             artifactDigests,
+            ...(artifactFacts.length > 0 ? { artifacts: artifactFacts, howToRead: REVIEW_READ_INSTRUCTIONS } : {}),
             trustedEvidence: evidenceDigests,
             ...(argsHash !== undefined ? { argsHash } : {}),
           },
         },
       ];
+      if (producerRefs.length > 0) {
+        reviewContextItems.push({
+          id: `review-subject-refs:${reviewId}`,
+          source: 'review:producer',
+          tenantId: ctx.tenantId,
+          kind: 'review_subject_refs',
+          tainted: true,
+          content: { artifacts: producerRefs },
+        });
+      }
 
       const requesterNotes = input.requesterNotes?.trim();
       if (requesterNotes !== undefined && requesterNotes.length > 0) {
