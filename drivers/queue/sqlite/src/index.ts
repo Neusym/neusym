@@ -22,6 +22,8 @@ export const SQLITE_QUEUE_MANIFEST: DriverManifest = driverJson as DriverManifes
 const DEFAULT_LEASE_MS = 60_000;
 /** Attempts at a write that lost a race (to another worker, or to the holder's own heartbeat) before giving up. */
 const MAX_CAS_ATTEMPTS = 3;
+/** Closed jobs read and deleted per commit by `pruneCompleted`, so no commit holds the write lock long. */
+const PRUNE_BATCH = 500;
 
 /** The store tenant the queue keeps its documents under (jobs carry their own `tenantId`). */
 export const QUEUE_STORE_TENANT = '__queue__';
@@ -29,8 +31,10 @@ export const QUEUE_STORE_TENANT = '__queue__';
 export const QUEUE_JOBS_COLLECTION = '__queue_jobs';
 /**
  * One document per (tenant, queue, key) naming its open job. Closing the job leaves a tombstone
- * (`jobId: null`) instead of deleting it: store versions start over after a delete, so a deleted and
- * recreated slot could match an enqueue's stale `expectedVersion`. Kept, its version only rises.
+ * (`jobId: null`) instead of deleting it, so its version only rises while the key is in use.
+ * `pruneCompleted` deletes a tombstone with the key's old jobs: a store@1 document created again never
+ * reuses a version (review #32), so an enqueue still holding the deleted slot's version fails its
+ * compare-and-set and reads the slot again.
  */
 export const QUEUE_OPEN_COLLECTION = '__queue_open';
 /**
@@ -143,6 +147,8 @@ export class SqliteQueue implements QueueDriver {
           { name: 'by_queue', fields: ['queue'] },
           { name: 'by_queue_status', fields: ['queue', 'status'] },
           { name: 'by_queue_status_priority', fields: ['queue', 'status', 'priority'] },
+          // Closed jobs of every queue, for pruneCompleted
+          { name: 'by_status', fields: ['status'] },
         ],
       },
       { name: QUEUE_OPEN_COLLECTION, indexes: [] },
@@ -161,6 +167,84 @@ export class SqliteQueue implements QueueDriver {
       set?.delete(onAvailable);
       if (set && set.size === 0) this.subscribers.delete(queue);
     };
+  }
+
+  /**
+   * Deletes done and dead jobs of every queue last updated more than `olderThanMs` ago (on the
+   * injected clock, which stamps `updatedAt`), a batch at a time, with their keys' tombstones in
+   * `__queue_open`, and returns how many jobs went. Open jobs, and the slots naming them, are never
+   * touched.
+   */
+  async pruneCompleted(olderThanMs: number): Promise<number> {
+    if (!Number.isFinite(olderThanMs) || olderThanMs < 0) {
+      throw new Error(`pruneCompleted olderThanMs must be a non-negative number, got ${olderThanMs}.`);
+    }
+    const cutoffIso = new Date(this.options.clock.nowMs() - olderThanMs).toISOString();
+    let removed = 0;
+    for (const status of ['done', 'dead'] as const) {
+      // Pages by id; deleting jobs behind the cursor does not move it
+      let afterId: string | undefined;
+      for (;;) {
+        const page = await this.options.store.query<Job>(QUEUE_STORE_TENANT, QUEUE_JOBS_COLLECTION, {
+          index: 'by_status',
+          values: [status],
+          limit: PRUNE_BATCH,
+          ...(afterId !== undefined ? { afterId } : {}),
+        });
+        removed += await this.deleteClosed(page.filter((doc) => doc.data.updatedAt < cutoffIso));
+        if (page.length < PRUNE_BATCH) break;
+        afterId = page[page.length - 1]!.id;
+      }
+    }
+    return removed;
+  }
+
+  /** Deletes closed jobs in one commit, or one at a time when something in the batch moved meanwhile. */
+  private async deleteClosed(docs: readonly JobDoc[]): Promise<number> {
+    if (docs.length === 0) return 0;
+    try {
+      await this.options.store.commit({ tenantId: QUEUE_STORE_TENANT, writes: await this.closedDeletes(docs) });
+      return docs.length;
+    } catch (err) {
+      if (!isCasConflict(err)) throw err;
+    }
+    // A key was enqueued again, or another prune got there first
+    let removed = 0;
+    for (const read of docs) {
+      for (let attempt = 1; attempt <= MAX_CAS_ATTEMPTS; attempt++) {
+        const doc = await this.load(read.id);
+        if (!doc) break;
+        try {
+          await this.options.store.commit({ tenantId: QUEUE_STORE_TENANT, writes: await this.closedDeletes([doc]) });
+          removed++;
+          break;
+        } catch (err) {
+          if (!isCasConflict(err)) throw err;
+        }
+      }
+    }
+    return removed;
+  }
+
+  /**
+   * The deletes for closed jobs, each at the version read, and for each key's slot when it names no
+   * open job (a tombstone, or one of these jobs).
+   */
+  private async closedDeletes(docs: readonly JobDoc[]): Promise<WriteOp[]> {
+    const writes: WriteOp[] = [];
+    const jobsBySlot = new Map<string, Set<string>>();
+    for (const doc of docs) {
+      writes.push({ kind: 'delete', collection: QUEUE_JOBS_COLLECTION, id: doc.id, expectedVersion: doc.version });
+      const slotId = openSlotId(doc.data.tenantId, doc.data.queue, doc.data.key);
+      jobsBySlot.set(slotId, (jobsBySlot.get(slotId) ?? new Set<string>()).add(doc.id));
+    }
+    for (const [slotId, jobIds] of jobsBySlot) {
+      const slot = await this.options.store.get<OpenSlot>(QUEUE_STORE_TENANT, QUEUE_OPEN_COLLECTION, slotId);
+      if (slot && (slot.data.jobId === null || jobIds.has(slot.data.jobId))) {
+        writes.push({ kind: 'delete', collection: QUEUE_OPEN_COLLECTION, id: slotId, expectedVersion: slot.version });
+      }
+    }
+    return writes;
   }
 
   private notifyQueue(queue: string): void {
