@@ -2,6 +2,7 @@ import { APPROVAL_SIGNAL_KIND, APPROVALS_PORT, type ApprovalsPort } from '@neusy
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   CODE_DECLASSIFICATION_SCHEMA_FAILED,
+  CODE_OPERATION_PROBE_DENIED,
   findDisallowedDeclassifiedContent,
   findUnsafeDeclassificationSchema,
   POINT_ACTION_AUTHORIZE,
@@ -98,6 +99,27 @@ export const probeRegisteredTool = async (
   const { handles, declassificationAllowlist, maxDeclassifiedStringLength, maxDeclassifiedBytes } = rt;
   if (!registered?.probeOperation || (ctx.mode ?? 'live') !== 'live') {
     return undefined;
+  }
+  // The probe leases the tool's credential and reaches the live system, so the read-only precheck
+  // runs first, as a `read`: the probe changes nothing (a kill switch lets it settle outcomes), and
+  // without the operation key, whose UNKNOWN outcome is what the probe settles. A revoked scope, a
+  // tenant or actor mismatch or a policy denial stops it before anything is leased.
+  const denied = await precheckTargetRead(rt, ctx, {
+    toolName: registered.descriptor.name,
+    effect: 'read',
+    args: deepFreeze(structuredClone(input.args)),
+  });
+  if (denied) {
+    throw Object.assign(
+      new Error(
+        `Probing operation "${input.opKey}" of "${registered.descriptor.name}" was denied: ${denied.reason ?? 'action.authorize denied it.'}`
+      ),
+      {
+        code: CODE_OPERATION_PROBE_DENIED,
+        guardCode: denied.code ?? 'ACTION_DENIED',
+        ...(denied.decidedBy !== undefined ? { decidedBy: denied.decidedBy } : {}),
+      }
+    );
   }
   const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
   const credentialTarget = registered.descriptor.credentialTarget;
