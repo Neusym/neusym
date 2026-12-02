@@ -31,6 +31,7 @@ import type {
   ContractBundle,
   DeliveryFailureRecord,
   DriverInstance,
+  EventTenantScan,
   DriverManifest,
   EventRunContext,
   ExecutionMode,
@@ -1614,6 +1615,19 @@ export class Kernel {
       throw new Error('The bound store@1 driver does not support pruneEvents.');
     }
     return this.store.pruneEvents(tenantId, options);
+  }
+
+  /**
+   * The tenants with events after `afterSeq`, and the log's head when read: from 0, every tenant with
+   * an event still in the log. A host that works per tenant (a server sweeping its tenants' unknown
+   * operations, whose every change is an event) finds them here after a restart, then scans from the
+   * returned `headSeq` for new ones. Read-only, for hosts.
+   */
+  scanEventTenants(afterSeq = 0): Promise<EventTenantScan> {
+    if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) {
+      throw new Error(`scanEventTenants afterSeq must be a non-negative integer, got ${afterSeq}.`);
+    }
+    return this.store.scanEventTenants(afterSeq);
   }
 
   /**
