@@ -23,6 +23,8 @@ export const toolGatewayKit: KitDefinition = {
     );
     const maxDeclassifiedStringLength = (config.maxDeclassifiedStringLength as number | undefined) ?? 256;
     const maxDeclassifiedBytes = (config.maxDeclassifiedBytes as number | undefined) ?? 8192;
+    const requireAllowlistForTrustedRead = config.requireAllowlistForTrustedRead === true;
+    const trustedReadAllowlist = [...((config.trustedReadAllowlist as readonly string[] | undefined) ?? [])];
     const registry = new Map<string, RegisteredTool>();
 
     const rt: ToolGatewayRuntime = {
@@ -32,6 +34,8 @@ export const toolGatewayKit: KitDefinition = {
       declassificationAllowlist,
       maxDeclassifiedStringLength,
       maxDeclassifiedBytes,
+      requireAllowlistForTrustedRead,
+      trustedReadAllowlist,
       registry,
     };
     const toolsPort = createToolsPort(rt);

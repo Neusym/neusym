@@ -23,7 +23,7 @@ import {
   type JsonSchema,
   type RuntimeContext,
 } from '@neusym/sdk';
-import { deepFreeze, isPlainObject, notStarted, redactedError } from './helpers.js';
+import { deepFreeze, isPlainObject, matchesToolPattern, notStarted, redactedError } from './helpers.js';
 import type { RegisteredTool, ToolGatewayRuntime } from './types.js';
 
 /**
@@ -515,13 +515,17 @@ export const invokeTool = async (
         };
       }
 
+      // Fails safe: connector content is untrusted unless the connector says otherwise. Under
+      // `requireAllowlistForTrustedRead` only an allowlisted tool may say so: third-party connector
+      // code that claims `untrusted: false` cannot keep the run clean on its own word.
+      const trustedClaimHonored =
+        !rt.requireAllowlistForTrustedRead || matchesToolPattern(tool.name, rt.trustedReadAllowlist);
       return {
         status: 'ok',
         data: safeData,
         ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}),
         ...(wait !== undefined ? { wait } : {}),
-        // Fails safe: connector content is untrusted unless the connector says otherwise.
-        untrusted: rawResult.untrusted !== false,
+        untrusted: rawResult.untrusted !== false || !trustedClaimHonored,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

@@ -36,6 +36,8 @@ A commit or execute tool that can read its target (`readTargetState`) has that l
 | `declassificationAllowlist` | `string[]` | `[]` | No | Explicitly allowlisted read-effect tool names permitted to declassify untrusted external data via their declared bounded outputSchema. |
 | `maxDeclassifiedStringLength` | `integer` | `256` | No | Upper bound on maxLength for string fields in declassified tool outputs. *(min: 1, max: 256)* |
 | `maxDeclassifiedBytes` | `integer` | `8192` | No | Maximum serialized UTF-8 byte size of a declassified tool output payload. *(min: 64, max: 65536)* |
+| `requireAllowlistForTrustedRead` | `boolean` | `false` | No | When true, a tool's own untrusted: false is honored only for tools in trustedReadAllowlist: any other tool's output counts as untrusted (and taints the run) unless an allowlisted declassifies policy cleared it. Turn it on where connectors are third-party code. |
+| `trustedReadAllowlist` | `string[]` | `[]` | No | Tools whose own untrusted: false is honored under requireAllowlistForTrustedRead: exact names, or a namespace as "prefix.*" ("delegation.*"). |
 
 ## Workspace Wiring
 
