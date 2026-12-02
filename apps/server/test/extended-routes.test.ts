@@ -293,6 +293,14 @@ describe('@neusym/server extended routes (proposals, releases, evals, diagnostic
       const propGet = await reqJson(url, 'GET', `/proposals/${prop1.id}`, opToken);
       assert.equal(propGet.status, 200);
 
+      // Defect routing is a read for operators and approvers; the static segment is not a proposal id.
+      assert.equal((await reqJson(url, 'GET', '/proposals/route-defects', clientToken)).status, 403);
+      const routed = await reqJson(url, 'GET', '/proposals/route-defects?limit=5', opToken);
+      assert.equal(routed.status, 200);
+      assert.ok(Array.isArray(routed.body.routes));
+      const badLimit = await reqJson(url, 'GET', '/proposals/route-defects?limit=0', opToken);
+      assert.deepEqual([badLimit.status, badLimit.body.error], [400, 'INVALID_URL']);
+
       const evalRel = await reqJson(url, 'POST', `/releases/${prop1.releaseId}/evaluate`, opToken, {
         suite: 'held-gate',
       });

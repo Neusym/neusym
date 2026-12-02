@@ -38,6 +38,7 @@ export interface ServerRoutePolicy {
     | 'goals.get'
     | 'proposals.list'
     | 'proposals.get'
+    | 'proposals.route_defects'
     | 'proposals.draft'
     | 'proposals.reject'
     | 'releases.list'
@@ -477,6 +478,16 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     id: 'proposals.list',
     method: 'GET',
     segments: ['proposals'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'proposals@1',
+  },
+  // Declared before `:id` so the static segment wins.
+  {
+    id: 'proposals.route_defects',
+    method: 'GET',
+    segments: ['proposals', 'route-defects'],
     auth: 'bearer',
     roles: ['operator', 'approver'],
     access: 'read',
