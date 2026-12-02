@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { A2A_PORT } from '@neusym/contract-a2a';
 import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
 import { IDENTITY_PORT, type IdentityDriver } from '@neusym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
@@ -709,6 +710,34 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
         /must be a non-empty path segment/,
         `source "${source}"`
       );
+    }
+  });
+
+  it('serves the public agent card of the tenant it is told to, and refuses to guess one', async () => {
+    const asked: string[] = [];
+    const a2a = {
+      getAgentCard: async (ctx: { tenantId: string }) => {
+        asked.push(ctx.tenantId);
+        return { protocolVersion: '1.0', name: `card of ${ctx.tenantId}` };
+      },
+    };
+    const kernel = {
+      getPort: (port: string) => (port === A2A_PORT ? a2a : undefined),
+      createContext: (input: { tenantId: string; actorId: string }) => ({ tenantId: input.tenantId, actorId: input.actorId }),
+    } as unknown as Parameters<typeof createOperatorServer>[0]['kernel'];
+    // No tenant named: the server never picks one ("default" may be some customer's tenant).
+    assert.throws(() => createOperatorServer({ kernel, exposePublicAgentCard: true }), /publicAgentCardTenantId/);
+    assert.throws(() => createOperatorServer({ kernel, exposePublicAgentCard: true, publicAgentCardTenantId: ' ' }), /publicAgentCardTenantId/);
+
+    const srv = createOperatorServer({ kernel, exposePublicAgentCard: true, publicAgentCardTenantId: 'acme' });
+    const { url } = await srv.listen(0, '127.0.0.1');
+    try {
+      const res = await fetch(`${url}/.well-known/agent-card.json`);
+      assert.equal(res.status, 200);
+      assert.equal(((await res.json()) as { name: string }).name, 'card of acme');
+      assert.deepEqual(asked, ['acme']);
+    } finally {
+      await srv.close();
     }
   });
 

@@ -372,6 +372,12 @@ export interface OperatorServerOptions {
   readonly shutdownTimeoutMs?: number;
   /** When true, `GET /.well-known/agent-card.json` is served without Bearer auth (default: false — Bearer required). */
   readonly exposePublicAgentCard?: boolean;
+  /**
+   * The tenant whose agent card `GET /.well-known/agent-card.json` serves without a token. Required
+   * with `exposePublicAgentCard`: a card the `a2a@1` provider keeps per tenant is never one the
+   * server guessed.
+   */
+  readonly publicAgentCardTenantId?: string;
   /** Largest artifact body served by `GET /artifacts/:id/content` in bytes (default: 1_048_576). */
   readonly maxArtifactResponseBytes?: number;
   /**
@@ -1008,6 +1014,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   };
   const clock = options.clock ?? serverSystemClock;
   const ids = options.ids ?? createServerIds();
+  const publicAgentCardTenantId = options.publicAgentCardTenantId?.trim() || undefined;
+  if (options.exposePublicAgentCard === true && publicAgentCardTenantId === undefined) {
+    throw new Error('exposePublicAgentCard needs publicAgentCardTenantId: the tenant whose agent card is served without a token.');
+  }
   const replayWindowMs = options.webhookReplayWindowMs ?? DEFAULT_REPLAY_WINDOW_MS;
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const maxPromptChars = Math.max(1, options.maxPromptChars ?? DEFAULT_MAX_PROMPT_CHARS);
@@ -1813,10 +1823,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       // Apply IP-level guard before auth so unauthenticated floods cannot hammer JWKS/token checks,
       // then apply a principal-scoped bucket once authenticated.
       await checkRateLimit(`ip:${clientIp}`, req, res);
-      if (policy.id === 'a2a.agent_card' && options.exposePublicAgentCard === true && !req.headers.authorization) {
+      if (
+        policy.id === 'a2a.agent_card' &&
+        options.exposePublicAgentCard === true &&
+        publicAgentCardTenantId !== undefined &&
+        !req.headers.authorization
+      ) {
         const a2a = kernel.getPort<A2aPort>(A2A_PORT);
         if (!a2a) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${A2A_PORT}" is not loaded.`);
-        const card = await a2a.getAgentCard(kernel.createContext({ tenantId: 'default', actorId: 'public' }));
+        const card = await a2a.getAgentCard(kernel.createContext({ tenantId: publicAgentCardTenantId, actorId: 'public' }));
         sendJson(res, 200, card);
         return;
       }
