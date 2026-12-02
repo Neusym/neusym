@@ -17,8 +17,12 @@ export interface KitCircuitSnapshot {
 }
 
 /**
- * Deterministic per-kit stage timeout & circuit-breaker controller driven by the kernel's `Clock`.
- * Security stages (`guard`, `filter`) NEVER bypass on an open circuit and fail closed on timeout.
+ * Per-kit stage timeouts and circuit breakers. The breaker runs on the kernel's `Clock` (when a
+ * circuit opened, when it may close), so tests drive it deterministically. A stage timeout bounds
+ * real latency, so it runs on a real timer, never on `clock.sleep`: a test clock's `sleep` advances
+ * at once and would time out every budgeted stage. The timer is cleared as the stage ends, so it
+ * holds the process only while the stage runs. Security stages (`guard`, `filter`) never bypass on
+ * an open circuit and fail closed on timeout.
  */
 export class KitResilienceController {
   private readonly budgets = new Map<string, KitResilienceBudget>();
@@ -98,6 +102,7 @@ export class KitResilienceController {
     return false;
   }
 
+  /** Runs `fn`, failing with `KIT_STAGE_TIMEOUT` once the kit's `stageTimeoutMs` of real time has passed. */
   async runWithTimeout<T>(kitId: string, stageLabel: string, fn: () => Promise<T> | T): Promise<T> {
     const timeoutMs = this.budgets.get(kitId)?.stageTimeoutMs;
     if (timeoutMs === undefined || timeoutMs <= 0) {

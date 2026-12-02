@@ -34,6 +34,12 @@ export const CODE_A2A_BUDGET_BLOCKED = 'A2A_BUDGET_BLOCKED' as const;
  * The bridge refuses to send it again; use a new idempotency key to send deliberately.
  */
 export const CODE_A2A_DISPATCH_UNKNOWN = 'A2A_DISPATCH_UNKNOWN' as const;
+/**
+ * `delegateOutboundTask` refused: delegating sends work and data to another system, an `execute`
+ * action, so it runs only as the bridge's own `a2a.delegate` tool through tools@1, and that tool is
+ * not the bridge's (no tools@1, or another kit registered the name).
+ */
+export const CODE_A2A_DELEGATION_UNGUARDED = 'A2A_DELEGATION_UNGUARDED' as const;
 
 export type A2aExchangeDirection = 'inbound' | 'outbound';
 
@@ -90,6 +96,13 @@ export interface A2aPort {
   admitInboundTask(ctx: RuntimeContext, input: AdmitInboundA2aTaskInput): Promise<A2aTask>;
   getInboundTaskStatus(ctx: RuntimeContext, externalTaskId: string): Promise<A2aTask | undefined>;
   cancelInboundTask(ctx: RuntimeContext, externalTaskId: string): Promise<A2aTask | undefined>;
+  /**
+   * Delegates a task to an allowlisted peer. It is an `execute` action, so it always runs as the
+   * provider's `a2a.delegate` tool through tools@1 (level ceiling, `action.authorize` guards,
+   * approvals, `action.execute` intercepts), never around them: a refusal there rejects with its
+   * code (and `status`, `decidedBy`, `wait`), and without that tool it rejects with
+   * `A2A_DELEGATION_UNGUARDED`.
+   */
   delegateOutboundTask(ctx: RuntimeContext, input: DelegateOutboundA2aInput): Promise<DelegateOutboundA2aResult>;
   listExchanges(ctx: RuntimeContext, direction?: A2aExchangeDirection): Promise<readonly A2aExchangeRecord[]>;
 }

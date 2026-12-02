@@ -7,6 +7,8 @@ import { describe, it } from 'node:test';
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   BLACKBOARD_PORT,
+  CODE_CONTRACT_FROZEN,
+  CODE_DEADLOCK_YIELD,
   CODE_RESOURCE_LOCK_CONFLICT,
   type BlackboardPort,
 } from '@neusym/contract-blackboard';
@@ -1853,6 +1855,119 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       assert.equal(second.status, 'completed', second.haltReason ?? '');
       assert.equal(second.output, 'recovered-after-cas');
       assert.equal(harnessCalls, 1);
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('tells lease refusals apart: a frozen contract fails, a deadlock yield releases and requeues, a new token aborts', async () => {
+    const ws = createTempWorkspace();
+    let forceYield = false;
+    let bumpTokenOnRenew = false;
+    const wrappedBlackboardKit: KitDefinition = {
+      ...blackboardKit,
+      async create(handles, config) {
+        const inner = await blackboardKit.create(handles, config);
+        const port = inner.ports?.[BLACKBOARD_PORT] as BlackboardPort;
+        return {
+          ...inner,
+          ports: {
+            ...inner.ports,
+            [BLACKBOARD_PORT]: {
+              ...port,
+              async acquireLease(ctx, input) {
+                if (forceYield) {
+                  forceYield = false;
+                  // The run already holds a lease elsewhere: the one it must let go of to break the cycle.
+                  const elsewhere = await port.acquireLease(ctx, { resourceScope: 'ws:other', paths: ['lib'], holderRunId: input.holderRunId });
+                  assert.ok(elsewhere.ok);
+                  return {
+                    ok: false,
+                    code: CODE_DEADLOCK_YIELD,
+                    conflictsWith: [],
+                    deadlockCycleRunIds: ['run-x', input.holderRunId ?? 'run-?'],
+                  };
+                }
+                return port.acquireLease(ctx, input);
+              },
+              async renewLease(ctx, leaseId, ttlMs) {
+                const renewed = await port.renewLease(ctx, leaseId, ttlMs);
+                return renewed && bumpTokenOnRenew ? { ...renewed, fencingToken: renewed.fencingToken + 100 } : renewed;
+              },
+            } satisfies BlackboardPort,
+          },
+        };
+      },
+    };
+    let harnessCalls = 0;
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: makeDrivers(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: async () => {
+            harnessCalls += 1;
+            return { result: { status: 'ok', output: 'done', exitCode: 0 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, wrappedBlackboardKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: {
+        'cli-executor': {
+          defaultSession: { workspace: 'repo' },
+          requireBlackboardLease: true,
+          leaseConflictBehavior: 'requeue',
+          maxLeaseRequeues: 3,
+          watchdogIntervalMs: 500,
+          leaseTtlMs: 5_000,
+        },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'user-1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+
+      // 1. Paths under a frozen contract: failing now beats requeueing until the limit.
+      await blackboard.publishContract(ctx, {
+        resourceScope: 'ws:repo',
+        contractKey: 'api',
+        boundPaths: ['src/api'],
+        summary: 'Frozen API',
+        schemaOrSignature: { v: 1 },
+        freeze: true,
+        authorKind: 'system',
+      });
+      const frozen = await tasks.createTask(ctx, {
+        prompt: 'Edit the frozen API',
+        procedureInput: { lease: { resourceScope: 'ws:repo', paths: ['src/api'] } },
+      });
+      const frozenDone = await tasks.runTask(ctx, frozen.id);
+      assert.deepEqual([frozenDone.status, frozenDone.haltCode], ['failed', CODE_CONTRACT_FROZEN]);
+      assert.match(frozenDone.haltReason ?? '', /api/);
+
+      // 2. A deadlock yield lets go of what the run holds and requeues it under its own code.
+      const yielding = await tasks.createTask(ctx, {
+        prompt: 'Yield in a cycle',
+        procedureInput: { lease: { resourceScope: 'ws:repo', paths: ['docs'] } },
+      });
+      forceYield = true;
+      const yielded = await tasks.runTask(ctx, yielding.id);
+      assert.deepEqual([yielded.status, yielded.haltCode], ['queued', CODE_DEADLOCK_YIELD]);
+      assert.deepEqual(await blackboard.listLeases(ctx, { resourceScope: 'ws:other' }), [], 'the lease it held elsewhere is released');
+      assert.deepEqual(await blackboard.listLeases(ctx, { holderTaskId: yielding.id }), []);
+      assert.equal(harnessCalls, 0);
+
+      // 3. A lease that comes back from its last renewal with another token was not held throughout.
+      bumpTokenOnRenew = true;
+      const fenced = await tasks.runTask(ctx, yielding.id);
+      assert.equal(fenced.haltCode, CODE_RESOURCE_LOCK_CONFLICT, fenced.haltReason ?? '');
+      assert.match(fenced.haltReason ?? '', /no longer held/);
     } finally {
       await h.stop();
       ws.cleanup();

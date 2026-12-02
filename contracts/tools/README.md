@@ -18,7 +18,7 @@ Tool registration and mediated execution gateway
 
 | Point | Phases | Requires Authority | Description |
 |---|---|---|---|
-| `action.authorize` | `guard`: `precheck` → `budget` → `taint` → `tenant` → `policy` → `authority` → `validate` | `execute` | Two-phase authorization guards evaluated before any tool/action execution. |
+| `action.authorize` | `guard`: `precheck` → `budget` → `taint` → `tenant` → `policy` → `approval` → `authority` → `validate` | `execute` | Two-phase authorization guards evaluated before any tool/action execution. |
 | `action.execute` | `intercept`: `gate` → `journal` → `resilience` | No | Ordered middleware intercepts wrapping authorized tool/action execution. |
 
 ## Owned Events

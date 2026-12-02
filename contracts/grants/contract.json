@@ -5,6 +5,10 @@
   "hasContractSuite": true,
   "description": "Versioned, revocable action grants and standing-seal policy evaluation.",
   "capabilities": [],
+  "hostMembers": [
+    "issueStandingSeal",
+    "revokeStandingSeal"
+  ],
   "events": [
     {
       "type": "grant.issued",

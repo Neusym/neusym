@@ -16,5 +16,9 @@ export interface ToolGatewayRuntime {
   readonly declassificationAllowlist: Set<string>;
   readonly maxDeclassifiedStringLength: number;
   readonly maxDeclassifiedBytes: number;
+  /** Honor a tool's own `untrusted: false` only for tools `trustedReadAllowlist` matches. */
+  readonly requireAllowlistForTrustedRead: boolean;
+  /** Exact tool names, or `prefix.*` namespaces. */
+  readonly trustedReadAllowlist: readonly string[];
   readonly registry: Map<string, RegisteredTool>;
 }

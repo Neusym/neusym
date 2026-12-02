@@ -219,6 +219,7 @@ export const USAGE = [
   '  neusym plan <dir>',
   '  neusym lock <dir> [--write] [--sign-key <pemPath|env:VAR>] [--key-id <id>]',
   '  neusym migrate <dir> [--dry-run | --apply] [--json]',
+  '  neusym db migrate <dir>',
   '  neusym kit init <section>/<kit-id> [--dir <rootDir>]',
   '  neusym kit verify <kitDir>',
   '  neusym kit search <query> --registry <registry-index.json>',
@@ -399,6 +400,42 @@ export async function runCli(
   }
   if (cmd === 'kit') {
     return runKitCliSubcommand(afterCmd[0], afterCmd.slice(1), options.env ?? process.env);
+  }
+  if (cmd === 'db') {
+    // `neusym db migrate <dir>`: brings the database up to date for this workspace and exits. Opening
+    // each bound driver runs its schema migrations (the Postgres store, bus, queue and search index
+    // each under an advisory lock, so replicas starting at once are safe), and booting the kernel
+    // registers every kit's collections and indexes. Event delivery stays off: nothing is delivered
+    // and no kit data migration runs (that is `neusym migrate`).
+    if (afterCmd[0] !== 'migrate' || afterCmd[1] === undefined) return { exitCode: 1, stdout: USAGE };
+    const session = await openWorkspace(afterCmd[1], {
+      ...options,
+      skipBootMigrations: true,
+      eventDelivery: 'manual',
+      ...(fallbackRoot !== undefined ? { fallbackRoot } : {}),
+    });
+    try {
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify(
+          {
+            migrated: true,
+            level: session.level,
+            // Each driver bound, by port: opening it brought its schema up to date.
+            drivers: Object.fromEntries(
+              [...session.kernel.plan.portProviders]
+                .filter(([, provider]) => provider.startsWith('driver:'))
+                .map(([port, provider]) => [port, provider.slice('driver:'.length)])
+                .sort(([a], [b]) => (a! < b! ? -1 : a! > b! ? 1 : 0))
+            ),
+          },
+          null,
+          2
+        ),
+      };
+    } finally {
+      await session.close();
+    }
   }
   if (cmd === 'migrate') {
     const { rest, tenantId, capture } = takeGlobalOptions(afterCmd);

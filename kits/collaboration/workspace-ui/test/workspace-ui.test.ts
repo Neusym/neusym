@@ -693,6 +693,7 @@ describe('@neusym/kit-workspace-ui (standalone isolation)', () => {
       paths: ['packages/auth'],
       acquiredAtMs: 1000,
       expiresAtMs: 999999,
+      fencingToken: 1,
     };
     const blackboardStub: BlackboardPort = {
       async acquireLease() {

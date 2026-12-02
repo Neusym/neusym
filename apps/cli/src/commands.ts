@@ -99,6 +99,7 @@ import {
   type ProposalsPort,
 } from '@neusym/contract-proposals';
 import {
+  CODE_RELEASE_GATE_REQUIRED,
   RELEASES_PORT,
   type ReleaseRecord,
   type ReleaseState,
@@ -260,6 +261,10 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   'releases:promote': { values: ['as', 'eval-run'], switches: ['allow-cost-increase', 'bootstrap', 'json'] },
   'releases:rollback': { values: ['as', 'name', 'to', 'reason'], switches: ['json'] },
   'releases:revoke': { values: ['as', 'reason'], switches: ['json'] },
+  'releases:canary': {
+    values: ['as', 'reason', 'eval-run', 'stages', 'min-samples', 'max-error-delta', 'max-cost-ratio', 'auto-promote'],
+    switches: ['allow-cost-increase', 'json'],
+  },
   'defects:define': {
     values: ['title', 'severity', 'owner-layer', 'remediation-target', 'description', 'as'],
     switches: ['json'],
@@ -1160,9 +1165,20 @@ async function decideApproval(
   const reason = one(args, 'reason');
   const targetState = one(args, 'target-state');
   // An approval bound to the state of what its call would change is approved for a state the
-  // person saw: show the current one and its hash, and let them pass the hash back.
+  // person saw: show the current one and its hash, and let them pass the hash back. A hash passed
+  // back must still be the current state's (when it can be read here): a state that moved since
+  // the person checked it is shown again instead of being approved unseen.
+  const pending = decision === 'approved' ? await approvals.getApproval(ctx, approvalId) : undefined;
+  if (pending?.status === 'pending' && pending.targetStateHash !== undefined && targetState !== undefined) {
+    const reading = await session.port<ToolsPort>(TOOLS_PORT)?.readTargetState?.(ctx, pending.toolName, { ...pending.args });
+    if (reading !== undefined && reading.hash !== targetState) {
+      throw new Error(
+        `The state you checked (${targetState.slice(0, 12)}) is not the current state of what ${pending.toolName} would change (${reading.hash.slice(0, 12)}). ` +
+          `Run neusym approve <dir> ${approvalId} --as <actorId> without --target-state to see it.`
+      );
+    }
+  }
   if (decision === 'approved' && targetState === undefined) {
-    const pending = await approvals.getApproval(ctx, approvalId);
     if (pending?.targetStateHash !== undefined) {
       const reading = await session.port<ToolsPort>(TOOLS_PORT)?.readTargetState?.(ctx, pending.toolName, { ...pending.args });
       throw new Error(
@@ -1450,7 +1466,7 @@ async function proposalsCommand(
   throw new Error('Usage: neusym proposals list|get|draft|reject <dir> ...');
 }
 
-/** `neusym releases list|get|evaluate|promote|rollback|revoke <dir> ...` */
+/** `neusym releases list|get|evaluate|promote|rollback|revoke|canary <dir> ...` */
 async function releasesCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -1563,7 +1579,84 @@ async function releasesCommand(
       stdout: [renderReleaseLine(release), ...renderDeliveryFailures(deliveryFailures)].join('\n'),
     };
   }
-  throw new Error('Usage: neusym releases list|get|evaluate|promote|rollback|revoke <dir> ...');
+  if (sub === 'canary') return releasesCanary(session, releases, args);
+  throw new Error('Usage: neusym releases list|get|evaluate|promote|rollback|revoke|canary <dir> ...');
+}
+
+/**
+ * `neusym releases canary <dir> start <releaseId> --as <actorId> [--eval-run id] [--stages 5,25,100]
+ * [--min-samples n] [--max-error-delta x] [--max-cost-ratio x] [--auto-promote kinds] [--allow-cost-increase] [--json]`,
+ * `neusym releases canary <dir> status <name> [--json]` and
+ * `neusym releases canary <dir> abort <name> --as <actorId> --reason <text> [--json]`.
+ */
+async function releasesCanary(session: WorkspaceSession, releases: ReleasesPort, args: ParsedArgs): Promise<CommandResult> {
+  const usage =
+    'Usage: neusym releases canary <dir> start <releaseId> --as <actorId> [--eval-run id] [--stages 5,25,100] [--min-samples n] [--max-error-delta x] [--max-cost-ratio x] [--auto-promote kinds] [--allow-cost-increase] [--json]\n' +
+    '       neusym releases canary <dir> status <name> [--json]\n' +
+    '       neusym releases canary <dir> abort <name> --as <actorId> --reason <text> [--json]';
+  const [action, target, ...extra] = args.positionals;
+  if (target === undefined || extra.length > 0) throw new Error(usage);
+  const number = (flag: string): number | undefined => {
+    const raw = one(args, flag);
+    if (raw === undefined) return undefined;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) throw new Error(`--${flag} must be a number.\n${usage}`);
+    return n;
+  };
+  if (action === 'status') {
+    const [release] = await releases.listReleases(session.newContext({}), { name: target, state: 'canary' });
+    if (!release) throw new Error(`Release name "${target}" has no release in canary.`);
+    if (args.switches.has('json')) return json(release);
+    const c = release.canary;
+    return {
+      exitCode: 0,
+      stdout: [
+        renderReleaseLine(release),
+        ...(c !== undefined
+          ? [`canary stage ${c.stageIndex + 1}: ${c.currentStagePercent}% · ${c.stageSamples} sample(s), ${c.stageFailures} failed · ${c.totalSamples} in total`]
+          : []),
+      ].join('\n'),
+    };
+  }
+  if (action === 'start') {
+    if (!releases.startCanary) throw new Error(`${RELEASES_PORT} provider does not support canaries.`);
+    const ctx = session.newContext({ actorId: decider(args, usage) });
+    const stages = one(args, 'stages');
+    const minSamples = number('min-samples');
+    const maxErrorRateDelta = number('max-error-delta');
+    const maxCostRatioDelta = number('max-cost-ratio');
+    const autoPromote = one(args, 'auto-promote');
+    const policy = {
+      ...(stages !== undefined ? { stagesPercent: stages.split(',').map((p) => Number(p.trim())) } : {}),
+      ...(minSamples !== undefined ? { minSamplesPerStage: minSamples } : {}),
+      ...(maxErrorRateDelta !== undefined ? { maxErrorRateDelta } : {}),
+      ...(maxCostRatioDelta !== undefined ? { maxCostRatioDelta } : {}),
+      ...(autoPromote !== undefined
+        ? { autoPromoteTargets: autoPromote.split(',').map((k) => k.trim()).filter((k) => k.length > 0) as ReleaseTargetKind[] }
+        : {}),
+    };
+    const evalRunId = one(args, 'eval-run');
+    const release = await releases.startCanary(ctx, {
+      releaseId: target,
+      ...(evalRunId !== undefined ? { evalRunId } : {}),
+      ...(args.switches.has('allow-cost-increase') ? { allowCostIncrease: true } : {}),
+      ...(Object.keys(policy).length > 0 ? { policy } : {}),
+    });
+    const deliveryFailures = (await session.flushEvents()).failures ?? [];
+    if (args.switches.has('json')) return json({ release, deliveryFailures });
+    return { exitCode: 0, stdout: [renderReleaseLine(release), ...renderDeliveryFailures(deliveryFailures)].join('\n') };
+  }
+  if (action === 'abort') {
+    if (!releases.abortCanary) throw new Error(`${RELEASES_PORT} provider does not support aborting canaries.`);
+    const reason = one(args, 'reason')?.trim();
+    if (!reason) throw new Error(usage);
+    const ctx = session.newContext({ actorId: decider(args, usage) });
+    const release = await releases.abortCanary(ctx, { name: target, reason });
+    const deliveryFailures = (await session.flushEvents()).failures ?? [];
+    if (args.switches.has('json')) return json({ release, deliveryFailures });
+    return { exitCode: 0, stdout: [renderReleaseLine(release), ...renderDeliveryFailures(deliveryFailures)].join('\n') };
+  }
+  throw new Error(usage);
 }
 
 /** `neusym memory claims|verify|invalidate|export <dir> ...` */
@@ -2656,6 +2749,20 @@ async function reviewsCommand(
   throw new Error('Usage: neusym reviews list|request|resolve <dir> ...');
 }
 
+/**
+ * While a releases provider is loaded, a version goes live only by promoting a release (its eval
+ * gate, canary and rollback apply), so switching one live directly is refused, as the server does.
+ */
+function refuseDirectActivation(session: WorkspaceSession): void {
+  if (!session.port(RELEASES_PORT)) return;
+  throw Object.assign(
+    new Error(
+      `${CODE_RELEASE_GATE_REQUIRED}: direct activation is blocked while ${RELEASES_PORT} is loaded; create a release candidate and promote it with \`neusym releases promote\`.`
+    ),
+    { code: CODE_RELEASE_GATE_REQUIRED }
+  );
+}
+
 /** `neusym constraints list|register|activate <dir> ...` */
 async function constraintsCommand(
   session: WorkspaceSession,
@@ -2690,6 +2797,7 @@ async function constraintsCommand(
     if (!name || !entries || entries.length === 0) {
       throw new Error('Constraint set registration requires a non-empty name and entries array.');
     }
+    if (args.switches.has('activate')) refuseDirectActivation(session);
     const created = await constraints.registerConstraintSet(ctx, {
       name,
       ...(domain ? { domain } : {}),
@@ -2707,6 +2815,7 @@ async function constraintsCommand(
     if (!versionId || extra.length > 0) {
       throw new Error('Usage: neusym constraints activate <dir> <constraintSetVersionId> [--release id] [--as actorId] [--json]');
     }
+    refuseDirectActivation(session);
     const releaseId = one(args, 'release')?.trim();
     const active = await constraints.setActiveConstraintSet(ctx, {
       constraintSetVersionId: versionId,

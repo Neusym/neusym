@@ -1,5 +1,6 @@
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import { CONSTRAINTS_PORT, type ConstraintsPort } from '@neusym/contract-constraints';
+import { CONTEXT_KIND_INPUT_TAINT } from '@neusym/contract-executor';
 import {
   CODE_PLAN_SPLIT_RULE_VIOLATION,
   CODE_STEP_REFERENCE_UNRESOLVED,
@@ -110,9 +111,24 @@ export const checkStepsCreatable = async (rt: PlannerRuntime, ctx: RuntimeContex
   }
 };
 
+/** A step's procedureInput with its references resolved, and where tainted data entered it. */
+export interface ResolvedStepInput {
+  readonly input: Readonly<Record<string, unknown>>;
+  /** Steps a `structuredField` was copied from whose latest run was tainted (or not shown clean). */
+  readonly taintedFromSteps: readonly string[];
+}
+
 /**
  * The step's procedureInput with every `StepOutputRef` replaced by the referenced step's output.
  * Refuses (`CODE_STEP_REFERENCE_UNRESOLVED`) when a reference finds nothing.
+ *
+ * A `structuredField` reference copies a value a run produced into the new task's arguments. When
+ * that run was tainted (or its checkpoint cannot show it was clean) the step is listed in
+ * `taintedFromSteps`, so the caller can carry the taint onto the new task: otherwise the output of a
+ * tainted step would reach a model-free executor's write tool as clean input. `taskId`, `runId` and
+ * `artifactId` resolve to platform ids, not produced content: a tool that opens the artifact sees
+ * that artifact's own trust flag, and decides how to handle its content (a sandboxed verify runs
+ * untrusted archives isolated by design).
  */
 export const resolveStepOutputRefs = async (
   rt: PlannerRuntime,
@@ -120,10 +136,16 @@ export const resolveStepOutputRefs = async (
   plan: PlanRecord,
   stepId: string,
   input: Readonly<Record<string, unknown>>
-): Promise<Readonly<Record<string, unknown>>> => {
+): Promise<ResolvedStepInput> => {
   const { handles, tasks } = rt;
+  const taintedFrom = new Set<string>();
   const unresolved = (detail: string): never => {
     throw codedError(CODE_STEP_REFERENCE_UNRESOLVED, `Plan step "${stepId}": ${detail}`);
+  };
+  const noteTaint = async (fromId: string, taskId: string): Promise<void> => {
+    if (taintedFrom.has(fromId)) return;
+    const run = await tasks.getLatestRunForTask(ctx, taskId);
+    if (run?.checkpoint.tainted !== false) taintedFrom.add(fromId);
   };
   const resolveOne = async (ref: Record<string, unknown>): Promise<unknown> => {
     const fromId = ref[STEP_OUTPUT_REF_KEY] as string;
@@ -137,6 +159,7 @@ export const resolveStepOutputRefs = async (
       return run?.id ?? unresolved(`step "${fromId}" task "${from.taskId}" has no run.`);
     }
     if (ref.select === 'structuredField') {
+      await noteTaint(fromId, from.taskId);
       const fromTask = await tasks.getTask(ctx, from.taskId);
       const found = readOwnDottedPath(fromTask?.structuredOutput, ref.path as string);
       if (!found.found) {
@@ -167,8 +190,26 @@ export const resolveStepOutputRefs = async (
     for (const [k, v] of Object.entries(obj)) out[k] = await walk(v);
     return out;
   };
-  return (await walk(input)) as Readonly<Record<string, unknown>>;
+  const resolved = (await walk(input)) as Readonly<Record<string, unknown>>;
+  return { input: resolved, taintedFromSteps: [...taintedFrom].sort(compareText) };
 };
+
+/**
+ * The input-taint marker of a task whose procedureInput carries output of tainted steps. The
+ * executor that runs the task reads it, so the task's tool calls are tainted from their first step.
+ */
+export const stepInputTaintItem = (
+  ctx: RuntimeContext,
+  stepId: string,
+  taintedFromSteps: readonly string[]
+): ContextItem => ({
+  id: `plan-input-taint:${stepId}`,
+  source: PLANNER_KIT.id,
+  tenantId: ctx.tenantId,
+  kind: CONTEXT_KIND_INPUT_TAINT,
+  tainted: true,
+  content: { fromSteps: [...taintedFromSteps] },
+});
 
 export const resolveStepContextItems = async (
   rt: PlannerRuntime,

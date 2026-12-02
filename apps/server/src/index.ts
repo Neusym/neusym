@@ -1,22 +1,27 @@
 #!/usr/bin/env node
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { IDENTITY_PORT, type IdentityDriver } from '@neusym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import { WORKER_ROLE_RE } from '@neusym/contract-tasks';
 import type { DeliveryIssue, Kernel } from '@neusym/kernel';
-import { readConfigFile } from '@neusym/loader';
+import { KernelSupervisor, readConfigFile } from '@neusym/loader';
 import {
   createOperatorServer,
   type ServerPrincipal,
   type WebhookSourceConfig,
 } from './server.js';
+import { createServerLogger, serverLogFormatFrom } from './log.js';
 import { openServerWorkspace } from './workspace.js';
 
 export * from './workspace.js';
 export * from './server.js';
 export * from './route-policy.js';
+export * from './metrics.js';
+export * from './client-address.js';
+export * from './rate-limit.js';
+export * from './log.js';
 // Kept in @neusym/operator, shared with the CLI; re-exported where they were before.
 export {
   applyDomainSeeds,
@@ -193,12 +198,6 @@ export function describeDeliveryIssue(issue: DeliveryIssue): string {
   return `event delivery for tenant "${issue.tenantId}": ${parts.length > 0 ? parts.join('; ') : 'failed'}${retry}`;
 }
 
-/** Writes a timestamped line to stderr for a failure no client sees, with the error's stack when there is one. */
-function logServerError(what: string, err?: unknown): void {
-  const detail = err === undefined ? '' : `\n${err instanceof Error ? (err.stack ?? err.message) : String(err)}`;
-  console.error(`${new Date().toISOString()} ${what}${detail}`);
-}
-
 /** Registers every configured webhook source's producer token on `intake@1` when loaded. */
 export function registerWebhookProducers(
   kernel: Kernel,
@@ -215,6 +214,8 @@ export function registerWebhookProducers(
 }
 
 async function main(): Promise<void> {
+  // Failures no client sees go to stderr, the rest to stdout: text lines, or JSON with NEUSYM_LOG_FORMAT=json.
+  const log = createServerLogger(serverLogFormatFrom(process.env.NEUSYM_LOG_FORMAT));
   const args = process.argv.slice(2);
   const wsDir = args[0];
   if (!wsDir) {
@@ -237,12 +238,62 @@ async function main(): Promise<void> {
       : undefined;
   const webhooksFile = webhooksIdx >= 0 ? args[webhooksIdx + 1] : undefined;
 
+  const tenantId = process.env.NEUSYM_TENANT_ID ?? 'default';
+
+  // Webhook sources are read before the workspace boots: a bad file stops the start with nothing to close.
+  let webhooks: Readonly<Record<string, WebhookSourceConfig>> | undefined;
+  const envWebhooksJson = process.env.NEUSYM_WEBHOOKS_JSON?.trim();
+  if (webhooksFile !== undefined || envWebhooksJson) {
+    try {
+      webhooks =
+        webhooksFile !== undefined
+          ? loadWebhookConfigFile(webhooksFile, tenantId)
+          : parseWebhookConfig(envWebhooksJson!, tenantId);
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    }
+  }
+
+  // Native TLS: both files or neither. They are read again on SIGHUP, so a renewed certificate is
+  // served without a restart.
+  const tlsCertFile = process.env.NEUSYM_TLS_CERT_FILE?.trim() || undefined;
+  const tlsKeyFile = process.env.NEUSYM_TLS_KEY_FILE?.trim() || undefined;
+  if ((tlsCertFile === undefined) !== (tlsKeyFile === undefined)) {
+    console.error('NEUSYM_TLS_CERT_FILE and NEUSYM_TLS_KEY_FILE must be set together.');
+    process.exit(1);
+  }
+  const readTls = () => (tlsCertFile && tlsKeyFile ? { cert: readFileSync(tlsCertFile), key: readFileSync(tlsKeyFile) } : undefined);
+  let tls: ReturnType<typeof readTls>;
+  try {
+    tls = readTls();
+  } catch (err) {
+    console.error(`Cannot read the TLS certificate or key: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+
   const fallbackRoot = fileURLToPath(new URL('../../../..', import.meta.url));
-  const ws = await openServerWorkspace(resolve(wsDir), {
-    fallbackRoot,
-    ...(seedTenants !== undefined ? { seedTenants } : {}),
-    onDeliveryIssue: (issue) => logServerError(describeDeliveryIssue(issue), issue.error),
+  // Every generation of the workspace (the first, and each one `POST /admin/reload` or SIGHUP boots)
+  // opens the same way and gets the webhook producers registered.
+  const supervisor = new KernelSupervisor({
+    openWorkspace: async () => {
+      const opened = await openServerWorkspace(resolve(wsDir), {
+        fallbackRoot,
+        ...(seedTenants !== undefined ? { seedTenants } : {}),
+        onDeliveryIssue: (issue) => log.error(describeDeliveryIssue(issue), issue.error, { tenantId: issue.tenantId }),
+      });
+      if (webhooks !== undefined) {
+        try {
+          registerWebhookProducers(opened.kernel, webhooks);
+        } catch (err) {
+          await opened.close().catch(() => undefined);
+          throw err;
+        }
+      }
+      return opened;
+    },
   });
+  const ws = await supervisor.start();
 
   const token = process.env.NEUSYM_OPERATOR_TOKEN?.trim();
   const identity = ws.kernel.getPort<IdentityDriver>(IDENTITY_PORT);
@@ -254,63 +305,100 @@ async function main(): Promise<void> {
       localApiToken: process.env.LOCAL_API_TOKEN,
     });
   } catch (err) {
-    await ws.close();
+    await supervisor.close();
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
 
-  const tenantId = process.env.NEUSYM_TENANT_ID ?? 'default';
   const tokens: Record<string, ServerPrincipal> = token
     ? { [token]: { tenantId, actorId: 'operator', roles: ['operator', 'approver', 'client'] } }
     : {};
 
-  let webhooks: Readonly<Record<string, WebhookSourceConfig>> | undefined;
-  const envWebhooksJson = process.env.NEUSYM_WEBHOOKS_JSON?.trim();
-  if (webhooksFile !== undefined || envWebhooksJson) {
+  const reloadWorkspace = async () => {
     try {
-      webhooks =
-        webhooksFile !== undefined
-          ? loadWebhookConfigFile(webhooksFile, tenantId)
-          : parseWebhookConfig(envWebhooksJson!, tenantId);
-      registerWebhookProducers(ws.kernel, webhooks);
+      const outcome = await supervisor.reload();
+      log.info(`neusym-server reloaded the workspace: generation ${outcome.generation} (level: ${outcome.level})`, {
+        generation: outcome.generation,
+      });
+      return outcome;
     } catch (err) {
-      await ws.close();
-      console.error(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      log.error('workspace reload failed; the previous generation keeps serving', err);
+      throw err;
     }
-  }
+  };
 
+  const trustedProxies = (process.env.NEUSYM_TRUSTED_PROXIES ?? '')
+    .split(',')
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0);
   const srv = createOperatorServer({
     kernel: ws.kernel,
+    getKernel: () => supervisor.kernel,
+    reloadWorkspace,
     tokens,
     clock: ws.clock,
     ids: ws.ids,
     queueRoles: ws.queueRoles,
     ...(webhooks !== undefined ? { webhooks } : {}),
-    onInternalError: (err, request) => logServerError(`${request.method} ${request.path} failed with 500`, err),
+    ...(tls !== undefined ? { tls } : {}),
+    onInternalError: (err, request) =>
+      log.error(`${request.method} ${request.path} failed with 500`, err, {
+        method: request.method,
+        path: request.path,
+        requestId: request.requestId,
+      }),
+    ...(process.env.NEUSYM_METRICS_TOKEN?.trim() ? { metricsToken: process.env.NEUSYM_METRICS_TOKEN.trim() } : {}),
+    ...(trustedProxies.length > 0 ? { trustedProxies } : {}),
+    onReadinessChange: (ready, failures) =>
+      ready
+        ? log.info('readiness: ready')
+        : log.error(`readiness: not ready: ${failures.map((f) => `${f.check} ${f.code}: ${f.message}`).join('; ')}`, undefined, {
+            failing: failures.map((f) => f.check).join(','),
+          }),
     ...(watch
       ? {
           workerLoop: {
             enabled: true,
             ...(intervalMs !== undefined ? { intervalMs } : {}),
-            onError: (err: unknown) => logServerError('worker tick failed', err),
+            // The tenants the workspace was seeded for are swept from the start.
+            ...(seedTenants !== undefined ? { tenantIds: seedTenants } : {}),
+            onError: (err: unknown) => log.error('worker tick failed', err),
           },
         }
       : {}),
   });
-  const bound = await srv.listen(port, host);
-  console.log(`neusym-server listening on ${bound.url} (level: ${ws.level})`);
+  let bound: { readonly url: string };
+  try {
+    bound = await srv.listen(port, host);
+  } catch (err) {
+    await supervisor.close();
+    throw err;
+  }
+  log.info(`neusym-server listening on ${bound.url} (level: ${ws.level})`, { url: bound.url, level: ws.level });
 
   let shuttingDown = false;
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
     await srv.close();
-    await ws.close();
+    await supervisor.close();
     process.exit(0);
   };
   process.once('SIGINT', () => void shutdown());
   process.once('SIGTERM', () => void shutdown());
+  // SIGHUP reloads the workspace in place, as POST /admin/reload does, and the TLS files.
+  process.on('SIGHUP', () => {
+    if (shuttingDown) return;
+    if (tls !== undefined) {
+      try {
+        srv.setTls(readTls()!);
+        log.info('neusym-server reloaded its TLS certificate');
+      } catch (err) {
+        log.error('TLS certificate reload failed; the previous one keeps serving', err);
+      }
+    }
+    void reloadWorkspace().catch(() => undefined);
+  });
 }
 
 const isEntrypoint =

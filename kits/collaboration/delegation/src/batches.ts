@@ -7,8 +7,14 @@ import {
   type SpawnBatchInput,
 } from '@neusym/contract-delegation';
 import { isTaskCreateRefusal, type CreateTaskInput, type TaskRecord } from '@neusym/contract-tasks';
-import { stableHash, type RuntimeContext, type WriteOp } from '@neusym/sdk';
-import { BATCHES_COLLECTION, DELEGATION_KIT, DELEGATIONS_COLLECTION, MAX_CAS_RETRIES } from './constants.js';
+import { stableHash, type ContextItem, type RuntimeContext, type WriteOp } from '@neusym/sdk';
+import {
+  BATCHES_COLLECTION,
+  DELEGATION_KIT,
+  DELEGATION_TAINT_CONTEXT_KIND,
+  DELEGATIONS_COLLECTION,
+  MAX_CAS_RETRIES,
+} from './constants.js';
 import {
   casRetryDelay,
   codedError,
@@ -20,6 +26,16 @@ import {
 import { finalizeChildDelegations } from './lifecycle.js';
 import type { BatchItem, DelegationRuntime, InternalSpawnBatchResult } from './types.js';
 
+/** The tainted marker a tainted parent puts on each child task (every executor reads it). */
+export const delegationTaintItem = (ctx: RuntimeContext, parentTaskId: string): ContextItem => ({
+  id: `delegation-taint:${parentTaskId}`,
+  source: 'delegation:parent',
+  tenantId: ctx.tenantId,
+  kind: DELEGATION_TAINT_CONTEXT_KIND,
+  content: 'Parent task context was tainted.',
+  tainted: true,
+});
+
 /** The `createTask` input for one batch item (the pre-write check and Phase B use the same one). */
 export const childCreateInput = (
   ctx: RuntimeContext,
@@ -30,15 +46,9 @@ export const childCreateInput = (
   parentTainted: boolean
 ): CreateTaskInput => {
   const childContextItems = [...(item.contextItems ?? [])];
-  if (parentTainted) {
-    childContextItems.push({
-      id: `delegation-taint:${parentTask.id}`,
-      source: 'delegation:parent',
-      tenantId: ctx.tenantId,
-      kind: 'delegation_taint',
-      content: 'Parent task context was tainted.',
-      tainted: true,
-    });
+  const marker = delegationTaintItem(ctx, parentTask.id);
+  if (parentTainted && !childContextItems.some((c) => c.id === marker.id)) {
+    childContextItems.push(marker);
   }
   return {
     id: childTaskId,
@@ -232,6 +242,9 @@ export const spawnBatchInternal = async (
     values: [parentTask.id],
   });
   const depth = (parentLinks[0]?.data.depth ?? 0) + 1;
+  // Whatever an isolated reader delegates is an isolated reader too: it cannot hand its untrusted
+  // context to a child that may write.
+  const parentIsReader = parentLinks.some((l) => l.data.isolatedReader === true);
   if (depth > maxDepth) {
     return {
       admitted: false,
@@ -307,6 +320,7 @@ export const spawnBatchInternal = async (
       ...(item.arbiterId !== undefined ? { arbiterId: item.arbiterId } : {}),
       ...(item.parentRunId !== undefined ? { parentRunId: item.parentRunId } : {}),
       ...(item.callId !== undefined ? { callId: item.callId } : {}),
+      ...(item.isolatedReader === true || parentIsReader ? { isolatedReader: true } : {}),
       status: 'active',
       createdAt: now,
       updatedAt: now,

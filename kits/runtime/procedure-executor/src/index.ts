@@ -9,12 +9,7 @@ import {
   type ExecutorPort,
   type HarnessStepInput,
 } from '@neusym/contract-executor';
-import {
-  OPERATIONS_CONTRACT,
-  OPERATIONS_PORT,
-  type OperationRecord,
-  type OperationsPort,
-} from '@neusym/contract-operations';
+import { OPERATIONS_CONTRACT, OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   TASKS_CONTRACT,
@@ -27,112 +22,27 @@ import {
   type ToolObservation,
 } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import { stableHash, stableJson, type KitDefinition, type KitManifest, type RuntimeContext } from '@neusym/sdk';
-import kitJson from '../kit.json' with { type: 'json' };
+import { stableJson, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
+import {
+  CODE_PROCEDURE_INVALID_ARGS,
+  CODE_PROCEDURE_NOT_CONFIGURED,
+  CODE_PROCEDURE_TOOL_NOT_FOUND,
+  HALT_REQUEUE_LIMIT_EXCEEDED,
+  HALT_TOKENS_RESERVED,
+  MAX_GUARD_CONFLICT_RETRIES,
+  MAX_TOKEN_REQUEUES,
+  PROCEDURE_EXECUTOR_KIT,
+  STATE_FORMAT,
+} from './constants.js';
+import { extractConfirmedOutcome, guardConflictPauseMs, marksInputTainted, parseState } from './helpers.js';
+import type { ProcedureState } from './types.js';
 
-export const PROCEDURE_EXECUTOR_KIT: KitManifest = kitJson as KitManifest;
-
-const STATE_FORMAT = 'procedure/1';
-const MAX_TOKEN_REQUEUES = 10;
-/** Tries of a tool call refused by GUARD_COMMIT_CONFLICT before the task is requeued instead. */
-const MAX_GUARD_CONFLICT_RETRIES = 4;
-
-/**
- * Pause before retry `n` of a call that lost a guard commit race: growing, with jitter from the task
- * id (not a random source: kits stay deterministic) so sibling runs do not collide again in step.
- */
-function guardConflictPauseMs(taskId: string, n: number): number {
-  const jitter = parseInt(stableHash([taskId, n]).slice(0, 8), 16) / 0xffffffff;
-  return Math.round(10 * 2 ** n * (0.5 + jitter));
-}
-const HALT_TOKENS_RESERVED = 'TOKENS_RESERVED';
-const HALT_REQUEUE_LIMIT_EXCEEDED = 'REQUEUE_LIMIT_EXCEEDED';
-
-export const CODE_PROCEDURE_NOT_CONFIGURED = 'PROCEDURE_NOT_CONFIGURED' as const;
-export const CODE_PROCEDURE_TOOL_NOT_FOUND = 'PROCEDURE_TOOL_NOT_FOUND' as const;
-export const CODE_PROCEDURE_INVALID_ARGS = 'PROCEDURE_INVALID_ARGS' as const;
-
-interface ProcedureState {
-  readonly format: typeof STATE_FORMAT;
-  readonly phase: 'invoked' | 'parked';
-  readonly toolName: string;
-  readonly callId: string;
-  readonly opKey: string;
-}
-
-type ParsedProcedureState =
-  | { readonly kind: 'fresh' }
-  | { readonly kind: 'resumed'; readonly state: ProcedureState }
-  | { readonly kind: 'unrecognized' };
-
-function parseState(checkpoint: RunCheckpoint): ParsedProcedureState {
-  const raw = checkpoint.executorState;
-  if (raw === undefined) {
-    return checkpoint.step === 0 ? { kind: 'fresh' } : { kind: 'unrecognized' };
-  }
-  if (
-    raw.format !== STATE_FORMAT ||
-    (raw.phase !== 'invoked' && raw.phase !== 'parked') ||
-    typeof raw.toolName !== 'string' ||
-    raw.toolName.length === 0 ||
-    typeof raw.callId !== 'string' ||
-    raw.callId.length === 0 ||
-    typeof raw.opKey !== 'string' ||
-    raw.opKey.length === 0
-  ) {
-    return { kind: 'unrecognized' };
-  }
-  return {
-    kind: 'resumed',
-    state: {
-      format: STATE_FORMAT,
-      phase: raw.phase,
-      toolName: raw.toolName,
-      callId: raw.callId,
-      opKey: raw.opKey,
-    },
-  };
-}
-
-const ACTION_OUTPUT_ENVELOPE_KEYS: ReadonlySet<string> = new Set(['data', 'untrusted', 'fetchedAtMs', 'wait']);
-
-/**
- * Extracts `{ data, untrusted, fetchedAtMs }` from a journaled `OperationRecord.result`.
- * Operations confirmed automatically by `operation-journal` store the `ActionExecuteOutput` envelope
- * `{ data, untrusted?, fetchedAtMs? }`, and its `untrusted` is the tool's own, as the gateway would
- * have judged it. A record a person settled through `reconcileOperation` is untrusted whatever its
- * result claims: the journal stores it so, and this check holds for a record settled before that
- * rule (or by another operations@1 provider), so a reconcile can never mint a trusted artifact.
- */
-function extractConfirmedOutcome(op: OperationRecord): {
-  readonly data: Record<string, unknown>;
-  readonly untrusted: boolean;
-  readonly fetchedAtMs?: number;
-} {
-  const reconciled =
-    op.reconciledAt !== undefined || op.reconciledBy !== undefined || op.reconciledNote !== undefined;
-  const raw = op.result;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { data: {}, untrusted: true };
-  }
-  const keys = Object.keys(raw);
-  const looksLikeEnvelope =
-    Object.hasOwn(raw, 'data') &&
-    raw.data !== null &&
-    typeof raw.data === 'object' &&
-    !Array.isArray(raw.data) &&
-    keys.every((k) => ACTION_OUTPUT_ENVELOPE_KEYS.has(k));
-  if (looksLikeEnvelope) {
-    const fetchedAtMs =
-      typeof raw.fetchedAtMs === 'number' && Number.isFinite(raw.fetchedAtMs) ? raw.fetchedAtMs : undefined;
-    return {
-      data: raw.data as Record<string, unknown>,
-      untrusted: reconciled || raw.untrusted !== false,
-      ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}),
-    };
-  }
-  return { data: { ...raw }, untrusted: true };
-}
+export {
+  CODE_PROCEDURE_INVALID_ARGS,
+  CODE_PROCEDURE_NOT_CONFIGURED,
+  CODE_PROCEDURE_TOOL_NOT_FOUND,
+  PROCEDURE_EXECUTOR_KIT,
+} from './constants.js';
 
 export const procedureExecutorKit: KitDefinition = {
   manifest: PROCEDURE_EXECUTOR_KIT,
@@ -190,6 +100,11 @@ export const procedureExecutorKit: KitDefinition = {
           haltReason: `Configured procedure tool "${toolName}" is not registered on tools@1.`,
         });
       }
+
+      // Input provenance: a task whose procedureInput was written from tainted context carries a
+      // marker (see `marksInputTainted`), and its tool call is tainted from the start, so the
+      // `action.authorize` taint guard sees it. A run checkpointed as tainted stays tainted.
+      const tainted = run.checkpoint.tainted === true || (task.contextItems ?? []).some(marksInputTainted);
 
       const args: Record<string, unknown> = task.procedureInput ? { ...task.procedureInput } : {};
       const callId = `proc:${run.id}`;
@@ -259,7 +174,7 @@ export const procedureExecutorKit: KitDefinition = {
         };
         const finalCheckpoint: RunCheckpoint = {
           step: 1,
-          tainted: isUntrusted,
+          tainted: tainted || isUntrusted,
           observations: [...priorObservations.filter((o) => o.id !== callId), obs],
           executorState: finalState as unknown as Readonly<Record<string, unknown>>,
         };
@@ -332,7 +247,7 @@ export const procedureExecutorKit: KitDefinition = {
       const preCheck = await checkJournal();
       if (preCheck.action === 'return') return preCheck.task;
 
-      // 4. Invoke: save checkpoint (`phase: 'invoked'`, `tainted: false`) before calling tools.invoke.
+      // 4. Invoke: save checkpoint (`phase: 'invoked'`) before calling tools.invoke.
       const invokedState: ProcedureState = {
         format: STATE_FORMAT,
         phase: 'invoked',
@@ -342,7 +257,7 @@ export const procedureExecutorKit: KitDefinition = {
       };
       await tasks.saveCheckpoint(ctx, run.id, {
         step: 0,
-        tainted: false,
+        tainted,
         observations: priorObservations,
         executorState: invokedState as unknown as Readonly<Record<string, unknown>>,
       });
@@ -353,7 +268,7 @@ export const procedureExecutorKit: KitDefinition = {
           args,
           ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
           ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
-          tainted: false,
+          tainted,
           callId,
           opKey,
         });
@@ -397,7 +312,7 @@ export const procedureExecutorKit: KitDefinition = {
         };
         await tasks.saveCheckpoint(ctx, run.id, {
           step: 0,
-          tainted: false,
+          tainted,
           observations: priorObservations,
           executorState: parkedState as unknown as Readonly<Record<string, unknown>>,
         });

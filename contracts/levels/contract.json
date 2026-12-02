@@ -42,7 +42,9 @@
     "commit": {
       "ports": ["approvals@1", "notifier@1"],
       "authorities": [],
-      "phases": []
+      "phases": [
+        { "point": "action.authorize", "kind": "guard", "phase": "approval" }
+      ]
     }
   }
 }

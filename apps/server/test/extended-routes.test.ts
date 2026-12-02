@@ -94,6 +94,7 @@ describe('@neusym/server extended routes (proposals, releases, evals, diagnostic
             { text: 'Status: healthy.' }, // releases.evaluate
             draftTurn('Always include the exact status and timestamp.'), // proposals.draft #2 (rejected)
             { text: 'Status: healthy.' }, // eval during proposals.draft #2
+            { text: 'Status: healthy.' }, // releases.evaluate of the canary candidate
           ],
         },
       },
@@ -292,6 +293,14 @@ describe('@neusym/server extended routes (proposals, releases, evals, diagnostic
       const propGet = await reqJson(url, 'GET', `/proposals/${prop1.id}`, opToken);
       assert.equal(propGet.status, 200);
 
+      // Defect routing is a read for operators and approvers; the static segment is not a proposal id.
+      assert.equal((await reqJson(url, 'GET', '/proposals/route-defects', clientToken)).status, 403);
+      const routed = await reqJson(url, 'GET', '/proposals/route-defects?limit=5', opToken);
+      assert.equal(routed.status, 200);
+      assert.ok(Array.isArray(routed.body.routes));
+      const badLimit = await reqJson(url, 'GET', '/proposals/route-defects?limit=0', opToken);
+      assert.deepEqual([badLimit.status, badLimit.body.error], [400, 'INVALID_URL']);
+
       const evalRel = await reqJson(url, 'POST', `/releases/${prop1.releaseId}/evaluate`, opToken, {
         suite: 'held-gate',
       });
@@ -318,6 +327,33 @@ describe('@neusym/server extended routes (proposals, releases, evals, diagnostic
       });
       assert.equal(rejRes.status, 200);
       assert.equal((rejRes.body.proposal as { state: string }).state, 'rejected');
+
+      // Canaries over HTTP: started on an evaluated candidate by id, read and stopped by name.
+      const canaryDef = await executor.registerAgentDef(setupCtx, { name: 'assistant', instructions: 'Answer concisely, citing the status.' });
+      const prop3 = (await reqJson(url, 'POST', '/releases', opToken, { name: 'assistant', agentDefId: canaryDef.id })).body.release as {
+        id: string;
+      };
+      const prop3ReleaseId = prop3.id;
+      assert.equal((await reqJson(url, 'POST', `/releases/${prop3ReleaseId}/evaluate`, opToken, { suite: 'held-gate' })).status, 200);
+      assert.equal((await reqJson(url, 'POST', `/releases/${prop3ReleaseId}/canary`, clientToken, {})).status, 403);
+      const canaryStart = await reqJson(url, 'POST', `/releases/${prop3ReleaseId}/canary`, opToken, {
+        policy: { stagesPercent: [10, 100], minSamplesPerStage: 5 },
+      });
+      assert.equal(canaryStart.status, 200, JSON.stringify(canaryStart.body));
+      assert.equal((canaryStart.body.release as { state: string }).state, 'canary');
+      const canaryGet = await reqJson(url, 'GET', '/releases/assistant/canary', opToken);
+      assert.equal(canaryGet.status, 200);
+      assert.equal((canaryGet.body.release as { id: string }).id, prop3ReleaseId);
+      assert.equal((await reqJson(url, 'POST', '/releases/assistant/canary/abort', opToken, {})).status, 400);
+      const aborted = await reqJson(url, 'POST', '/releases/assistant/canary/abort', opToken, { reason: 'error budget' });
+      assert.equal(aborted.status, 200);
+      assert.deepEqual(
+        [(aborted.body.release as { state: string }).state, (aborted.body.release as { revokeReason?: string }).revokeReason],
+        ['rolled_back', 'error budget']
+      );
+      assert.equal((await reqJson(url, 'GET', '/releases/assistant/canary', opToken)).status, 404);
+      const abortAgain = await reqJson(url, 'POST', '/releases/assistant/canary/abort', opToken, { reason: 'again' });
+      assert.deepEqual([abortAgain.status, abortAgain.body.error], [409, 'CANARY_NOT_ACTIVE']);
 
       // 5. memory@1: list, get, verify, invalidate + role enforcement
       const memory = booted.kernel.requirePort<MemoryPort>(MEMORY_PORT);

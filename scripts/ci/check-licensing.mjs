@@ -204,6 +204,40 @@ if (existsSync(profilesDir)) {
   }
 }
 
+// 6. Enforce that code the open-source export publishes imports no EE package. The export leaves
+// EE packages out, so such an import breaks the open-source build. That covers every OSS package
+// (private ones too: examples and scenarios are exported) except the scenario tests editions.json
+// lists as Enterprise. Section 3 checks declared dependencies; this catches devDependencies and
+// test files, where a new scenario test can import an EE package without anything declaring it.
+const eeScenarioTests = new Set(editions.eeScenarioTests ?? []);
+const SOURCE_FILE_RE = /\.(?:[cm]?[jt]s|tsx)$/;
+const IMPORT_RE = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)['"](@[^'"/\s]+\/[^'"/\s]+)(?:\/[^'"\s]*)?['"]/g;
+function forEachSourceFile(dir, visit) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules' || entry.name === 'dist') continue;
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) forEachSourceFile(path, visit);
+    else if (SOURCE_FILE_RE.test(entry.name) && !entry.name.endsWith('.d.ts')) visit(path);
+  }
+}
+if (hasEe) {
+  for (const { dir } of ossPackages) {
+    forEachSourceFile(dir, (file) => {
+      const rel = relative(ROOT, file).split('\\').join('/');
+      if (rel.startsWith('scenarios/test/') && eeScenarioTests.has(rel.slice('scenarios/test/'.length))) return;
+      const imported = new Set([...readFileSync(file, 'utf8').matchAll(IMPORT_RE)].map((m) => m[1]));
+      for (const name of imported) {
+        if (eePkgNames.has(name)) {
+          fail(
+            `${rel} imports EE package "${name}" but ships in the open-source export` +
+              (rel.startsWith('scenarios/test/') ? '; list it in editions.json "eeScenarioTests" if it is an Enterprise scenario.' : '.')
+          );
+        }
+      }
+    });
+  }
+}
+
 if (errors.length > 0) {
   console.error(`FAIL check-licensing (${errors.length} error(s)):`);
   for (const e of errors) console.error(`  - ${e}`);

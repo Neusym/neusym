@@ -404,6 +404,25 @@ function orderKitsByRequiredPorts(kits: readonly KitDefinition[]): KitDefinition
   return ordered;
 }
 
+/** One bound driver's answer to a readiness check. */
+export interface DriverReadiness {
+  /** The port name the driver is bound to (`store`, `vault`, `identity`, ...). */
+  readonly port: string;
+  readonly driverId: string;
+  readonly ready: boolean;
+  /** Why not, when not ready: the driver's error code (or `NOT_READY`) and message. */
+  readonly code?: string;
+  readonly message?: string;
+}
+
+export interface KernelReadiness {
+  /** Booted, not stopping, and every driver that can tell says it can serve. */
+  readonly ready: boolean;
+  readonly drivers: readonly DriverReadiness[];
+}
+
+const DEFAULT_READINESS_TIMEOUT_MS = 2_000;
+
 export interface BoundDriverEntry {
   readonly manifest: DriverManifest;
   readonly instance: unknown;
@@ -517,7 +536,16 @@ function describeDeployment(level: WorkspaceLevel, options: KernelBootOptions): 
     .map((k) => Object.freeze({ id: k.manifest.id, version: k.manifest.version }))
     .sort((a, b) => byText(a.id, b.id));
   const drivers = [...options.drivers.values()]
-    .map((e) => Object.freeze({ port: e.manifest.port, id: e.manifest.id, version: e.manifest.version }))
+    .map((e) =>
+      Object.freeze({
+        port: e.manifest.port,
+        id: e.manifest.id,
+        version: e.manifest.version,
+        ...(e.manifest.capabilities !== undefined && e.manifest.capabilities.length > 0
+          ? { capabilities: Object.freeze([...e.manifest.capabilities].sort()) }
+          : {}),
+      })
+    )
     .sort((a, b) => byText(a.port, b.port) || byText(a.id, b.id));
   return Object.freeze({ level, kits: Object.freeze(kits), drivers: Object.freeze(drivers) });
 }
@@ -562,6 +590,8 @@ export class Kernel {
   private stopped = false;
   /** Set when boot() failed: what it started was stopped, but its registrations stay, so it never boots again. */
   private bootFailed = false;
+  /** Hosts told when a tenant's event log may have grown (`watchEvents`). */
+  private readonly eventWatchers = new Set<(tenantId: string) => void>();
 
   constructor(private readonly options: KernelBootOptions) {
     const storeEntry = options.drivers.get('store');
@@ -647,7 +677,10 @@ export class Kernel {
         }
       }
       const result = await raw.commit(request);
-      if (result.events.length > 0) this.scheduleDelivery(request.tenantId);
+      if (result.events.length > 0) {
+        this.scheduleDelivery(request.tenantId);
+        this.tellEventWatchers(request.tenantId);
+      }
       return result;
     };
     return new Proxy(raw, {
@@ -657,6 +690,30 @@ export class Kernel {
         return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
       },
     });
+  }
+
+  /**
+   * Calls `listener` with a tenant whenever its event log may have grown: after each commit with
+   * events in this process, and, with automatic delivery on a bus that watches other processes
+   * (Postgres), when one of them committed. A hint for hosts that show the log live: read the log
+   * to see what is new; a call may repeat or name a tenant with nothing new. Returns the function
+   * that stops the calls. A listener that throws is ignored.
+   */
+  watchEvents(listener: (tenantId: string) => void): () => void {
+    this.eventWatchers.add(listener);
+    return () => {
+      this.eventWatchers.delete(listener);
+    };
+  }
+
+  private tellEventWatchers(tenantId: string): void {
+    for (const listener of [...this.eventWatchers]) {
+      try {
+        listener(tenantId);
+      } catch {
+        // A failing listener never fails the commit that told it.
+      }
+    }
   }
 
   /** With automatic delivery: one delivery per tenant waiting to start, however many commits asked. */
@@ -701,7 +758,9 @@ export class Kernel {
 
   /**
    * Schedules the tenant's next delivery retry (unless one is pending) with exponential backoff, and
-   * returns its delay. Timers never keep the process alive, and `stop()` clears them.
+   * returns its delay. The wait is real time, not `clock.sleep`: a test clock's `sleep` advances at
+   * once, which would retry a failing consumer in a tight loop. Timers never keep the process
+   * alive, and `stop()` clears them.
    */
   private scheduleRetry(tenantId: string): number | undefined {
     if (this.stopping) return undefined;
@@ -1086,6 +1145,9 @@ export class Kernel {
             this.reportDeliveryIssue(retryInMs !== undefined ? { tenantId, report, retryInMs } : { tenantId, report });
           }
         },
+        onTenantChanged: (tenantId) => {
+          if (!this.stopping) this.tellEventWatchers(tenantId);
+        },
         onError: (error, tenantId) => {
           if (this.stopping) return;
           const tid = tenantId ?? '*';
@@ -1150,6 +1212,46 @@ export class Kernel {
     this.stopped = true;
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, `Kernel stop: ${errors.length} kits or drivers failed to stop.`);
+  }
+
+  /**
+   * Asks every bound driver that can tell (`checkReady`) whether it can serve now, all at once, each
+   * given `timeoutMs` (default 2 s) before it counts as not ready. For hosts' readiness probes: a
+   * kernel not booted, or stopping, is not ready whatever its drivers say.
+   */
+  async checkReadiness(options: { readonly timeoutMs?: number } = {}): Promise<KernelReadiness> {
+    const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS);
+    const checks = [...this.options.drivers].map(async ([port, entry]): Promise<DriverReadiness> => {
+      const driverId = entry.manifest.id;
+      const check = (entry.instance as DriverInstance | null | undefined)?.checkReady;
+      if (typeof check !== 'function') return { port, driverId, ready: true };
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          Promise.resolve().then(() => check.call(entry.instance)),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(Object.assign(new Error(`No answer within ${timeoutMs} ms.`), { code: 'READINESS_TIMEOUT' })),
+              timeoutMs
+            );
+          }),
+        ]);
+        return { port, driverId, ready: true };
+      } catch (err) {
+        const code = (err as { code?: unknown } | null)?.code;
+        return {
+          port,
+          driverId,
+          ready: false,
+          code: typeof code === 'string' && code.length > 0 ? code : 'NOT_READY',
+          message: err instanceof Error ? err.message : String(err),
+        };
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
+    });
+    const drivers = (await Promise.all(checks)).sort((a, b) => byText(a.port, b.port));
+    return { ready: this.booted && !this.stopping && drivers.every((d) => d.ready), drivers };
   }
 
   /**

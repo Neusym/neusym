@@ -28,6 +28,14 @@ export const CODE_EVAL_AGENT_DEF_MISMATCH = 'EVAL_AGENT_DEF_MISMATCH' as const;
 export const CODE_ROLLBACK_TARGET_INELIGIBLE = 'ROLLBACK_TARGET_INELIGIBLE' as const;
 /** Error code thrown when promoting a high-risk canary target before human approval settles. */
 export const CODE_CANARY_APPROVAL_REQUIRED = 'CANARY_APPROVAL_REQUIRED' as const;
+/** `abortCanary` for a name that has no release in canary. */
+export const CODE_CANARY_NOT_ACTIVE = 'CANARY_NOT_ACTIVE' as const;
+/**
+ * A host refused to switch a version live directly (activate an agent definition, skill, rule
+ * table, model route or constraint set) because a releases provider is loaded: changes go live
+ * only by promoting a release candidate.
+ */
+export const CODE_RELEASE_GATE_REQUIRED = 'RELEASE_GATE_REQUIRED' as const;
 
 export type ReleaseState =
   | 'candidate'
@@ -74,9 +82,18 @@ export function releaseTargetOf(record: Pick<ReleaseRecord, 'agentDefId' | 'targ
   return record.target ?? { kind: 'agent_def', id: record.agentDefId };
 }
 
+/** A release gate's refusal of a run whose held-out suite was not locked when it ran. */
+export const CODE_EVAL_SUITE_NOT_LOCKED = 'EVAL_SUITE_NOT_LOCKED' as const;
+
 export interface ReleaseGateCriteria {
   readonly suite?: string;
   readonly requireHeldOutSuite?: boolean;
+  /**
+   * Accept only a run of a held-out suite that was locked when it ran (`EvalRunReport.locked`):
+   * a suite whose cases could still change can be tuned to the candidate. Refused otherwise with
+   * `EVAL_SUITE_NOT_LOCKED`.
+   */
+  readonly requireLockedHeldOutSuite?: boolean;
   readonly minDeterministicPassRate?: number;
   readonly minScoredPassRate?: number;
   readonly minPassAllRate?: number;
@@ -98,7 +115,7 @@ function finite(v: unknown): number | undefined {
 /**
  * `floor` adjusted by `adjust`, never looser than `floor` (contract review #3): a minimum rate is the
  * higher of the two, a maximum (regressions, cost and token ratios) the lower, a requirement
- * (held-out suite, blocking on cost regression) holds if either sets it, and `floor`'s suite wins
+ * (held-out or locked suite, blocking on cost regression) holds if either sets it, and `floor`'s suite wins
  * over `adjust`'s. A value that is not a finite number is ignored. Providers judge every release
  * with their workspace defaults as the floor, so neither `evaluateRelease` nor `promote` criteria
  * can lower the bar a workspace set; they can only raise it.
@@ -128,6 +145,7 @@ export function tightenGateCriteria(
   const out: Record<string, unknown> = {
     suite,
     requireHeldOutSuite: either(floor?.requireHeldOutSuite, adjust?.requireHeldOutSuite),
+    requireLockedHeldOutSuite: either(floor?.requireLockedHeldOutSuite, adjust?.requireLockedHeldOutSuite),
     minDeterministicPassRate: higher(floor?.minDeterministicPassRate, adjust?.minDeterministicPassRate),
     minScoredPassRate: higher(floor?.minScoredPassRate, adjust?.minScoredPassRate),
     minPassAllRate: higher(floor?.minPassAllRate, adjust?.minPassAllRate),
@@ -147,6 +165,8 @@ export interface ReleaseGateVerdict {
   readonly evalRunId: string;
   readonly suite: string;
   readonly heldOut: boolean;
+  /** Present (true) when the run's held-out suite was locked when the run started. */
+  readonly locked?: boolean;
   readonly trial?: boolean;
   readonly passed: boolean;
   readonly reasons: readonly string[];
@@ -204,11 +224,23 @@ export interface StartCanaryInput {
   readonly policy?: Partial<CanaryPolicy>;
 }
 
+export interface AbortCanaryInput {
+  /** The release name whose canary is stopped. */
+  readonly name: string;
+  readonly reason: string;
+}
+
 export interface ResolvedTaskTarget {
   readonly releaseId: string;
   readonly target: ReleaseTargetRef;
   readonly bundleTargets?: readonly ReleaseTargetRef[];
   readonly canary: boolean;
+}
+
+/** A canary target a task runs: the release it belongs to and the target version to serve. */
+export interface CanaryTargetAssignment {
+  readonly releaseId: string;
+  readonly target: ReleaseTargetRef;
 }
 
 export interface ReleaseRecord {
@@ -333,11 +365,30 @@ export interface ReleasesPort {
   getActiveRelease(ctx: RuntimeContext, name?: string): Promise<ReleaseRecord | undefined>;
   listReleases(ctx: RuntimeContext, options?: ListReleasesOptions): Promise<readonly ReleaseRecord[]>;
   startCanary?(ctx: RuntimeContext, input: StartCanaryInput): Promise<ReleaseRecord>;
+  /**
+   * Stops the canary of release `name` by hand: the canary release is rolled back (its record keeps
+   * the reason in `revokeReason`), no more traffic goes to it, and the active release's target is
+   * live again. Refused with `CANARY_NOT_ACTIVE` when the name has no release in canary.
+   */
+  abortCanary?(ctx: RuntimeContext, input: AbortCanaryInput): Promise<ReleaseRecord>;
   resolveActiveTargetForTask?(
     ctx: RuntimeContext,
     name: string,
     taskId: string
   ): Promise<ResolvedTaskTarget | undefined>;
+  /**
+   * The canary targets of `kind` that live task `taskId` runs: for every release in canary whose
+   * main or bundle target is of that kind, when the task falls in its current stage's share
+   * (deterministically by tenant, task and release). A provider of a non-agent target (a skill,
+   * rule table, constraint set or model route) asks before it serves the active version and serves
+   * these instead. The release manager records each task it answered for, and counts only such
+   * tasks as canary samples, so a canary is judged on runs that actually used the candidate.
+   */
+  resolveCanaryTargetsForTask?(
+    ctx: RuntimeContext,
+    taskId: string,
+    kind: ReleaseTargetKind
+  ): Promise<readonly CanaryTargetAssignment[]>;
 }
 
 export interface SeedEvalRunSpec {

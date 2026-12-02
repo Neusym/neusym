@@ -11,6 +11,14 @@ export function createConvergenceEvents(rt: ConvergenceRuntime, convergencePort:
       if (!autoTrackTaskFailures) return;
       const payload = (ev.payload ?? {}) as Partial<TaskChangedPayload>;
       if (typeof payload.taskId !== 'string' || payload.status === undefined) return;
+      // A task tracked on its own (no goal, no scope) converged when it completes; a goal's scope
+      // converges when its plan completes (the planner marks it), not at each task.
+      if (payload.status === 'completed') {
+        if (payload.goalId === undefined && payload.scopeId === undefined) {
+          await convergencePort.markConverged(ctx, payload.taskId).catch(() => undefined);
+        }
+        return;
+      }
       if (payload.status !== 'failed' && payload.status !== 'halted' && payload.status !== 'blocked_output') return;
       const scopeId = payload.goalId ?? payload.scopeId ?? payload.taskId;
       if (!scopeId) return;
@@ -44,7 +52,12 @@ export function createConvergenceEvents(rt: ConvergenceRuntime, convergencePort:
           attemptKey: `event:${ev.id}`,
           ...(ctx.taskId !== undefined ? { taskId: ctx.taskId } : {}),
           stageReached: `tool:${payload.toolName}`,
-          failureSignatures: [`${payload.toolName}:${payload.code ?? payload.status}`],
+          // Two failures of one tool with other arguments, or another reason, are not a repeat.
+          failureSignatures: [
+            `${payload.toolName}:${payload.code ?? payload.status}`,
+            ...(payload.argsHash !== undefined ? [`args:${payload.argsHash}`] : []),
+            ...(payload.reasonHash !== undefined ? [`reason:${payload.reasonHash}`] : []),
+          ],
           ...(payload.code !== undefined ? { haltCode: payload.code } : {}),
           saw: `Tool ${payload.toolName} ended ${payload.status}${payload.code ? ` (${payload.code})` : ''}.`,
         })

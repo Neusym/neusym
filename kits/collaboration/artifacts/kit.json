@@ -12,6 +12,7 @@
   ],
   "optional": [
     "secrets@1",
+    "tasks@1",
     "tools@1"
   ],
   "owns": [

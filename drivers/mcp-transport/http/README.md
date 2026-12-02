@@ -24,6 +24,10 @@ Production Streamable HTTP MCP transport driver (JSON-RPC 2.0 over HTTPS with JS
 | `clientVersion` | `string` | `"0.1.0"` | No | *(minLength: 1)* |
 | `servers` | `object` | `{}` | No | — |
 
+## Idempotency keys
+
+A `callTool` request with `idempotencyKey` (an MCP bridge tool with `forwardHttpIdempotencyKey` sends the call's operation key) goes out with an `Idempotency-Key` header, so a server or API gateway that deduplicates writes recognizes a retry. A key that is not 1-255 visible ASCII characters is refused (`MCP_INVALID_IDEMPOTENCY_KEY`) before anything is sent.
+
 ## Profile / Override Binding
 
 ```json

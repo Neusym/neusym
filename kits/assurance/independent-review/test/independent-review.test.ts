@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import { CONVERGENCE_PORT, type ConvergencePort } from '@neusym/contract-convergence';
+import { EXECUTOR_CONTRACT, EXECUTOR_PORT, type AgentDefRecord, type ExecutorPort } from '@neusym/contract-executor';
 import {
   CODE_INDEPENDENT_REVIEW_DISAGREED,
   CODE_INDEPENDENT_REVIEW_REQUIRED,
   REVIEW_PORT,
   buildReviewContractCases,
+  CODE_REVIEW_DIVERSITY_UNSATISFIED,
   type ReviewPort,
   type ReviewVerdictOutput,
 } from '@neusym/contract-review';
@@ -21,7 +23,7 @@ import convergenceKit from '@neusym/kit-convergence';
 import goalsKit from '@neusym/kit-goals';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import type { DriverDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import independentReviewKit from '../src/index.js';
 
@@ -135,6 +137,18 @@ describe('@neusym/kit-independent-review (contract suite + isolation + completio
         const serialized = JSON.stringify({ prompt: rTask.prompt, contextItems: rTask.contextItems });
         assert.doesNotMatch(serialized, /PRODUCER_PRIVATE/);
       }
+      // Reviewers are told what to read and how: platform facts in the trusted subject, the
+      // producer's own naming of the artifact in an untrusted item.
+      const reviewer = (await tasks.getTask(ctx, req.reviewerTaskIds[0]!))!;
+      const subject = reviewer.contextItems.find((c) => c.kind === 'review_subject')!;
+      assert.equal(subject.tainted, false);
+      assert.deepEqual((subject.content as { artifacts: unknown[] }).artifacts, [
+        { artifactId: saved.artifact.id, kind: 'data', sizeBytes: saved.artifact.sizeBytes, contentType: 'application/json' },
+      ]);
+      assert.match(String((subject.content as { howToRead: string }).howToRead), /artifacts\.read/);
+      const refs = reviewer.contextItems.find((c) => c.kind === 'review_subject_refs')!;
+      assert.equal(refs.tainted, true);
+      assert.deepEqual(refs.content, { artifacts: [{ artifactId: saved.artifact.id, key: 'candidate' }] });
 
       // Unanimous rejection feeds findings into convergence
       verdicts.set(req.reviewerTaskIds[0]!, {
@@ -187,6 +201,139 @@ describe('@neusym/kit-independent-review (contract suite + isolation + completio
       });
       assert.notEqual(postGate.code, CODE_INDEPENDENT_REVIEW_DISAGREED);
       assert.notEqual(postGate.code, CODE_INDEPENDENT_REVIEW_REQUIRED);
+    } finally {
+      await h.stop();
+    }
+  });
+  it('saves the review before any reviewer exists, withdraws a review whose reviewers could not all be created, and rejects a threshold review approval can no longer reach', async () => {
+    let harness: Awaited<ReturnType<typeof createBaseplateHarness>> | undefined;
+    const recordExisted: boolean[] = [];
+    let failSecondReviewer = false;
+    const watchedTasksKit: KitDefinition = {
+      ...tasksKit,
+      async create(handles, config) {
+        const inner = await tasksKit.create(handles, config);
+        const port = inner.ports![TASKS_PORT] as TasksPort;
+        const watched: TasksPort = {
+          ...port,
+          async createTask(ctx, input) {
+            const reviewer = /^(.*)-r(\d+)$/.exec(input.id ?? '');
+            if (reviewer && harness) {
+              const record = await harness.kernel.requirePort<ReviewPort>(REVIEW_PORT).getReview(ctx, reviewer[1]!);
+              recordExisted.push(record !== undefined);
+              if (failSecondReviewer && reviewer[2] === '2') throw new Error('task store full');
+            }
+            return port.createTask(ctx, input);
+          },
+        };
+        return { ...inner, ports: { ...inner.ports, [TASKS_PORT]: watched } };
+      },
+    };
+    const verdicts = new Map<string, ReviewVerdictOutput>();
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      kits: [watchedTasksKit, goalsKit, artifactsKit, completionGateKit, toolGatewayKit, independentReviewKit],
+      kitConfigs: { 'completion-gate': { requireEvidenceArtifacts: false } },
+      driverDefinitions: drivers(),
+    });
+    harness = h;
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const review = h.kernel.requirePort<ReviewPort>(REVIEW_PORT);
+      tasks.registerExecutor(async (runCtx, task) => {
+        const verdict = verdicts.get(task.id) ?? { verdict: 'approve', findings: [] };
+        return (await tasks.completeTask(runCtx, task.id, { output: JSON.stringify(verdict), structuredOutput: verdict })).task;
+      });
+
+      // 2-of-3 threshold: one approval and two rejections can never reach two approvals.
+      const req = await review.requestReview(ctx, {
+        subjectKind: 'action',
+        subjectId: 'deploy',
+        reviewerCount: 3,
+        quorumMode: 'threshold',
+        minApproveCount: 2,
+      });
+      assert.deepEqual(recordExisted, [true, true, true], 'each reviewer is created after its review is saved');
+      verdicts.set(req.reviewerTaskIds[0]!, { verdict: 'approve', findings: [] });
+      verdicts.set(req.reviewerTaskIds[1]!, { verdict: 'reject', findings: [{ severity: 'high', summary: 'No rollback' }] });
+      verdicts.set(req.reviewerTaskIds[2]!, { verdict: 'reject', findings: [{ severity: 'high', summary: 'No rollback' }] });
+      for (const id of req.reviewerTaskIds) await tasks.runTask(ctx, id);
+      await h.kernel.drainEvents('t1');
+      assert.equal((await review.getReview(ctx, req.id))?.status, 'rejected');
+
+      // The second reviewer cannot be created: the request fails and leaves no review behind.
+      failSecondReviewer = true;
+      await assert.rejects(review.requestReview(ctx, { subjectKind: 'action', subjectId: 'deploy', reviewerCount: 2 }), /task store full/);
+      const reviews = await review.listReviews(ctx, {});
+      assert.deepEqual(reviews.map((r) => r.id), [req.id]);
+      const orphan = (await tasks.listTasks!(ctx, {})).find((t) => t.id.endsWith('-r1') && t.id !== req.reviewerTaskIds[0]);
+      assert.equal(orphan?.status, 'halted');
+      assert.equal(orphan?.haltCode, 'REVIEW_WITHDRAWN');
+    } finally {
+      await h.stop();
+    }
+  });
+  it('requireDistinctModels: each reviewer runs on a model of its own, never the producer\'s', async () => {
+    const def = (id: string, model?: string): AgentDefRecord => ({
+      id,
+      name: id,
+      version: 1,
+      instructions: `inst ${id}`,
+      ...(model !== undefined ? { model } : {}),
+      specHash: `h-${id}`,
+      createdAt: '2026-12-02T00:00:00.000Z',
+    });
+    const defs = new Map(
+      [def('rev-a', 'anthropic/claude-sonnet-4'), def('rev-b', 'openai/gpt-4.1'), def('rev-c', 'anthropic/claude-sonnet-4'), def('prod', 'openai/gpt-4.1'), def('plain')].map(
+        (d) => [d.id, d] as const
+      )
+    );
+    const executor: Partial<ExecutorPort> = { getAgentDef: async (_ctx, id) => defs.get(id) };
+    const executorKit: KitDefinition = {
+      manifest: {
+        id: 'agent-defs-stub',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [EXECUTOR_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { ports: [EXECUTOR_CONTRACT] },
+      create: () => ({ ports: { [EXECUTOR_PORT]: executor } }),
+    };
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      kits: [tasksKit, goalsKit, artifactsKit, completionGateKit, toolGatewayKit, executorKit, independentReviewKit],
+      kitConfigs: { 'independent-review': { requireDistinctModels: true } },
+      driverDefinitions: drivers(),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const review = h.kernel.requirePort<ReviewPort>(REVIEW_PORT);
+      const producer = await tasks.createTask(ctx, { prompt: 'Write the migration', agentDefId: 'prod' });
+      const request = (reviewerAgentDefIds: string[]) =>
+        review.requestReview(ctx, { subjectKind: 'action', subjectId: 'migrate', reviewerCount: 2, reviewerAgentDefIds, parentTaskId: producer.id });
+      const refused = (err: unknown) => (err as { code?: unknown }).code === CODE_REVIEW_DIVERSITY_UNSATISFIED;
+
+      await assert.rejects(request(['rev-a', 'rev-c']), refused, 'two reviewers on one model');
+      await assert.rejects(request(['rev-a', 'rev-b']), refused, "a reviewer on the producer's model");
+      await assert.rejects(request(['rev-a', 'missing']), refused, 'a model that cannot be read');
+      // Refused requests leave nothing behind.
+      assert.deepEqual(await review.listReviews(ctx, {}), []);
+
+      const ok = await request(['rev-a', 'plain']);
+      assert.equal(ok.requireDistinctModels, true);
+      assert.equal(ok.reviewerTaskIds.length, 2);
     } finally {
       await h.stop();
     }

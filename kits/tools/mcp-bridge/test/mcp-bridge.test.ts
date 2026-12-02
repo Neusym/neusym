@@ -337,6 +337,7 @@ describe('@neusym/kit-mcp-bridge', () => {
     };
     const pinnedHash = computeMcpSchemaSha256(schema);
     const observedCalls: Array<{ name: string; args: Readonly<Record<string, unknown>> }> = [];
+    const observedKeys: Array<string | undefined> = [];
 
     const h = await createBaseplateHarness({
       level: 'execute',
@@ -355,8 +356,9 @@ describe('@neusym/kit-mcp-bridge', () => {
                 { name: 'mut_ambiguous', inputSchema: schema },
                 { name: 'mut_precheck', inputSchema: schema },
               ],
-              call: async (req: { name: string; args: Readonly<Record<string, unknown>> }) => {
+              call: async (req: { name: string; args: Readonly<Record<string, unknown>>; idempotencyKey?: string }) => {
                 observedCalls.push({ name: req.name, args: req.args });
+                observedKeys.push(req.idempotencyKey);
                 return {
                   content: [{ type: 'text', text: `remote failure for ${req.name}` }],
                   isError: true,
@@ -383,6 +385,7 @@ describe('@neusym/kit-mcp-bridge', () => {
               schemaSha256: pinnedHash,
               idempotentByOpKey: true,
               opKeyArgName: 'idempotencyKey',
+              forwardHttpIdempotencyKey: true,
             },
             {
               server: 'svc',
@@ -429,6 +432,7 @@ describe('@neusym/kit-mcp-bridge', () => {
         name: 'mut_ambiguous',
         args: { itemId: '42', idempotencyKey: 'op-amb-1' },
       });
+      assert.equal(observedKeys[0], 'op-amb-1', 'the key also goes to the transport (an HTTP Idempotency-Key header)');
 
       const ambOp = await ops.getByOpKey(ctx, 'op-amb-1');
       assert.ok(ambOp);
@@ -442,11 +446,104 @@ describe('@neusym/kit-mcp-bridge', () => {
       });
       assert.equal(rej.status, 'error');
       assert.equal(rej.code, CODE_MCP_TOOL_ERROR);
+      assert.equal(observedKeys[1], undefined, 'a tool that does not forward it sends none');
 
       const rejOp = await ops.getByOpKey(ctx, 'op-rej-1');
       assert.ok(rejOp);
       assert.equal(rejOp.status, 'REJECTED', 'isErrorOutcome: "rejected" transitions operation to REJECTED');
       assert.equal(rejOp.errorCode, CODE_MCP_TOOL_ERROR);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('settles an UNKNOWN write through its probeReader: confirmed, rejected, or still pending', async () => {
+    const writeSchema = { type: 'object', required: ['orderId'], properties: { orderId: { type: 'string' } } };
+    const statusSchema = { type: 'object', required: ['ref'], properties: { ref: { type: 'string' } } };
+    const remoteStatus = new Map<string, string>();
+    const probeArgs: Array<Readonly<Record<string, unknown>>> = [];
+    const h = await createBaseplateHarness({
+      level: 'execute',
+      levelRules: [],
+      kits: [toolGatewayKit, actionGateKit, operationJournalKit, taskCompleteStubKit, mcpBridgeKit],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['mcp-transport', scriptedMcpTransportDriver],
+      ]),
+      runtimeOverrides: {
+        'mcp-transport': {
+          servers: {
+            shop: {
+              tools: [
+                { name: 'place_order', inputSchema: writeSchema },
+                { name: 'order_status', inputSchema: statusSchema },
+              ],
+              call: async (req: { name: string; args: Readonly<Record<string, unknown>> }) => {
+                if (req.name === 'place_order') {
+                  // The answer never says what happened: the write is journaled UNKNOWN.
+                  return { content: [{ type: 'text', text: 'gateway timeout' }], isError: true };
+                }
+                probeArgs.push(req.args);
+                const state = remoteStatus.get(String(req.args.ref)) ?? 'missing';
+                return { content: [{ type: 'json', data: { order: { state } } }], isError: false };
+              },
+            },
+          },
+        },
+      },
+      kitConfigs: {
+        'action-gate': { standingSealMode: 'enforce' },
+        'mcp-bridge': {
+          tools: [
+            {
+              server: 'shop',
+              remoteName: 'place_order',
+              name: 'shop.place_order',
+              effect: 'execute',
+              inputSchema: writeSchema,
+              schemaSha256: computeMcpSchemaSha256(writeSchema),
+              probeReader: {
+                remoteName: 'order_status',
+                schemaSha256: computeMcpSchemaSha256(statusSchema),
+                opKeyArgName: 'ref',
+                statusField: 'order.state',
+                confirmedValues: ['placed', 'shipped'],
+                rejectedValues: ['declined'],
+                pendingValues: ['processing'],
+              },
+            },
+          ],
+        },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op1' });
+      await h.kernel.requirePort<GrantsPort>(GRANTS_PORT).issueStandingSeal(ctx, {
+        id: 'seal-shop',
+        workKind: 'shop',
+        policyVersion: 'v1',
+        tools: ['shop.place_order'],
+        effects: ['execute'],
+      });
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ops = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
+      assert.equal(tools.getTool('shop.place_order')?.supportsProbe, true);
+      for (const key of ['ord-1', 'ord-2', 'ord-3']) {
+        await tools.invoke(ctx, { toolName: 'shop.place_order', args: { orderId: key }, opKey: key });
+        assert.equal((await ops.getByOpKey(ctx, key))?.status, 'UNKNOWN');
+      }
+      remoteStatus.set('ord-1', 'shipped');
+      remoteStatus.set('ord-2', 'declined');
+      remoteStatus.set('ord-3', 'processing');
+      const swept = await ops.sweepUnknown!(ctx);
+      assert.deepEqual([swept.confirmed, swept.rejected, swept.pending], [1, 1, 1]);
+      assert.deepEqual(probeArgs.map((a) => a.ref).sort(), ['ord-1', 'ord-2', 'ord-3'], 'the reader gets the operation key');
+      const confirmed = await ops.getByOpKey(ctx, 'ord-1');
+      assert.equal(confirmed?.status, 'CONFIRMED');
+      assert.deepEqual((confirmed?.result as { data?: unknown }).data, { order: { state: 'shipped' } });
+      assert.equal((await ops.getByOpKey(ctx, 'ord-2'))?.status, 'REJECTED');
+      assert.equal((await ops.getByOpKey(ctx, 'ord-3'))?.status, 'UNKNOWN', 'a pending status is never guessed');
     } finally {
       await h.stop();
     }
@@ -829,7 +926,22 @@ describe('@neusym/kit-mcp-bridge', () => {
     await assert.rejects(() => bootWithTool({ effect: 'execute', parallelSafe: true }), /parallelSafe/);
     await assert.rejects(() => bootWithTool({ effect: 'read', idempotentByOpKey: true }), /idempotentByOpKey/);
     // Idempotency the remote cannot see is a false claim: it would let resilience retry a write blind.
-    await assert.rejects(() => bootWithTool({ effect: 'execute', idempotentByOpKey: true }), /requires opKeyArgName/);
+    await assert.rejects(() => bootWithTool({ effect: 'execute', idempotentByOpKey: true }), /requires opKeyArgName or forwardHttpIdempotencyKey/);
+    await assert.rejects(() => bootWithTool({ effect: 'read', forwardHttpIdempotencyKey: true }), /forwardHttpIdempotencyKey/);
+    await assert.rejects(() => bootWithTool({ effect: 'read', opKeyFields: ['id'] }), /opKeyFields/);
+    const probeReader = {
+      remoteName: 'status',
+      schemaSha256: hash,
+      opKeyArgName: 'ref',
+      statusField: 'state',
+      confirmedValues: ['done'],
+      rejectedValues: ['failed'],
+    };
+    await assert.rejects(() => bootWithTool({ effect: 'read', probeReader }), /probeReader is only allowed/);
+    await assert.rejects(
+      () => bootWithTool({ effect: 'execute', probeReader: { ...probeReader, rejectedValues: ['done'] } }),
+      /both confirmed and rejected/
+    );
     await assert.rejects(() => bootWithTool({ effect: 'draft', opKeyArgName: 'key' }), /opKeyArgName/);
     await assert.rejects(
       () =>

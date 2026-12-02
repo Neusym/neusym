@@ -154,6 +154,18 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
         }
         // Tier-03 Independent Review check
         const review = handles.getPort<ReviewPort>(REVIEW_PORT);
+        if (!review && rt.requireReviewOnCleanupWhenUnbound) {
+          // Nothing can review the action, so a person approves it instead: a cleanup-tier action
+          // never passes unreviewed just because the review kit is not loaded.
+          if (await isApprovedAction(rt, ctx, proposal)) {
+            return { decision: 'abstain', commitEvents: [evaluatedEvent] };
+          }
+          return {
+            decision: 'require_approval',
+            code: CODE_UNDO_TIER_REVIEW_REQUIRED,
+            reason: `Action "${proposal.toolName}" (tier cleanup) needs an independent review, and no ${REVIEW_PORT} provider is bound: it requires explicit human approval instead.`,
+          };
+        }
         if (review) {
           const bindingHash = computeReviewBindingHash({
             subjectKind: 'action',

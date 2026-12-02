@@ -15,25 +15,29 @@ import { isJsonContentType } from './helpers.js';
 import { extractArchiveArtifactIds, extractChangeLabels, ruleMatches, verifiedArchiveIds } from './rules.js';
 import type { ReversibilityGateRuntime } from './types.js';
 
+/**
+ * The policies in force for the tenant: every active static policy, then every active tenant policy.
+ *
+ * Static policies (the operator's `staticPolicies` config) are a floor a tenant cannot lower: a
+ * tenant record with the same name, active or not, never removes or replaces one. An active tenant
+ * policy of that name applies as well, and since evaluation takes the strictest tier of all of them
+ * (`maxUndoTier`), it can only add to the floor.
+ */
 export const loadActivePolicies = async (
   rt: ReversibilityGateRuntime,
   ctx: RuntimeContext,
   store: { query<T>(collection: string, query: { index: string; values: readonly unknown[] }): Promise<readonly { data: T }[]> }
 ): Promise<ReversibilityPolicyRecord[]> => {
-  const { staticPolicies } = rt;
-  const merged = new Map<string, ReversibilityPolicyRecord>();
-  for (const sp of staticPolicies) {
-    if (sp.active) merged.set(sp.name, sp);
-  }
+  const floor = rt.staticPolicies.filter((sp) => sp.active).sort((a, b) => compareText(a.name, b.name));
   const docs = await store.query<ReversibilityPolicyRecord>(COLLECTION, {
     index: 'by_tenant',
     values: [ctx.tenantId],
   });
-  for (const d of docs) {
-    if (d.data.active) merged.set(d.data.name, d.data);
-    else merged.delete(d.data.name);
-  }
-  return [...merged.values()].sort((a, b) => compareText(a.name, b.name));
+  const tenant = docs
+    .map((d) => d.data)
+    .filter((p) => p.active)
+    .sort((a, b) => compareText(a.name, b.name));
+  return [...floor, ...tenant];
 };
 
 export const collectMutatedPathsAndDigests = async (
@@ -153,7 +157,7 @@ export const evaluateWithPolicies = (
     effectiveTier,
     matchedRuleIds: [...new Set(matchedRuleIds)],
     labels,
-    policyNames: policies.map((p) => p.name),
+    policyNames: [...new Set(policies.map((p) => p.name))],
     ...(unreadable ? { unreadableArchiveIds: [...unreadableArchiveIds] } : {}),
   };
 };

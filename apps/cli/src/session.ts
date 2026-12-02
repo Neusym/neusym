@@ -86,6 +86,11 @@ export interface OpenWorkspaceOptions {
   supplyChainRegistry?: string;
   /** When true, skips automatic boot-time tenant schema migrations (used by `neusym migrate --dry-run`). */
   skipBootMigrations?: boolean;
+  /**
+   * `manual` boots without automatic event delivery: nothing is delivered and no bus watcher starts
+   * (`neusym db migrate`, which prepares the database and touches no events). Default `auto`.
+   */
+  eventDelivery?: 'auto' | 'manual';
 }
 
 export interface WorkspaceSession {
@@ -215,7 +220,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
       ...(Object.keys(mergedKitConfigs).length > 0 ? { kitConfigs: mergedKitConfigs } : {}),
       levelRules: PLATFORM_LEVEL_RULES,
       spanSink,
-      eventDelivery: 'auto',
+      eventDelivery: options.eventDelivery ?? 'auto',
       onDeliveryIssue: (issue) => deliveryIssues.push(issue),
       ...(ws.observe ? { observe: ws.observe } : {}),
       ...(ws.resilience ? { resilience: ws.resilience } : {}),

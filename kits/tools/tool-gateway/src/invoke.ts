@@ -2,6 +2,8 @@ import { APPROVAL_SIGNAL_KIND, APPROVALS_PORT, type ApprovalsPort } from '@neusy
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   CODE_DECLASSIFICATION_SCHEMA_FAILED,
+  CODE_OP_KEY_FIELD_MISSING,
+  CODE_OPERATION_PROBE_DENIED,
   findDisallowedDeclassifiedContent,
   findUnsafeDeclassificationSchema,
   POINT_ACTION_AUTHORIZE,
@@ -18,11 +20,12 @@ import {
   stableJson,
   validateJsonValue,
   type ActionProposal,
-  type GuardTallyResult,
   type JsonSchema,
   type RuntimeContext,
 } from '@neusym/sdk';
-import { deepFreeze, isPlainObject, notStarted, redactedError } from './helpers.js';
+import { deepFreeze, isPlainObject, matchesToolPattern, notStarted, redactedError, resolveOpKey } from './helpers.js';
+import { precheckTargetRead } from './precheck.js';
+import { replayConfirmed } from './replay.js';
 import type { RegisteredTool, ToolGatewayRuntime } from './types.js';
 
 /**
@@ -36,21 +39,6 @@ export const readsTargetState = (registered: RegisteredTool, ctx: RuntimeContext
   registered.readTargetState !== undefined &&
   (registered.descriptor.effect === 'commit' || registered.descriptor.effect === 'execute') &&
   (ctx.mode ?? 'live') === 'live';
-
-/**
- * The read-only `action.authorize` precheck run before a live target read: level ceilings, kill
- * switches, taint guards, revoked grants, budgets and policy denials stop it BEFORE any credential
- * is leased or the external target is read. A denial is recorded (`guard.refused`) and returned;
- * anything else (allow, or an approval still to give) lets the read go ahead.
- */
-export const precheckTargetRead = async (
-  rt: ToolGatewayRuntime,
-  ctx: RuntimeContext,
-  proposal: ActionProposal
-): Promise<GuardTallyResult | undefined> => {
-  const precheck = await rt.handles.runGuards(POINT_ACTION_AUTHORIZE, ctx, proposal, { dryRun: true, recordDeny: true });
-  return precheck.decision === 'deny' ? precheck : undefined;
-};
 
 /**
  * Reads the current state of what a commit tool's call would change, and its digest. Only for
@@ -98,6 +86,27 @@ export const probeRegisteredTool = async (
   const { handles, declassificationAllowlist, maxDeclassifiedStringLength, maxDeclassifiedBytes } = rt;
   if (!registered?.probeOperation || (ctx.mode ?? 'live') !== 'live') {
     return undefined;
+  }
+  // The probe leases the tool's credential and reaches the live system, so the read-only precheck
+  // runs first, as a `read`: the probe changes nothing (a kill switch lets it settle outcomes), and
+  // without the operation key, whose UNKNOWN outcome is what the probe settles. A revoked scope, a
+  // tenant or actor mismatch or a policy denial stops it before anything is leased.
+  const denied = await precheckTargetRead(rt, ctx, {
+    toolName: registered.descriptor.name,
+    effect: 'read',
+    args: deepFreeze(structuredClone(input.args)),
+  });
+  if (denied) {
+    throw Object.assign(
+      new Error(
+        `Probing operation "${input.opKey}" of "${registered.descriptor.name}" was denied: ${denied.reason ?? 'action.authorize denied it.'}`
+      ),
+      {
+        code: CODE_OPERATION_PROBE_DENIED,
+        guardCode: denied.code ?? 'ACTION_DENIED',
+        ...(denied.decidedBy !== undefined ? { decidedBy: denied.decidedBy } : {}),
+      }
+    );
   }
   const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
   const credentialTarget = registered.descriptor.credentialTarget;
@@ -235,11 +244,26 @@ export const invokeTool = async (
     // the others (or the tool) see, and what executes is compared against exactly this copy.
     const authorizedArgs = deepFreeze(structuredClone(request.args));
     const authorizedArgsJson = stableJson(authorizedArgs);
+    // The operation key is fixed before any guard runs, so guards, the journal and the tool all
+    // see the one key this call is recorded and replayed under.
+    const keyed = resolveOpKey(ctx, tool, request, authorizedArgs);
+    if ('missing' in keyed) {
+      return {
+        status: 'invalid_args',
+        code: CODE_OP_KEY_FIELD_MISSING,
+        reason: `Tool "${tool.name}" keys its operations on ${tool.opKeyFields!.join(', ')}; this call has no ${keyed.missing.join(', ')}.`,
+      };
+    }
+    const opKey = keyed.opKey;
+    const keyedRequest: ToolInvocationRequest = opKey !== undefined ? { ...request, opKey } : request;
+    // An operation already done is answered from its record, before anything is spent on it again.
+    const replayed = await replayConfirmed(rt, ctx, tool, opKey, authorizedArgs);
+    if (replayed) return replayed;
     const baseProposal: ActionProposal = {
       toolName: tool.name,
       effect: tool.effect,
       args: authorizedArgs,
-      opKey: request.opKey,
+      opKey,
       ...(tool.idempotentByOpKey === true ? { idempotentByOpKey: true } : {}),
       goalId: request.goalId,
       goalRevision: request.goalRevision,
@@ -292,7 +316,7 @@ export const invokeTool = async (
         rt,
         ctx,
         tool,
-        request,
+        keyedRequest,
         {
           status: 'require_approval',
           code: auth.code ?? 'APPROVAL_REQUIRED',
@@ -353,7 +377,9 @@ export const invokeTool = async (
               ctx: execCtx,
               secretValue,
               ...(request.callId !== undefined ? { callId: request.callId } : {}),
-              ...(request.opKey !== undefined ? { opKey: request.opKey } : {}),
+              ...(opKey !== undefined ? { opKey } : {}),
+              ...(targetStateHash !== undefined ? { targetStateHash } : {}),
+              ...(request.tainted !== undefined ? { tainted: request.tainted } : {}),
             });
           } finally {
             // contract review #15: the credential was leased for this one call. A dynamic one is
@@ -491,13 +517,17 @@ export const invokeTool = async (
         };
       }
 
+      // Fails safe: connector content is untrusted unless the connector says otherwise. Under
+      // `requireAllowlistForTrustedRead` only an allowlisted tool may say so: third-party connector
+      // code that claims `untrusted: false` cannot keep the run clean on its own word.
+      const trustedClaimHonored =
+        !rt.requireAllowlistForTrustedRead || matchesToolPattern(tool.name, rt.trustedReadAllowlist);
       return {
         status: 'ok',
         data: safeData,
         ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}),
         ...(wait !== undefined ? { wait } : {}),
-        // Fails safe: connector content is untrusted unless the connector says otherwise.
-        untrusted: rawResult.untrusted !== false,
+        untrusted: rawResult.untrusted !== false || !trustedClaimHonored,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

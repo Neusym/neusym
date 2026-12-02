@@ -1,6 +1,6 @@
 import type { SkillsPort } from '@neusym/contract-skills';
 import { shadowKey } from './helpers.js';
-import { getActiveSkill, getSkill, listActiveSkills, listSkills, registerSkill, setActiveSkill } from './store.js';
+import { deactivateSkill, getActiveSkill, getSkill, listActiveSkills, listSkills, registerSkill, setActiveSkill } from './store.js';
 import type { SkillsRuntime } from './types.js';
 
 export function createSkillsPort(rt: SkillsRuntime): SkillsPort {
@@ -12,6 +12,7 @@ export function createSkillsPort(rt: SkillsRuntime): SkillsPort {
     setActiveSkill: (ctx, input) => setActiveSkill(rt, ctx, input),
     getActiveSkill: (ctx, name) => getActiveSkill(rt, ctx, name),
     listActiveSkills: (ctx) => listActiveSkills(rt, ctx),
+    deactivateSkill: (ctx, name) => deactivateSkill(rt, ctx, name),
     async setShadowSkillOverride(ctx, skillVersionId) {
       const key = shadowKey(ctx);
       if (skillVersionId === undefined) {

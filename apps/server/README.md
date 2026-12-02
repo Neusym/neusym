@@ -7,15 +7,17 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 ## Endpoints (Closed-Policy Routes)
 
 ### Health & Webhooks
-- `GET /health` — minimal public readiness probe (`{"status":"ok"}`; exposes no tenant data or kit inventory)
+- `GET /livez` · `GET /health` — public liveness: `200 {"status":"ok"}` while the process answers (no tenant data, no kit inventory)
+- `GET /readyz` — public readiness: asks every bound driver with a `checkReady` hook (`kernel.checkReadiness`: the Postgres store with one round trip, OpenBao's `sys/health`, the OIDC signing keys; `readinessTimeoutMs`, 2 s each) and, with `--watch`, whether the worker loop runs and its latest tick succeeded. `200 {"status":"ready","checks":{...}}` or `503 {"status":"not_ready","checks":{"store":"failed",...}}`: the body names checks only; the codes and messages go to `onReadinessChange` (the CLI logs them when readiness changes). An answer is reused for one second, so many probes cost one check
+- `GET /metrics` — Prometheus text (0.0.4) behind a scrape token of its own (`metricsToken`, `NEUSYM_METRICS_TOKEN`; `404` without one, `401` for any other token, an operator's included): `neusym_http_requests_total{method,route,status}`, `neusym_sse_active_streams`, `neusym_worker_tick_duration_seconds` (histogram), `neusym_worker_tick_failures_total`, `neusym_operations_unknown` (across the tenants the server knows, read at most every 15 s, at most 200 tenants), and `process_*` memory and CPU. No tenant id becomes a label
 - There is no web page: the operator UI is the terminal UI, `@neusym/tui` (`neusym-tui`), a client of the routes below. It holds the Bearer token in memory only and sends it as `Authorization: Bearer`; it sees what that token's roles allow.
 - `POST /webhooks/:source` — HMAC-SHA256 (`X-Neusym-Signature: sha256=<hex>`) signed, timestamp-windowed (`X-Neusym-Timestamp`), replay-checked (`X-Neusym-Event-Id`) trigger intake receiver (supports startup-validated `workerRole` and `agentDefId`)
 
 ### Tasks, Workers & Workspace Views
-- `GET /tasks` · `POST /tasks` · `GET /tasks/:id` · `POST /tasks/:id/run` · `POST /tasks/:id/cancel` — bounded task listing (`?status=&goalId=&workerRole=&actorId=&includeTrials=true&limit=&afterId=`, actor-scoped for clients) and task lifecycle with authenticated session-id binding (`403 SESSION_OWNER_MISMATCH`), client ownership checks, optional `acceptanceCriteria`, privileged `scopeId`, and explicit task cancellation (`409 TASK_ALREADY_TERMINAL` on terminal tasks)
+- `GET /tasks` · `POST /tasks` · `GET /tasks/:id` · `POST /tasks/:id/run` · `POST /tasks/:id/cancel` — bounded task listing (`?status=&goalId=&workerRole=&actorId=&includeTrials=true&includeShadow=true&limit=&afterId=`, actor-scoped for clients; held-out replay tasks, created in `shadow` mode, are listed and readable by operators only, with `includeShadow=true`) and task lifecycle with authenticated session-id binding (`403 SESSION_OWNER_MISMATCH`), client ownership checks, optional `acceptanceCriteria`, privileged `scopeId`, and explicit task cancellation (`409 TASK_ALREADY_TERMINAL` on terminal tasks)
 - `POST /workers/run-pending` · `GET /workers/queues[?role=<role>]...` — operator-only timer/worker tick trigger and per-queue depth inspection (`ready`, `leased`, `dead`) across `tasks` and role queues
 - `POST /workers/drain` — operator-only: stops leasing new jobs and waits up to `timeoutMs` (body, optional) for in-flight runs (`workers@1` `drain`; `503 PORT_UNAVAILABLE` when the worker kit has no `drain`)
-- With `--watch` (`workerLoop`), the server runs `runServerWorkerTick` on an adaptive timer: idle ticks back off from 50 ms up to `--worker-interval-ms` (default 2000 ms), queue notifications (`queue@1` `subscribe`) wake it at once, and each tick also sweeps `UNKNOWN` operations and stalled saga compensations for the tenants of the configured tokens and webhooks
+- With `--watch` (`workerLoop`), the server runs `runServerWorkerTick` on an adaptive timer: idle ticks back off from 50 ms up to `--worker-interval-ms` (default 2000 ms), queue notifications (`queue@1` `subscribe`) wake it at once, and each tick also sweeps `UNKNOWN` operations and stalled saga compensations for every tenant it knows: those of the configured tokens and webhooks, the seed tenants (`--seed-tenant`, `NEUSYM_SEED_TENANTS`, or `workerLoop.tenantIds`), and every tenant that has authenticated since start, OIDC bearers included. Each tenant is swept on its own: one that fails is reported (`workerLoop.onError`) and the others are still swept
 - `GET /waiting` — unified snapshot of pending approvals, unresolved `UNKNOWN`/`PREPARED` operations, and event delivery failures
 - `GET /workspace` (`?format=html`) · `GET /workspace/runs/:id` · `GET /workspace/tasks/:id/tree` — operator workspace snapshots, run views, and bounded breadth-first delegation task trees (clients may read status-only trees for their own actor-owned tasks)
 - `GET /events/stream` — tenant-scoped SSE stream with closed `EVENT_STREAM_FIELDS` payload projection, cursor resume (`Last-Event-ID` or `?afterSeq=`), tail-start default, and global/per-tenant stream caps
@@ -26,7 +28,7 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 - `GET /goals` · `POST /goals` · `GET /goals/:id` — bounded goal listing (`status`, `limit`), goal creation, and lookup
 
 ### Approvals, Operations & Audit
-- `GET /approvals` · `GET /approvals/:id` · `GET /approvals/:id/target-state` · `POST /approvals/:id/decide` — human approval inbox, live target-state hash lookup (`readTargetState`), and bound decision API (`403` on self-approval or insufficient role, `409` on stale/expired/target-state-changed approvals)
+- `GET /approvals` · `GET /approvals/:id` · `GET /approvals/:id/target-state` · `POST /approvals/:id/decide` — human approval inbox, live target-state hash lookup (`readTargetState`), and bound decision API (`403` on self-approval or insufficient role, `409` on stale/expired/target-state-changed approvals). For an approval bound to its target's state, `decide` reads the target itself and approves only for the live state: a `currentTargetStateHash` the client sends must be that state's (else `409 APPROVAL_TARGET_STATE_CHANGED`, request untouched), and a live state that moved since the request marks it stale (`409`)
 - `GET /operations` · `POST /operations/:opKey/reconcile` — external operation inspection and `UNKNOWN`/`PREPARED` reconciliation
 - `POST /operations/sweep-unknown` — operator-only probe sweep of `UNKNOWN` operations (`operations@1` `sweepUnknown`, optional `{ "limit": n }`)
 - `GET /audit` · `GET /audit/verify[?anchor=<seq>:<hash>]` · `GET /audit/anchor` — hash-chained audit ledger queries, chain verification, and pullable external anchors
@@ -44,7 +46,8 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 
 ### Proposals & Releases
 - `GET /proposals` · `GET /proposals/:id` · `POST /proposals/draft` · `POST /proposals/:id/reject` — inspect, draft, and reject versioned proposals (`agent_def`, `skill`, `rule_table`, `model_route`, `constraint_set`)
-- `GET /releases` · `GET /releases/active` · `GET /releases/:id` · `POST /releases` · `POST /releases/:id/evaluate` · `POST /releases/:id/promote` · `POST /releases/rollback` · `POST /releases/:id/revoke` — full release candidate, replay/async trial gate evaluation, promotion, rollback (body `name`, optional `toReleaseId` and `reason`), and revocation lifecycle
+- `GET /proposals/route-defects[?limit=n]` — recurring tagged defects mapped to the target kind (and name) that owns each fix, or the operator action a tool gap needs
+- `GET /releases` · `GET /releases/active` · `GET /releases/:id` · `POST /releases` · `POST /releases/:id/evaluate` · `POST /releases/:id/promote` · `POST /releases/rollback` · `POST /releases/:id/revoke` · `POST /releases/:id/canary` · `GET /releases/:name/canary` · `POST /releases/:name/canary/abort` — full release candidate, replay/async trial gate evaluation, promotion, rollback (body `name`, optional `toReleaseId` and `reason`), revocation, and canary lifecycle (start with optional `evalRunId`, `criteria`, `policy`; abort with a `reason`; `409 CANARY_NOT_ACTIVE` when there is none)
 
 ### Memory, Blackboard, Budget & Retention
 - `GET /memory/claims` · `GET /memory/claims/:id` · `POST /memory/claims/:id/verify` · `POST /memory/claims/:id/invalidate` — inspect, verify, and invalidate candidate memory claims (`Z14`)
@@ -78,7 +81,7 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 - `GET /.well-known/agent-card.json` · `POST /a2a/v1/rpc` — Bearer-authenticated A2A v1.0 Agent Card discovery (served without a token only when `exposePublicAgentCard: true`) and JSON-RPC 2.0 endpoint (`message/send`, `tasks/get`, `tasks/cancel`; `a2a@1`, Enterprise)
 
 ### Admin
-- `POST /admin/reload` — operator-only zero-downtime workspace reload (permission `admin:reload` for scoped tokens). The host passes `reloadWorkspace` (and `getKernel`) to `createOperatorServer`, typically from `@neusym/loader`'s `KernelSupervisor`, which boots a shadow kernel from the current workspace files, swaps it in, then drains (`workers@1` `drain`) and closes the old one. Answers `{ reloaded, generation, level, kits }`; a failed shadow boot is `400 RELOAD_FAILED` and the previous generation keeps serving. The `neusym-server` binary configures no reload, so there it answers `501 RELOAD_NOT_CONFIGURED`
+- `POST /admin/reload` — operator-only zero-downtime workspace reload (permission `admin:reload` for scoped tokens). The host passes `reloadWorkspace` (and `getKernel`) to `createOperatorServer`, typically from `@neusym/loader`'s `KernelSupervisor`, which boots a shadow kernel from the current workspace files, swaps it in, then drains (`workers@1` `drain`) and closes the old one. Answers `{ reloaded, generation, level, kits }`; a failed shadow boot is `400 RELOAD_FAILED` and the previous generation keeps serving. The `neusym-server` binary runs its workspace under a `KernelSupervisor`, registers the webhook producers on every generation, and reloads on `SIGHUP` too; event streams and the `--watch` loop's queue wakeups move to the new kernel. Server options (tokens, webhooks, queue roles) are read once at start
 
 ## Embedding a Worker Host (relay proxy pattern)
 
@@ -110,7 +113,11 @@ Every response sets strict security headers (`Content-Security-Policy: default-s
 
 **Fine-grained permissions.** A principal may carry `permissions` (a static `tokens` entry, or an `identity@1` principal). Without them, the route's roles alone decide. With them, the caller must pass the role check and also hold the route's permission: `requiredPermissions` from the policy entry (`admin:reload`), else `deriveRoutePermission` (`<domain>:read` for ids ending in `list`/`get`/`content`/`active`/`status`, otherwise `<domain>:<rest of the id>`, e.g. `approvals:decide`, `budget:kill_switch_set`). `*` and `<domain>:*` match too; a miss is `403 INSUFFICIENT_PERMISSIONS`. Permissions never widen roles: a `client` token with `["*"]` still cannot reach operator routes.
 
-An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and the error itself goes to `createOperatorServer`'s `onInternalError(err, { method, path })`. `neusym-server` writes those to stderr with a timestamp and stack, together with failed `--watch` worker ticks (`workerLoop.onError`) and failed automatic event deliveries (`openServerWorkspace`'s `onDeliveryIssue`).
+**Webhooks across replicas.** Each server keeps the event ids it admitted for the replay window in memory, a first gate. The authority is `intake@1`: it records every admitted `(source, event id)` in the store, created with compare-and-set, and answers a repeat `deduplicated` (`409 WEBHOOK_REPLAY`) for good. So replicas sharing a store admit a delivery once between them, and a restart forgets none (`test/webhook-replicas.test.ts`).
+
+**Rate limits behind a proxy.** Requests are counted per client address (`rateLimit`, 600 a minute by default), then per principal once authenticated. Behind a reverse proxy every request comes from the proxy, so list it in `trustedProxies` (`NEUSYM_TRUSTED_PROXIES`, addresses or CIDR ranges, comma-separated): from those peers only, `X-Forwarded-For` is read from the right and the first address that is not a trusted proxy is the client. From any other peer the header is ignored, so a client cannot pick its own bucket. The counts live in the process by default; a host running replicas can pass `rateLimiter`, a `ServerRateLimiter` backed by a store they share, so the limit holds across them (a limiter that throws lets the request through and is reported to `onInternalError`).
+
+An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and the error itself goes to `createOperatorServer`'s `onInternalError(err, { method, path, requestId })`. Every response carries `X-Request-Id`: the caller's own when it sends a well-formed one (up to 128 of `A-Z a-z 0-9 . _ : -`), else one the server makes, so a client or proxy can find its request in the logs. `neusym-server` writes those errors to stderr with their stack, together with failed `--watch` worker ticks (`workerLoop.onError`), failed automatic event deliveries (`openServerWorkspace`'s `onDeliveryIssue`), readiness changes and reloads: as timestamped text lines, or with `NEUSYM_LOG_FORMAT=json` one JSON object per line (`time`, `level`, `msg`, fields such as `requestId` and `tenantId`, and `err` with `name`, `message`, `code`, `stack`).
 
 | Code | Status | Typical Cause |
 |---|---|---|
@@ -123,7 +130,7 @@ An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and t
 | `ARTIFACT_TOO_LARGE` | 413 | Artifact exceeds `maxArtifactResponseBytes` (default 1 MiB), rejected before reading blob |
 | `RATE_LIMITED` / `STREAM_LIMIT_REACHED` | 429 | Per-IP/principal rate limit or SSE connection limit (`64` global / `8` per tenant) exceeded |
 | `INTERNAL_ERROR` | 500 | Unmapped internal error (raw message never echoed) |
-| `RELOAD_NOT_CONFIGURED` | 501 | `POST /admin/reload` on a server created without `reloadWorkspace` (always so for the `neusym-server` binary) |
+| `RELOAD_NOT_CONFIGURED` | 501 | `POST /admin/reload` on a server created without `reloadWorkspace` |
 | `PORT_UNAVAILABLE` / `SERVER_OVERLOADED` / `IDENTITY_PROVIDER_UNAVAILABLE` | 503 | Required kit port unloaded, concurrency cap reached, or `identity@1` provider unreachable |
 
 `GET /artifacts/:id/content` answers `text/plain; charset=utf-8` for text, `application/json` for JSON, and `application/octet-stream` otherwise, always as an attachment. Content decoding as UTF-8 is always redacted via warmed `secrets@1`.
@@ -131,6 +138,7 @@ An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and t
 ## Event Stream (`GET /events/stream`)
 
 - **Frames:** `id: <seq>`, `event: <type>`, `data: <json>` carrying the envelope plus only scalar fields listed in `EVENT_STREAM_FIELDS`. Starts at tail when no cursor is supplied; resumes via `Last-Event-ID` or `?afterSeq=`. Streams cap at `maxEventStreamSeconds` (900) so clients reconnect and re-authenticate.
+- **Push, not polling:** A stream reads its tenant's log as soon as the kernel says it changed (`watchEvents`: a commit in this process, or, on the Postgres bus, one another replica made). A fallback read every `eventStreamPollMs` (15 s) catches anything no hint named; a full page of 200 events is followed by the next read at once.
 - **Global `seq`:** One monotonic counter numbers events across the store while queries filter strictly to the caller's tenant. Treat `seq` as an opaque increasing resume cursor—do not infer loss from gaps.
 - **Browser Clients & BFF Pattern:** The server reads tokens exclusively from `Authorization: Bearer` (never cookies or query strings), sends **no CORS headers**, and exposes **no `OPTIONS` route**. Browser applications should read streams via `fetch()` from the same origin or through a Backend-for-Frontend (BFF) / reverse proxy that manages OIDC session cookies and relays `Authorization` + `Last-Event-ID`. The terminal UI (`@neusym/tui`) needs none of this: it is not a browser and sends the token only as `Authorization: Bearer`.
 
@@ -141,12 +149,16 @@ An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and t
 | `NEUSYM_OPERATOR_TOKEN` | Registers a static bearer token (actor `operator`, roles `operator`, `approver`, `client`, no `permissions`). Required unless the workspace profile binds an `identity@1` driver. |
 | `LOCAL_API_TOKEN` | Token accepted by `@neusym/driver-identity-local-token`; with that driver, `neusym-server` refuses to start unless this or `NEUSYM_OPERATOR_TOKEN` is set. |
 | `NEUSYM_TENANT_ID` | Tenant of the registered operator token and default webhook tenant (default `default`); also default vetting tenant. |
-| `NEUSYM_SEED_TENANTS` | Comma-separated tenants (added to repeatable `--seed-tenant`) that receive declarative domain seeds and boot-time kit data migrations. |
+| `NEUSYM_SEED_TENANTS` | Comma-separated tenants (added to repeatable `--seed-tenant`) that receive declarative domain seeds and boot-time kit data migrations, and that the `--watch` worker loop sweeps from the start. |
 | `NEUSYM_PACKAGE_LOCK` | Path to `neusym.lock.json` verified before importing kits, drivers, contracts, connectors, or domain files. |
 | `NEUSYM_TRUSTED_PUBKEYS` | Trusted Ed25519 public keys (`<keyId>=<key>;...` or a JSON object). When set, boot requires a lock signed by one of them (`PACKAGE_UNTRUSTED` / `SIGNATURE_INVALID`). |
 | `NEUSYM_SUPPLY_CHAIN_REGISTRY` | Registry name passed to `supply-chain@1.checkInstall` for pack connectors. |
 | `NEUSYM_SUPPLY_CHAIN_TENANT_ID` | Tenant whose vetting records `checkInstall` reads (default `NEUSYM_TENANT_ID`, then `default`); also the boot-migration tenant when no seed tenants are given. |
 | `NEUSYM_WEBHOOKS_JSON` | Inline webhook source config when `--webhooks <file>` is not supplied. |
+| `NEUSYM_METRICS_TOKEN` | Turns on `GET /metrics` for scrapers sending `Authorization: Bearer <this token>`. |
+| `NEUSYM_TLS_CERT_FILE` / `NEUSYM_TLS_KEY_FILE` | PEM certificate chain and key: the server speaks HTTPS itself (TLS 1.2 and up) and reads both files again on `SIGHUP`, so a renewed certificate is served without a restart. Set both or neither; without them, terminate TLS in a proxy or sidecar in front. |
+| `NEUSYM_LOG_FORMAT` | `json` writes one JSON object per log line instead of text. |
+| `NEUSYM_TRUSTED_PROXIES` | Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` names the client for rate limits (`trustedProxies`). |
 
 Programmatic options on `openServerWorkspace(dir, options)` take precedence over environment variables.
 

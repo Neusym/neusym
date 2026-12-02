@@ -6,10 +6,11 @@ import { describe, it } from 'node:test';
 import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
 import { IDENTITY_PORT, type IdentityDriver } from '@neusym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
+import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
 import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@neusym/contract-scheduler';
 import { SUPPLY_CHAIN_PORT, type SupplyChainPort } from '@neusym/contract-supply-chain';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { POINT_ACTION_EXECUTE, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { createLocalTokenIdentityDriver } from '@neusym/driver-identity-local-token';
 import { computePackageDigest } from '@neusym/loader';
 import {
@@ -19,6 +20,7 @@ import {
   openServerWorkspace,
   parseWebhookConfig,
   registerWebhookProducers,
+  runServerWorkerTick,
   signWebhookPayload,
 } from '../src/index.js';
 
@@ -960,11 +962,175 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       });
       assert.equal(decideStale.status, 409);
       assert.equal(((await decideStale.json()) as { error: string }).error, 'APPROVAL_TARGET_STATE_CHANGED');
+
+      // The server reads the target itself: echoing the hash stored at request time (what an
+      // approver who never looked would send) does not approve a target that has since changed.
+      invoiceState = { invoiceId: 'INV-44', amount: 10, status: 'unpaid' };
+      const invokeRes3 = await tools.invoke(aliceCtx, { toolName: 'billing.pay_invoice', args: { invoiceId: 'INV-44' } });
+      const approvalId3 = invokeRes3.wait!.ref;
+      const stored3 = ((await (await fetch(`${url}/approvals/${approvalId3}`, { headers: { authorization: 'Bearer tok-bob' } })).json()) as {
+        approval: { targetStateHash: string };
+      }).approval.targetStateHash;
+      invoiceState = { invoiceId: 'INV-44', amount: 10_000, status: 'unpaid' };
+      const echoed = await fetch(`${url}/approvals/${approvalId3}/decide`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-bob', 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'approved', currentTargetStateHash: stored3 }),
+      });
+      assert.equal(echoed.status, 409);
+      assert.equal(((await echoed.json()) as { error: string }).error, 'APPROVAL_TARGET_STATE_CHANGED');
+      const after3 = (await (await fetch(`${url}/approvals/${approvalId3}`, { headers: { authorization: 'Bearer tok-bob' } })).json()) as {
+        approval: { status: string };
+      };
+      assert.equal(after3.approval.status, 'stale');
+
+      // A hash of some other state is refused without touching the request; with none, the
+      // server's own reading decides.
+      const invokeRes4 = await tools.invoke(aliceCtx, { toolName: 'billing.pay_invoice', args: { invoiceId: 'INV-44' } });
+      const approvalId4 = invokeRes4.wait!.ref;
+      const wrongShown = await fetch(`${url}/approvals/${approvalId4}/decide`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-bob', 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'approved', currentTargetStateHash: 'f'.repeat(64) }),
+      });
+      assert.equal(wrongShown.status, 409);
+      const pending4 = (await (await fetch(`${url}/approvals/${approvalId4}`, { headers: { authorization: 'Bearer tok-bob' } })).json()) as {
+        approval: { status: string };
+      };
+      assert.equal(pending4.approval.status, 'pending');
+      const serverRead = await fetch(`${url}/approvals/${approvalId4}/decide`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-bob', 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'approved' }),
+      });
+      assert.equal(serverRead.status, 200);
     } finally {
       await srv.close();
       await ws.close();
       rmSync(wsDir, { recursive: true, force: true });
     }
+  });
+
+  it('shows held-out replay tasks (shadow mode) to operators only, in listings and by id', async () => {
+    const wsDir = createTempCommitWorkspace();
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [{ text: 'ok' }] }, vault: { env: {} } },
+    });
+    const tasks = ws.kernel.requirePort<TasksPort>(TASKS_PORT);
+    const shadow = await tasks.createTask(ws.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice', mode: 'shadow' }), {
+      prompt: 'Held-out case: what is the refund window?',
+    });
+    const live = await tasks.createTask(ws.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' }), { prompt: 'Live work' });
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      tokens: {
+        'tok-alice': { tenantId: 'tenant-a', actorId: 'alice', roles: ['client'] },
+        'tok-approver': { tenantId: 'tenant-a', actorId: 'carol', roles: ['approver'] },
+        'tok-op': { tenantId: 'tenant-a', actorId: 'ops', roles: ['operator'] },
+      },
+    });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const ids = async (token: string, query = '') =>
+        ((await (await fetch(`${url}/tasks${query}`, { headers: { authorization: `Bearer ${token}` } })).json()) as {
+          tasks: Array<{ id: string }>;
+        }).tasks.map((t) => t.id);
+      assert.deepEqual(await ids('tok-alice', '?includeShadow=true'), [live.id], 'a client never lists them');
+      assert.deepEqual(await ids('tok-approver', '?includeShadow=true'), [live.id], 'nor does an approver');
+      assert.deepEqual(await ids('tok-op'), [live.id], 'not listed by default');
+      assert.deepEqual((await ids('tok-op', '?includeShadow=true')).sort(), [live.id, shadow.id].sort());
+      const byId = (token: string) => fetch(`${url}/tasks/${shadow.id}`, { headers: { authorization: `Bearer ${token}` } });
+      assert.equal((await byId('tok-alice')).status, 404, 'its own actor cannot read it either');
+      assert.equal((await byId('tok-op')).status, 200);
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('the worker loop sweeps a tenant known only through OIDC once it authenticates, and keeps sweeping others when one fails', async () => {
+    const wsDir = createTempCommitWorkspace();
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [{ text: 'ok' }] }, vault: { env: {} } },
+    });
+    const tools = ws.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+    let probes = 0;
+    tools.registerTool({
+      name: 'erp.post',
+      description: 'Posts to the ERP',
+      effect: 'execute',
+      inputSchema: { type: 'object', properties: {} },
+      execute: () => ({ data: {} }),
+      probeOperation: () => {
+        probes++;
+        return { status: 'CONFIRMED', data: { posted: true } };
+      },
+    });
+    // An ambiguous write left UNKNOWN in a tenant no static token or webhook names.
+    const tenantCtx = ws.kernel.createContext({ tenantId: 'tenant-oidc', actorId: 'agent' });
+    await assert.rejects(
+      ws.kernel.runIntercepts(POINT_ACTION_EXECUTE, tenantCtx, { toolName: 'erp.post', effect: 'execute', args: {}, opKey: 'erp-1' }, async () => {
+        throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+      })
+    );
+    const operations = ws.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
+    assert.equal((await operations.getByOpKey(tenantCtx, 'erp-1'))?.status, 'UNKNOWN');
+
+    const tickErrors: unknown[] = [];
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      identity: {
+        async verifyBearer(token: string) {
+          return token === 'oidc-jwt'
+            ? { authenticated: true as const, principal: { tenantId: 'tenant-oidc', actorId: 'sso-user', roles: ['operator'] } }
+            : { authenticated: false as const, reason: 'unknown token' };
+        },
+      } as unknown as IdentityDriver,
+      workerLoop: { enabled: true, intervalMs: 20, onError: (err) => tickErrors.push(err) },
+    });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(probes, 0, 'nobody knows the tenant yet');
+      const res = await fetch(`${url}/tasks`, { headers: { authorization: 'Bearer oidc-jwt' } });
+      assert.equal(res.status, 200);
+      const deadline = Date.now() + 3_000;
+      while ((await operations.getByOpKey(tenantCtx, 'erp-1'))?.status !== 'CONFIRMED' && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.equal((await operations.getByOpKey(tenantCtx, 'erp-1'))?.status, 'CONFIRMED');
+      assert.equal(probes, 1);
+      assert.deepEqual(tickErrors, []);
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+
+    // One tenant's failing sweep does not stop the next tenant's.
+    const swept: string[] = [];
+    const failures: string[] = [];
+    const fakeKernel = {
+      settleEvents: async () => undefined,
+      drainEvents: async () => undefined,
+      createContext: (c: { tenantId: string }) => c,
+      getPort: (name: string) =>
+        name === OPERATIONS_PORT
+          ? {
+              sweepUnknown: async (ctx: { tenantId: string }) => {
+                if (ctx.tenantId === 'broken') throw new Error('store unreachable');
+                swept.push(ctx.tenantId);
+                return { scanned: 0, confirmed: 0, rejected: 0, pending: 0, escalated: 0, promoted: 0 };
+              },
+            }
+          : undefined,
+    } as unknown as Parameters<typeof runServerWorkerTick>[0];
+    await runServerWorkerTick(fakeKernel, { tenantIds: ['a', 'broken', 'c'], onTenantError: (t) => failures.push(t) });
+    assert.deepEqual(swept, ['a', 'c']);
+    assert.deepEqual(failures, ['broken']);
   });
 
   it('allows operators to run client-owned tasks under the task actor, enforces rate limits/prompt cap, and validates CLI auth & webhooks', async () => {
@@ -1435,7 +1601,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     const kernel = Object.create(ws.kernel, {
       getPort: { value: (port: string) => (port === APPROVALS_PORT ? broken : ws.kernel.getPort(port)) },
     }) as typeof ws.kernel;
-    const seen: { err: unknown; method: string; path: string }[] = [];
+    const seen: { err: unknown; method: string; path: string; requestId?: string }[] = [];
     let throwInListener = false;
     const srv = createOperatorServer({
       kernel,
@@ -1451,7 +1617,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       const res = await fetch(`${url}/approvals?status=pending`, { headers: auth });
       assert.equal(res.status, 500);
       assert.deepEqual(await res.json(), { error: 'INTERNAL_ERROR', message: 'Internal server error.' });
-      assert.deepEqual(seen, [{ err: failure, method: 'GET', path: '/approvals' }]);
+      assert.deepEqual(seen, [{ err: failure, method: 'GET', path: '/approvals', requestId: res.headers.get('x-request-id') }]);
 
       // Errors the server raises on purpose (here a 401) are the client's answer, not an internal failure.
       assert.equal((await fetch(`${url}/approvals`)).status, 401);

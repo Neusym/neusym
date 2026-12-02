@@ -199,6 +199,15 @@ export interface IssueContextInput {
 export interface DeploymentInfo {
   readonly level: WorkspaceLevel;
   readonly kits: readonly { readonly id: string; readonly version: string }[];
-  /** One per bound driver port, for example `{ port: 'store@1', id: 'store-sqlite', version: '0.1.0' }`. */
-  readonly drivers: readonly { readonly port: string; readonly id: string; readonly version: string }[];
+  /**
+   * One per bound driver port, for example `{ port: 'store@1', id: 'store-sqlite', version: '0.1.0',
+   * capabilities: ['dialect:sqlite', 'durable', 'fencing'] }`, so a kit can check what its port's
+   * provider guarantees (a journal that must survive a restart needs a `durable` store).
+   */
+  readonly drivers: readonly {
+    readonly port: string;
+    readonly id: string;
+    readonly version: string;
+    readonly capabilities?: readonly string[];
+  }[];
 }

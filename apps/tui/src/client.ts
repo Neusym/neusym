@@ -20,6 +20,13 @@ export interface TaskRow {
   readonly updatedAt?: string;
 }
 
+/** `GET /approvals/:id/target-state`: the target's current state, its hash, and whether it changed. */
+export interface TargetStateView {
+  readonly state: unknown;
+  readonly hash: string;
+  readonly changed: boolean;
+}
+
 export interface ApprovalRow {
   readonly id: string;
   readonly status: string;
@@ -256,12 +263,31 @@ export class NeusymClient {
     return (await this.request<{ approvals?: readonly ApprovalRow[] }>('GET', '/approvals?status=pending')).approvals ?? [];
   }
 
-  async decide(approval: ApprovalRow, decision: 'approved' | 'rejected', reason: string): Promise<void> {
+  /**
+   * Decides an approval. For one bound to its target's state, `currentTargetStateHash` is the hash
+   * of the state the person was shown (`targetState`), never the hash stored at request time: the
+   * server reads the target again and refuses a decision made on a state that is not the current one.
+   */
+  async decide(
+    approval: ApprovalRow,
+    decision: 'approved' | 'rejected',
+    reason: string,
+    currentTargetStateHash?: string
+  ): Promise<void> {
     await this.request('POST', `/approvals/${encodeURIComponent(approval.id)}/decide`, {
       decision,
       reason,
-      ...(decision === 'approved' && approval.targetStateHash !== undefined ? { currentTargetStateHash: approval.targetStateHash } : {}),
+      ...(decision === 'approved' && currentTargetStateHash !== undefined ? { currentTargetStateHash } : {}),
     });
+  }
+
+  /** The current state of what an approval's call would change, as the server reads it now. */
+  async targetState(approvalId: string): Promise<TargetStateView | undefined> {
+    const body = await this.request<{ targetState?: TargetStateView | null }>(
+      'GET',
+      `/approvals/${encodeURIComponent(approvalId)}/target-state`
+    );
+    return body.targetState ?? undefined;
   }
 
   async operations(): Promise<readonly OperationRow[]> {

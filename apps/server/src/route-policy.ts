@@ -1,10 +1,17 @@
-export type RouteAuthMode = 'public' | 'webhook_hmac' | 'bearer';
+/**
+ * How a route authenticates: none (`public`: health probes), a signed webhook, a Bearer principal, or
+ * the scrape token of its own that `GET /metrics` takes (`metrics_token`).
+ */
+export type RouteAuthMode = 'public' | 'webhook_hmac' | 'bearer' | 'metrics_token';
 export type RouteAccess = 'read' | 'write';
 export type RouteRole = 'operator' | 'approver' | 'client';
 
 export interface ServerRoutePolicy {
   readonly id:
     | 'health'
+    | 'livez'
+    | 'readyz'
+    | 'metrics'
     | 'admin.reload'
     | 'webhooks.receive'
     | 'tasks.list'
@@ -38,6 +45,7 @@ export interface ServerRoutePolicy {
     | 'goals.get'
     | 'proposals.list'
     | 'proposals.get'
+    | 'proposals.route_defects'
     | 'proposals.draft'
     | 'proposals.reject'
     | 'releases.list'
@@ -48,6 +56,9 @@ export interface ServerRoutePolicy {
     | 'releases.evaluate'
     | 'releases.promote'
     | 'releases.revoke'
+    | 'releases.canary.start'
+    | 'releases.canary.get'
+    | 'releases.canary.abort'
     | 'evals.suites.list'
     | 'evals.suites.configure'
     | 'evals.cases.list'
@@ -180,6 +191,9 @@ export function principalHasPermission(
 
 export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
   { id: 'health', method: 'GET', segments: ['health'], auth: 'public', access: 'read' },
+  { id: 'livez', method: 'GET', segments: ['livez'], auth: 'public', access: 'read' },
+  { id: 'readyz', method: 'GET', segments: ['readyz'], auth: 'public', access: 'read' },
+  { id: 'metrics', method: 'GET', segments: ['metrics'], auth: 'metrics_token', access: 'read' },
   {
     id: 'webhooks.receive',
     method: 'POST',
@@ -479,6 +493,16 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     access: 'read',
     port: 'proposals@1',
   },
+  // Declared before `:id` so the static segment wins.
+  {
+    id: 'proposals.route_defects',
+    method: 'GET',
+    segments: ['proposals', 'route-defects'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'proposals@1',
+  },
   {
     id: 'proposals.get',
     method: 'GET',
@@ -574,6 +598,34 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     id: 'releases.revoke',
     method: 'POST',
     segments: ['releases', ':id', 'revoke'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'releases@1',
+  },
+  // Canaries: started on a release by id; read and stopped by release name.
+  {
+    id: 'releases.canary.start',
+    method: 'POST',
+    segments: ['releases', ':id', 'canary'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'releases@1',
+  },
+  {
+    id: 'releases.canary.get',
+    method: 'GET',
+    segments: ['releases', ':name', 'canary'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'releases@1',
+  },
+  {
+    id: 'releases.canary.abort',
+    method: 'POST',
+    segments: ['releases', ':name', 'canary', 'abort'],
     auth: 'bearer',
     roles: ['operator'],
     access: 'write',
@@ -1355,6 +1407,8 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'BUDGET_TOKENS_EXCEEDED',
   'BUDGET_VELOCITY_EXCEEDED',
   'CAPTURE_NOT_ALLOWED',
+  'CANARY_APPROVAL_REQUIRED',
+  'CANARY_NOT_ACTIVE',
   'CAS_CONFLICT',
   'CONVERGENCE_NOT_FOUND',
   'DEFECT_NOT_DEFINED',
@@ -1500,6 +1554,9 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'STREAM_LIMIT_REACHED',
   'TASK_ACTOR_MISMATCH',
   'TASK_ALREADY_TERMINAL',
+  'TARGET_STATE_ARGS_REDACTED',
+  'TARGET_STATE_READ_DENIED',
+  'TARGET_STATE_UNREADABLE',
   'TASK_NOT_FOUND',
   'TOKENS_RESERVED',
   'TRIAL_TARGET_NOT_FOUND',

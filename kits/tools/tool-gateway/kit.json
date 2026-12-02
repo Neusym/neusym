@@ -10,6 +10,7 @@
   "requires": [],
   "optional": [
     "approvals@1",
+    "operations@1",
     "secrets@1"
   ],
   "owns": [],
@@ -61,6 +62,20 @@
         "maximum": 65536,
         "default": 8192,
         "description": "Maximum serialized UTF-8 byte size of a declassified tool output payload."
+      },
+      "requireAllowlistForTrustedRead": {
+        "type": "boolean",
+        "default": false,
+        "description": "When true, a tool's own untrusted: false is honored only for tools in trustedReadAllowlist: any other tool's output counts as untrusted (and taints the run) unless an allowlisted declassifies policy cleared it. Turn it on where connectors are third-party code."
+      },
+      "trustedReadAllowlist": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default": [],
+        "description": "Tools whose own untrusted: false is honored under requireAllowlistForTrustedRead: exact names, or a namespace as \"prefix.*\" (\"delegation.*\")."
       }
     }
   }

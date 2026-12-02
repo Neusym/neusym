@@ -2,6 +2,7 @@ import { ARTIFACTS_CONTRACT } from '@neusym/contract-artifacts';
 import { CONVERGENCE_CONTRACT } from '@neusym/contract-convergence';
 import { DELEGATION_CONTRACT } from '@neusym/contract-delegation';
 import { DIAGNOSTICS_CONTRACT } from '@neusym/contract-diagnostics';
+import { EXECUTOR_CONTRACT } from '@neusym/contract-executor';
 import { GOALS_CONTRACT } from '@neusym/contract-goals';
 import { NOTIFIER_CONTRACT } from '@neusym/contract-notifier';
 import { REVIEW_CONTRACT, REVIEW_EVENTS, REVIEW_PORT, type ReviewQuorumMode } from '@neusym/contract-review';
@@ -26,6 +27,7 @@ export const independentReviewKit: KitDefinition = {
       TASKS_CONTRACT,
       ARTIFACTS_CONTRACT,
       DELEGATION_CONTRACT,
+      EXECUTOR_CONTRACT,
       NOTIFIER_CONTRACT,
       TOOLS_CONTRACT,
       DIAGNOSTICS_CONTRACT,
@@ -45,6 +47,7 @@ export const independentReviewKit: KitDefinition = {
         ? config.minApproveCount
         : undefined;
     const requireDistinctAgentDefs = config.requireDistinctAgentDefs === true;
+    const requireDistinctModels = config.requireDistinctModels === true;
     const reviewTimeoutMs =
       typeof config.reviewTimeoutMs === 'number' && Number.isFinite(config.reviewTimeoutMs) && config.reviewTimeoutMs > 0
         ? Math.floor(config.reviewTimeoutMs)
@@ -71,6 +74,7 @@ export const independentReviewKit: KitDefinition = {
       quorumMode,
       minApproveCount,
       requireDistinctAgentDefs,
+      requireDistinctModels,
       reviewTimeoutMs,
       reviewerRole,
       reviewerAgentDefIds,

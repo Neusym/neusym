@@ -5,6 +5,7 @@ import type {
   RegisterAgentDefInput,
   RunManifestRecord,
 } from '@neusym/contract-executor';
+import { RELEASES_PORT, type ReleasesPort } from '@neusym/contract-releases';
 import type { RunRecord, TaskRecord } from '@neusym/contract-tasks';
 import { compareText, stableHash, StoreError, type RuntimeContext } from '@neusym/sdk';
 import {
@@ -277,4 +278,80 @@ export const pinRunManifest = async (
     }
   }
   return existing?.data.manifestId ?? computedManifestId;
+};
+
+/**
+ * The agent definition a run uses and the release it pins: the one the run already pinned, the
+ * task's own, else the default active one. For a live task an agent canary's stage takes (as the
+ * harness routes it), the canary's candidate and release instead, so the canary is judged on the
+ * runs that used it. A definition that cannot be found is the run's failure.
+ */
+export const pinAgentDefForRun = async (
+  rt: CliExecutorRuntime,
+  ctx: RuntimeContext,
+  task: TaskRecord,
+  run: RunRecord
+): Promise<
+  | { readonly pinnedAgentDef: AgentDefRecord | undefined; readonly pinnedReleaseId: string | undefined }
+  | { readonly haltCode: string; readonly haltReason: string }
+> => {
+  let pinnedAgentDef: AgentDefRecord | undefined;
+  let pinnedReleaseId: string | undefined = run.checkpoint.releaseId;
+  if (run.checkpoint.agentDefId !== undefined) {
+    pinnedAgentDef = await getAgentDef(rt, ctx, run.checkpoint.agentDefId);
+    if (!pinnedAgentDef) {
+      return {
+        haltCode: 'AGENT_DEF_NOT_FOUND',
+        haltReason: `Agent definition "${run.checkpoint.agentDefId}" pinned on run "${run.id}" was not found.`,
+      };
+    }
+  } else if (task.agentDefId !== undefined) {
+    pinnedAgentDef = await getAgentDef(rt, ctx, task.agentDefId);
+    if (!pinnedAgentDef) {
+      return {
+        haltCode: 'AGENT_DEF_NOT_FOUND',
+        haltReason: `Agent definition "${task.agentDefId}" requested by task "${task.id}" was not found.`,
+      };
+    }
+    if ((ctx.mode ?? 'live') === 'live') {
+      const activeNamed = await getActiveAgentDef(rt, ctx, pinnedAgentDef.name);
+      if (activeNamed?.agentDefId === pinnedAgentDef.id) {
+        pinnedReleaseId = activeNamed.releaseId;
+      }
+    }
+  } else {
+    const defaultActive = await getActiveAgentDef(rt, ctx);
+    // As the harness does: a live task an agent canary's stage takes runs the candidate, and the
+    // run pins that release, so the canary is judged on the runs that used it.
+    const releasesPort =
+      (ctx.mode ?? 'live') === 'live' && task.evalTrial === undefined
+        ? rt.handles.getPort<ReleasesPort>(RELEASES_PORT)
+        : undefined;
+    const routed =
+      defaultActive && releasesPort?.resolveActiveTargetForTask
+        ? await releasesPort.resolveActiveTargetForTask(ctx, defaultActive.name, task.id)
+        : undefined;
+    if (routed && routed.target.kind === 'agent_def') {
+      pinnedAgentDef = await getAgentDef(rt, ctx, routed.target.id);
+      if (!pinnedAgentDef) {
+        return {
+          haltCode: 'AGENT_DEF_NOT_FOUND',
+          haltReason: `Canary/active agent definition "${routed.target.id}" was not found.`,
+        };
+      }
+      pinnedReleaseId = routed.releaseId;
+    } else if (defaultActive) {
+      pinnedAgentDef = await getAgentDef(rt, ctx, defaultActive.agentDefId);
+      if (!pinnedAgentDef) {
+        return {
+          haltCode: 'AGENT_DEF_NOT_FOUND',
+          haltReason: `Active agent definition "${defaultActive.agentDefId}" was not found.`,
+        };
+      }
+      if ((ctx.mode ?? 'live') === 'live') {
+        pinnedReleaseId = defaultActive.releaseId;
+      }
+    }
+  }
+  return { pinnedAgentDef, pinnedReleaseId };
 };

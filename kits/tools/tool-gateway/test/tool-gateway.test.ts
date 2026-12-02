@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { operationParamsHash, OPERATIONS_PORT, type OperationRecord } from '@neusym/contract-operations';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   type ActionCompletedPayload,
   buildToolsContractCases,
   CODE_DECLASSIFICATION_SCHEMA_FAILED,
+  CODE_OP_KEY_FIELD_MISSING,
+  CODE_OPERATION_PROBE_DENIED,
+  CODE_TARGET_STATE_ARGS_REDACTED,
   CODE_TARGET_STATE_READ_DENIED,
   EVENT_ACTION_COMPLETED,
   findUnsafeDeclassificationSchema,
@@ -16,7 +20,7 @@ import {
 } from '@neusym/contract-tools';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
-import type { DriverDefinition, KitDefinition } from '@neusym/sdk';
+import { sha256Hex, stableJson, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import toolGatewayKit from '../src/index.js';
 
@@ -343,6 +347,14 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
       assert.equal((e.payload as ActionCompletedPayload).runId, 'run-1');
       assert.ok(e.spanId);
     }
+    // A failed call carries hashes of its arguments and reason (never the text); a success does not.
+    const payloads = events.map((e) => e.payload as ActionCompletedPayload);
+    assert.equal(payloads[0]!.argsHash, undefined);
+    assert.match(payloads[5]!.argsHash ?? '', /^[0-9a-f]{16}$/);
+    assert.equal(payloads[5]!.argsHash, payloads[4]!.argsHash, 'same arguments, same hash');
+    assert.notEqual(payloads[2]!.argsHash, payloads[5]!.argsHash);
+    assert.match(payloads[5]!.reasonHash ?? '', /^[0-9a-f]{16}$/);
+    assert.doesNotMatch(JSON.stringify(payloads), /connector down/);
     await h.stop();
   });
 
@@ -741,6 +753,337 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
       assert.deepEqual([leases, targetReads], [2, 2], 'a denied read leases and reads nothing');
       const refused = (await h.store.readEvents({ tenantId: 't1' })).filter((e) => e.type === 'guard.refused');
       assert.equal(refused.length, 1, 'the refused read is recorded once');
+      killSwitch = false;
+
+      // An approval's stored arguments have secrets redacted: a read from them would pick another
+      // target, so it is refused before anything is leased or read.
+      await assert.rejects(tools.readTargetState!(approver, 'bank.pay', { invoiceId: 'INV-[REDACTED]' }), {
+        code: CODE_TARGET_STATE_ARGS_REDACTED,
+      });
+      assert.deepEqual([leases, targetReads], [2, 2]);
+
+      // A tool naming the arguments that pick its target only needs those intact.
+      tools.registerTool({
+        name: 'bank.pay_keyed',
+        description: 'Pay invoice with a one-time token',
+        effect: 'commit',
+        inputSchema: { type: 'object', properties: { invoiceId: { type: 'string' }, token: { type: 'string' } } },
+        targetStateKeyFields: ['invoiceId'],
+        readTargetState: (args) => ({ invoiceId: args.invoiceId, status: 'open' }),
+        execute: () => ({ data: { paid: true } }),
+      });
+      assert.deepEqual(tools.getTool('bank.pay_keyed')?.targetStateKeyFields, ['invoiceId']);
+      const keyed = await tools.readTargetState!(approver, 'bank.pay_keyed', { invoiceId: 'INV-7', token: '[REDACTED]' });
+      assert.deepEqual(keyed?.state, { invoiceId: 'INV-7', status: 'open' });
+      await assert.rejects(tools.readTargetState!(approver, 'bank.pay_keyed', { invoiceId: '[REDACTED]', token: 't' }), {
+        code: CODE_TARGET_STATE_ARGS_REDACTED,
+      });
+      assert.throws(
+        () =>
+          tools.registerTool({
+            name: 'bank.bad_keys',
+            description: 'x',
+            effect: 'commit',
+            inputSchema: { type: 'object', properties: {} },
+            targetStateKeyFields: [],
+            execute: () => ({ data: {} }),
+          }),
+        /targetStateKeyFields/
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('requireAllowlistForTrustedRead honors a tool\'s own untrusted: false only for allowlisted tools', async () => {
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      level: 'review',
+      driverDefinitions: drivers(),
+      kitConfig: {
+        requireAllowlistForTrustedRead: true,
+        trustedReadAllowlist: ['crm.lookup', 'delegation.*'],
+        declassificationAllowlist: ['web.extract'],
+      },
+    });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const register = (name: string, extra: Record<string, unknown> = {}) =>
+        tools.registerTool({
+          name,
+          description: name,
+          effect: 'read',
+          inputSchema: { type: 'object', properties: {} },
+          execute: () => ({ data: { id: 'x1' }, untrusted: false }),
+          ...extra,
+        });
+      register('crm.lookup');
+      register('delegation.status');
+      register('vendor.connector');
+      register('web.extract', {
+        declassifies: {
+          outputSchema: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['id'],
+            properties: { id: { type: 'string', maxLength: 8 } },
+          },
+        },
+      });
+      const untrusted = async (name: string) => (await tools.invoke(ctx, { toolName: name, args: {} })).untrusted;
+      assert.equal(await untrusted('crm.lookup'), false);
+      assert.equal(await untrusted('delegation.status'), false, 'a namespace pattern matches');
+      assert.equal(await untrusted('vendor.connector'), true, 'a connector outside the allowlist cannot vouch for itself');
+      const extracted = await tools.invoke(ctx, { toolName: 'web.extract', args: {} });
+      assert.deepEqual([extracted.untrusted, extracted.declassified], [false, true], 'declassification still clears its output');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('fixes one operation key per write before any guard runs: caller key, business key, else an auto key per call', async () => {
+    const seen: Array<{ stage: string; tool: string; opKey?: string }> = [];
+    const spy: KitDefinition = {
+      manifest: {
+        id: 'allow-and-spy',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        authorityFor: ['action.authorize'],
+        contributes: [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'allow', phase: 'policy' }],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      create: () => ({
+        guards: {
+          allow: (_c: unknown, p: { toolName: string; opKey?: string }) => {
+            seen.push({ stage: 'guard', tool: p.toolName, ...(p.opKey !== undefined ? { opKey: p.opKey } : {}) });
+            return { decision: 'allow' };
+          },
+        },
+      }),
+    };
+    const h = await bootKitInIsolation(toolGatewayKit, { level: 'execute', driverDefinitions: drivers(), extraKits: [spy] });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const record = (tool: string) => (_args: Record<string, unknown>, env: { opKey?: string }) => {
+        seen.push({ stage: 'tool', tool, ...(env.opKey !== undefined ? { opKey: env.opKey } : {}) });
+        return { data: { ok: true }, untrusted: false };
+      };
+      tools.registerTool({
+        name: 'crm.note',
+        description: 'Adds a note',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+        execute: record('crm.note'),
+      });
+      tools.registerTool({
+        name: 'bank.pay',
+        description: 'Pays an invoice',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: { invoiceId: { type: 'string' }, memo: { type: 'string' } } },
+        opKeyFields: ['invoiceId'],
+        opKeyPrefix: 'pay',
+        execute: record('bank.pay'),
+      });
+      tools.registerTool({
+        name: 'crm.read',
+        description: 'Reads',
+        effect: 'read',
+        inputSchema: { type: 'object', properties: {} },
+        execute: record('crm.read'),
+      });
+      const run1 = h.kernel.createContext({ tenantId: 't1', actorId: 'a', taskId: 'task-1', runId: 'run-1' });
+      const run2 = h.kernel.createContext({ tenantId: 't1', actorId: 'a', taskId: 'task-2', runId: 'run-2' });
+      const keyOf = async (ctx: typeof run1, toolName: string, args: Record<string, unknown>, extra: { callId?: string; opKey?: string } = {}) => {
+        seen.length = 0;
+        const res = await tools.invoke(ctx, { toolName, args, ...extra });
+        assert.equal(res.status, 'ok', res.reason ?? '');
+        const guardKey = seen.find((e) => e.stage === 'guard')?.opKey;
+        const toolKey = seen.find((e) => e.stage === 'tool')?.opKey;
+        assert.equal(guardKey, toolKey, 'guards and the tool see the same key');
+        return toolKey;
+      };
+
+      // Auto keys: the same call keeps its key, another call (or another run) gets another one.
+      const a1 = await keyOf(run1, 'crm.note', { text: 'hi' }, { callId: 'c1' });
+      assert.match(a1!, /^auto:[0-9a-f]{24}$/);
+      assert.equal(await keyOf(run1, 'crm.note', { text: 'hi' }, { callId: 'c1' }), a1);
+      assert.notEqual(await keyOf(run1, 'crm.note', { text: 'hi' }, { callId: 'c2' }), a1);
+      assert.notEqual(await keyOf(run2, 'crm.note', { text: 'hi' }, { callId: 'c1' }), a1);
+
+      // A business key is the same operation from any task or call; other arguments do not change it.
+      const p1 = await keyOf(run1, 'bank.pay', { invoiceId: 'INV-1', memo: 'a' }, { callId: 'c1' });
+      assert.match(p1!, /^pay:[0-9a-f]{64}$/);
+      assert.equal(await keyOf(run2, 'bank.pay', { invoiceId: 'INV-1', memo: 'b' }, { callId: 'zz' }), p1);
+      const missing = await tools.invoke(run1, { toolName: 'bank.pay', args: { memo: 'no invoice' } });
+      assert.deepEqual([missing.status, missing.code], ['invalid_args', CODE_OP_KEY_FIELD_MISSING]);
+
+      // The caller's own key wins; reads get no made-up key.
+      assert.equal(await keyOf(run1, 'bank.pay', { invoiceId: 'INV-1' }, { opKey: 'proc:run-9' }), 'proc:run-9');
+      assert.equal(await keyOf(run1, 'crm.read', {}, { callId: 'c1' }), undefined);
+      assert.throws(
+        () =>
+          tools.registerTool({
+            name: 'crm.lookup',
+            description: 'x',
+            effect: 'read',
+            inputSchema: { type: 'object', properties: {} },
+            opKeyFields: ['id'],
+            execute: () => ({ data: {} }),
+          }),
+        /opKeyFields on execute or commit/
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('answers a write whose operation key is CONFIRMED from its record, spending nothing again', async () => {
+    let grantsSpent = 0;
+    let scopeRevoked = false;
+    const singleUse: KitDefinition = {
+      manifest: {
+        id: 'single-use-grant',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        authorityFor: ['action.authorize'],
+        contributes: [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'grant', phase: 'authority' }],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      create: () => ({
+        guards: {
+          grant: (_c: unknown, p: { effect: string }) => {
+            if (scopeRevoked) return { decision: 'deny', code: 'SCOPE_REVOKED', reason: 'revoked' };
+            if (p.effect === 'read') return { decision: 'allow' };
+            // A single-use grant: the first write spends it, every later one is refused.
+            grantsSpent++;
+            return grantsSpent === 1 ? { decision: 'allow' } : { decision: 'deny', code: 'GRANT_REQUIRED', reason: 'spent' };
+          },
+        },
+      }),
+    };
+    const records = new Map<string, OperationRecord>();
+    const operationsStub = { getByOpKey: async (_c: unknown, opKey: string) => records.get(opKey) };
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      level: 'execute',
+      driverDefinitions: drivers(),
+      extraKits: [singleUse],
+      stubPorts: { [OPERATIONS_PORT]: operationsStub },
+    });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'a', taskId: 'task-1', runId: 'run-1' });
+      let sent = 0;
+      tools.registerTool({
+        name: 'bank.pay',
+        description: 'Pays',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: { invoiceId: { type: 'string' } } },
+        execute: () => {
+          sent++;
+          return { data: { receipt: `r-${sent}` }, untrusted: false };
+        },
+      });
+      const call = { toolName: 'bank.pay', args: { invoiceId: 'INV-1' }, opKey: 'pay:INV-1' };
+      assert.equal((await tools.invoke(ctx, call)).status, 'ok');
+      assert.deepEqual([sent, grantsSpent], [1, 1]);
+      // What the journal would have recorded for it.
+      records.set('pay:INV-1', {
+        id: 'op-1',
+        opKey: 'pay:INV-1',
+        tenantId: 't1',
+        toolName: 'bank.pay',
+        effect: 'execute',
+        paramsHash: operationParamsHash('bank.pay', { invoiceId: 'INV-1' }),
+        status: 'CONFIRMED',
+        result: { data: { receipt: 'r-1' }, untrusted: false },
+        createdAt: '2026-12-02T00:00:00.000Z',
+        updatedAt: '2026-12-02T00:00:00.000Z',
+      } as OperationRecord);
+
+      const replay = await tools.invoke(ctx, call);
+      assert.deepEqual(
+        [replay.status, replay.idempotentReplay, replay.untrusted, replay.data],
+        ['ok', true, false, { receipt: 'r-1' }]
+      );
+      assert.deepEqual([sent, grantsSpent], [1, 1], 'nothing ran and the spent grant was not asked again');
+      const completed = (await h.store.readEvents({ tenantId: 't1', types: [EVENT_ACTION_COMPLETED] })).map((e) => e.payload as ActionCompletedPayload);
+      assert.equal(completed.at(-1)?.idempotentReplay, true);
+
+      // The same key with other arguments is another operation: refused.
+      const mismatch = await tools.invoke(ctx, { ...call, args: { invoiceId: 'INV-2' } });
+      assert.deepEqual([mismatch.status, mismatch.code], ['denied', 'OPERATION_PARAMS_MISMATCH']);
+      // The replay is still a read the guards decide: a revoked scope refuses it.
+      scopeRevoked = true;
+      assert.equal((await tools.invoke(ctx, call)).code, 'SCOPE_REVOKED');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('passes the target state hash a call was authorized for to the tool, so it can write conditionally', async () => {
+    let seenHash: string | undefined = 'unset';
+    const allowAll: KitDefinition = {
+      manifest: {
+        id: 'allow-all-authority',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        authorityFor: ['action.authorize'],
+        contributes: [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'allow', phase: 'policy' }],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      create: () => ({ guards: { allow: () => ({ decision: 'allow' }) } }),
+    };
+    const h = await bootKitInIsolation(toolGatewayKit, { level: 'execute', driverDefinitions: drivers(), extraKits: [allowAll] });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      tools.registerTool({
+        name: 'doc.update',
+        description: 'Update a document',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+        readTargetState: (args) => ({ id: args.id, version: 3 }),
+        execute: (_args, env) => {
+          seenHash = env.targetStateHash;
+          return { data: { ok: true }, untrusted: false };
+        },
+      });
+      tools.registerTool({
+        name: 'doc.note',
+        description: 'Add a note',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: {} },
+        execute: (_args, env) => {
+          seenHash = env.targetStateHash;
+          return { data: { ok: true }, untrusted: false };
+        },
+      });
+      const updated = await tools.invoke(ctx, { toolName: 'doc.update', args: { id: 'd1' } });
+      assert.equal(updated.status, 'ok', `${updated.code}: ${updated.reason}`);
+      assert.equal(seenHash, sha256Hex(stableJson({ id: 'd1', version: 3 })));
+      assert.equal((await tools.invoke(ctx, { toolName: 'doc.note', args: {} })).status, 'ok');
+      assert.equal(seenHash, undefined, 'a tool that reads no target gets no hash');
     } finally {
       await h.stop();
     }
@@ -916,6 +1259,90 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
       await h.stop();
     }
   });
+  it('probeOperation runs the read-only precheck before it leases: a scope denial stops it, a write-only kill switch does not', async () => {
+    let leases = 0;
+    let probes = 0;
+    const fakeSecrets: SecretsPort = {
+      async registerRef() {},
+      async leaseForTarget(_ctx, target) {
+        leases++;
+        return { leaseId: `l${leases}`, refId: 'r1', target, secretValue: 'erp-secret', expiresAtMs: 999999 };
+      },
+      redactText: (_ctx, s) => s,
+      redactValue: <T>(_ctx: unknown, v: T) => v,
+      containsSecret: () => false,
+    };
+    let scopeRevoked = false;
+    const seenProposals: Array<{ effect: string; opKey?: string }> = [];
+    const policyKit: KitDefinition = {
+      manifest: {
+        id: 'scope-and-kill-switch',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'scope', phase: 'policy' }],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      create: () => ({
+        guards: {
+          scope: (_c: unknown, proposal: { effect: string; opKey?: string }) => {
+            seenProposals.push({ effect: proposal.effect, ...(proposal.opKey !== undefined ? { opKey: proposal.opKey } : {}) });
+            if (scopeRevoked) return { decision: 'deny', code: 'SCOPE_REVOKED', reason: 'The scope was revoked.' };
+            // A kill switch stops writes only.
+            if (proposal.effect !== 'read') return { decision: 'deny', code: 'KILL_SWITCH_ACTIVE', reason: 'Kill switch engaged.' };
+            return { decision: 'abstain' };
+          },
+        },
+      }),
+    };
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      level: 'review',
+      driverDefinitions: drivers(),
+      extraKits: [policyKit],
+      stubPorts: { [SECRETS_PORT]: fakeSecrets },
+    });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'sweeper' });
+      tools.registerTool({
+        name: 'erp.post',
+        description: 'Posts an invoice to the ERP.',
+        effect: 'commit',
+        credentialTarget: 'erp-api',
+        inputSchema: { type: 'object', properties: { invoiceId: { type: 'string' } } },
+        execute: () => ({ data: { posted: true } }),
+        probeOperation: () => {
+          probes++;
+          return { status: 'CONFIRMED' };
+        },
+      });
+      const probeInput = { opKey: 'op-1', args: { invoiceId: 'INV-1' }, paramsHash: 'h-1' };
+
+      // The precheck is a read without the operation key: the kill switch lets it settle the outcome.
+      assert.equal((await tools.probeOperation!(ctx, 'erp.post', probeInput))?.status, 'CONFIRMED');
+      assert.deepEqual(seenProposals.at(-1), { effect: 'read' });
+      assert.deepEqual([leases, probes], [1, 1]);
+
+      scopeRevoked = true;
+      await assert.rejects(tools.probeOperation!(ctx, 'erp.post', probeInput), (err: unknown) => {
+        const e = err as { code?: unknown; guardCode?: unknown; decidedBy?: unknown };
+        assert.equal(e.code, CODE_OPERATION_PROBE_DENIED);
+        assert.equal(e.guardCode, 'SCOPE_REVOKED');
+        assert.equal(e.decidedBy, 'scope-and-kill-switch:scope');
+        return true;
+      });
+      assert.deepEqual([leases, probes], [1, 1], 'a denied probe leases and probes nothing');
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('probeOperation leases and releases the credential, redacts, declassifies only when allowlisted, and stays live-only', async () => {
     const SECRET = 'probe-secret-77';
     const leased: string[] = [];

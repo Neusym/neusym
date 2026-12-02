@@ -458,6 +458,122 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
     }
   });
 
+  it('carries input taint into the tool call: a task written from tainted context cannot run an execute tool', async () => {
+    const h = await createBaseplateHarness({
+      level: 'execute',
+      driverDefinitions: makeNoModelDrivers(),
+      kits: makeFullCommitKits('execute'),
+      grants: { systemStore: ['tenancy'] },
+      kitConfigs: {
+        tasks: { allowedCreateRoles: ['*'] },
+        'procedure-executor': { tools: { apply: 'ext.apply', check: 'ext.check' } },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      let applied = 0;
+      tools.registerTool({
+        name: 'ext.apply',
+        description: 'Writes to an external system',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: { target: { type: 'string' } } },
+        async execute() {
+          applied++;
+          return { data: { applied: true }, untrusted: false };
+        },
+      });
+      tools.registerTool({
+        name: 'ext.check',
+        description: 'Reads an external system',
+        effect: 'read',
+        inputSchema: { type: 'object', properties: { target: { type: 'string' } } },
+        async execute(args) {
+          return { data: { seen: args.target }, untrusted: false };
+        },
+      });
+
+      const grants = h.kernel.requirePort<GrantsPort>(GRANTS_PORT);
+      await grants.issueGrant(ctx, { actorId: 'u1', tools: ['ext.apply'], effects: ['execute'] });
+
+      // A child task a tainted parent delegated carries the marker item (tainted: true).
+      const marked = await tasks.createTask(ctx, {
+        prompt: 'Apply',
+        workerRole: 'apply',
+        procedureInput: { target: 'prod' },
+        contextItems: [
+          {
+            id: 'delegation-taint:parent-1',
+            source: 'delegation:parent',
+            tenantId: 't1',
+            kind: 'delegation_taint',
+            content: 'Parent task context was tainted.',
+            tainted: true,
+          },
+        ],
+      });
+      const blocked = await tasks.runTask(ctx, marked.id);
+      assert.equal(blocked.status, 'halted');
+      assert.equal(blocked.haltCode, 'TAINTED_WRITE_BLOCKED');
+      assert.equal(applied, 0);
+      const blockedRun = (await tasks.getLatestRunForTask(ctx, marked.id))!;
+      assert.equal(blockedRun.checkpoint.tainted, true);
+
+      // The plan's marker for a procedureInput copied from a tainted step blocks the same way.
+      const fromTaintedStep = await tasks.createTask(ctx, {
+        prompt: 'Apply',
+        workerRole: 'apply',
+        procedureInput: { target: 'prod' },
+        contextItems: [
+          { id: 'plan-input-taint:s1', source: 'planner', tenantId: 't1', kind: 'input_taint', content: {}, tainted: true },
+        ],
+      });
+      const blockedToo = await tasks.runTask(ctx, fromTaintedStep.id);
+      assert.equal(blockedToo.status, 'halted');
+      assert.equal(blockedToo.haltCode, 'TAINTED_WRITE_BLOCKED');
+      assert.equal(applied, 0);
+
+      // Reads still run on tainted input, and the run's checkpoint stays tainted.
+      const read = await tasks.createTask(ctx, {
+        prompt: 'Check',
+        workerRole: 'check',
+        procedureInput: { target: 'prod' },
+        contextItems: [
+          { id: 'plan-input-taint:s2', source: 'planner', tenantId: 't1', kind: 'input_taint', content: {}, tainted: true },
+        ],
+      });
+      const readDone = await tasks.runTask(ctx, read.id);
+      assert.equal(readDone.status, 'completed');
+      const readRun = (await tasks.getLatestRunForTask(ctx, read.id))!;
+      assert.equal(readRun.checkpoint.tainted, true);
+
+      // Tainted context no model reads here (a retry's failure details) does not touch the
+      // procedureInput, so it does not taint the call.
+      const withDiagnostics = await tasks.createTask(ctx, {
+        prompt: 'Apply',
+        workerRole: 'apply',
+        procedureInput: { target: 'prod' },
+        contextItems: [{ id: 'retry-1', source: 'planner', tenantId: 't1', kind: 'plan.retry', content: 'exit 1', tainted: true }],
+      });
+      assert.equal((await tasks.runTask(ctx, withDiagnostics.id)).status, 'completed');
+      assert.equal(applied, 1);
+
+      // Clean context still writes.
+      const clean = await tasks.createTask(ctx, {
+        prompt: 'Apply',
+        workerRole: 'apply',
+        procedureInput: { target: 'prod' },
+        contextItems: [{ id: 'sys-1', source: 'system', tenantId: 't1', kind: 'note', content: 'release window' }],
+      });
+      const cleanDone = await tasks.runTask(ctx, clean.id);
+      assert.equal(cleanDone.status, 'completed');
+      assert.equal(applied, 2);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('reconciles execute tools after unknown outcome (CONFIRMED and REJECTED) without running the tool twice', async () => {
     const h = await createBaseplateHarness({
       level: 'execute',

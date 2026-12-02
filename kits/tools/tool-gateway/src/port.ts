@@ -1,5 +1,6 @@
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
+  CODE_TARGET_STATE_ARGS_REDACTED,
   CODE_TARGET_STATE_READ_DENIED,
   EVENT_ACTION_COMPLETED,
   type ActionCompletedPayload,
@@ -7,10 +8,19 @@ import {
   type ToolInvocationResult,
   type ToolsPort,
 } from '@neusym/contract-tools';
-import { StoreError, validateJsonValue, type JsonSchema, type RuntimeContext } from '@neusym/sdk';
+import {
+  normalizeFailureText,
+  sha256Hex,
+  stableJson,
+  StoreError,
+  validateJsonValue,
+  type JsonSchema,
+  type RuntimeContext,
+} from '@neusym/sdk';
 import { TOOL_CALL_SPAN, TOOL_GATEWAY_KIT } from './constants.js';
-import { deepFreeze, describeTool, redactedError } from './helpers.js';
-import { invokeTool, precheckTargetRead, probeRegisteredTool, readsTargetState, readTarget } from './invoke.js';
+import { deepFreeze, describeTool, redactedError, redactedTargetKeys } from './helpers.js';
+import { invokeTool, probeRegisteredTool, readsTargetState, readTarget } from './invoke.js';
+import { precheckTargetRead } from './precheck.js';
 import type { ToolGatewayRuntime } from './types.js';
 import { assertValidToolDefinition } from './validation.js';
 
@@ -40,6 +50,21 @@ export function createToolsPort(rt: ToolGatewayRuntime): ToolsPort {
       const registered = registry.get(toolName);
       if (!registered || validateJsonValue(registered.descriptor.inputSchema as unknown as JsonSchema, args).length > 0) {
         return undefined;
+      }
+      // An approval's stored arguments have leased secret values redacted: reading with them would
+      // look at another target (or none) and report its state as the one the call would change.
+      const redacted = readsTargetState(registered, ctx) ? redactedTargetKeys(registered.descriptor, args) : [];
+      if (redacted.length > 0) {
+        throw Object.assign(
+          new Error(
+            `The target of "${toolName}" cannot be read from these arguments: ${redacted.join(', ')} hold a redacted value${
+              registered.descriptor.targetStateKeyFields === undefined
+                ? ' (the tool declares no targetStateKeyFields, so every argument must be intact)'
+                : ''
+            }.`
+          ),
+          { code: CODE_TARGET_STATE_ARGS_REDACTED }
+        );
       }
       // Reading the target leases the tool's credential and reaches the live system, so it passes the
       // same authorization precheck `invoke` runs first: a kill switch, a revoked grant or a policy
@@ -94,13 +119,16 @@ export function createToolsPort(rt: ToolGatewayRuntime): ToolsPort {
             ...(result.code !== undefined ? { code: result.code } : {}),
             ...(result.decidedBy !== undefined ? { decidedBy: result.decidedBy } : {}),
             ...(result.declassified === true ? { declassified: true } : {}),
+            ...(result.idempotentReplay === true ? { idempotentReplay: true } : {}),
           });
           // A pending approval is a pause, not a failure; every other refusal marks the span failed.
           if (result.status !== 'ok' && result.status !== 'require_approval') {
             span.setError(result.code ?? result.status);
           }
 
-          // Every exit is recorded, so refused and failed calls are as visible as successful ones.
+          // Every exit is recorded, so refused and failed calls are as visible as successful ones. A
+          // failed call carries hashes of what was asked and why it failed, never the text itself.
+          const failed = result.status !== 'ok' && result.status !== 'require_approval';
           const outcome: ActionCompletedPayload = {
             toolName: request.toolName,
             ...(effect !== undefined ? { effect } : {}),
@@ -112,6 +140,11 @@ export function createToolsPort(rt: ToolGatewayRuntime): ToolsPort {
             ...(span.ctx.runId !== undefined ? { runId: span.ctx.runId } : {}),
             durationMs: Math.max(0, span.ctx.nowMs() - startedMs),
             ...(result.declassified === true ? { declassified: true } : {}),
+            ...(result.idempotentReplay === true ? { idempotentReplay: true } : {}),
+            ...(failed ? { argsHash: sha256Hex(stableJson(request.args ?? {})).slice(0, 16) } : {}),
+            ...(failed && result.reason !== undefined
+              ? { reasonHash: sha256Hex(normalizeFailureText(result.reason)).slice(0, 16) }
+              : {}),
           };
           try {
             await handles.storeFor(span.ctx).commit({
