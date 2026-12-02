@@ -56,6 +56,10 @@ curl -s http://127.0.0.1:3000/readyz
 
 Its passwords, tokens and OpenBao unseal key are development values. `deploy/self-host/README.md` lists each service, how to sign in, and what to change before sharing it.
 
+### Kubernetes
+
+`deploy/helm/neusym` runs the same image as a Deployment: non-root with a read-only root filesystem, liveness on `/livez` and readiness on `/readyz`, the environment as a ConfigMap, OpenBao sign-in with the pod's service account, and `neusym db migrate` as a pre-upgrade job. Ingress, autoscaling, a disruption budget and External Secrets are options.
+
 Each server also brings the schemas up to date as it starts. To do it once before a new version rolls out, run `neusym db migrate <dir>` with the same environment the server gets (the Helm chart runs it as a pre-upgrade job).
 
 ### More than one process
