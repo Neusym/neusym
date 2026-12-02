@@ -34,7 +34,47 @@ const INTRINSIC_CONSTRUCTORS = new Set([
   'Map',
   'Set',
   'RegExp',
+  'Symbol',
+  'BigInt',
+  'Date',
+  'Error',
+  'TypeError',
+  'RangeError',
+  'SyntaxError',
+  'ReferenceError',
+  'EvalError',
+  'URIError',
+  'AggregateError',
+  'WeakMap',
+  'WeakSet',
+  'WeakRef',
+  'FinalizationRegistry',
+  'ArrayBuffer',
+  'SharedArrayBuffer',
+  'DataView',
+  'Int8Array',
+  'Uint8Array',
+  'Uint8ClampedArray',
+  'Int16Array',
+  'Uint16Array',
+  'Int32Array',
+  'Uint32Array',
+  'Float32Array',
+  'Float64Array',
+  'BigInt64Array',
+  'BigUint64Array',
+  'Iterator',
+  'Proxy',
 ]);
+// Built-in namespace objects (no prototype of their own, but members anyone can overwrite).
+const INTRINSIC_NAMESPACES = new Set(['JSON', 'Math', 'Reflect', 'Atomics', 'Intl']);
+const isSharedBuiltin = (name) => INTRINSIC_CONSTRUCTORS.has(name) || INTRINSIC_NAMESPACES.has(name);
+// Calls that change their first argument's properties or prototype.
+const MUTATING_CALLS = {
+  Object: new Set(['defineProperty', 'defineProperties', 'setPrototypeOf', 'assign']),
+  Reflect: new Set(['defineProperty', 'setPrototypeOf', 'set', 'deleteProperty']),
+};
+const ASSIGNMENT_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '|=', '^=', '&&=', '||=', '??=', '++', '--']);
 
 const isId = (t, v) => t?.type === 'id' && (v === undefined || t.value === v);
 const isPunct = (t, v) => t?.type === 'punct' && (v === undefined || t.value === v);
@@ -186,6 +226,95 @@ function constructorOnlyInspected(T, i) {
 }
 
 /**
+ * The shared built-in that the expression starting at T[idx] names, as `{ label, proto, endIdx }`
+ * (endIdx: its last token), or null: a built-in (`JSON`, `Array`), an intrinsic prototype
+ * (`Array.prototype`, `globalThis.Object.prototype`, `(Map).prototype`), or an alias of either
+ * (`const P = Array.prototype`, `const { prototype: P } = Array`, `const A = Array`).
+ */
+function sharedBuiltinAt(T, idx, lookup) {
+  let first = T[idx];
+  let end = idx;
+  if (isPunct(first, '(')) {
+    const prev = T[idx - 1];
+    const call = (isId(prev) && (prev.member === true || !EXPR_KEYWORDS.has(prev.value))) || isPunct(prev, ')') || isPunct(prev, ']');
+    if (call || !isId(T[idx + 1]) || !isPunct(T[idx + 2], ')')) return null;
+    first = T[idx + 1];
+    end = idx + 2;
+  } else if (!isId(first) || isDot(T[idx - 1])) {
+    return null;
+  }
+  let cur = lookup(first.value);
+  if (!cur) {
+    if (GLOBAL_ROOTS.has(first.value)) cur = { kind: 'root' };
+    else if (isSharedBuiltin(first.value)) cur = { kind: 'global', name: first.value };
+    else return null;
+  }
+  while (isDot(T[end + 1]) && isId(T[end + 2])) {
+    const prop = T[end + 2].value;
+    if (cur.kind === 'root') cur = GLOBAL_ROOTS.has(prop) ? { kind: 'root' } : { kind: 'global', name: prop };
+    else if (cur.kind === 'global' && prop === 'prototype') cur = { kind: 'member', name: cur.name, prop };
+    else break;
+    end += 2;
+  }
+  if (cur.kind === 'global' && isSharedBuiltin(cur.name)) return { label: cur.name, proto: false, endIdx: end };
+  if (cur.kind === 'member' && cur.prop === 'prototype' && INTRINSIC_CONSTRUCTORS.has(cur.name)) {
+    return { label: `${cur.name}.prototype`, proto: true, endIdx: end };
+  }
+  return null;
+}
+
+/**
+ * A prototype the expression starting at T[idx] reads off a value, `Object.getPrototypeOf(x)` or
+ * `Reflect.getPrototypeOf(x)` (which may be a shared one: `Object.getPrototypeOf([])`), as
+ * `{ label, proto, endIdx }`, or null.
+ */
+function prototypeOfAt(T, idx, lookup) {
+  const getter = resolveTargetExpr(T, idx, lookup);
+  if (getter?.kind !== 'member' || getter.prop !== 'getPrototypeOf' || !['Object', 'Reflect'].includes(getter.name)) return null;
+  if (!isPunct(T[getter.endIdx + 1], '(')) return null;
+  const close = closerOf(T, getter.endIdx + 1);
+  return close < 0 ? null : { label: `${getter.name}.getPrototypeOf(…)`, proto: true, endIdx: close };
+}
+
+/**
+ * The member of the target ending at T[end] that the code writes, as text (`.x`, `[…]`), or null:
+ * `T.x = …` (any assignment operator, `++`, `--`), `T[k] = …`, `delete T.x` / `++T.x` (`prefixed`),
+ * `T.__defineGetter__(…)` / `T.__defineSetter__(…)`.
+ */
+function writtenMember(T, end, prefixed) {
+  let label;
+  let after;
+  if (isPunct(T[end + 1], '.') && isId(T[end + 2])) {
+    label = `.${T[end + 2].value}`;
+    after = end + 3;
+  } else if (isPunct(T[end + 1], '[')) {
+    const close = closerOf(T, end + 1);
+    // Empty brackets are a TypeScript array type (`const a: Uint8Array[] = []`), not a write.
+    if (close <= end + 2) return null;
+    label = '[…]';
+    after = close + 1;
+  } else {
+    return null;
+  }
+  if (prefixed || (T[after]?.type === 'punct' && ASSIGNMENT_OPS.has(T[after].value))) return label;
+  if ((label === '.__defineGetter__' || label === '.__defineSetter__') && isPunct(T[after], '(')) return label;
+  return null;
+}
+
+/** Index of the "," or ")" that ends the call argument starting at T[start], or -1. */
+function argumentEnd(T, start) {
+  for (let k = start, depth = 0; k < T.length; k++) {
+    if (T[k].type !== 'punct') continue;
+    if (OPENERS.has(T[k].value)) depth++;
+    else if (CLOSERS.has(T[k].value)) {
+      if (depth === 0) return T[k].value === ')' ? k : -1;
+      depth--;
+    } else if (depth === 0 && T[k].value === ',') return k;
+  }
+  return -1;
+}
+
+/**
  * Resolves an expression starting at `idx` (`Date`, `globalThis.Date`, `alias`, `alias.now`) against `lookup`.
  * Returns `{ kind: 'root' } | { kind: 'global', name } | { kind: 'member', name, prop, endIdx } | null`.
  */
@@ -205,7 +334,7 @@ function resolveTargetExpr(tokens, idx, lookup) {
   let base = lookup(first.value);
   if (!base) {
     if (GLOBAL_ROOTS.has(first.value)) base = { kind: 'root' };
-    else if (TRACKED_GLOBALS.has(first.value) || INTRINSIC_CONSTRUCTORS.has(first.value)) {
+    else if (TRACKED_GLOBALS.has(first.value) || isSharedBuiltin(first.value)) {
       base = { kind: 'global', name: first.value };
     } else {
       return null;
@@ -324,6 +453,10 @@ export function scanAstSecurity(code, opts = {}) {
     }
 
     // Prototype mutation checks: `Object.prototype.foo = ...`, `x.__proto__ = ...`, `Object.setPrototypeOf(...)`
+    // Built-ins and their prototypes are shared by every package in the process, so a change to one
+    // reaches them all. The target may be spelled through an alias (`const P = Array.prototype`),
+    // `globalThis`, a computed name, `x.__proto__` or `Object.getPrototypeOf(x)`. A package's own
+    // objects stay its own: `Object.setPrototypeOf(this, new.target.prototype)` is not reported.
     if (forbidPrototypeMutation) {
       if (
         isId(t) &&
@@ -333,31 +466,42 @@ export function scanAstSecurity(code, opts = {}) {
       ) {
         flag('prototype-mutation', t.line, '__proto__ assignment');
       }
-      if (
-        isId(t) &&
-        INTRINSIC_CONSTRUCTORS.has(t.value) &&
-        !isDot(folded[i - 1]) &&
-        isDot(folded[i + 1]) &&
-        isId(folded[i + 2], 'prototype') &&
-        isDot(folded[i + 3]) &&
-        isId(folded[i + 4]) &&
-        isPunct(folded[i + 5], '=')
-      ) {
-        flag('prototype-mutation', t.line, `${t.value}.prototype.${folded[i + 4].value}`);
+      // A write into the target: `Array.prototype.x = …`, `JSON.parse = …`, `P[k] = …`, `delete P.x`,
+      // `x.__proto__.y = …`, `Object.getPrototypeOf([]).y = …`, and `Array.prototype = …`.
+      const prefix = folded[i - 1];
+      const prefixed = isId(prefix, 'delete') || isPunct(prefix, '++') || isPunct(prefix, '--');
+      const target =
+        isId(t, '__proto__') && isDot(prefix)
+          ? { label: '__proto__', proto: true, endIdx: i }
+          : isId(t) || isPunct(t, '(')
+            ? prototypeOfAt(folded, i, lookup) ?? sharedBuiltinAt(folded, i, lookup)
+            : null;
+      if (target) {
+        const member = writtenMember(folded, target.endIdx, prefixed && !isId(t, '__proto__'));
+        const after = folded[target.endIdx + 1];
+        if (member) {
+          flag('prototype-mutation', t.line, `${target.label}${member}`);
+        } else if (isId(folded[target.endIdx], 'prototype') && target.endIdx > i && after?.type === 'punct' && ASSIGNMENT_OPS.has(after.value)) {
+          // `Array.prototype = …` (an alias name alone, `P = …`, only rebinds the alias)
+          flag('prototype-mutation', t.line, `${target.label} = …`);
+        }
       }
-      if (
-        isId(t) &&
-        (t.value === 'Object' || t.value === 'Reflect') &&
-        !isDot(folded[i - 1]) &&
-        isDot(folded[i + 1]) &&
-        isId(folded[i + 2], 'defineProperty') &&
-        isPunct(folded[i + 3], '(') &&
-        isId(folded[i + 4]) &&
-        INTRINSIC_CONSTRUCTORS.has(folded[i + 4].value) &&
-        isDot(folded[i + 5]) &&
-        isId(folded[i + 6], 'prototype')
-      ) {
-        flag('prototype-mutation', t.line, `${t.value}.defineProperty(${folded[i + 4].value}.prototype, ...)`);
+      // A call that changes its first argument: Object.defineProperty / defineProperties /
+      // setPrototypeOf / assign, Reflect.defineProperty / setPrototypeOf / set / deleteProperty.
+      if (isId(t) && !isDot(prefix)) {
+        const callee = resolveTargetExpr(folded, i, lookup);
+        if (callee?.kind === 'member' && MUTATING_CALLS[callee.name]?.has(callee.prop) && isPunct(folded[callee.endIdx + 1], '(')) {
+          const start = callee.endIdx + 2;
+          const end = argumentEnd(folded, start);
+          const arg = prototypeOfAt(folded, start, lookup) ?? sharedBuiltinAt(folded, start, lookup);
+          const label =
+            arg && arg.endIdx + 1 === end
+              ? arg.label
+              : end > start + 1 && isId(folded[end - 1], '__proto__') && isDot(folded[end - 2])
+                ? '….__proto__'
+                : null;
+          if (label) flag('prototype-mutation', t.line, `${callee.name}.${callee.prop}(${label}, ...)`);
+        }
       }
     }
 

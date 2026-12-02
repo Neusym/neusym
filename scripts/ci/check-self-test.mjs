@@ -388,7 +388,7 @@ Object.prototype.polluted = 1;
       '2: "Math.random"',
       '3: "Date.now"',
       '4: code built at runtime (eval)',
-      '5: intrinsic prototype mutation (Object.prototype.polluted)',
+      '5: mutation of a shared built-in or its prototype (Object.prototype.polluted)',
     ],
   },
   {
@@ -437,6 +437,72 @@ export const n = Object.getOwnPropertyDescriptor(Function.prototype, 'constructo
       '11: code built at runtime (.constructor',
       "12: code built at runtime (Object.getOwnPropertyDescriptor(…, 'constructor'))",
     ],
+  },
+  {
+    name: 'shared built-ins and their prototypes changed through calls, aliases and other spellings',
+    layer: kit,
+    code: `Object.setPrototypeOf(Array.prototype, evil);
+Reflect.setPrototypeOf(Function.prototype, evil);
+Object.defineProperties(Object.prototype, { x: { value: 1 } });
+Object.assign(Object.prototype, { y: 2 });
+Reflect.set(Object.prototype, 'z', 3);
+const P = Array.prototype; P.push = evil;
+const { prototype: SP } = String; SP.trim = evil;
+const O = Object; O.prototype.w = 1;
+JSON.parse = evil;
+Object.prototype[key] = value;
+[].__proto__.map = evil;
+Object.getPrototypeOf([]).filter = evil;
+globalThis.Map.prototype.get = evil;
+(Set).prototype.add = evil;
+const { setPrototypeOf: spo } = Object; spo(Promise.prototype, null);
+Object.assign(x.__proto__, { a: 1 });
+Object.defineProperty(Object.getPrototypeOf(async () => {}), 'k', {});
+delete Array.prototype.includes;
+Symbol.dispose ??= Symbol('dispose');
+Object.prototype.__defineGetter__('q', f);
+Reflect.defineProperty(Error, 'stackTraceLimit', { value: 0 });
+Object['define' + 'Property'](Array['proto' + 'type'], 'm', {});
+`,
+    expect: [
+      '1: mutation of a shared built-in or its prototype (Object.setPrototypeOf(Array.prototype, ...))',
+      '2: mutation of a shared built-in or its prototype (Reflect.setPrototypeOf(Function.prototype, ...))',
+      '3: mutation of a shared built-in or its prototype (Object.defineProperties(Object.prototype, ...))',
+      '4: mutation of a shared built-in or its prototype (Object.assign(Object.prototype, ...))',
+      '5: mutation of a shared built-in or its prototype (Reflect.set(Object.prototype, ...))',
+      '6: mutation of a shared built-in or its prototype (Array.prototype.push)',
+      '7: mutation of a shared built-in or its prototype (String.prototype.trim)',
+      '8: mutation of a shared built-in or its prototype (Object.prototype.w)',
+      '9: mutation of a shared built-in or its prototype (JSON.parse)',
+      '10: mutation of a shared built-in or its prototype (Object.prototype[…])',
+      '11: mutation of a shared built-in or its prototype (__proto__.map)',
+      '12: mutation of a shared built-in or its prototype (Object.getPrototypeOf(…).filter)',
+      '13: mutation of a shared built-in or its prototype (Map.prototype.get)',
+      '14: mutation of a shared built-in or its prototype (Set.prototype.add)',
+      '15: mutation of a shared built-in or its prototype (Object.setPrototypeOf(Promise.prototype, ...))',
+      '16: mutation of a shared built-in or its prototype (Object.assign(….__proto__, ...))',
+      '17: mutation of a shared built-in or its prototype (Object.defineProperty(Object.getPrototypeOf(…), ...))',
+      '18: mutation of a shared built-in or its prototype (Array.prototype.includes)',
+      '19: mutation of a shared built-in or its prototype (Symbol.dispose)',
+      '20: mutation of a shared built-in or its prototype (Object.prototype.__defineGetter__)',
+      '21: mutation of a shared built-in or its prototype (Reflect.defineProperty(Error, ...))',
+      '22: mutation of a shared built-in or its prototype (Object.defineProperty(Array.prototype, ...))',
+    ],
+  },
+  {
+    name: "a package's own objects and prototypes stay its own (custom errors, Object.create, typed arrays)",
+    layer: kit,
+    code: `export class E extends Error { constructor(m: string) { super(m); Object.setPrototypeOf(this, new.target.prototype); this.name = 'E'; } }
+export class F extends Error { constructor() { super('f'); Object.setPrototypeOf(this, F.prototype); } }
+const own = Object.create(null); Object.assign(own, defaults); Object.defineProperty(facade, key, { value: 1 });
+Object.assign(Object.create(Array.prototype), extra); Object.setPrototypeOf(obj, Array.prototype);
+Object.prototype.hasOwnProperty.call(o, k); const proto = Object.getPrototypeOf(level);
+for (let l = x; l && l !== Object.prototype; l = Object.getPrototypeOf(l)) { own.l = l; }
+let Q = Array.prototype; Q = other; const m = new Map(); m.set = noop;
+const lit = { JSON: 1, Map: 2 }; obj[Symbol.iterator] = gen; const chunks: Uint8Array[] = [];
+const patterns: readonly RegExp[] = [/x/]; const errors: Error[] = []; Object.freeze(own);
+`,
+    expect: [],
   },
   {
     name: 'reading a constructor name or comparing a constructor stays clean',
