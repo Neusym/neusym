@@ -74,6 +74,8 @@ export interface EvalCompletedPayload {
   /** Cases whose recorded baseline failed but that now pass. */
   readonly fixed: number;
   readonly heldOut?: boolean;
+  /** The suite was locked (its cases frozen) when this run started. */
+  readonly locked?: boolean;
   readonly agentDefId?: string;
   /** Non-agent target evaluated by this run (e.g. a candidate `skill`, `rule_table`, or `model_route` version). */
   readonly target?: EvalTargetRef;
@@ -521,6 +523,11 @@ export interface EvalRunReport {
   fixed: number;
   regressed: number;
   heldOut?: boolean;
+  /**
+   * The suite was locked when this run started: no case could be added, changed or dropped to fit
+   * the candidate. A release gate with `requireLockedHeldOutSuite` accepts only such runs.
+   */
+  locked?: boolean;
   agentDefId?: string;
   /** Non-agent target evaluated by this run (`skill`, `rule_table`, or `model_route`). */
   target?: EvalTargetRef;
