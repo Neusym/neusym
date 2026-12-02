@@ -283,6 +283,90 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
     }
   });
 
+  it('binds every element of a batch read once by index: no own map, subclass, proxy or hole gets past it', async () => {
+    class BatchProbe extends Probe {
+      received: unknown;
+      add(docs: unknown): number {
+        this.received = docs;
+        return (docs as unknown[]).length;
+      }
+    }
+    let driver!: BatchProbe;
+    const batchProbe: DriverDefinition<BatchProbe> = {
+      ...(probeDriver as unknown as DriverDefinition<BatchProbe>),
+      contract: {
+        port: PROBE_PORT,
+        kind: 'driver',
+        members: ['add'],
+        readMembers: [],
+        tenantBinding: { add: { arg: 0, field: 'tenantId', each: true } },
+      },
+      create: (env) => (driver = new BatchProbe(env.requireDriver<StoreSlot>('store@1'))),
+    };
+    let prober!: RuntimeHandles;
+    const h = await boot([probeKit((x) => (prober = x))], {
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['probe', batchProbe],
+      ]),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const port = prober.requirePort<{ add(c: RuntimeContext, docs: unknown): number }>(PROBE_PORT);
+      const mismatch = { code: 'CONTEXT_TENANT_MISMATCH' };
+      const foreign = [{ id: 'x', tenantId: 't2' }];
+      /** What the driver got must be a plain array of copies, each bound to the context's tenant. */
+      const boundCopies = (expected: number): void => {
+        const got = driver.received as Record<string, unknown>[];
+        assert.equal(Object.getPrototypeOf(got), Array.prototype, 'a plain array, not the caller\'s');
+        assert.equal(got.length, expected);
+        for (let i = 0; i < got.length; i++) {
+          assert.ok(Object.hasOwn(got, i), `element ${i} is there`);
+          assert.equal(got[i]!.tenantId, 't1');
+        }
+      };
+
+      // An own `map` that hands back the foreign items unbound.
+      const ownMap = [{ id: 'a' }] as unknown as { map: unknown };
+      ownMap.map = () => foreign;
+      assert.equal(port.add(ctx, ownMap), 1);
+      boundCopies(1);
+
+      // A subclass whose `map` does the same.
+      class Sneaky extends Array<Record<string, unknown>> {
+        override map<U>(): U[] {
+          return foreign as unknown as U[];
+        }
+      }
+      const sneaky = new Sneaky();
+      sneaky.push({ id: 'b' });
+      assert.equal(port.add(ctx, sneaky), 1);
+      boundCopies(1);
+      assert.throws(() => port.add(ctx, Sneaky.from(foreign)), mismatch);
+
+      // A proxy that shows the check one element and the driver another is read once per index.
+      let reads = 0;
+      const shifting = new Proxy([{ id: 'c' }], {
+        get(target, key, receiver) {
+          if (key === '0') return reads++ === 0 ? { id: 'c' } : { id: 'c', tenantId: 't2' };
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      assert.equal(port.add(ctx, shifting), 1);
+      boundCopies(1);
+      assert.equal(reads, 1);
+
+      // A hole (or a missing element) is refused, never handed on.
+      assert.throws(() => port.add(ctx, [{ id: 'd' }, , { id: 'e' }]), mismatch);
+      assert.throws(() => port.add(ctx, [{ id: 'd' }, undefined]), mismatch);
+      assert.throws(() => port.add(ctx, [null]), mismatch);
+      assert.throws(() => port.add(ctx, foreign), mismatch);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('review #5: a guard may call only the read members of a driver port', async () => {
     class WritingProbe extends Probe {
       writes = 0;

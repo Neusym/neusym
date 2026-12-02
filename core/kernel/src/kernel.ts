@@ -175,7 +175,18 @@ function bindTenant(port: string, member: string, binding: TenantBinding, args: 
   if (binding.each === true) {
     const list = args[binding.arg];
     if (!Array.isArray(list)) throw refuse(undefined);
-    args[binding.arg] = list.map(bound);
+    // The driver gets a new plain array, each index read once, never the caller's: an own or
+    // subclass `map` could hand back unbound items, a proxy could show the check one element and
+    // the driver another, and `map` keeps holes the driver would read as missing items.
+    const length = list.length;
+    const copies: Record<string, unknown>[] = [];
+    for (let i = 0; i < length; i++) {
+      const item: unknown = list[i];
+      // An element of a batch is a record; a hole or a missing one is refused, not invented.
+      if (item === undefined || item === null) throw refuse(undefined);
+      copies[i] = bound(item);
+    }
+    args[binding.arg] = copies;
     return;
   }
   args[binding.arg] = bound(args[binding.arg]);
