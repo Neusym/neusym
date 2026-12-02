@@ -347,6 +347,14 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
       assert.equal((e.payload as ActionCompletedPayload).runId, 'run-1');
       assert.ok(e.spanId);
     }
+    // A failed call carries hashes of its arguments and reason (never the text); a success does not.
+    const payloads = events.map((e) => e.payload as ActionCompletedPayload);
+    assert.equal(payloads[0]!.argsHash, undefined);
+    assert.match(payloads[5]!.argsHash ?? '', /^[0-9a-f]{16}$/);
+    assert.equal(payloads[5]!.argsHash, payloads[4]!.argsHash, 'same arguments, same hash');
+    assert.notEqual(payloads[2]!.argsHash, payloads[5]!.argsHash);
+    assert.match(payloads[5]!.reasonHash ?? '', /^[0-9a-f]{16}$/);
+    assert.doesNotMatch(JSON.stringify(payloads), /connector down/);
     await h.stop();
   });
 
