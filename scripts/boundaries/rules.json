@@ -112,7 +112,8 @@
         "node:http",
         "node:https",
         "node:net",
-        "node:crypto"
+        "node:crypto",
+        "node:async_hooks"
       ],
       "allowNetwork": "from-manifest",
       "allowNonDeterminism": true

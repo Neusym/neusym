@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from 'node:http';
 import { createServer as createTlsServer, type Server as TlsServer } from 'node:https';
@@ -269,6 +270,13 @@ export interface OperatorServerOptions {
   readonly kernel: Kernel;
   /** Optional dynamic kernel accessor (used with `KernelSupervisor` for zero-downtime hot reload). */
   readonly getKernel?: () => Kernel;
+  /**
+   * A workspace a reload can swap (`KernelSupervisor` from `@neusym/loader` is one). Each request and
+   * each worker loop tick leases the kernel current when it starts and runs on it to its end, so a
+   * reload neither mixes two kernels in one request nor closes a kernel under work still using it.
+   * Takes the place of `getKernel`.
+   */
+  readonly workspace?: ReloadableWorkspace;
   /** Optional zero-downtime hot-reload callback invoked by `POST /admin/reload`. */
   readonly reloadWorkspace?: () => Promise<{
     readonly kernel: Kernel;
@@ -451,6 +459,14 @@ export interface OperatorServerHandle {
   close(): Promise<void>;
   /** Swaps in a renewed certificate and key for new connections (with `tls` only; otherwise throws). */
   setTls(tls: ServerTlsOptions): void;
+}
+
+/** A workspace whose kernel a reload swaps, as the server uses it (see `OperatorServerOptions.workspace`). */
+export interface ReloadableWorkspace {
+  /** The current kernel. */
+  readonly kernel: Kernel;
+  /** Leases the current kernel: it is not closed before `release()`. */
+  acquire(): { readonly kernel: Kernel; release(): void };
 }
 
 /** PEM certificate chain and private key for serving HTTPS directly (no TLS-terminating proxy). */
@@ -920,7 +936,33 @@ async function heldAttempt(budget: BudgetPort, ctx: RuntimeContext, scopeId: str
  * - HMAC-SHA256 signed, timestamp-windowed, replay-checked webhook intake (`POST /webhooks/:source`).
  */
 export function createOperatorServer(options: OperatorServerOptions): OperatorServerHandle {
-  let kernel = options.getKernel ? options.getKernel() : options.kernel;
+  /** The kernel new requests and worker ticks start on; a reload swaps it (`useKernel`). */
+  let activeKernel = options.workspace ? options.workspace.kernel : options.getKernel ? options.getKernel() : options.kernel;
+  // A request (and a worker tick) runs on the kernel that was current when it started, to its end,
+  // even when a reload swaps in another meanwhile: a context one kernel issued is refused by another
+  // (CONTEXT_NOT_ISSUED). `kernel` stands for that kernel: inside a request it resolves to the one
+  // the request runs on (`pinnedKernel`), elsewhere to the active one.
+  const pinnedKernel = new AsyncLocalStorage<Kernel>();
+  const kernel = new Proxy({} as Kernel, {
+    get(_target, prop) {
+      const target = pinnedKernel.getStore() ?? activeKernel;
+      const value: unknown = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    },
+    has(_target, prop) {
+      return prop in (pinnedKernel.getStore() ?? activeKernel);
+    },
+  });
+  /** Leases the current kernel for one request or worker tick (a no-op lease without `workspace`). */
+  const leaseKernel = (): { readonly kernel: Kernel; release(): void } => {
+    if (options.workspace) {
+      const lease = options.workspace.acquire();
+      useKernel(lease.kernel);
+      return lease;
+    }
+    if (options.getKernel) useKernel(options.getKernel());
+    return { kernel: activeKernel, release: () => undefined };
+  };
   const clock = options.clock ?? serverSystemClock;
   const ids = options.ids ?? createServerIds();
   const replayWindowMs = options.webhookReplayWindowMs ?? DEFAULT_REPLAY_WINDOW_MS;
@@ -956,12 +998,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   let watchedKernel: Kernel | undefined;
   let unwatchKernel: (() => void) | undefined;
   const followKernel = (): void => {
-    if (watchedKernel === kernel) return;
+    if (watchedKernel === activeKernel) return;
     unwatchKernel?.();
-    watchedKernel = kernel;
+    const watched = activeKernel;
+    watchedKernel = watched;
     unwatchKernel =
-      typeof kernel.watchEvents === 'function'
-        ? kernel.watchEvents((tenantId) => {
+      typeof watched.watchEvents === 'function'
+        ? watched.watchEvents((tenantId) => {
             for (const wake of [...(streamWakers.get(tenantId) ?? [])]) wake();
           })
         : undefined;
@@ -969,8 +1012,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   /** Moves the worker loop's queue wakeups to the current kernel (set while the loop runs). */
   let followQueues: (() => void) | undefined;
   const useKernel = (next: Kernel): void => {
-    if (next === kernel) return;
-    kernel = next;
+    if (next === activeKernel) return;
+    activeKernel = next;
     if (watchedKernel !== undefined) followKernel();
     followQueues?.();
   };
@@ -1601,9 +1644,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   };
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    if (options.getKernel) {
-      useKernel(options.getKernel());
+    const lease = leaseKernel();
+    try {
+      await pinnedKernel.run(lease.kernel, () => routeRequest(req, res));
+    } finally {
+      lease.release();
     }
+  };
+
+  const routeRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = (req.method ?? 'GET').toUpperCase();
     const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
     let segments: string[];
@@ -2412,7 +2461,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           try {
             do {
               readAgain = false;
-              const events = await kernel.readEvents(principal.tenantId, {
+              // The stream outlives the request that opened it: it reads whichever kernel is current.
+              const events = await activeKernel.readEvents(principal.tenantId, {
                 afterSeq: cursor,
                 limit: EVENT_STREAM_PAGE,
               });
@@ -5229,11 +5279,20 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
 
             const runTick = () => {
               if (closing) return;
-              if (options.getKernel) {
-                useKernel(options.getKernel());
-              }
               if (workerTickInFlight) {
                 wakeRequested = true;
+                return;
+              }
+              // The tick runs on one kernel to its end, which a reload closes only after it.
+              let tickLease: { readonly kernel: Kernel; release(): void };
+              try {
+                tickLease = leaseKernel();
+              } catch (err) {
+                // No kernel to lease (the workspace was closed before the server): try again later.
+                lastWorkerTickFailed = true;
+                onError?.(err);
+                currentBackoffMs = Math.min(maxIntervalMs, currentBackoffMs * 2);
+                scheduleNext(currentBackoffMs);
                 return;
               }
               wakeRequested = false;
@@ -5242,7 +5301,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
                 lastWorkerTickFailed = failed;
                 metrics.observeWorkerTick((performance.now() - tickStartedMs) / 1000, failed);
               };
-              workerTickInFlight = runServerWorkerTick(kernel, {
+              workerTickInFlight = runServerWorkerTick(tickLease.kernel, {
                 refill,
                 ...(limit !== undefined ? { limit } : {}),
                 ...(activeTenants.size > 0 ? { tenantIds: [...activeTenants].sort() } : {}),
@@ -5271,6 +5330,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
                   scheduleNext(currentBackoffMs);
                 })
                 .finally(() => {
+                  tickLease.release();
                   workerTickInFlight = undefined;
                 });
             };
@@ -5279,7 +5339,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             // old one's queue, so the subscriptions follow whichever kernel is current.
             let subscribedQueue: QueueDriver | undefined;
             followQueues = () => {
-              const queueDriver = kernel.getPort<QueueDriver>(QUEUE_PORT);
+              const queueDriver = activeKernel.getPort<QueueDriver>(QUEUE_PORT);
               if (closing || queueDriver === subscribedQueue) return;
               for (const unsub of queueUnsubscribes.splice(0)) {
                 try {

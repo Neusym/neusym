@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -140,6 +141,71 @@ describe('Zero-Downtime KernelSupervisor & POST /admin/reload', () => {
         headers: { authorization: 'Bearer admin-op' },
       });
       assert.equal(constraintsAfter.status, 200);
+    } finally {
+      await srv.close();
+      await supervisor.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('a reload while work is running', () => {
+  it('a request that started before the swap ends on its own kernel, which stays open until it has', async () => {
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-reload-pin-'));
+    writeWorkspace(wsDir);
+    const supervisor = new KernelSupervisor({
+      openWorkspace: () => openServerWorkspace(wsDir, { fallbackRoot: repoRoot }),
+    });
+    await supervisor.start();
+    const internalErrors: unknown[] = [];
+    const srv = createOperatorServer({
+      kernel: supervisor.kernel,
+      workspace: supervisor,
+      tokens: { op: { tenantId: 't-pin', actorId: 'op', roles: ['operator'] } },
+      onInternalError: (err) => internalErrors.push(err),
+    });
+    const bound = await srv.listen(0, '127.0.0.1');
+    try {
+      // POST /tasks sends its headers and part of its body, so the request is running (it has taken
+      // the tasks port) when the reload swaps kernels; the rest of the body follows the swap.
+      const body = JSON.stringify({ prompt: 'started before the reload' });
+      let pending: ReturnType<typeof request> | undefined;
+      const response = new Promise<{ status: number; body: string }>((resolveRes, reject) => {
+        pending = request(
+          {
+            host: '127.0.0.1',
+            port: Number(new URL(bound.url).port),
+            method: 'POST',
+            path: '/tasks',
+            headers: { authorization: 'Bearer op', 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+          },
+          (res) => {
+            let text = '';
+            res.setEncoding('utf8');
+            res.on('data', (c: string) => (text += c));
+            res.on('end', () => resolveRes({ status: res.statusCode ?? 0, body: text }));
+          }
+        );
+        pending.on('error', reject);
+      });
+      pending!.write(body.slice(0, 10));
+      await new Promise((r) => setTimeout(r, 300));
+
+      const outcome = await supervisor.reload();
+      let retired = false;
+      void outcome.retired.then(() => (retired = true));
+      // A request that starts after the swap runs on the new kernel.
+      const later = await fetch(`${bound.url}/tasks`, { headers: { authorization: 'Bearer op' } });
+      assert.equal(later.status, 200);
+      await new Promise((r) => setTimeout(r, 50));
+      assert.equal(retired, false, 'the old generation is not closed while a request still runs on it');
+
+      pending!.end(body.slice(10));
+      const res = await response;
+      assert.equal(res.status, 201, res.body);
+      assert.equal((JSON.parse(res.body) as { task: { prompt: string } }).task.prompt, 'started before the reload');
+      assert.deepEqual(internalErrors, []);
+      await outcome.retired;
     } finally {
       await srv.close();
       await supervisor.close();
