@@ -17,6 +17,7 @@ import { openServerWorkspace } from './workspace.js';
 export * from './workspace.js';
 export * from './server.js';
 export * from './route-policy.js';
+export * from './metrics.js';
 // Kept in @neusym/operator, shared with the CLI; re-exported where they were before.
 export {
   applyDomainSeeds,
@@ -288,6 +289,13 @@ async function main(): Promise<void> {
     queueRoles: ws.queueRoles,
     ...(webhooks !== undefined ? { webhooks } : {}),
     onInternalError: (err, request) => logServerError(`${request.method} ${request.path} failed with 500`, err),
+    ...(process.env.NEUSYM_METRICS_TOKEN?.trim() ? { metricsToken: process.env.NEUSYM_METRICS_TOKEN.trim() } : {}),
+    onReadinessChange: (ready, failures) =>
+      logServerError(
+        ready
+          ? 'readiness: ready'
+          : `readiness: not ready: ${failures.map((f) => `${f.check} ${f.code}: ${f.message}`).join('; ')}`
+      ),
     ...(watch
       ? {
           workerLoop: {

@@ -162,7 +162,7 @@ import {
   type WorkspaceTaskTreeNode,
   type WorkspaceUiPort,
 } from '@neusym/contract-workspace-ui';
-import type { Kernel } from '@neusym/kernel';
+import type { Kernel, KernelReadiness } from '@neusym/kernel';
 import {
   isValidSessionId,
   readEventPath,
@@ -188,6 +188,7 @@ import {
   RetentionTargetUnavailableError,
   type RetentionTarget,
 } from '@neusym/operator';
+import { PROMETHEUS_CONTENT_TYPE, ServerMetrics } from './metrics.js';
 import { createServerIds, serverSystemClock } from './workspace.js';
 
 export type ServerRole = 'operator' | 'approver' | 'client';
@@ -334,6 +335,26 @@ export interface OperatorServerOptions {
    * `?role=` (the workspace's worker-pool `allowedRoles` and tasks `allowedCreateRoles`).
    */
   readonly queueRoles?: readonly string[];
+  /**
+   * Bearer token a Prometheus scraper sends to `GET /metrics`; without it the route answers 404. A
+   * token of its own, apart from the principals: it reads process-wide counts only, never a
+   * tenant's data, and an operator token of one tenant cannot read counts that cover the others.
+   */
+  readonly metricsToken?: string;
+  /** Time each driver gets to answer a `GET /readyz` check before it counts as not ready (default 2_000 ms). */
+  readonly readinessTimeoutMs?: number;
+  /**
+   * Told when `GET /readyz` turns ready or not ready, or what fails changes, with each failing
+   * check's code and message (the probe's response names the checks only). A throwing listener is ignored.
+   */
+  readonly onReadinessChange?: (ready: boolean, failures: readonly ReadinessFailure[]) => void;
+}
+
+/** A check `GET /readyz` found failing: a bound driver (its port name), the worker loop, or the server itself. */
+export interface ReadinessFailure {
+  readonly check: string;
+  readonly code: string;
+  readonly message: string;
 }
 
 /** Runs one server worker pass: drains pending cross-process events, fires due timers, sweeps unknown ops & stalled sagas, then runs queued worker jobs. */
@@ -423,6 +444,12 @@ const DEFAULT_MAX_ARTIFACT_RESPONSE_BYTES = 1_048_576;
 const EVENT_STREAM_PAGE = 200;
 /** A stream reads when the kernel says its tenant's log changed; this poll only catches what no hint named. */
 const DEFAULT_EVENT_STREAM_POLL_MS = 15_000;
+const DEFAULT_READINESS_TIMEOUT_MS = 2_000;
+/** A readiness answer younger than this is reused: probes from many load balancers cost one check. */
+const READINESS_REUSE_MS = 1_000;
+/** The `UNKNOWN` operations count is read again at most this often, and for at most this many tenants. */
+const OPERATIONS_UNKNOWN_REUSE_MS = 15_000;
+const OPERATIONS_UNKNOWN_MAX_TENANTS = 200;
 const DEFAULT_MAX_EVENT_STREAMS = 64;
 const DEFAULT_MAX_EVENT_STREAMS_PER_TENANT = 8;
 const DEFAULT_MAX_EVENT_STREAM_SECONDS = 900;
@@ -920,6 +947,14 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         };
   const rateBuckets = new Map<string, { windowStartMs: number; count: number }>();
   let inFlightRequests = 0;
+  const metrics = new ServerMetrics();
+  const metricsTokenHash =
+    options.metricsToken !== undefined && options.metricsToken.trim().length > 0 ? sha256Buf(options.metricsToken.trim()) : undefined;
+  /** The route each request matched, for the request counter. */
+  const routeOfRequest = new WeakMap<IncomingMessage, string>();
+  /** The worker loop: whether it runs, and whether its latest tick failed. */
+  let workerLoopRunning = false;
+  let lastWorkerTickFailed = false;
 
   const checkRateLimit = (bucketKey: string, res: ServerResponse): void => {
     if (!rateLimitCfg) return;
@@ -1006,6 +1041,110 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     ...Object.values(options.webhooks ?? {}).map((w) => w.tenantId),
     ...(options.workerLoop?.tenantIds ?? []),
   ]);
+
+  // ---- readiness (`GET /readyz`) and metrics (`GET /metrics`) ----
+  const readinessTimeoutMs = Math.max(1, options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS);
+  interface ReadinessAnswer {
+    readonly ready: boolean;
+    readonly checks: Readonly<Record<string, 'ok' | 'failed'>>;
+    readonly failures: readonly ReadinessFailure[];
+  }
+  let readinessReuse: { readonly atMs: number; readonly answer: Promise<ReadinessAnswer> } | undefined;
+  let lastReadinessKey: string | undefined;
+  const readinessNow = async (): Promise<ReadinessAnswer> => {
+    const checks: Record<string, 'ok' | 'failed'> = {};
+    const failures: ReadinessFailure[] = [];
+    const fail = (check: string, code: string, message: string): void => {
+      checks[check] = 'failed';
+      failures.push({ check, code, message });
+    };
+    if (closing) fail('server', 'SERVER_CLOSING', 'The server is shutting down.');
+    let kernelReadiness: KernelReadiness | undefined;
+    try {
+      kernelReadiness =
+        typeof kernel.checkReadiness === 'function' ? await kernel.checkReadiness({ timeoutMs: readinessTimeoutMs }) : undefined;
+    } catch (err) {
+      fail('kernel', 'NOT_READY', err instanceof Error ? err.message : String(err));
+    }
+    for (const driver of kernelReadiness?.drivers ?? []) {
+      if (driver.ready) checks[driver.port] = 'ok';
+      else fail(driver.port, driver.code ?? 'NOT_READY', `${driver.driverId}: ${driver.message ?? 'not ready'}`);
+    }
+    if (kernelReadiness && !kernelReadiness.ready && kernelReadiness.drivers.every((d) => d.ready)) {
+      fail('kernel', 'KERNEL_NOT_RUNNING', 'The kernel is not booted, or is stopping.');
+    }
+    if (options.workerLoop?.enabled) {
+      if (!workerLoopRunning) fail('worker', 'WORKER_LOOP_STOPPED', 'The worker loop is not running.');
+      else if (lastWorkerTickFailed) fail('worker', 'WORKER_TICK_FAILED', 'The latest worker loop tick failed.');
+      else checks.worker = 'ok';
+    }
+    const answer: ReadinessAnswer = { ready: failures.length === 0, checks, failures };
+    const key = JSON.stringify(failures.map((f) => [f.check, f.code]));
+    if (key !== lastReadinessKey) {
+      const first = lastReadinessKey === undefined;
+      lastReadinessKey = key;
+      if (!(first && answer.ready)) {
+        try {
+          options.onReadinessChange?.(answer.ready, failures);
+        } catch {
+          // A failing listener never changes the probe's answer.
+        }
+      }
+    }
+    return answer;
+  };
+  const readiness = (): Promise<ReadinessAnswer> => {
+    const nowMs = clock.nowMs();
+    if (readinessReuse && nowMs - readinessReuse.atMs < READINESS_REUSE_MS && nowMs >= readinessReuse.atMs) {
+      return readinessReuse.answer;
+    }
+    const answer = readinessNow();
+    readinessReuse = { atMs: nowMs, answer };
+    return answer;
+  };
+
+  let operationsUnknownReuse: { readonly atMs: number; readonly count: Promise<number | undefined> } | undefined;
+  const operationsUnknown = (): Promise<number | undefined> => {
+    const nowMs = clock.nowMs();
+    if (operationsUnknownReuse && nowMs - operationsUnknownReuse.atMs < OPERATIONS_UNKNOWN_REUSE_MS && nowMs >= operationsUnknownReuse.atMs) {
+      return operationsUnknownReuse.count;
+    }
+    const count = (async (): Promise<number | undefined> => {
+      const operations = kernel.getPort<OperationsPort>(OPERATIONS_PORT);
+      if (!operations) return undefined;
+      let total = 0;
+      for (const tenantId of [...activeTenants].sort().slice(0, OPERATIONS_UNKNOWN_MAX_TENANTS)) {
+        try {
+          const ctx = kernel.createContext({ tenantId, actorId: 'system:metrics' });
+          total += (await operations.listOperations(ctx, { status: 'UNKNOWN' })).length;
+        } catch {
+          // One tenant's failure leaves the others counted.
+        }
+      }
+      return total;
+    })();
+    operationsUnknownReuse = { atMs: nowMs, count };
+    return count;
+  };
+
+  const serveMetrics = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (!metricsTokenHash) throw new HttpError(404, 'NOT_FOUND', 'Route GET /metrics not found.');
+    const auth = headerValue(req, 'authorization');
+    const presented = auth?.startsWith('Bearer ') ? auth.slice('Bearer '.length).trim() : '';
+    if (!timingSafeEqual(sha256Buf(presented), metricsTokenHash)) {
+      throw new HttpError(401, 'UNAUTHORIZED', 'Missing or wrong metrics token.');
+    }
+    const body = metrics.render({
+      sseActiveStreams: activeStreams.size,
+      ...(await operationsUnknown().then((n) => (n !== undefined ? { operationsUnknown: n } : {}))),
+    });
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      'content-type': PROMETHEUS_CONTENT_TYPE,
+      'content-length': Buffer.byteLength(body, 'utf8'),
+    });
+    res.end(body);
+  };
 
   const authenticate = async (req: IncomingMessage): Promise<ServerPrincipal> => {
     const auth = headerValue(req, 'authorization');
@@ -1444,8 +1583,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       throw new HttpError(404, 'NOT_FOUND', `Route ${method} ${parsedUrl.pathname} not found.`);
     }
     const { policy, params } = matched;
+    routeOfRequest.set(req, policy.id);
 
     if (policy.auth === 'public') {
+      if (policy.id === 'readyz') {
+        const answer = await readiness();
+        sendJson(res, answer.ready ? 200 : 503, { status: answer.ready ? 'ready' : 'not_ready', checks: answer.checks });
+        return;
+      }
+      // `health` and `livez`: the process is up and answering.
       sendJson(res, 200, { status: 'ok' });
       return;
     }
@@ -1457,6 +1603,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     inFlightRequests++;
     try {
       const clientIp = req.socket?.remoteAddress ?? 'unknown';
+      if (policy.auth === 'metrics_token') {
+        checkRateLimit(`ip:${clientIp}`, res);
+        await serveMetrics(req, res);
+        return;
+      }
       if (policy.auth === 'webhook_hmac') {
         checkRateLimit(`webhook:${params.source!}:${clientIp}`, res);
         await handleWebhook(req, res, params.source!);
@@ -4953,6 +5104,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       }
 
       case 'health':
+      case 'livez':
+      case 'readyz':
+      case 'metrics':
       case 'webhooks.receive':
         throw new HttpError(404, 'NOT_FOUND', `Route ${method} ${parsedUrl.pathname} not found.`);
 
@@ -4964,6 +5118,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   };
 
   const server = createServer((req, res) => {
+    res.once('close', () => {
+      metrics.countRequest((req.method ?? '').toUpperCase(), routeOfRequest.get(req) ?? 'unmatched', res.statusCode);
+    });
     void handleRequest(req, res).catch((err) => {
       const httpErr = mapDomainError(err);
       if (!(err instanceof HttpError) && httpErr.status >= 500) {
@@ -5029,6 +5186,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
                 return;
               }
               wakeRequested = false;
+              const tickStartedMs = performance.now();
+              const tickEnded = (failed: boolean): void => {
+                lastWorkerTickFailed = failed;
+                metrics.observeWorkerTick((performance.now() - tickStartedMs) / 1000, failed);
+              };
               workerTickInFlight = runServerWorkerTick(kernel, {
                 refill,
                 ...(limit !== undefined ? { limit } : {}),
@@ -5041,6 +5203,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
                   : {}),
               })
                 .then((res) => {
+                  tickEnded(false);
                   const didWork = res.timersLeased > 0 || res.tasksLeased > 0;
                   if (didWork || wakeRequested) {
                     currentBackoffMs = minIntervalMs;
@@ -5051,6 +5214,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
                   }
                 })
                 .catch((err) => {
+                  tickEnded(true);
                   onError?.(err);
                   currentBackoffMs = Math.min(maxIntervalMs, currentBackoffMs * 2);
                   scheduleNext(currentBackoffMs);
@@ -5081,6 +5245,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
               }
             }
 
+            workerLoopRunning = true;
             scheduleNext(minIntervalMs);
           }
           const addr = server.address() as { address: string; port: number };
@@ -5094,6 +5259,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     },
     async close() {
       closing = true;
+      workerLoopRunning = false;
       unwatchKernel?.();
       unwatchKernel = undefined;
       for (const unsub of queueUnsubscribes.splice(0)) {

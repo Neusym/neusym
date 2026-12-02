@@ -1,10 +1,17 @@
-export type RouteAuthMode = 'public' | 'webhook_hmac' | 'bearer';
+/**
+ * How a route authenticates: none (`public`: health probes), a signed webhook, a Bearer principal, or
+ * the scrape token of its own that `GET /metrics` takes (`metrics_token`).
+ */
+export type RouteAuthMode = 'public' | 'webhook_hmac' | 'bearer' | 'metrics_token';
 export type RouteAccess = 'read' | 'write';
 export type RouteRole = 'operator' | 'approver' | 'client';
 
 export interface ServerRoutePolicy {
   readonly id:
     | 'health'
+    | 'livez'
+    | 'readyz'
+    | 'metrics'
     | 'admin.reload'
     | 'webhooks.receive'
     | 'tasks.list'
@@ -184,6 +191,9 @@ export function principalHasPermission(
 
 export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
   { id: 'health', method: 'GET', segments: ['health'], auth: 'public', access: 'read' },
+  { id: 'livez', method: 'GET', segments: ['livez'], auth: 'public', access: 'read' },
+  { id: 'readyz', method: 'GET', segments: ['readyz'], auth: 'public', access: 'read' },
+  { id: 'metrics', method: 'GET', segments: ['metrics'], auth: 'metrics_token', access: 'read' },
   {
     id: 'webhooks.receive',
     method: 'POST',
