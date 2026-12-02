@@ -3,7 +3,8 @@
 
 import { tokenize } from './source-scan.mjs';
 
-const GLOBAL_ROOTS = new Set(['globalThis', 'window', 'self']);
+// The names of the global object (Node's `global` too, as in source-scan.mjs's GLOBAL_OBJECTS).
+const GLOBAL_ROOTS = new Set(['globalThis', 'global', 'window', 'self']);
 const TRACKED_GLOBALS = new Set([
   'Date',
   'Math',

@@ -391,6 +391,22 @@ Object.prototype.polluted = 1;
       '5: intrinsic prototype mutation (Object.prototype.polluted)',
     ],
   },
+  {
+    name: "aliases of Node's `global` object are the global object too",
+    layer: kit,
+    code: `const g = global; export const t = g.Date.now();
+const { Math: M } = global; export const r = M.random();
+const { fetch: f } = global; f(u);
+const h = global.Function; h('return 1');
+export const o = { global: true }; export const flag = settings.global;
+`,
+    expect: [
+      '1: "Date.now"',
+      '2: "Math.random"',
+      '3: network usage (fetch)',
+      '4: code built at runtime (Function())',
+    ],
+  },
 ];
 
 let failed = 0;
