@@ -90,6 +90,12 @@ export interface OpenWorkspaceOptions {
    */
   skipBootMigrations?: boolean;
   /**
+   * When true, the workspace's domain seeds are not applied (`neusym migrate` and `neusym db migrate`,
+   * which must not write a tenant's data; the next session applies them, after its tenant's data is
+   * migrated).
+   */
+  skipDomainSeeds?: boolean;
+  /**
    * `manual` boots without automatic event delivery: nothing is delivered and no bus watcher starts
    * (`neusym db migrate`, which prepares the database and touches no events). Default `auto`.
    */
@@ -266,7 +272,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
     for (const tool of packTools) {
       tools?.registerTool(tool);
     }
-    if (hasDomainSeeds(resolvedDomain.seeds)) {
+    if (!options.skipDomainSeeds && hasDomainSeeds(resolvedDomain.seeds)) {
       const seedTenant = options.tenantId ?? 'default';
       const seedCtx = kernel.createContext({ tenantId: seedTenant, actorId: 'loader' });
       await applyDomainSeeds(kernel, seedCtx, resolvedDomain.seeds);

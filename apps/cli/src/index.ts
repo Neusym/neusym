@@ -405,12 +405,13 @@ export async function runCli(
     // `neusym db migrate <dir>`: brings the database up to date for this workspace and exits. Opening
     // each bound driver runs its schema migrations (the Postgres store, bus, queue and search index
     // each under an advisory lock, so replicas starting at once are safe), and booting the kernel
-    // registers every kit's collections and indexes. Event delivery stays off: nothing is delivered
-    // and no kit data migration runs (that is `neusym migrate`).
+    // registers every kit's collections and indexes. Event delivery stays off: nothing is delivered,
+    // no kit data migration runs (that is `neusym migrate`) and no domain seed is applied.
     if (afterCmd[0] !== 'migrate' || afterCmd[1] === undefined) return { exitCode: 1, stdout: USAGE };
     const session = await openWorkspace(afterCmd[1], {
       ...options,
       skipBootMigrations: true,
+      skipDomainSeeds: true,
       eventDelivery: 'manual',
       ...(fallbackRoot !== undefined ? { fallbackRoot } : {}),
     });
@@ -451,9 +452,12 @@ export async function runCli(
     }
     const dir = positional[0];
     if (!dir) return { exitCode: 1, stdout: USAGE };
+    // Seeds wait for the next session, which applies them to data already migrated; a dry run
+    // writes nothing.
     const session = await openWorkspace(dir, {
       ...options,
       skipBootMigrations: true,
+      skipDomainSeeds: true,
       ...(fallbackRoot !== undefined ? { fallbackRoot } : {}),
       ...(tenantId !== undefined ? { tenantId } : {}),
       ...(capture !== undefined ? { capture } : {}),

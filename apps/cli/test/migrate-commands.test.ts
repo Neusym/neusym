@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { runCli } from '../src/index.js';
+import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
+import { openWorkspace, runCli } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
@@ -104,6 +105,16 @@ async function pendingDemoMigration(wsDir: string, tenantArgs: readonly string[]
   return demo;
 }
 
+/** The budget the `seeded` scope seed declares for the default tenant, read without applying seeds. */
+async function seededScope(wsDir: string): Promise<unknown> {
+  const session = await openWorkspace(wsDir, { fallbackRoot: repoRoot, skipBootMigrations: true, skipDomainSeeds: true });
+  try {
+    return await session.port<BudgetPort>(BUDGET_PORT)!.getScopeBudget(session.newContext(), 'seeded');
+  } finally {
+    await session.close();
+  }
+}
+
 describe('neusym migrate and neusym db migrate', () => {
   it('leave kit data migrations to neusym migrate --apply, for the default tenant too', async () => {
     const root = mkdtempSync(join(tmpdir(), 'neusym-migrate-commands-'));
@@ -136,6 +147,27 @@ describe('neusym migrate and neusym db migrate', () => {
       const done = await pendingDemoMigration(wsDir);
       assert.equal(done.fromVersion, 2);
       assert.equal(done.steps.length, 0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("apply no domain seed: the next command applies them, after its tenant's data is migrated", async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-migrate-seeds-'));
+    try {
+      const wsDir = createWorkspace(root, { domain: { seeds: { budgetScopes: [{ scopeId: 'seeded', maxSteps: 7 }] } } });
+
+      assert.equal((await runCli(['db', 'migrate', wsDir], repoRoot)).exitCode, 0);
+      assert.equal((await runCli(['migrate', wsDir, '--dry-run'], repoRoot)).exitCode, 0);
+      assert.equal(await seededScope(wsDir), undefined, 'db migrate and a dry run wrote no seed');
+      assert.equal((await runCli(['migrate', wsDir, '--apply'], repoRoot)).exitCode, 0);
+      assert.equal(await seededScope(wsDir), undefined, 'migrate --apply wrote no seed');
+
+      // Any other command boots as usual: it migrates the tenant's data, then applies the seeds.
+      const session = await openWorkspace(wsDir, { fallbackRoot: repoRoot });
+      await session.close();
+      const scope = (await seededScope(wsDir)) as { limits?: { maxSteps?: number } } | undefined;
+      assert.equal(scope?.limits?.maxSteps, 7);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
