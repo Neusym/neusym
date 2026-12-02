@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { checkSourceFile, parseForbiddenGlobals } from './source-scan.mjs';
 import { checkKitLayout } from './kit-layout.mjs';
 import { portMethodsWithoutContext } from './port-methods.mjs';
+import { domainFreeRoots, domainWords } from './domain-free.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const rules = JSON.parse(readFileSync(join(ROOT, 'scripts/boundaries/rules.json'), 'utf8'));
@@ -681,9 +682,38 @@ for (const fx of portFixtures) {
   }
 }
 
-const total = fixtures.length + layoutFixtures.length + portFixtures.length;
+// Domain-free scan (scripts/ci/domain-free.mjs): profiles-ee/ is scanned where it exists, and a
+// Compose file's `dockerfile:` key is syntax while its value is still read.
+const domainFixtures = [
+  {
+    name: 'domain-free: profiles-ee is scanned when present, and only then',
+    got: () => [domainFreeRoots(() => true), domainFreeRoots(() => false)].map((r) => [r.scan.includes('profiles-ee'), r.verticalFree.includes('profiles-ee')]),
+    expect: [[true, true], [false, false]],
+  },
+  {
+    name: "domain-free: a Compose file's dockerfile key is syntax, its value is read",
+    got: () => [
+      domainWords('profiles-ee/docker-compose.self-host.yml', 'services:\n  server:\n    build:\n      dockerfile: deploy/self-host/Containerfile\n', { vertical: true }),
+      domainWords('profiles-ee/docker-compose.yml', '    build:\n      dockerfile: deploy/sales/Dockerfile\n', { vertical: true }).map((h) => h.rule),
+      domainWords('profiles-ee/notes.yml', 'dockerfile: x\n', { vertical: true }).map((h) => h.rule),
+      domainWords('profiles-ee/self-host.profile.json', '{ "description": "for the sales desk" }', { vertical: false }).map((h) => h.rule),
+    ],
+    expect: [[], ['product-vocab', 'coding-vertical'], ['coding-vertical'], ['product-vocab']],
+  },
+];
+for (const fx of domainFixtures) {
+  const got = fx.got();
+  if (JSON.stringify(got) !== JSON.stringify(fx.expect)) {
+    failed++;
+    console.error(`FAIL check-self-test: ${fx.name}`);
+    console.error(`    expected: ${JSON.stringify(fx.expect)}`);
+    console.error(`    got:      ${JSON.stringify(got)}`);
+  }
+}
+
+const total = fixtures.length + layoutFixtures.length + portFixtures.length + domainFixtures.length;
 if (failed) {
   console.error(`FAIL check-self-test (${failed} of ${total} fixture(s))`);
   process.exit(1);
 }
-console.log(`PASS check-self-test (${total} fixtures: import, module-loading, dynamic-code, network, determinism and raw-literal evasions caught; kit layout ceilings, index imports and value-free types.ts enforced; port methods take ctx; legitimate code clean).`);
+console.log(`PASS check-self-test (${total} fixtures: import, module-loading, dynamic-code, network, determinism and raw-literal evasions caught; kit layout ceilings, index imports and value-free types.ts enforced; port methods take ctx; domain-free roots and Compose keys; legitimate code clean).`);
