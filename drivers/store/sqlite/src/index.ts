@@ -766,24 +766,33 @@ export class SqliteStore implements StoreDriver {
   }
 
   async registerConsumer(consumerId: string, startAt: ConsumerStartAt): Promise<number> {
-    const headSeq = this.currentEventHead();
-    this.db
-      .prepare(
-        `INSERT INTO event_consumers (consumer_id, start_seq, registered_at)
-         VALUES (
-           ?,
-           CASE WHEN ? = 'latest' AND NOT EXISTS (SELECT 1 FROM event_cursors WHERE consumer_id = ?)
-                THEN ?
-                ELSE 0 END,
-           ?
-         )
-         ON CONFLICT (consumer_id) DO NOTHING`
-      )
-      .run(consumerId, startAt, consumerId, headSeq, this.options.clock.nowIso());
-    const row = this.db
-      .prepare(`SELECT start_seq FROM event_consumers WHERE consumer_id = ?`)
-      .get(consumerId) as { start_seq: number };
-    return Number(row.start_seq);
+    // One IMMEDIATE transaction: another process cannot append events between the head read and the
+    // registration, so a `latest` consumer starts exactly after what was committed before it.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const headSeq = this.currentEventHead();
+      this.db
+        .prepare(
+          `INSERT INTO event_consumers (consumer_id, start_seq, registered_at)
+           VALUES (
+             ?,
+             CASE WHEN ? = 'latest' AND NOT EXISTS (SELECT 1 FROM event_cursors WHERE consumer_id = ?)
+                  THEN ?
+                  ELSE 0 END,
+             ?
+           )
+           ON CONFLICT (consumer_id) DO NOTHING`
+        )
+        .run(consumerId, startAt, consumerId, headSeq, this.options.clock.nowIso());
+      const row = this.db
+        .prepare(`SELECT start_seq FROM event_consumers WHERE consumer_id = ?`)
+        .get(consumerId) as { start_seq: number };
+      this.db.exec('COMMIT');
+      return Number(row.start_seq);
+    } catch (err) {
+      this.safeRollback();
+      throw err;
+    }
   }
 
   async getCursor(tenantId: string, consumerId: string): Promise<number> {
