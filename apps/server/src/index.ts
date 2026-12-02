@@ -6,7 +6,7 @@ import { IDENTITY_PORT, type IdentityDriver } from '@neusym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import { WORKER_ROLE_RE } from '@neusym/contract-tasks';
 import type { DeliveryIssue, Kernel } from '@neusym/kernel';
-import { readConfigFile } from '@neusym/loader';
+import { KernelSupervisor, readConfigFile } from '@neusym/loader';
 import {
   createOperatorServer,
   type ServerPrincipal,
@@ -240,12 +240,45 @@ async function main(): Promise<void> {
       : undefined;
   const webhooksFile = webhooksIdx >= 0 ? args[webhooksIdx + 1] : undefined;
 
+  const tenantId = process.env.NEUSYM_TENANT_ID ?? 'default';
+
+  // Webhook sources are read before the workspace boots: a bad file stops the start with nothing to close.
+  let webhooks: Readonly<Record<string, WebhookSourceConfig>> | undefined;
+  const envWebhooksJson = process.env.NEUSYM_WEBHOOKS_JSON?.trim();
+  if (webhooksFile !== undefined || envWebhooksJson) {
+    try {
+      webhooks =
+        webhooksFile !== undefined
+          ? loadWebhookConfigFile(webhooksFile, tenantId)
+          : parseWebhookConfig(envWebhooksJson!, tenantId);
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    }
+  }
+
   const fallbackRoot = fileURLToPath(new URL('../../../..', import.meta.url));
-  const ws = await openServerWorkspace(resolve(wsDir), {
-    fallbackRoot,
-    ...(seedTenants !== undefined ? { seedTenants } : {}),
-    onDeliveryIssue: (issue) => logServerError(describeDeliveryIssue(issue), issue.error),
+  // Every generation of the workspace (the first, and each one `POST /admin/reload` or SIGHUP boots)
+  // opens the same way and gets the webhook producers registered.
+  const supervisor = new KernelSupervisor({
+    openWorkspace: async () => {
+      const opened = await openServerWorkspace(resolve(wsDir), {
+        fallbackRoot,
+        ...(seedTenants !== undefined ? { seedTenants } : {}),
+        onDeliveryIssue: (issue) => logServerError(describeDeliveryIssue(issue), issue.error),
+      });
+      if (webhooks !== undefined) {
+        try {
+          registerWebhookProducers(opened.kernel, webhooks);
+        } catch (err) {
+          await opened.close().catch(() => undefined);
+          throw err;
+        }
+      }
+      return opened;
+    },
   });
+  const ws = await supervisor.start();
 
   const token = process.env.NEUSYM_OPERATOR_TOKEN?.trim();
   const identity = ws.kernel.getPort<IdentityDriver>(IDENTITY_PORT);
@@ -257,31 +290,25 @@ async function main(): Promise<void> {
       localApiToken: process.env.LOCAL_API_TOKEN,
     });
   } catch (err) {
-    await ws.close();
+    await supervisor.close();
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
 
-  const tenantId = process.env.NEUSYM_TENANT_ID ?? 'default';
   const tokens: Record<string, ServerPrincipal> = token
     ? { [token]: { tenantId, actorId: 'operator', roles: ['operator', 'approver', 'client'] } }
     : {};
 
-  let webhooks: Readonly<Record<string, WebhookSourceConfig>> | undefined;
-  const envWebhooksJson = process.env.NEUSYM_WEBHOOKS_JSON?.trim();
-  if (webhooksFile !== undefined || envWebhooksJson) {
+  const reloadWorkspace = async () => {
     try {
-      webhooks =
-        webhooksFile !== undefined
-          ? loadWebhookConfigFile(webhooksFile, tenantId)
-          : parseWebhookConfig(envWebhooksJson!, tenantId);
-      registerWebhookProducers(ws.kernel, webhooks);
+      const outcome = await supervisor.reload();
+      console.log(`neusym-server reloaded the workspace: generation ${outcome.generation} (level: ${outcome.level})`);
+      return outcome;
     } catch (err) {
-      await ws.close();
-      console.error(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      logServerError('workspace reload failed; the previous generation keeps serving', err);
+      throw err;
     }
-  }
+  };
 
   const trustedProxies = (process.env.NEUSYM_TRUSTED_PROXIES ?? '')
     .split(',')
@@ -289,6 +316,8 @@ async function main(): Promise<void> {
     .filter((p) => p.length > 0);
   const srv = createOperatorServer({
     kernel: ws.kernel,
+    getKernel: () => supervisor.kernel,
+    reloadWorkspace,
     tokens,
     clock: ws.clock,
     ids: ws.ids,
@@ -315,7 +344,13 @@ async function main(): Promise<void> {
         }
       : {}),
   });
-  const bound = await srv.listen(port, host);
+  let bound: { readonly url: string };
+  try {
+    bound = await srv.listen(port, host);
+  } catch (err) {
+    await supervisor.close();
+    throw err;
+  }
   console.log(`neusym-server listening on ${bound.url} (level: ${ws.level})`);
 
   let shuttingDown = false;
@@ -323,11 +358,15 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     await srv.close();
-    await ws.close();
+    await supervisor.close();
     process.exit(0);
   };
   process.once('SIGINT', () => void shutdown());
   process.once('SIGTERM', () => void shutdown());
+  // SIGHUP reloads the workspace in place, as POST /admin/reload does.
+  process.on('SIGHUP', () => {
+    if (!shuttingDown) void reloadWorkspace().catch(() => undefined);
+  });
 }
 
 const isEntrypoint =

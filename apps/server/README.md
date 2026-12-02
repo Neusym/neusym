@@ -81,7 +81,7 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 - `GET /.well-known/agent-card.json` · `POST /a2a/v1/rpc` — Bearer-authenticated A2A v1.0 Agent Card discovery (served without a token only when `exposePublicAgentCard: true`) and JSON-RPC 2.0 endpoint (`message/send`, `tasks/get`, `tasks/cancel`; `a2a@1`, Enterprise)
 
 ### Admin
-- `POST /admin/reload` — operator-only zero-downtime workspace reload (permission `admin:reload` for scoped tokens). The host passes `reloadWorkspace` (and `getKernel`) to `createOperatorServer`, typically from `@neusym/loader`'s `KernelSupervisor`, which boots a shadow kernel from the current workspace files, swaps it in, then drains (`workers@1` `drain`) and closes the old one. Answers `{ reloaded, generation, level, kits }`; a failed shadow boot is `400 RELOAD_FAILED` and the previous generation keeps serving. The `neusym-server` binary configures no reload, so there it answers `501 RELOAD_NOT_CONFIGURED`
+- `POST /admin/reload` — operator-only zero-downtime workspace reload (permission `admin:reload` for scoped tokens). The host passes `reloadWorkspace` (and `getKernel`) to `createOperatorServer`, typically from `@neusym/loader`'s `KernelSupervisor`, which boots a shadow kernel from the current workspace files, swaps it in, then drains (`workers@1` `drain`) and closes the old one. Answers `{ reloaded, generation, level, kits }`; a failed shadow boot is `400 RELOAD_FAILED` and the previous generation keeps serving. The `neusym-server` binary runs its workspace under a `KernelSupervisor`, registers the webhook producers on every generation, and reloads on `SIGHUP` too; event streams and the `--watch` loop's queue wakeups move to the new kernel. Server options (tokens, webhooks, queue roles) are read once at start
 
 ## Embedding a Worker Host (relay proxy pattern)
 
@@ -130,7 +130,7 @@ An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and t
 | `ARTIFACT_TOO_LARGE` | 413 | Artifact exceeds `maxArtifactResponseBytes` (default 1 MiB), rejected before reading blob |
 | `RATE_LIMITED` / `STREAM_LIMIT_REACHED` | 429 | Per-IP/principal rate limit or SSE connection limit (`64` global / `8` per tenant) exceeded |
 | `INTERNAL_ERROR` | 500 | Unmapped internal error (raw message never echoed) |
-| `RELOAD_NOT_CONFIGURED` | 501 | `POST /admin/reload` on a server created without `reloadWorkspace` (always so for the `neusym-server` binary) |
+| `RELOAD_NOT_CONFIGURED` | 501 | `POST /admin/reload` on a server created without `reloadWorkspace` |
 | `PORT_UNAVAILABLE` / `SERVER_OVERLOADED` / `IDENTITY_PROVIDER_UNAVAILABLE` | 503 | Required kit port unloaded, concurrency cap reached, or `identity@1` provider unreachable |
 
 `GET /artifacts/:id/content` answers `text/plain; charset=utf-8` for text, `application/json` for JSON, and `application/octet-stream` otherwise, always as an attachment. Content decoding as UTF-8 is always redacted via warmed `secrets@1`.

@@ -946,9 +946,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           })
         : undefined;
   };
+  /** Moves the worker loop's queue wakeups to the current kernel (set while the loop runs). */
+  let followQueues: (() => void) | undefined;
   const useKernel = (next: Kernel): void => {
+    if (next === kernel) return;
     kernel = next;
     if (watchedKernel !== undefined) followKernel();
+    followQueues?.();
   };
   let closing = false;
   const rateLimiter: ServerRateLimiter | undefined =
@@ -5230,8 +5234,21 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
                 });
             };
 
-            const queueDriver = kernel.getPort<QueueDriver>(QUEUE_PORT);
-            if (queueDriver?.subscribe) {
+            // Queue notifications wake the loop at once. A reload swaps the kernel and closes the
+            // old one's queue, so the subscriptions follow whichever kernel is current.
+            let subscribedQueue: QueueDriver | undefined;
+            followQueues = () => {
+              const queueDriver = kernel.getPort<QueueDriver>(QUEUE_PORT);
+              if (closing || queueDriver === subscribedQueue) return;
+              for (const unsub of queueUnsubscribes.splice(0)) {
+                try {
+                  unsub();
+                } catch {
+                  // The retired kernel's queue may already be closed.
+                }
+              }
+              subscribedQueue = queueDriver;
+              if (!queueDriver?.subscribe) return;
               const watchedQueues = [
                 TASK_QUEUE,
                 ...new Set((options.queueRoles ?? []).filter((r) => r.length > 0)).values(),
@@ -5249,7 +5266,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
                   })
                 );
               }
-            }
+              // Work queued while no subscription listened is picked up now.
+              if (subscribedQueue !== undefined && !workerTickInFlight) scheduleNext(0);
+            };
+            followQueues();
 
             workerLoopRunning = true;
             scheduleNext(minIntervalMs);
