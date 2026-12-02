@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
-import { buildSearchIndexContractCases } from '@neusym/contract-search-index';
+import { buildSearchIndexContractCases, isDocumentVisibleToScope } from '@neusym/contract-search-index';
 import { createLocalFtsSearchIndexDriver } from '../src/index.js';
 
 describe('@neusym/driver-search-index-local-fts (search-index@1 contract & durability)', () => {
@@ -35,6 +35,53 @@ describe('@neusym/driver-search-index-local-fts (search-index@1 contract & durab
         assert.match(plan.join(' | '), /USING (COVERING )?INDEX idx_index_terms_doc/);
       } finally {
         db.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a search reads one snapshot: another process's upsert between its reads never shows a document under its old access", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-index-fts-'));
+    const dbPath = join(dir, 'index.db');
+    try {
+      const index = createLocalFtsSearchIndexDriver({ path: dbPath });
+      await index.upsert([
+        { id: 'd1', tenantId: 't1', kind: 'chunk', text: 'quarterly plan', allowedScopes: ['team'] },
+        { id: 'd2', tenantId: 't1', kind: 'chunk', text: 'quarterly notes' },
+      ]);
+      // Another process restricts d1 just after the search's first read.
+      const other = new DatabaseSync(dbPath);
+      other.exec('PRAGMA busy_timeout = 5000');
+      const internals = index as unknown as { db: DatabaseSync };
+      const prepare = internals.db.prepare.bind(internals.db);
+      let interleaved = false;
+      internals.db.prepare = ((sql: string) => {
+        const statement = prepare(sql);
+        if (interleaved) return statement;
+        const all = statement.all.bind(statement);
+        return Object.assign(statement, {
+          all: (...params: never[]) => {
+            const rows = all(...params);
+            if (!interleaved) {
+              interleaved = true;
+              other.exec(`UPDATE index_docs SET allowed_scopes_json = '["board"]' WHERE tenant_id = 't1' AND id = 'd1'`);
+            }
+            return rows;
+          },
+        });
+      }) as DatabaseSync['prepare'];
+      try {
+        const scope = { actorId: 'u1', activeScopeIds: ['team'] };
+        const hits = await index.search({ tenantId: 't1', query: 'quarterly', scope });
+        assert.ok(interleaved);
+        for (const hit of hits) assert.ok(isDocumentVisibleToScope(hit, scope), `${hit.id} came back with access the caller lacks`);
+        assert.deepEqual(hits.map((h) => h.id).sort(), ['d1', 'd2'], 'the search saw the index as it was when it began');
+        // The next search sees the restriction.
+        assert.deepEqual((await index.search({ tenantId: 't1', query: 'quarterly', scope })).map((h) => h.id), ['d2']);
+      } finally {
+        other.close();
+        await index.close();
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });

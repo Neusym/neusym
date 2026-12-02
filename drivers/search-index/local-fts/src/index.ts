@@ -247,6 +247,21 @@ export class SqliteLocalFtsSearchIndexDriver implements SearchIndexDriver {
     if (query.kinds && query.kinds.length === 0) return [];
     if (query.sourceIds && query.sourceIds.length === 0) return [];
 
+    // Its reads see one snapshot: another process's upsert landing between them could otherwise
+    // hand back a document's new contents and access lists under the visibility decided from its
+    // old ones.
+    this.db.exec('BEGIN DEFERRED');
+    try {
+      const hits = this.searchIn(query, limit, queryTerms);
+      this.db.exec('COMMIT');
+      return hits;
+    } catch (err) {
+      this.safeRollback();
+      throw err;
+    }
+  }
+
+  private searchIn(query: SearchIndexQuery, limit: number, queryTerms: readonly string[]): readonly SearchIndexHit[] {
     // review #41: corpus statistics (document count, average length, document frequency) cover
     // only the documents this caller may see, so a returned score never reflects, and so leaks,
     // the terms of hidden ones. Visibility is decided per document, as for the hits.
