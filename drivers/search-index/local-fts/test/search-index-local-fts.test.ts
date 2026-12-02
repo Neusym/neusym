@@ -88,6 +88,56 @@ describe('@neusym/driver-search-index-local-fts (search-index@1 contract & durab
     }
   });
 
+  it('a search decides access once per distinct set of access lists and reads whole documents only for its hits', async () => {
+    const index = createLocalFtsSearchIndexDriver({ path: ':memory:' });
+    try {
+      await index.upsert(
+        Array.from({ length: 300 }, (_, i) => ({
+          id: `d${String(i).padStart(3, '0')}`,
+          tenantId: 't1',
+          kind: 'chunk',
+          text: i % 30 === 0 ? `alpha beta ${'filler '.repeat(i % 7)}` : 'alpha gamma',
+          allowedScopes: i % 2 ? ['team'] : ['team', 'ops'],
+          ...(i % 3 ? {} : { allowedActors: ['u1', 'u2'] }),
+          metadata: { i },
+        }))
+      );
+      const internals = index as unknown as { db: DatabaseSync };
+      const prepare = internals.db.prepare.bind(internals.db);
+      let wholeDocumentRows = 0;
+      internals.db.prepare = ((sql: string) => {
+        const statement = prepare(sql);
+        if (!/text_body|SELECT \*|d\.\*/.test(sql)) return statement;
+        const all = statement.all.bind(statement);
+        return Object.assign(statement, {
+          all: (...params: never[]) => {
+            const rows = all(...params);
+            wholeDocumentRows += rows.length;
+            return rows;
+          },
+        });
+      }) as DatabaseSync['prepare'];
+      const parse = JSON.parse;
+      let parses = 0;
+      JSON.parse = ((text: string, reviver?: Parameters<typeof JSON.parse>[1]) => {
+        parses++;
+        return parse(text, reviver);
+      }) as typeof JSON.parse;
+      let hits: Awaited<ReturnType<typeof index.search>>;
+      try {
+        hits = await index.search({ tenantId: 't1', query: 'beta', limit: 3, scope: { actorId: 'u1', activeScopeIds: ['team'] } });
+      } finally {
+        JSON.parse = parse;
+      }
+      assert.equal(hits.length, 3);
+      assert.ok(hits.every((h) => h.text.includes('beta')));
+      assert.equal(wholeDocumentRows, 3, 'whole documents are read for the hits returned only');
+      assert.ok(parses < 30, `parsed ${parses} JSON values for 300 documents with 4 distinct access lists`);
+    } finally {
+      await index.close();
+    }
+  });
+
   it('persists documents, terms, and deletions on disk across close and reopen', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'neusym-index-fts-'));
     const dbPath = join(dir, 'nested', 'index.db');
