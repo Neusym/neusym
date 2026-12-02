@@ -12,3 +12,9 @@ export const DISPUTE_TIMER_PREFIX = 'dispute:' as const;
 export const BARRIER_TIMER_PREFIX = 'delegation-barrier:' as const;
 export const MAX_CAS_RETRIES = 24;
 export const SIGNAL_WAITING = 'waiting' as const;
+/** Refusal of a tainted caller's `procedureInput` for a worker role not in `taintedProcedureInputRoles`. */
+export const CODE_TAINTED_DELEGATION_FORBIDDEN = 'TAINTED_DELEGATION_FORBIDDEN' as const;
+/** `ContextItem.kind` of the marker a tainted parent puts on every child task it delegates. */
+export const DELEGATION_TAINT_CONTEXT_KIND = 'delegation_taint' as const;
+/** `ContextItem.source` of context items a calling model supplies on a delegation tool call. */
+export const DELEGATION_CALLER_SOURCE = 'delegation:caller' as const;

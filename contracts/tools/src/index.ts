@@ -326,6 +326,12 @@ export interface ToolInvokeEnv {
   readonly callId?: string;
   /** Idempotency / operation key supplied for this invocation, for forwarding to remotely idempotent APIs. */
   readonly opKey?: string;
+  /**
+   * True when the calling run's context is tainted (the request's `tainted`). A tool that starts
+   * other work (a delegated task, a queued job) carries it onto that work, so taint is never lost
+   * between runs. Absent when the caller did not say.
+   */
+  readonly tainted?: boolean;
 }
 
 export interface ToolProbeInput {

@@ -34,6 +34,12 @@ export const delegationKit: KitDefinition = {
         ? config.defaultWaitTimeoutMs
         : undefined;
 
+    const taintedProcedureInputRoles = new Set(
+      Array.isArray(config.taintedProcedureInputRoles)
+        ? config.taintedProcedureInputRoles.filter((r): r is string => typeof r === 'string' && r.length > 0)
+        : []
+    );
+
     const rt: DelegationRuntime = {
       handles,
       tasks,
@@ -41,6 +47,7 @@ export const delegationKit: KitDefinition = {
       maxBatchSize,
       defaultArbiterId,
       defaultWaitTimeoutMs,
+      taintedProcedureInputRoles,
     };
     const delegationPort = createDelegationPort(rt);
 
