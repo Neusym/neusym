@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { buildModelContractCases } from '@neusym/contract-model';
 import type { RuntimeContext } from '@neusym/sdk';
-import { createOpenAiCompatModel } from '../src/index.js';
+import openAiCompatModelDriver, { createOpenAiCompatModel } from '../src/index.js';
 
 function makeCtx(): RuntimeContext {
   return {
@@ -347,5 +347,48 @@ describe('@neusym/driver-model-openai-compat (contract suite with stub fetch)', 
     assert.equal(captured[1]!['x-neusym-run-id'], 'run-42');
     assert.equal(captured[1]!['x-neusym-claim-epoch'], '4');
     assert.equal(captured[1]!['x-neusym-budget-scope'], 'goal-7');
+  });
+
+  it('a rotated apiKey is sent from the next request on; a missing one is refused and the old key stays', async () => {
+    const sent: Array<string | null> = [];
+    let release: (() => void) | undefined;
+    const fetchFn: typeof fetch = async (_url, init) => {
+      sent.push(new Headers(init?.headers).get('authorization'));
+      // The first request is held open, so the rotation lands while it is in flight.
+      if (sent.length === 1) await new Promise<void>((resolve) => (release = resolve));
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200 });
+    };
+    const env = {
+      clock: { nowMs: () => 0, nowIso: () => '1970-01-01T00:00:00.000Z' },
+      ids: { next: (p = 'id') => `${p}_1` },
+      requireDriver: () => {
+        throw new Error('no ports');
+      },
+      getDriver: () => undefined,
+      secrets: { apiKey: 'sk-old' },
+      runtime: { fetchFn },
+    };
+    const model = await openAiCompatModelDriver.create(env, { baseUrl: 'https://llm.internal/v1', defaultModel: 'gpt-4o' });
+    const req = { messages: [{ role: 'user' as const, content: 'hi' }] };
+
+    const inFlight = model.propose(req, makeCtx());
+    while (!release) await new Promise((resolve) => setImmediate(resolve));
+    model.updateSecrets({ apiKey: 'sk-new' });
+    release();
+    await inFlight;
+    await model.propose(req, makeCtx());
+    assert.deepEqual(sent, ['Bearer sk-old', 'Bearer sk-new']);
+
+    // An empty or missing key is refused, and the current key keeps being sent.
+    assert.throws(() => model.updateSecrets({ apiKey: '' }), /no apiKey to rotate to/);
+    assert.throws(() => model.updateSecrets({}), /no apiKey to rotate to/);
+    await model.propose(req, makeCtx());
+    assert.equal(sent[2], 'Bearer sk-new');
+
+    // A binding without a key has nothing to rotate: no header before or after.
+    const anonymous = createOpenAiCompatModel({ baseUrl: 'https://llm.internal/v1', defaultModel: 'gpt-4o', fetchFn });
+    anonymous.updateSecrets({});
+    await anonymous.propose(req, makeCtx());
+    assert.equal(sent[3], null);
   });
 });
