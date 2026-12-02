@@ -269,7 +269,10 @@ export interface ServerRateLimitOptions {
   readonly windowMs?: number;
   /** Maximum requests per bucket within `windowMs` (default: 600). */
   readonly maxRequests?: number;
-  /** Maximum distinct buckets kept in memory (default: 10_000). */
+  /**
+   * Maximum distinct buckets kept in memory of each kind, client address, principal and webhook
+   * (default: 10_000 each); a bucket at its limit is kept while any other can go.
+   */
   readonly maxBuckets?: number;
 }
 
@@ -1816,7 +1819,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         return;
       }
       if (policy.auth === 'webhook_hmac') {
-        await checkRateLimit(`webhook:${params.source!}:${clientIp}`, req, res);
+        // A source no webhook is configured as shares one bucket per client: the path names it, so
+        // keying on it would let a client make itself a fresh bucket with every request.
+        const source = Object.hasOwn(webhooks, params.source!) ? params.source! : '';
+        await checkRateLimit(`webhook:${source}:${clientIp}`, req, res);
         await handleWebhook(req, res, params.source!);
         return;
       }
