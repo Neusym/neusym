@@ -48,6 +48,9 @@ export interface ServerRoutePolicy {
     | 'releases.evaluate'
     | 'releases.promote'
     | 'releases.revoke'
+    | 'releases.canary.start'
+    | 'releases.canary.get'
+    | 'releases.canary.abort'
     | 'evals.suites.list'
     | 'evals.suites.configure'
     | 'evals.cases.list'
@@ -574,6 +577,34 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     id: 'releases.revoke',
     method: 'POST',
     segments: ['releases', ':id', 'revoke'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'releases@1',
+  },
+  // Canaries: started on a release by id; read and stopped by release name.
+  {
+    id: 'releases.canary.start',
+    method: 'POST',
+    segments: ['releases', ':id', 'canary'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'releases@1',
+  },
+  {
+    id: 'releases.canary.get',
+    method: 'GET',
+    segments: ['releases', ':name', 'canary'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'releases@1',
+  },
+  {
+    id: 'releases.canary.abort',
+    method: 'POST',
+    segments: ['releases', ':name', 'canary', 'abort'],
     auth: 'bearer',
     roles: ['operator'],
     access: 'write',
@@ -1355,6 +1386,8 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'BUDGET_TOKENS_EXCEEDED',
   'BUDGET_VELOCITY_EXCEEDED',
   'CAPTURE_NOT_ALLOWED',
+  'CANARY_APPROVAL_REQUIRED',
+  'CANARY_NOT_ACTIVE',
   'CAS_CONFLICT',
   'CONVERGENCE_NOT_FOUND',
   'DEFECT_NOT_DEFINED',

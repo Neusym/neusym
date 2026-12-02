@@ -126,9 +126,11 @@ import {
 } from '@neusym/contract-proposals';
 import {
   RELEASES_PORT,
+  type CanaryPolicy,
   type ReleaseGateCriteria,
   type ReleaseState,
   type ReleasesPort,
+  type StartCanaryInput,
 } from '@neusym/contract-releases';
 import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@neusym/contract-rules';
 import { SAGA_PORT, type SagaPort, type SagaStatus } from '@neusym/contract-saga';
@@ -714,6 +716,8 @@ export function mapDomainError(err: unknown): HttpError {
     case 'APPROVAL_NOT_PENDING':
     case 'APPROVAL_EXPIRED':
     case 'BUDGET_DURATION_EXCEEDED':
+    case 'CANARY_APPROVAL_REQUIRED':
+    case 'CANARY_NOT_ACTIVE':
     case 'CAS_CONFLICT':
     case 'DISPUTE_ALREADY_RESOLVED':
     case 'EVAL_GATE_REQUIRED':
@@ -2716,6 +2720,50 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           releaseId: params.id!,
           reason: body.reason.trim(),
         });
+        await kernel.settleEvents();
+        sendJson(res, 200, { release });
+        return;
+      }
+
+      case 'releases.canary.start': {
+        const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
+        if (!releases?.startCanary) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" with startCanary is not loaded.`);
+        }
+        const raw = await readRawBody(req, maxBodyBytes);
+        const body = raw.trim().length > 0 ? parseJsonBody(raw) : {};
+        const input: StartCanaryInput = {
+          releaseId: params.id!,
+          ...(typeof body.evalRunId === 'string' ? { evalRunId: body.evalRunId } : {}),
+          ...(body.criteria !== null && typeof body.criteria === 'object' ? { criteria: body.criteria as ReleaseGateCriteria } : {}),
+          ...(body.allowCostIncrease === true ? { allowCostIncrease: true } : {}),
+          ...(body.policy !== null && typeof body.policy === 'object' ? { policy: body.policy as Partial<CanaryPolicy> } : {}),
+        };
+        const release = await releases.startCanary(makeContext(principal, req), input);
+        await kernel.settleEvents();
+        sendJson(res, 200, { release });
+        return;
+      }
+
+      case 'releases.canary.get': {
+        const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
+        if (!releases) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" is not loaded.`);
+        const [release] = await releases.listReleases(makeContext(principal, req), { name: params.name!, state: 'canary' });
+        if (!release) throw new HttpError(404, 'RELEASE_NOT_FOUND', `Release name "${params.name}" has no release in canary.`);
+        sendJson(res, 200, { release });
+        return;
+      }
+
+      case 'releases.canary.abort': {
+        const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
+        if (!releases?.abortCanary) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" with abortCanary is not loaded.`);
+        }
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.reason !== 'string' || body.reason.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_RELEASE', 'Canary abort reason must be a non-empty string.');
+        }
+        const release = await releases.abortCanary(makeContext(principal, req), { name: params.name!, reason: body.reason.trim() });
         await kernel.settleEvents();
         sendJson(res, 200, { release });
         return;

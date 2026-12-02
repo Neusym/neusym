@@ -28,6 +28,8 @@ export const CODE_EVAL_AGENT_DEF_MISMATCH = 'EVAL_AGENT_DEF_MISMATCH' as const;
 export const CODE_ROLLBACK_TARGET_INELIGIBLE = 'ROLLBACK_TARGET_INELIGIBLE' as const;
 /** Error code thrown when promoting a high-risk canary target before human approval settles. */
 export const CODE_CANARY_APPROVAL_REQUIRED = 'CANARY_APPROVAL_REQUIRED' as const;
+/** `abortCanary` for a name that has no release in canary. */
+export const CODE_CANARY_NOT_ACTIVE = 'CANARY_NOT_ACTIVE' as const;
 
 export type ReleaseState =
   | 'candidate'
@@ -214,6 +216,12 @@ export interface StartCanaryInput {
   readonly policy?: Partial<CanaryPolicy>;
 }
 
+export interface AbortCanaryInput {
+  /** The release name whose canary is stopped. */
+  readonly name: string;
+  readonly reason: string;
+}
+
 export interface ResolvedTaskTarget {
   readonly releaseId: string;
   readonly target: ReleaseTargetRef;
@@ -349,6 +357,12 @@ export interface ReleasesPort {
   getActiveRelease(ctx: RuntimeContext, name?: string): Promise<ReleaseRecord | undefined>;
   listReleases(ctx: RuntimeContext, options?: ListReleasesOptions): Promise<readonly ReleaseRecord[]>;
   startCanary?(ctx: RuntimeContext, input: StartCanaryInput): Promise<ReleaseRecord>;
+  /**
+   * Stops the canary of release `name` by hand: the canary release is rolled back (its record keeps
+   * the reason in `revokeReason`), no more traffic goes to it, and the active release's target is
+   * live again. Refused with `CANARY_NOT_ACTIVE` when the name has no release in canary.
+   */
+  abortCanary?(ctx: RuntimeContext, input: AbortCanaryInput): Promise<ReleaseRecord>;
   resolveActiveTargetForTask?(
     ctx: RuntimeContext,
     name: string,
