@@ -44,7 +44,8 @@ export interface PostgresDialect extends PostgresQueryable {
    * returned function unsubscribes. Resolves once the server listens, so a notification committed
    * after that reaches it. The store listens on one connection of its own and listens again after
    * that connection drops; notifications sent while it is down are lost, so treat one as a wake-up and
-   * poll as well.
+   * poll as well. Once it listens again after a drop, every handler is called once with an empty
+   * payload: something may have been missed, so check everything the channel announces.
    */
   listen(channel: string, onNotify: (payload: string) => void): Promise<() => Promise<void>>;
   /**
