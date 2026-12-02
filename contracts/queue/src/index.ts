@@ -207,6 +207,13 @@ export interface QueueDriver {
    * `queue`. Returns an unsubscribe callback.
    */
   subscribe?(queue: string, onAvailable: () => void): () => void;
+  /**
+   * Optional host-only cleanup (not a port member: kits never reach it): deletes `done` and `dead`
+   * jobs of every queue last updated more than `olderThanMs` ago, measured on the clock that stamped
+   * `updatedAt`, and returns how many went. Open jobs are never touched. Throws for an age that is
+   * negative or not finite.
+   */
+  pruneCompleted?(olderThanMs: number): Promise<number>;
   close?(): Promise<void>;
 }
 
