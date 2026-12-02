@@ -1267,7 +1267,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       if (!safeStringEqual(sigHeader, boundSig)) {
         throw new HttpError(401, 'WEBHOOK_SIGNATURE_INVALID', 'Webhook HMAC signature verification failed.');
       }
-      const replayDecision = webhookReplay.admit(source, eventId, tsMs, nowMs);
+      const replayDecision = await webhookReplay.admit(source, eventId, tsMs, nowMs);
       if (replayDecision === 'replay') {
         throw new HttpError(409, 'WEBHOOK_REPLAY', `Webhook event "${eventId}" for "${source}" was already processed.`);
       }

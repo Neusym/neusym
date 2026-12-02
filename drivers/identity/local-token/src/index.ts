@@ -138,7 +138,7 @@ export function createLocalTokenIdentityDriver(options: LocalTokenIdentityOption
         };
       }
 
-      const decision = replayRecord.admit(input.source, input.eventId, ts, now);
+      const decision = await replayRecord.admit(input.source, input.eventId, ts, now);
       if (decision === 'replay') {
         return {
           valid: false,

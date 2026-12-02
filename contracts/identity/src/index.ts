@@ -57,9 +57,11 @@ export type WebhookReplayDecision = 'admitted' | 'replay' | 'full';
 export interface WebhookReplayRecord {
   /**
    * Admits `eventId` of `source` delivered with `timestampMs` at `nowMs` (a delivery already checked
-   * to be inside the window), or says why not. Deterministic: the caller passes the clock.
+   * to be inside the window), or says why not. Deterministic: the caller passes the clock. A record
+   * shared between processes (several replicas behind one load balancer) answers asynchronously;
+   * callers always await the decision.
    */
-  admit(source: string, eventId: string, timestampMs: number, nowMs: number): WebhookReplayDecision;
+  admit(source: string, eventId: string, timestampMs: number, nowMs: number): WebhookReplayDecision | Promise<WebhookReplayDecision>;
 }
 
 /**
