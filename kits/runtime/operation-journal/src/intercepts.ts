@@ -20,6 +20,7 @@ import {
 import { stableHash, type KitInstance, type RuntimeContext, type TenantStoreView } from '@neusym/sdk';
 import {
   CODE_BUSINESS_OP_KEY_REQUIRED,
+  CODE_SHADOW_SIDE_EFFECT_BLOCKED,
   OPERATION_JOURNAL_KIT,
   OPERATION_SIGNAL_KIND,
   OPERATIONS_COLLECTION,
@@ -45,6 +46,17 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
       // Only external writes (`execute` / `commit`) are journaled
       if (!isWriteEffect(input.effect)) {
         return next(ctx, input);
+      }
+      // A write outside live work is answered by a gate stage before this one (an eval replay's
+      // recording, a simulation dry run). One that gets here would run live: it is refused, not
+      // journaled, and marked not started so no stage before this one records an outcome for it.
+      if ((ctx.mode ?? 'live') !== 'live') {
+        throw Object.assign(
+          new Error(
+            `"${input.toolName}" (${input.effect}) is blocked in ${ctx.mode} mode: no stage answered the write, and it is never run or journaled outside live work.`
+          ),
+          { code: CODE_SHADOW_SIDE_EFFECT_BLOCKED, outcome: ACTION_OUTCOME_NOT_STARTED }
+        );
       }
 
       if (input.opKey !== undefined && (typeof input.opKey !== 'string' || input.opKey.trim().length === 0)) {

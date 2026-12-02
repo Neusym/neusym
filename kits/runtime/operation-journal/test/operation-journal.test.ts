@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildOperationsContractCases,
+  EVENT_OPERATION_CHANGED,
   operationParamsHash,
   OPERATIONS_PORT,
   type OperationsPort,
@@ -496,6 +497,50 @@ describe('@neusym/kit-operation-journal (standalone isolation & operations@1 con
       const res = await call(async () => ({ untrusted: false, data: { receipt: 'rcpt-7' } }));
       assert.deepEqual(res.data, { receipt: 'rcpt-7' });
       assert.equal((await operations.getByOpKey(ctx, 'op-breaker'))?.status, 'CONFIRMED');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('refuses a write in shadow or simulation mode without journaling it or running it; reads and live writes go on', async () => {
+    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', driverDefinitions: drivers() });
+    try {
+      const operations = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
+      const ran: string[] = [];
+      const call = (ctx: ReturnType<typeof h.kernel.createContext>, effect: 'read' | 'execute' | 'commit', opKey: string) =>
+        h.kernel.runIntercepts<ActionExecuteInput, ActionExecuteOutput>(
+          POINT_ACTION_EXECUTE,
+          ctx,
+          { toolName: 'erp.post', effect, args: { amount: 9 }, opKey },
+          async () => {
+            ran.push(`${ctx.mode}:${effect}`);
+            return { untrusted: false, data: { receipt: opKey } };
+          }
+        );
+
+      for (const mode of ['shadow', 'simulation'] as const) {
+        const ctx = h.kernel.createContext({ tenantId: 'tenant-a', taskId: `task-${mode}`, runId: `run-${mode}`, mode });
+        for (const effect of ['execute', 'commit'] as const) {
+          await assert.rejects(call(ctx, effect, `op-${mode}-${effect}`), (err: unknown) => {
+            const e = err as { code?: unknown; outcome?: unknown; message: string };
+            assert.equal(e.code, 'SHADOW_SIDE_EFFECT_BLOCKED');
+            assert.equal(e.outcome, ACTION_OUTCOME_NOT_STARTED);
+            assert.match(e.message, new RegExp(`blocked in ${mode} mode`));
+            return true;
+          });
+          assert.equal(await operations.getByOpKey(ctx, `op-${mode}-${effect}`), undefined, `${mode} ${effect} left no record`);
+        }
+        // A read is not journaled and still runs.
+        assert.deepEqual((await call(ctx, 'read', `op-${mode}-read`)).data, { receipt: `op-${mode}-read` });
+      }
+      assert.deepEqual(ran, ['shadow:read', 'simulation:read']);
+      assert.deepEqual(await h.kernel.readEvents('tenant-a', { types: [EVENT_OPERATION_CHANGED] }), [], 'nothing was journaled');
+
+      // A live write with a key a shadow call was refused under runs and is journaled as before.
+      const live = h.kernel.createContext({ tenantId: 'tenant-a', taskId: 'task-live', runId: 'run-live' });
+      assert.deepEqual((await call(live, 'execute', 'op-shadow-execute')).data, { receipt: 'op-shadow-execute' });
+      assert.equal((await operations.getByOpKey(live, 'op-shadow-execute'))?.status, 'CONFIRMED');
+      assert.deepEqual(ran, ['shadow:read', 'simulation:read', 'live:execute']);
     } finally {
       await h.stop();
     }
