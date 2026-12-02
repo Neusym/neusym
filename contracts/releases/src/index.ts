@@ -74,9 +74,18 @@ export function releaseTargetOf(record: Pick<ReleaseRecord, 'agentDefId' | 'targ
   return record.target ?? { kind: 'agent_def', id: record.agentDefId };
 }
 
+/** A release gate's refusal of a run whose held-out suite was not locked when it ran. */
+export const CODE_EVAL_SUITE_NOT_LOCKED = 'EVAL_SUITE_NOT_LOCKED' as const;
+
 export interface ReleaseGateCriteria {
   readonly suite?: string;
   readonly requireHeldOutSuite?: boolean;
+  /**
+   * Accept only a run of a held-out suite that was locked when it ran (`EvalRunReport.locked`):
+   * a suite whose cases could still change can be tuned to the candidate. Refused otherwise with
+   * `EVAL_SUITE_NOT_LOCKED`.
+   */
+  readonly requireLockedHeldOutSuite?: boolean;
   readonly minDeterministicPassRate?: number;
   readonly minScoredPassRate?: number;
   readonly minPassAllRate?: number;
@@ -98,7 +107,7 @@ function finite(v: unknown): number | undefined {
 /**
  * `floor` adjusted by `adjust`, never looser than `floor` (contract review #3): a minimum rate is the
  * higher of the two, a maximum (regressions, cost and token ratios) the lower, a requirement
- * (held-out suite, blocking on cost regression) holds if either sets it, and `floor`'s suite wins
+ * (held-out or locked suite, blocking on cost regression) holds if either sets it, and `floor`'s suite wins
  * over `adjust`'s. A value that is not a finite number is ignored. Providers judge every release
  * with their workspace defaults as the floor, so neither `evaluateRelease` nor `promote` criteria
  * can lower the bar a workspace set; they can only raise it.
@@ -128,6 +137,7 @@ export function tightenGateCriteria(
   const out: Record<string, unknown> = {
     suite,
     requireHeldOutSuite: either(floor?.requireHeldOutSuite, adjust?.requireHeldOutSuite),
+    requireLockedHeldOutSuite: either(floor?.requireLockedHeldOutSuite, adjust?.requireLockedHeldOutSuite),
     minDeterministicPassRate: higher(floor?.minDeterministicPassRate, adjust?.minDeterministicPassRate),
     minScoredPassRate: higher(floor?.minScoredPassRate, adjust?.minScoredPassRate),
     minPassAllRate: higher(floor?.minPassAllRate, adjust?.minPassAllRate),

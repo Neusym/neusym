@@ -819,6 +819,9 @@ describe('@neusym/kit-evals scorers, cost comparison, held-out suites, and sessi
         () => evals.captureCase(ctx, { suite: 'held-replay', runId: secondRunId, heldOut: true }),
         { code: CODE_EVAL_SUITE_LOCKED }
       );
+      // A run of the locked suite says so, for a release gate that requires it.
+      const lockedRun = await evals.runSuite(ctx, 'held-replay');
+      assert.deepEqual([lockedRun.heldOut, lockedRun.locked], [true, true]);
 
       // Trial suite: heldOut + sourceRunId + immutable locking.
       await evals.configureSuite!(ctx, 'held-trials', { kind: 'trial', heldOut: true });

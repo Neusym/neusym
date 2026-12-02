@@ -455,6 +455,7 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
       const store = handles.storeFor(ctx);
       const suiteDocInitial = await store.get<StoredSuite>(SUITES, suite);
       const heldOut = suiteDocInitial?.data.heldOut === true;
+      const locked = suiteDocInitial?.data.locked === true;
       const runState: SuiteRunState = {
         ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
         ...(options.maxJudgeCostUsd !== undefined ? { maxJudgeCostUsd: options.maxJudgeCostUsd } : {}),
@@ -570,6 +571,7 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
         fixed: fixedCount,
         regressed: regressedCount,
         heldOut,
+        ...(locked ? { locked: true } : {}),
         ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
         ...(options.target !== undefined ? { target: options.target } : {}),
         ...(bundleShadowTargets.length > 0 ? { bundleTargets: bundleShadowTargets } : {}),
@@ -598,6 +600,7 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
         regressed: report.regressed,
         fixed: report.fixed,
         ...(heldOut ? { heldOut: true } : {}),
+        ...(locked ? { locked: true } : {}),
         ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
         ...(options.target !== undefined ? { target: options.target } : {}),
         ...(manifestIds.length > 0 ? { manifestIds } : {}),
@@ -893,6 +896,7 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
         fixed: 0,
         regressed: 0,
         ...(suiteDoc.data.heldOut === true ? { heldOut: true } : {}),
+        ...(suiteDoc.data.locked === true ? { locked: true } : {}),
         ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
         ...(options.target !== undefined ? { target: options.target } : {}),
         _trial: {
