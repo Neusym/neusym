@@ -113,6 +113,8 @@ Every response sets strict security headers (`Content-Security-Policy: default-s
 
 **Fine-grained permissions.** A principal may carry `permissions` (a static `tokens` entry, or an `identity@1` principal). Without them, the route's roles alone decide. With them, the caller must pass the role check and also hold the route's permission: `requiredPermissions` from the policy entry (`admin:reload`), else `deriveRoutePermission` (`<domain>:read` for ids ending in `list`/`get`/`content`/`active`/`status`, otherwise `<domain>:<rest of the id>`, e.g. `approvals:decide`, `budget:kill_switch_set`). `*` and `<domain>:*` match too; a miss is `403 INSUFFICIENT_PERMISSIONS`. Permissions never widen roles: a `client` token with `["*"]` still cannot reach operator routes.
 
+**Rate limits behind a proxy.** Requests are counted per client address (`rateLimit`, 600 a minute by default), then per principal once authenticated. Behind a reverse proxy every request comes from the proxy, so list it in `trustedProxies` (`NEUSYM_TRUSTED_PROXIES`, addresses or CIDR ranges, comma-separated): from those peers only, `X-Forwarded-For` is read from the right and the first address that is not a trusted proxy is the client. From any other peer the header is ignored, so a client cannot pick its own bucket.
+
 An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and the error itself goes to `createOperatorServer`'s `onInternalError(err, { method, path })`. `neusym-server` writes those to stderr with a timestamp and stack, together with failed `--watch` worker ticks (`workerLoop.onError`) and failed automatic event deliveries (`openServerWorkspace`'s `onDeliveryIssue`).
 
 | Code | Status | Typical Cause |
@@ -152,6 +154,7 @@ An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and t
 | `NEUSYM_SUPPLY_CHAIN_TENANT_ID` | Tenant whose vetting records `checkInstall` reads (default `NEUSYM_TENANT_ID`, then `default`); also the boot-migration tenant when no seed tenants are given. |
 | `NEUSYM_WEBHOOKS_JSON` | Inline webhook source config when `--webhooks <file>` is not supplied. |
 | `NEUSYM_METRICS_TOKEN` | Turns on `GET /metrics` for scrapers sending `Authorization: Bearer <this token>`. |
+| `NEUSYM_TRUSTED_PROXIES` | Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` names the client for rate limits (`trustedProxies`). |
 
 Programmatic options on `openServerWorkspace(dir, options)` take precedence over environment variables.
 
