@@ -157,6 +157,26 @@ export const setActiveSkill = async (rt: SkillsRuntime, ctx: RuntimeContext, inp
   }
 };
 
+/**
+ * Removes the tenant's active pointer for `name` (one CAS delete) and returns it; `undefined` when
+ * nothing was active. The versions stay on record.
+ */
+export const deactivateSkill = async (rt: SkillsRuntime, ctx: RuntimeContext, name: string): Promise<ActiveSkillPointer | undefined> => {
+  const { handles } = rt;
+  const store = handles.storeFor(ctx);
+  const aId = activeDocId(name);
+  for (let attempt = 1; ; attempt++) {
+    const existing = await store.get<StoredActiveSkillPointer>(COLLECTION, aId);
+    if (!existing || existing.data.kind !== 'active') return undefined;
+    try {
+      await store.commit({ writes: [{ kind: 'delete', collection: COLLECTION, id: aId, expectedVersion: existing.version }] });
+      return toActivePointer(existing.data);
+    } catch (err) {
+      if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+    }
+  }
+};
+
 export const listActiveSkills = async (rt: SkillsRuntime, ctx: RuntimeContext): Promise<readonly SkillVersionRecord[]> => {
   const { handles } = rt;
   const store = handles.storeFor(ctx);
