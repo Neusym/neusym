@@ -132,6 +132,7 @@ An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and t
 ## Event Stream (`GET /events/stream`)
 
 - **Frames:** `id: <seq>`, `event: <type>`, `data: <json>` carrying the envelope plus only scalar fields listed in `EVENT_STREAM_FIELDS`. Starts at tail when no cursor is supplied; resumes via `Last-Event-ID` or `?afterSeq=`. Streams cap at `maxEventStreamSeconds` (900) so clients reconnect and re-authenticate.
+- **Push, not polling:** A stream reads its tenant's log as soon as the kernel says it changed (`watchEvents`: a commit in this process, or, on the Postgres bus, one another replica made). A fallback read every `eventStreamPollMs` (15 s) catches anything no hint named; a full page of 200 events is followed by the next read at once.
 - **Global `seq`:** One monotonic counter numbers events across the store while queries filter strictly to the caller's tenant. Treat `seq` as an opaque increasing resume cursor—do not infer loss from gaps.
 - **Browser Clients & BFF Pattern:** The server reads tokens exclusively from `Authorization: Bearer` (never cookies or query strings), sends **no CORS headers**, and exposes **no `OPTIONS` route**. Browser applications should read streams via `fetch()` from the same origin or through a Backend-for-Frontend (BFF) / reverse proxy that manages OIDC session cookies and relays `Authorization` + `Last-Event-ID`. The terminal UI (`@neusym/tui`) needs none of this: it is not a browser and sends the token only as `Authorization: Bearer`.
 
