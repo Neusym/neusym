@@ -853,4 +853,50 @@ describe('@neusym/server M4 cockpit routes (task tree, artifacts, goals, budget 
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  it('sends an event committed while a new stream reads its tail, without waiting for the fallback poll', async () => {
+    const dir = createCockpitWorkspaceDir();
+    const ws = await openServerWorkspace(dir, { fallbackRoot: repoRoot });
+    const tasksPort = ws.kernel.requirePort<TasksPort>(TASKS_PORT);
+    let landed: TaskRecord | undefined;
+    // The stream's tail read returns, and only then does a task commit: its hint goes out before the
+    // stream has registered for hints, so only a read after registering can find it.
+    const kernel = new Proxy(ws.kernel, {
+      get(target, prop) {
+        if (prop === 'readEvents') {
+          return async (tenantId: string, query?: { order?: string }) => {
+            const events = await target.readEvents(tenantId, query as Parameters<Kernel['readEvents']>[1]);
+            if (query?.order === 'desc' && landed === undefined) {
+              landed = await tasksPort.createTask(target.createContext({ tenantId: 't1', actorId: 'op-1' }), { prompt: 'landed meanwhile' });
+              await target.settleEvents();
+              await delay(20);
+            }
+            return events;
+          };
+        }
+        const value = Reflect.get(target, prop, target) as unknown;
+        return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const srv = createOperatorServer({
+      kernel,
+      tokens: { 'op-t1': { tenantId: 't1', actorId: 'op-1', roles: ['operator'] } },
+      rateLimit: false,
+      eventStreamPollMs: 600_000,
+    });
+    const client = new SseClient();
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      assert.equal(await client.connect(`${url}/events/stream`, 'op-t1'), 200);
+      await client.readUntil(
+        (evs) => evs.some((e) => (e.data?.payload as { taskId?: string } | undefined)?.taskId === landed?.id),
+        3_000
+      );
+      assert.ok(landed !== undefined);
+    } finally {
+      await client.close();
+      await srv.close();
+      await ws.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
