@@ -6,6 +6,7 @@ import { TASKS_EVENTS, TASKS_POINTS } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_POINTS } from '@neusym/contract-tools';
 import type { KitDefinition } from '@neusym/sdk';
 import { OPERATION_JOURNAL_KIT } from './constants.js';
+import { createOperationJournalEvents } from './events.js';
 import { createOperationJournalGuards } from './guards.js';
 import { createOperationJournalIntercepts } from './intercepts.js';
 import { createOperationsPort } from './port.js';
@@ -45,6 +46,7 @@ export const operationJournalKit: KitDefinition = {
       },
       guards: createOperationJournalGuards(rt),
       intercepts: createOperationJournalIntercepts(rt),
+      events: createOperationJournalEvents(rt),
     };
   },
 };

@@ -6,7 +6,12 @@ import {
   OPERATIONS_PORT,
   type OperationsPort,
 } from '@neusym/contract-operations';
-import { COMPLETION_NEEDS_RECONCILIATION, POINT_TASK_COMPLETE } from '@neusym/contract-tasks';
+import {
+  COMPLETION_NEEDS_RECONCILIATION,
+  EVENT_SIGNAL_RESOLVED,
+  POINT_TASK_COMPLETE,
+  TASKS_EVENTS,
+} from '@neusym/contract-tasks';
 import {
   ACTION_OUTCOME_NOT_STARTED,
   POINT_ACTION_AUTHORIZE,
@@ -20,7 +25,7 @@ import {
 } from '@neusym/contract-tools';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
-import type { DriverDefinition, KitDefinition } from '@neusym/sdk';
+import type { DriverDefinition, KitDefinition, RuntimeHandles } from '@neusym/sdk';
 import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import operationJournalKit from '../src/index.js';
 
@@ -292,6 +297,94 @@ describe('@neusym/kit-operation-journal (standalone isolation & operations@1 con
       await call(run1, ok);
       await call(run1Again, ok);
       assert.equal(executions, 5);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a fired op-probe timer probes its UNKNOWN operation and settles it, without a sweep', async () => {
+    const clock = new FakeClock();
+    let probeCalls = 0;
+    // Stands in for the scheduler: it publishes the signal.resolved a fired timer would.
+    let schedulerHandles: RuntimeHandles | undefined;
+    const stubKit: KitDefinition = {
+      manifest: {
+        id: 'tools-and-scheduler-stub',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [TOOLS_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [EVENT_SIGNAL_RESOLVED], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      contracts: { ports: [TOOLS_CONTRACT], events: TASKS_EVENTS },
+      create(handles) {
+        schedulerHandles = handles;
+        const desc: ToolDescriptor = {
+          name: 'crm.post',
+          description: 'Posts to the CRM',
+          effect: 'execute',
+          inputSchema: { type: 'object', properties: {} },
+          supportsProbe: true,
+        };
+        const toolsPort: ToolsPort = {
+          registerTool() {},
+          listTools: () => [desc],
+          getTool: (name) => (name === 'crm.post' ? desc : undefined),
+          async invoke() {
+            return { status: 'ok', data: {}, untrusted: true };
+          },
+          async probeOperation() {
+            probeCalls++;
+            return { status: 'CONFIRMED', data: { posted: true } };
+          },
+        };
+        return { ports: { [TOOLS_PORT]: toolsPort } };
+      },
+    };
+    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', clock, driverDefinitions: drivers(), extraKits: [stubKit] });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', taskId: 'task-1', runId: 'run-1' });
+      await assert.rejects(
+        h.kernel.runIntercepts<ActionExecuteInput, ActionExecuteOutput>(
+          POINT_ACTION_EXECUTE,
+          ctx,
+          { toolName: 'crm.post', effect: 'execute', args: {}, opKey: 'crm:post-1' },
+          async () => {
+            throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
+          }
+        )
+      );
+      const ops = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
+      assert.equal((await ops.getByOpKey(ctx, 'crm:post-1'))?.status, 'UNKNOWN');
+
+      // The scheduler fires the timer: nothing else runs, and the operation settles.
+      clock.advance(1000);
+      await schedulerHandles!.storeFor(ctx).commit({
+        events: [
+          {
+            type: EVENT_SIGNAL_RESOLVED,
+            source: 'tools-and-scheduler-stub',
+            traceId: ctx.traceId,
+            payload: { kind: 'timer', ref: 'op-probe:crm:post-1:1' },
+          },
+        ],
+      });
+      await h.kernel.drainEvents('tenant-a');
+      assert.equal(probeCalls, 1);
+      assert.equal((await ops.getByOpKey(ctx, 'crm:post-1'))?.status, 'CONFIRMED');
+
+      // A late or repeated timer for a settled operation does nothing.
+      await schedulerHandles!.storeFor(ctx).commit({
+        events: [{ type: EVENT_SIGNAL_RESOLVED, source: 'tools-and-scheduler-stub', traceId: ctx.traceId, payload: { kind: 'timer', ref: 'op-probe:crm:post-1:2' } }],
+      });
+      await h.kernel.drainEvents('tenant-a');
+      assert.equal(probeCalls, 1);
     } finally {
       await h.stop();
     }

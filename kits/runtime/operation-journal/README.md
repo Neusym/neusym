@@ -1,6 +1,6 @@
 # @neusym/kit-operation-journal
 
-Write-ahead idempotent execution journal (`operations@1`) tracking `PREPARED → CONFIRMED / REJECTED / UNKNOWN` external writes, preventing duplicate mutations on retries/timeouts, locking restore mode, re-probing `UNKNOWN` outcomes with `sweepUnknown` (for tools with `supportsProbe`, via `tools@1` `probeOperation`, with exponential backoff up to `maxProbeAttempts`), and routing the rest to human reconciliation. A write left `PREPARED` for `preparedStaleMs` (its process stopped mid-call, or its outcome could not be saved) is marked `UNKNOWN` by the next `sweepUnknown`, then probed, or escalated through `notifier@1` when its tool cannot be probed; a call that was only slow saves its own outcome over that mark when it returns. Through `tools@1` every write arrives keyed: the gateway gives it the caller's `opKey`, a business key from its tool's `opKeyFields`, or an `auto:` key from its task, run (or trace), model call id, tool and arguments, so a repeat of the same call replays the first outcome while a separate call making the same write runs it again. A write that reaches the journal with no key at all (not through the gateway) gets one the same way, without the call id. `requireBusinessOpKeyOnWrite` refuses `auto:`-keyed writes (`BUSINESS_OP_KEY_REQUIRED`), so every write is keyed by the business operation it performs.
+Write-ahead idempotent execution journal (`operations@1`) tracking `PREPARED → CONFIRMED / REJECTED / UNKNOWN` external writes, preventing duplicate mutations on retries/timeouts, locking restore mode, re-probing `UNKNOWN` outcomes with `sweepUnknown` (for tools with `supportsProbe`, via `tools@1` `probeOperation`, with exponential backoff up to `maxProbeAttempts`), and routing the rest to human reconciliation. A write left `PREPARED` for `preparedStaleMs` (its process stopped mid-call, or its outcome could not be saved) is marked `UNKNOWN` by the next `sweepUnknown`, then probed, or escalated through `notifier@1` when its tool cannot be probed. Each probe that leaves a write pending schedules an `op-probe:<opKey>:<attempt>` timer with `scheduler@1`; the journal listens for those timers firing (`signal.resolved`, kind `timer`) and probes that one operation then, so outcomes settle on their own schedule between sweeps; a call that was only slow saves its own outcome over that mark when it returns. Through `tools@1` every write arrives keyed: the gateway gives it the caller's `opKey`, a business key from its tool's `opKeyFields`, or an `auto:` key from its task, run (or trace), model call id, tool and arguments, so a repeat of the same call replays the first outcome while a separate call making the same write runs it again. A write that reaches the journal with no key at all (not through the gateway) gets one the same way, without the call id. `requireBusinessOpKeyOnWrite` refuses `auto:`-keyed writes (`BUSINESS_OP_KEY_REQUIRED`), so every write is keyed by the business operation it performs.
 
 ## Manifest Overview
 
@@ -27,7 +27,7 @@ Write-ahead idempotent execution journal (`operations@1`) tracking `PREPARED →
 ## Events
 
 - **Publishes:** `operation.changed`, `signal.resolved`
-- **Listens:** —
+- **Listens:** `signal.resolved`
 
 ## Owned State & Collections
 
