@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { operationParamsHash, OPERATIONS_PORT, type OperationRecord } from '@neusym/contract-operations';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   type ActionCompletedPayload,
@@ -930,6 +931,96 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
           }),
         /opKeyFields on execute or commit/
       );
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('answers a write whose operation key is CONFIRMED from its record, spending nothing again', async () => {
+    let grantsSpent = 0;
+    let scopeRevoked = false;
+    const singleUse: KitDefinition = {
+      manifest: {
+        id: 'single-use-grant',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        authorityFor: ['action.authorize'],
+        contributes: [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'grant', phase: 'authority' }],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      create: () => ({
+        guards: {
+          grant: (_c: unknown, p: { effect: string }) => {
+            if (scopeRevoked) return { decision: 'deny', code: 'SCOPE_REVOKED', reason: 'revoked' };
+            if (p.effect === 'read') return { decision: 'allow' };
+            // A single-use grant: the first write spends it, every later one is refused.
+            grantsSpent++;
+            return grantsSpent === 1 ? { decision: 'allow' } : { decision: 'deny', code: 'GRANT_REQUIRED', reason: 'spent' };
+          },
+        },
+      }),
+    };
+    const records = new Map<string, OperationRecord>();
+    const operationsStub = { getByOpKey: async (_c: unknown, opKey: string) => records.get(opKey) };
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      level: 'execute',
+      driverDefinitions: drivers(),
+      extraKits: [singleUse],
+      stubPorts: { [OPERATIONS_PORT]: operationsStub },
+    });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'a', taskId: 'task-1', runId: 'run-1' });
+      let sent = 0;
+      tools.registerTool({
+        name: 'bank.pay',
+        description: 'Pays',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: { invoiceId: { type: 'string' } } },
+        execute: () => {
+          sent++;
+          return { data: { receipt: `r-${sent}` }, untrusted: false };
+        },
+      });
+      const call = { toolName: 'bank.pay', args: { invoiceId: 'INV-1' }, opKey: 'pay:INV-1' };
+      assert.equal((await tools.invoke(ctx, call)).status, 'ok');
+      assert.deepEqual([sent, grantsSpent], [1, 1]);
+      // What the journal would have recorded for it.
+      records.set('pay:INV-1', {
+        id: 'op-1',
+        opKey: 'pay:INV-1',
+        tenantId: 't1',
+        toolName: 'bank.pay',
+        effect: 'execute',
+        paramsHash: operationParamsHash('bank.pay', { invoiceId: 'INV-1' }),
+        status: 'CONFIRMED',
+        result: { data: { receipt: 'r-1' }, untrusted: false },
+        createdAt: '2026-12-02T00:00:00.000Z',
+        updatedAt: '2026-12-02T00:00:00.000Z',
+      } as OperationRecord);
+
+      const replay = await tools.invoke(ctx, call);
+      assert.deepEqual(
+        [replay.status, replay.idempotentReplay, replay.untrusted, replay.data],
+        ['ok', true, false, { receipt: 'r-1' }]
+      );
+      assert.deepEqual([sent, grantsSpent], [1, 1], 'nothing ran and the spent grant was not asked again');
+      const completed = (await h.store.readEvents({ tenantId: 't1', types: [EVENT_ACTION_COMPLETED] })).map((e) => e.payload as ActionCompletedPayload);
+      assert.equal(completed.at(-1)?.idempotentReplay, true);
+
+      // The same key with other arguments is another operation: refused.
+      const mismatch = await tools.invoke(ctx, { ...call, args: { invoiceId: 'INV-2' } });
+      assert.deepEqual([mismatch.status, mismatch.code], ['denied', 'OPERATION_PARAMS_MISMATCH']);
+      // The replay is still a read the guards decide: a revoked scope refuses it.
+      scopeRevoked = true;
+      assert.equal((await tools.invoke(ctx, call)).code, 'SCOPE_REVOKED');
     } finally {
       await h.stop();
     }

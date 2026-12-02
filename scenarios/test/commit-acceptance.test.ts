@@ -387,7 +387,7 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
           return { untrusted: false, data: { paymentId: `pay-${payments}`, to: args.to, amount: args.amount } };
         },
       });
-      const call = { toolName: 'bank.send_payment', args: { to: 'acme', amount: 120 } };
+      const call = { toolName: 'bank.send_payment', args: { to: 'acme', amount: 120 }, callId: 'pay-1' };
 
       // With approvals and action-gate both loaded, a commit with no grant waits for a person instead
       // of being denied for the grant only an approval can issue.
@@ -403,8 +403,14 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
       assert.equal((await tools.invoke(agentCtx, call)).status, 'ok');
       assert.equal(payments, 1);
 
-      // The approval and its single-use grant are spent: the same payment again needs a new approval.
-      const again = await tools.invoke(agentCtx, call);
+      // The same call made again (a retry) is the same operation: its recorded outcome comes back,
+      // without paying twice or asking anyone again.
+      const retried = await tools.invoke(agentCtx, call);
+      assert.deepEqual([retried.status, retried.idempotentReplay, retried.data?.paymentId], ['ok', true, 'pay-1']);
+      assert.equal(payments, 1);
+
+      // The approval and its single-use grant are spent: another payment of the same amount needs a new approval.
+      const again = await tools.invoke(agentCtx, { ...call, callId: 'pay-2' });
       assert.equal(again.status, 'require_approval');
       assert.equal(payments, 1);
     } finally {

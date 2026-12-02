@@ -10,6 +10,7 @@
   "requires": [],
   "optional": [
     "approvals@1",
+    "operations@1",
     "secrets@1"
   ],
   "owns": [],

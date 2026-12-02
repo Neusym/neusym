@@ -20,11 +20,12 @@ import {
   stableJson,
   validateJsonValue,
   type ActionProposal,
-  type GuardTallyResult,
   type JsonSchema,
   type RuntimeContext,
 } from '@neusym/sdk';
 import { deepFreeze, isPlainObject, matchesToolPattern, notStarted, redactedError, resolveOpKey } from './helpers.js';
+import { precheckTargetRead } from './precheck.js';
+import { replayConfirmed } from './replay.js';
 import type { RegisteredTool, ToolGatewayRuntime } from './types.js';
 
 /**
@@ -38,21 +39,6 @@ export const readsTargetState = (registered: RegisteredTool, ctx: RuntimeContext
   registered.readTargetState !== undefined &&
   (registered.descriptor.effect === 'commit' || registered.descriptor.effect === 'execute') &&
   (ctx.mode ?? 'live') === 'live';
-
-/**
- * The read-only `action.authorize` precheck run before a live target read: level ceilings, kill
- * switches, taint guards, revoked grants, budgets and policy denials stop it BEFORE any credential
- * is leased or the external target is read. A denial is recorded (`guard.refused`) and returned;
- * anything else (allow, or an approval still to give) lets the read go ahead.
- */
-export const precheckTargetRead = async (
-  rt: ToolGatewayRuntime,
-  ctx: RuntimeContext,
-  proposal: ActionProposal
-): Promise<GuardTallyResult | undefined> => {
-  const precheck = await rt.handles.runGuards(POINT_ACTION_AUTHORIZE, ctx, proposal, { dryRun: true, recordDeny: true });
-  return precheck.decision === 'deny' ? precheck : undefined;
-};
 
 /**
  * Reads the current state of what a commit tool's call would change, and its digest. Only for
@@ -270,6 +256,9 @@ export const invokeTool = async (
     }
     const opKey = keyed.opKey;
     const keyedRequest: ToolInvocationRequest = opKey !== undefined ? { ...request, opKey } : request;
+    // An operation already done is answered from its record, before anything is spent on it again.
+    const replayed = await replayConfirmed(rt, ctx, tool, opKey, authorizedArgs);
+    if (replayed) return replayed;
     const baseProposal: ActionProposal = {
       toolName: tool.name,
       effect: tool.effect,

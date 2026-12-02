@@ -4,6 +4,8 @@ Mediated tool registration and invocation gateway (`tools@1`) validating schemas
 
 A commit or execute tool that can read its target (`readTargetState`) has that live read guarded like a call: before the credential is leased or the target read, `invoke` and the port's `readTargetState` (which shows a pending approval's target to the person deciding it) run the read-only `action.authorize` precheck. A denial (level ceiling, kill switch, revoked grant, policy) is recorded once as `guard.refused`; `invoke` returns it as `denied`, and `readTargetState` rejects with `TARGET_STATE_READ_DENIED` (the guard's code in `guardCode`, its stage in `decidedBy`). When the tool's own `readTargetState` or `probeOperation` hook throws, the port rejects with the error's `code` and its message redacted through `secrets@1` (no `cause`), since the text comes from the external system and may echo the leased credential.
 
+Every `execute` or `commit` call gets its operation key before any guard runs: the caller's `opKey`, else a business key from the tool's `opKeyFields` (`<opKeyPrefix ?? name>:<sha256>`, `OP_KEY_FIELD_MISSING` when one is absent), else an `auto:` key from the task and run (or trace), the model's call id, the tool and its arguments. Guards, approvals, `action.execute` intercepts and the tool (`env.opKey`) all see that key. When `operations@1` already holds it `CONFIRMED` for the same tool and arguments, the call is answered from the record (`idempotentReplay: true` on the result, its span and `action.completed`) after a precheck as a `read` of the tool, so no single-use approval, grant or budget is spent on a call that changes nothing; the same key with other arguments is refused (`OPERATION_PARAMS_MISMATCH`).
+
 ## Manifest Overview
 
 | Field | Value |

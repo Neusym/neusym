@@ -11,7 +11,8 @@ import {
 import { StoreError, validateJsonValue, type JsonSchema, type RuntimeContext } from '@neusym/sdk';
 import { TOOL_CALL_SPAN, TOOL_GATEWAY_KIT } from './constants.js';
 import { deepFreeze, describeTool, redactedError, redactedTargetKeys } from './helpers.js';
-import { invokeTool, precheckTargetRead, probeRegisteredTool, readsTargetState, readTarget } from './invoke.js';
+import { invokeTool, probeRegisteredTool, readsTargetState, readTarget } from './invoke.js';
+import { precheckTargetRead } from './precheck.js';
 import type { ToolGatewayRuntime } from './types.js';
 import { assertValidToolDefinition } from './validation.js';
 
@@ -110,6 +111,7 @@ export function createToolsPort(rt: ToolGatewayRuntime): ToolsPort {
             ...(result.code !== undefined ? { code: result.code } : {}),
             ...(result.decidedBy !== undefined ? { decidedBy: result.decidedBy } : {}),
             ...(result.declassified === true ? { declassified: true } : {}),
+            ...(result.idempotentReplay === true ? { idempotentReplay: true } : {}),
           });
           // A pending approval is a pause, not a failure; every other refusal marks the span failed.
           if (result.status !== 'ok' && result.status !== 'require_approval') {
@@ -128,6 +130,7 @@ export function createToolsPort(rt: ToolGatewayRuntime): ToolsPort {
             ...(span.ctx.runId !== undefined ? { runId: span.ctx.runId } : {}),
             durationMs: Math.max(0, span.ctx.nowMs() - startedMs),
             ...(result.declassified === true ? { declassified: true } : {}),
+            ...(result.idempotentReplay === true ? { idempotentReplay: true } : {}),
           };
           try {
             await handles.storeFor(span.ctx).commit({

@@ -498,6 +498,12 @@ export interface ToolInvocationResult {
   untrusted?: boolean;
   /** True when an allowlisted declassifying tool's output passed bounded schema validation and cleared `untrusted`. */
   declassified?: boolean;
+  /**
+   * True when the call's operation key was already CONFIRMED in `operations@1` for the same tool
+   * and arguments: the recorded outcome is returned and nothing runs again. Authorized as a read
+   * of that record, so no approval, grant or budget is spent a second time.
+   */
+  idempotentReplay?: boolean;
   /** For `denied` and `require_approval`: the deciding guard stage (`kit:stage`), authority kit or `kernel`. */
   decidedBy?: string;
   /**
@@ -533,6 +539,8 @@ export interface ActionCompletedPayload {
   readonly durationMs?: number;
   /** True when the invocation succeeded via workspace-allowlisted structured taint declassification. */
   readonly declassified?: boolean;
+  /** True when the recorded outcome of an already CONFIRMED operation was returned (nothing ran). */
+  readonly idempotentReplay?: boolean;
 }
 
 export interface ToolsPort {
