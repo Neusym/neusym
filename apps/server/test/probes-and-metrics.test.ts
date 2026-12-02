@@ -193,4 +193,80 @@ describe('@neusym/server probes and metrics', () => {
       await srv.close();
     }
   });
+
+  it('/readyz stops reusing its last answer once the server begins to close', async () => {
+    // The worker tick in flight holds close() open (it waits for the tick), so the server still answers.
+    let tickStarted!: () => void;
+    const started = new Promise<void>((r) => (tickStarted = r));
+    let finishTick!: () => void;
+    const tickGate = new Promise<void>((r) => (finishTick = r));
+    const kernel = new Proxy(ws.kernel, {
+      get(target, prop, receiver) {
+        if (prop === 'settleEvents') {
+          return async () => {
+            tickStarted();
+            await tickGate;
+            return target.settleEvents();
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as Kernel;
+    // A clock that never moves: a reused answer would be reused for good.
+    const srv = createOperatorServer({
+      kernel,
+      clock: { nowMs: () => 7_000_000, nowIso: () => new Date(7_000_000).toISOString() },
+      workerLoop: { enabled: true, intervalMs: 20, onError: () => undefined },
+    });
+    const { url } = await srv.listen(0, '127.0.0.1');
+    let closing: Promise<void> | undefined;
+    try {
+      await started;
+      assert.equal((await fetch(`${url}/readyz`)).status, 200);
+      closing = srv.close();
+      const during = await fetch(`${url}/readyz`);
+      assert.equal(during.status, 503);
+      assert.equal(((await during.json()) as { checks: Record<string, string> }).checks.server, 'failed');
+    } finally {
+      finishTick();
+      await (closing ?? srv.close());
+    }
+  });
+
+  it('/readyz answers for the new kernel at once after a reload swapped it in', async () => {
+    const notReady = withReadiness(ws.kernel, () => ({
+      ready: false,
+      drivers: [{ port: 'store', driverId: 'store-postgres', ready: false, code: 'STORE_UNAVAILABLE', message: 'down' }],
+    }));
+    let current: Kernel = ws.kernel;
+    let swapped: ((next: { readonly kernel: Kernel }) => void) | undefined;
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      workspace: {
+        get kernel() {
+          return current;
+        },
+        acquire: () => ({ kernel: current, release: () => undefined }),
+        onSwap: (listener) => {
+          swapped = listener;
+          return () => (swapped = undefined);
+        },
+      },
+      clock: { nowMs: () => 8_000_000, nowIso: () => new Date(8_000_000).toISOString() },
+    });
+    const { url } = await srv.listen(0, '127.0.0.1');
+    try {
+      assert.equal((await fetch(`${url}/readyz`)).status, 200);
+      current = notReady;
+      swapped!({ kernel: notReady });
+      const after = await fetch(`${url}/readyz`);
+      assert.equal(after.status, 503);
+      assert.equal(((await after.json()) as { checks: Record<string, string> }).checks.store, 'failed');
+    } finally {
+      await srv.close();
+    }
+    assert.equal(swapped, undefined, 'close() stops following swaps');
+  });
 });
+

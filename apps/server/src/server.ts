@@ -1020,6 +1020,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const useKernel = (next: Kernel): void => {
     if (next === activeKernel) return;
     activeKernel = next;
+    // The last /readyz answer was the old kernel's.
+    readinessReuse = undefined;
     if (watchedKernel !== undefined) followKernel();
     followQueues?.();
   };
@@ -5399,6 +5401,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     async close() {
       closing = true;
       workerLoopRunning = false;
+      // From now on /readyz says so, not the answer it gave a moment ago.
+      readinessReuse = undefined;
       stopFollowingSwaps?.();
       unwatchKernel?.();
       unwatchKernel = undefined;
