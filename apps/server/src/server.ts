@@ -286,7 +286,10 @@ export interface OperatorServerOptions {
    * with the request's method and path (no query string). Without it the error is lost. A throwing
    * listener is ignored.
    */
-  readonly onInternalError?: (err: unknown, request: { readonly method: string; readonly path: string }) => void;
+  readonly onInternalError?: (
+    err: unknown,
+    request: { readonly method: string; readonly path: string; readonly requestId?: string }
+  ) => void;
   /** Registered HMAC-signed webhook sources keyed by `:source` path segment. */
   readonly webhooks?: Readonly<Record<string, WebhookSourceConfig>>;
   readonly clock?: Clock;
@@ -459,6 +462,8 @@ const EVENT_STREAM_PAGE = 200;
 /** A stream reads when the kernel says its tenant's log changed; this poll only catches what no hint named. */
 const DEFAULT_EVENT_STREAM_POLL_MS = 15_000;
 const DEFAULT_READINESS_TIMEOUT_MS = 2_000;
+/** An `X-Request-Id` a caller sends is kept when it looks like an id; otherwise the server makes one. */
+const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 /** A readiness answer younger than this is reused: probes from many load balancers cost one check. */
 const READINESS_REUSE_MS = 1_000;
 /** The `UNKNOWN` operations count is read again at most this often, and for at most this many tenants. */
@@ -971,6 +976,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     options.metricsToken !== undefined && options.metricsToken.trim().length > 0 ? sha256Buf(options.metricsToken.trim()) : undefined;
   /** The route each request matched, for the request counter. */
   const routeOfRequest = new WeakMap<IncomingMessage, string>();
+  const requestIdOf = new WeakMap<IncomingMessage, string>();
   /** The worker loop: whether it runs, and whether its latest tick failed. */
   let workerLoopRunning = false;
   let lastWorkerTickFailed = false;
@@ -984,7 +990,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       // A limiter that cannot answer (its shared store is down) lets the request through: the limit
       // guards against floods, and refusing everyone would be the outage it guards against.
       try {
-        options.onInternalError?.(err, { method: req.method ?? '', path: (req.url ?? '').split('?', 1)[0]! });
+        options.onInternalError?.(err, {
+          method: req.method ?? '',
+          path: (req.url ?? '').split('?', 1)[0]!,
+          ...(requestIdOf.has(req) ? { requestId: requestIdOf.get(req)! } : {}),
+        });
       } catch {
         // A failing listener changes nothing.
       }
@@ -5128,6 +5138,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   };
 
   const server = createServer((req, res) => {
+    // Each request has an id, sent back as X-Request-Id and given to onInternalError: the caller's
+    // own when it sends a well-formed one, so a client or proxy can follow its request through.
+    const offeredRequestId = headerValue(req, 'x-request-id')?.trim();
+    const requestId =
+      offeredRequestId !== undefined && REQUEST_ID_RE.test(offeredRequestId) ? offeredRequestId : randomBytes(12).toString('hex');
+    requestIdOf.set(req, requestId);
+    res.setHeader('x-request-id', requestId);
     res.once('close', () => {
       metrics.countRequest((req.method ?? '').toUpperCase(), routeOfRequest.get(req) ?? 'unmatched', res.statusCode);
     });
@@ -5135,7 +5152,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       const httpErr = mapDomainError(err);
       if (!(err instanceof HttpError) && httpErr.status >= 500) {
         try {
-          options.onInternalError?.(err, { method: req.method ?? '', path: (req.url ?? '').split('?', 1)[0]! });
+          options.onInternalError?.(err, {
+            method: req.method ?? '',
+            path: (req.url ?? '').split('?', 1)[0]!,
+            requestId,
+          });
         } catch {
           // A failing listener must not keep the client from its response.
         }
