@@ -4,8 +4,15 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { TASKS_PORT } from '@neusym/contract-tasks';
 import type { Kernel } from '@neusym/kernel';
-import { createOperatorServer, createServerLogger, serverLogFormatFrom } from '../src/index.js';
+import {
+  accessLogFrom,
+  createOperatorServer,
+  createServerLogger,
+  serverLogFormatFrom,
+  type ServerRequestRecord,
+} from '../src/index.js';
 
 const serverBin = resolve(import.meta.dirname, '../src/index.js');
 
@@ -105,5 +112,77 @@ describe('@neusym/server logs and request ids', () => {
     } finally {
       await srv.close();
     }
+  });
+
+  it('reports each finished request with its route, status, tenant and trace; a request makes one trace, which a 500 names too', async () => {
+    let minted = 0;
+    const contexts: { traceId: string; actorId?: string }[] = [];
+    const kernel = {
+      getPort: (name: string) =>
+        name === TASKS_PORT
+          ? {
+              listTasks: async (ctx: { actorId?: string }) => {
+                if (ctx.actorId === 'a2') throw new Error('task store gone');
+                return [];
+              },
+              getTask: async (_ctx: unknown, id: string) => ({ id, actorId: 'someone-else' }),
+              runTask: async (_ctx: unknown, id: string) => ({ id }),
+            }
+          : undefined,
+      createContext: (input: { tenantId: string; actorId?: string; traceId?: string }) => {
+        const ctx = { ...input, traceId: input.traceId ?? `tr_${++minted}` };
+        contexts.push(ctx);
+        return ctx;
+      },
+      settleEvents: async () => undefined,
+    } as unknown as Kernel;
+    const finished: ServerRequestRecord[] = [];
+    const failed: { traceId?: string }[] = [];
+    const srv = createOperatorServer({
+      kernel,
+      tokens: {
+        'op-1': { tenantId: 't1', actorId: 'a1', roles: ['operator'] },
+        'op-2': { tenantId: 't2', actorId: 'a2', roles: ['operator'] },
+      },
+      onRequestFinished: (r) => finished.push(r),
+      onInternalError: (_err, request) => failed.push({ ...(request.traceId ? { traceId: request.traceId } : {}) }),
+    });
+    const { url } = await srv.listen(0, '127.0.0.1');
+    const settled = async (n: number) => {
+      for (let i = 0; i < 100 && finished.length < n; i++) await new Promise((r) => setTimeout(r, 10));
+    };
+    try {
+      await (await fetch(`${url}/livez?probe=1`, { headers: { 'x-request-id': 'probe-1' } })).text();
+      await (await fetch(`${url}/tasks`, { headers: { authorization: 'Bearer op-1' } })).text();
+      // The run reads the task, then runs it as its own actor: two contexts, one trace.
+      await (await fetch(`${url}/tasks/task-9/run`, { method: 'POST', headers: { authorization: 'Bearer op-1' } })).text();
+      assert.equal((await fetch(`${url}/tasks`, { headers: { authorization: 'Bearer op-2' } })).status, 500);
+      await (await fetch(`${url}/nowhere`)).text();
+      await settled(5);
+
+      const [probe, list, run, broken, unmatched] = finished;
+      assert.deepEqual(
+        { ...probe!, durationMs: 0 },
+        { method: 'GET', path: '/livez', route: 'livez', status: 200, durationMs: 0, requestId: 'probe-1' }
+      );
+      assert.ok(probe!.durationMs >= 0);
+      assert.deepEqual(
+        { route: list!.route, status: list!.status, tenantId: list!.tenantId, traceId: list!.traceId },
+        { route: 'tasks.list', status: 200, tenantId: 't1', traceId: 'tr_1' }
+      );
+      assert.equal(run!.route, 'tasks.run');
+      assert.deepEqual(contexts.slice(1, 3).map((c) => [c.actorId, c.traceId]), [['a1', 'tr_2'], ['someone-else', 'tr_2']]);
+      assert.equal(run!.traceId, 'tr_2');
+      assert.deepEqual({ status: broken!.status, tenantId: broken!.tenantId, traceId: broken!.traceId }, { status: 500, tenantId: 't2', traceId: 'tr_3' });
+      assert.deepEqual(failed, [{ traceId: 'tr_3' }]);
+      assert.deepEqual({ route: unmatched!.route, status: unmatched!.status }, { route: 'unmatched', status: 404 });
+      assert.ok(finished.every((r) => /^[0-9a-z-]+$/i.test(r.requestId) && r.aborted === undefined));
+    } finally {
+      await srv.close();
+    }
+    assert.equal(accessLogFrom(' On '), true);
+    assert.equal(accessLogFrom('1'), true);
+    assert.equal(accessLogFrom('0'), false);
+    assert.equal(accessLogFrom(undefined), false);
   });
 });

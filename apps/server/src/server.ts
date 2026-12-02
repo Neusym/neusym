@@ -267,6 +267,27 @@ export interface ServerRateLimitOptions {
   readonly maxBuckets?: number;
 }
 
+/** One request as `onRequestFinished` reports it. */
+export interface ServerRequestRecord {
+  readonly method: string;
+  /** Without its query string. */
+  readonly path: string;
+  /** The route it matched (`tasks.list`, `readyz`), or `unmatched`. */
+  readonly route: string;
+  readonly status: number;
+  readonly durationMs: number;
+  readonly requestId: string;
+  /**
+   * The trace every context the request ran in shares, when it made one: the events it caused carry
+   * it (`GET /events?traceId=`), and so do the spans the telemetry driver exports.
+   */
+  readonly traceId?: string;
+  /** The tenant it authenticated as (or the webhook's). */
+  readonly tenantId?: string;
+  /** The connection closed before the whole response was sent. */
+  readonly aborted?: boolean;
+}
+
 export interface OperatorServerOptions {
   readonly kernel: Kernel;
   /** Optional dynamic kernel accessor (used with `KernelSupervisor` for zero-downtime hot reload). */
@@ -298,8 +319,13 @@ export interface OperatorServerOptions {
    */
   readonly onInternalError?: (
     err: unknown,
-    request: { readonly method: string; readonly path: string; readonly requestId?: string }
+    request: { readonly method: string; readonly path: string; readonly requestId?: string; readonly traceId?: string }
   ) => void;
+  /**
+   * Told about every request once its response is done or its connection closed, for an access log.
+   * A throwing listener is ignored.
+   */
+  readonly onRequestFinished?: (request: ServerRequestRecord) => void;
   /** Registered HMAC-signed webhook sources keyed by `:source` path segment. */
   readonly webhooks?: Readonly<Record<string, WebhookSourceConfig>>;
   readonly clock?: Clock;
@@ -1050,6 +1076,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   /** The route each request matched, for the request counter. */
   const routeOfRequest = new WeakMap<IncomingMessage, string>();
   const requestIdOf = new WeakMap<IncomingMessage, string>();
+  /** The trace a request's contexts share (the first one's, minted by the kernel), and its tenant. */
+  const traceIdOf = new WeakMap<IncomingMessage, string>();
+  const tenantOf = new WeakMap<IncomingMessage, string>();
   /** The worker loop: whether it runs, and whether its latest tick failed. */
   let workerLoopRunning = false;
   let lastWorkerTickFailed = false;
@@ -1067,6 +1096,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           method: req.method ?? '',
           path: (req.url ?? '').split('?', 1)[0]!,
           ...(requestIdOf.has(req) ? { requestId: requestIdOf.get(req)! } : {}),
+          ...(traceIdOf.has(req) ? { traceId: traceIdOf.get(req)! } : {}),
         });
       } catch {
         // A failing listener changes nothing.
@@ -1312,6 +1342,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       throw new HttpError(401, 'UNAUTHORIZED', 'Invalid Bearer token.');
     }
     activeTenants.add(matched.tenantId);
+    tenantOf.set(req, matched.tenantId);
     return matched;
   };
 
@@ -1440,12 +1471,18 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   ): RuntimeContext => {
     const capture = parseCapture(req);
     const resolvedActorId = opts?.actorId === null ? undefined : (opts?.actorId ?? principal.actorId);
-    return kernel.createContext({
+    // One request is one trace: its later contexts (a lookup, then a run as the task's actor) join
+    // the first one's, so its events, spans and log lines share one id.
+    const traceId = traceIdOf.get(req);
+    const ctx = kernel.createContext({
       tenantId: principal.tenantId,
+      ...(traceId !== undefined ? { traceId } : {}),
       ...(resolvedActorId !== undefined ? { actorId: resolvedActorId } : {}),
       ...(opts?.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
       ...(capture !== undefined ? { capture } : {}),
     });
+    if (traceId === undefined) traceIdOf.set(req, ctx.traceId);
+    return ctx;
   };
 
   /**
@@ -1593,6 +1630,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       actorId: webhookActorId,
       sessionId,
     });
+    traceIdOf.set(req, ctx.traceId);
+    tenantOf.set(req, cfg.tenantId);
 
     const payloadContent = body.payload !== undefined ? body.payload : body;
     const rawIntent =
@@ -5271,17 +5310,40 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       offeredRequestId !== undefined && REQUEST_ID_RE.test(offeredRequestId) ? offeredRequestId : randomBytes(12).toString('hex');
     requestIdOf.set(req, requestId);
     res.setHeader('x-request-id', requestId);
+    const startedMs = performance.now();
     res.once('close', () => {
-      metrics.countRequest((req.method ?? '').toUpperCase(), routeOfRequest.get(req) ?? 'unmatched', res.statusCode);
+      const method = (req.method ?? '').toUpperCase();
+      const route = routeOfRequest.get(req) ?? 'unmatched';
+      metrics.countRequest(method, route, res.statusCode);
+      if (!options.onRequestFinished) return;
+      const traceId = traceIdOf.get(req);
+      const tenantId = tenantOf.get(req);
+      try {
+        options.onRequestFinished({
+          method,
+          path: (req.url ?? '').split('?', 1)[0]!,
+          route,
+          status: res.statusCode,
+          durationMs: Math.round((performance.now() - startedMs) * 10) / 10,
+          requestId,
+          ...(traceId !== undefined ? { traceId } : {}),
+          ...(tenantId !== undefined ? { tenantId } : {}),
+          ...(res.writableFinished ? {} : { aborted: true }),
+        });
+      } catch {
+        // A failing listener changes nothing.
+      }
     });
     void handleRequest(req, res).catch((err) => {
       const httpErr = mapDomainError(err);
       if (!(err instanceof HttpError) && httpErr.status >= 500) {
         try {
+          const traceId = traceIdOf.get(req);
           options.onInternalError?.(err, {
             method: req.method ?? '',
             path: (req.url ?? '').split('?', 1)[0]!,
             requestId,
+            ...(traceId !== undefined ? { traceId } : {}),
           });
         } catch {
           // A failing listener must not keep the client from its response.
