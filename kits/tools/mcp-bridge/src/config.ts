@@ -84,6 +84,20 @@ export function parseBridgedTools(raw: unknown): readonly McpBridgedToolConfig[]
         );
       }
     }
+    if (entry.probeReader !== undefined) {
+      if (entry.effect !== 'execute' && entry.effect !== 'commit') {
+        throw new Error(
+          `mcp-bridge tool "${entry.name}" probeReader is only allowed when effect is "execute" or "commit" (got "${entry.effect}").`
+        );
+      }
+      if (!SHA256_HEX_RE.test(entry.probeReader.schemaSha256)) {
+        throw new Error(`mcp-bridge tool "${entry.name}" probeReader.schemaSha256 must be a 64-character lowercase hex digest.`);
+      }
+      const overlap = entry.probeReader.confirmedValues.filter((v) => entry.probeReader!.rejectedValues.includes(v));
+      if (overlap.length > 0) {
+        throw new Error(`mcp-bridge tool "${entry.name}" probeReader lists ${overlap.join(', ')} as both confirmed and rejected.`);
+      }
+    }
     return entry;
   });
 }

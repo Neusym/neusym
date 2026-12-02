@@ -11,6 +11,7 @@ export type {
   McpBridgedToolConfig,
   McpDeclassifiesConfig,
   McpIsErrorOutcome,
+  McpProbeReaderConfig,
   McpTargetStateReaderConfig,
 } from './types.js';
 

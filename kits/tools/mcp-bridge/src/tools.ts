@@ -16,6 +16,7 @@ import {
   mapReaderArgs,
   notStarted,
   parseTargetStatePayload,
+  probeOutcomeOf,
 } from './helpers.js';
 import type { McpBridgeRuntime } from './types.js';
 
@@ -106,6 +107,7 @@ export function registerBridgedTools(rt: McpBridgeRuntime): void {
 
   for (const entry of configuredTools) {
     const reader = entry.targetStateReader;
+    const probe = entry.probeReader;
     tools.registerTool({
       name: entry.name,
       description: entry.description ?? `MCP tool "${entry.remoteName}" on server "${entry.server}".`,
@@ -140,6 +142,27 @@ export function registerBridgedTools(rt: McpBridgeRuntime): void {
                 throw Object.assign(new Error(summary), { code: CODE_MCP_TOOL_ERROR, retryable: false });
               }
               return parseTargetStatePayload(result.content);
+            },
+          }
+        : {}),
+      ...(probe !== undefined
+        ? {
+            // Settles an UNKNOWN write: asks the remote for the outcome under the operation key.
+            async probeOperation(input, env) {
+              const probeServer = probe.server ?? entry.server;
+              await verifyRemoteSchemaPin(env.ctx, probeServer, probe.remoteName, probe.schemaSha256);
+              const result = await transport.callTool(env.ctx, {
+                tenantId: env.ctx.tenantId,
+                server: probeServer,
+                name: probe.remoteName,
+                args: { ...(probe.argMap ? mapReaderArgs(input.args, probe.argMap) : {}), [probe.opKeyArgName]: input.opKey },
+                timeoutMs: probe.timeoutMs ?? entry.timeoutMs ?? defaultTimeoutMs,
+              });
+              if (result.isError) {
+                const summary = extractMcpErrorSummary(result.content, probeServer, probe.remoteName);
+                throw Object.assign(new Error(summary), { code: CODE_MCP_TOOL_ERROR, retryable: false });
+              }
+              return probeOutcomeOf(parseTargetStatePayload(result.content), probe);
             },
           }
         : {}),
