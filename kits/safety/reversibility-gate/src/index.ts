@@ -65,6 +65,7 @@ export const reversibilityGateKit: KitDefinition = {
       handles,
       enforceOnTaskComplete,
       staticPolicies,
+      requireReviewOnCleanupWhenUnbound: config.requireReviewOnCleanupWhenUnbound !== false,
     };
     const reversibilityPort = createReversibilityPort(rt);
 

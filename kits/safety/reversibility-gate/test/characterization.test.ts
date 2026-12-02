@@ -146,12 +146,25 @@ describe('@neusym/kit-reversibility-gate characterization: port', () => {
       const unknownLabel = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', changeLabels: ['novel'] });
       assert.equal(unknownLabel.effectiveTier, 'cleanup');
 
-      // A tenant policy of the same name replaces the static one; deactivating it removes both.
+      // The static policy is a floor: a tenant policy of the same name cannot replace it, and
+      // deactivating the tenant one removes only the tenant one.
       await port.upsertPolicy(ctx, { name: 'static-ladder', rules: [] });
-      assert.equal((await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', mutatedPaths: ['data/a'] })).effectiveTier, 'one_click');
+      assert.equal((await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', mutatedPaths: ['data/a'] })).effectiveTier, 'cleanup');
       await port.setPolicyActive(ctx, 'static-ladder', false);
-      assert.deepEqual((await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute' })).policyNames, []);
+      const afterDeactivate = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', mutatedPaths: ['data/a'] });
+      assert.deepEqual(afterDeactivate.policyNames, ['static-ladder']);
+      assert.equal(afterDeactivate.effectiveTier, 'cleanup');
       assert.equal((await port.evaluateAction(ctx, { toolName: 'x.commit', effect: 'commit' })).effectiveTier, 'no_undo');
+
+      // A tenant policy of the same name can still raise the tier: the strictest of both wins.
+      await port.upsertPolicy(ctx, {
+        name: 'static-ladder',
+        active: true,
+        rules: [{ id: 'data-strict', tier: 'no_undo', mutatedPathPrefixes: ['data/'] }],
+      });
+      const raised = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', mutatedPaths: ['data/a'] });
+      assert.equal(raised.effectiveTier, 'no_undo');
+      assert.deepEqual(raised.matchedRuleIds, ['data-dir', 'data-strict']);
     } finally {
       await h.stop();
     }
@@ -254,7 +267,7 @@ describe('@neusym/kit-reversibility-gate characterization: undo-tier-gate guard'
   it('cleanup tier: denies without the required ok trace, then allows once it is present', async () => {
     let observations: Array<{ toolName: string; status: string }> = [];
     const h = await boot(
-      { staticPolicies: [cleanupPolicy({ requiredTraceToolsForCleanup: ['check.backup'] })] },
+      { staticPolicies: [cleanupPolicy({ requiredTraceToolsForCleanup: ['check.backup'] })], requireReviewOnCleanupWhenUnbound: false },
       { [TASKS_PORT]: { getLatestRunForTask: async () => ({ checkpoint: { observations } }) } }
     );
     try {
@@ -269,6 +282,39 @@ describe('@neusym/kit-reversibility-gate characterization: undo-tier-gate guard'
       assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input)).decision, 'allow');
     } finally {
       await h.stop();
+    }
+  });
+
+  it('cleanup tier: without review@1 a person approves it instead, unless the operator turns that off', async () => {
+    const approved: Array<Record<string, unknown>> = [];
+    const h = await boot(
+      { staticPolicies: [cleanupPolicy()] },
+      { [APPROVALS_PORT]: { listApprovals: async () => approved } }
+    );
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const input = { toolName: 'x.apply', effect: 'execute' as const, args: { paths: ['data/a.json'] } };
+      const asked = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input);
+      assert.equal(asked.decision, 'require_approval');
+      assert.equal(asked.code, CODE_UNDO_TIER_REVIEW_REQUIRED);
+      approved.push({
+        toolName: 'x.apply',
+        effect: 'execute',
+        paramsHash: approvalParamsHash('x.apply', input.args),
+        usedCount: 0,
+      });
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input)).decision, 'allow');
+    } finally {
+      await h.stop();
+    }
+
+    const off = await boot({ staticPolicies: [cleanupPolicy()], requireReviewOnCleanupWhenUnbound: false });
+    try {
+      const ctx = off.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const input = { toolName: 'x.apply', effect: 'execute' as const, args: { paths: ['data/a.json'] } };
+      assert.equal((await off.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input)).decision, 'allow');
+    } finally {
+      await off.stop();
     }
   });
 
@@ -297,7 +343,7 @@ describe('@neusym/kit-reversibility-gate characterization: undo-tier-gate guard'
   it('requires trusted passing JSON evidence for the configured tiers', async () => {
     const evidence: StubArtifact[] = [];
     const h = await boot(
-      { staticPolicies: [cleanupPolicy({ requireTrustedEvidenceTiers: ['cleanup'] })] },
+      { staticPolicies: [cleanupPolicy({ requireTrustedEvidenceTiers: ['cleanup'] })], requireReviewOnCleanupWhenUnbound: false },
       { [ARTIFACTS_PORT]: artifactsStub(evidence) }
     );
     try {
@@ -322,7 +368,7 @@ describe('@neusym/kit-reversibility-gate characterization: undo-tier-gate guard'
 
     // Evidence is looked up per task: a call outside any task has none, so it is refused.
     const withArtifacts = await boot(
-      { staticPolicies: [cleanupPolicy({ requireTrustedEvidenceTiers: ['cleanup'] })] },
+      { staticPolicies: [cleanupPolicy({ requireTrustedEvidenceTiers: ['cleanup'] })], requireReviewOnCleanupWhenUnbound: false },
       { [ARTIFACTS_PORT]: artifactsStub([okEvidence]) }
     );
     try {
@@ -337,7 +383,7 @@ describe('@neusym/kit-reversibility-gate characterization: undo-tier-gate guard'
     }
 
     // Without artifacts@1 no evidence can be read, so a tier that requires it is refused, as task.complete is.
-    const noArtifacts = await boot({ staticPolicies: [cleanupPolicy({ requireTrustedEvidenceTiers: ['cleanup'] })] });
+    const noArtifacts = await boot({ staticPolicies: [cleanupPolicy({ requireTrustedEvidenceTiers: ['cleanup'] })], requireReviewOnCleanupWhenUnbound: false });
     try {
       const inTask = noArtifacts.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-1' });
       const denied = await noArtifacts.kernel.runGuards(POINT_ACTION_AUTHORIZE, inTask, input);
@@ -349,7 +395,7 @@ describe('@neusym/kit-reversibility-gate characterization: undo-tier-gate guard'
 
     // A required trace is a task run's observation: a call outside any task has none.
     const trace = await boot(
-      { staticPolicies: [cleanupPolicy({ requiredTraceToolsForCleanup: ['check.backup'] })] },
+      { staticPolicies: [cleanupPolicy({ requiredTraceToolsForCleanup: ['check.backup'] })], requireReviewOnCleanupWhenUnbound: false },
       { [TASKS_PORT]: { getLatestRunForTask: async () => ({ checkpoint: { observations: [{ toolName: 'check.backup', status: 'ok' }] } }) } }
     );
     try {
@@ -376,7 +422,7 @@ describe('@neusym/kit-reversibility-gate characterization: undo-tier-gate guard'
 
     const items: StubArtifact[] = [...archives, evidence('ev-task', { passed: true }), evidence('ev-A', { passed: true, archiveArtifactId: 'arc-A' })];
     const ev = await boot(
-      { staticPolicies: [cleanupPolicy({ requireTrustedEvidenceTiers: ['cleanup'] })] },
+      { staticPolicies: [cleanupPolicy({ requireTrustedEvidenceTiers: ['cleanup'] })], requireReviewOnCleanupWhenUnbound: false },
       { [ARTIFACTS_PORT]: artifactsStub(items) }
     );
     try {
@@ -400,7 +446,7 @@ describe('@neusym/kit-reversibility-gate characterization: undo-tier-gate guard'
 
     let observations: Array<{ toolName: string; status: string; evidence?: Record<string, unknown> }> = [];
     const trace = await boot(
-      { staticPolicies: [cleanupPolicy({ requiredTraceToolsForCleanup: ['check.verify'] })] },
+      { staticPolicies: [cleanupPolicy({ requiredTraceToolsForCleanup: ['check.verify'] })], requireReviewOnCleanupWhenUnbound: false },
       {
         [ARTIFACTS_PORT]: artifactsStub(archives),
         [TASKS_PORT]: { getLatestRunForTask: async () => ({ checkpoint: { observations } }) },

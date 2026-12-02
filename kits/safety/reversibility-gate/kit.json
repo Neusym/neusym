@@ -72,7 +72,7 @@
     "additionalProperties": false,
     "properties": {
       "staticPolicies": {
-        "description": "Optional static reversibility policies merged below tenant-managed policies of the same name.",
+        "description": "Operator reversibility policies: a floor tenants cannot lower. A tenant policy of the same name never removes or replaces one; when active it applies as well, and the strictest tier of all active policies wins.",
         "type": "array",
         "default": []
       },
@@ -80,6 +80,11 @@
         "description": "When true, task.complete verifies trusted evidence requirements for active reversibility policies.",
         "type": "boolean",
         "default": false
+      },
+      "requireReviewOnCleanupWhenUnbound": {
+        "description": "When no review@1 provider is bound, a cleanup-tier action requires explicit human approval instead of passing without an independent review. Set false only where another control reviews cleanup actions.",
+        "type": "boolean",
+        "default": true
       }
     }
   }
