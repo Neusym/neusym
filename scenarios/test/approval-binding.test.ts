@@ -213,15 +213,19 @@ describe('Review 2026-11-23 · approval and grant binding (Lane E)', () => {
     });
     try {
       const ctx = agent('task-1');
-      const call = { toolName: 'payout.send', args: { amount: 500 } };
+      const call = { toolName: 'payout.send', args: { amount: 500 }, callId: 'c1' };
       const approvalId = approvalIdOf(await tools.invoke(ctx, call));
       await approvals.decideApproval(approver, approvalId, { decision: 'approved' });
 
       const done = await tools.invoke(ctx, call);
       assert.equal(done.status, 'ok', `approved call did not run: ${done.status} ${done.code}`);
       assert.equal(sent.length, 1);
-      // The approval was single-use: the next large payout asks again.
-      const again = await tools.invoke(ctx, call);
+      // The same call made again is the same operation: answered from the journal, not sent again.
+      const repeat = await tools.invoke(ctx, call);
+      assert.deepEqual([repeat.status, repeat.idempotentReplay], ['ok', true]);
+      assert.equal(sent.length, 1);
+      // The approval was single-use: the next large payout (another call) asks again.
+      const again = await tools.invoke(ctx, { ...call, callId: 'c2' });
       assert.equal(again.status, 'require_approval');
       assert.notEqual(again.wait?.ref, approvalId);
       assert.equal(

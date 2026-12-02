@@ -1,4 +1,5 @@
 import { APPROVALS_CONTRACT } from '@neusym/contract-approvals';
+import { OPERATIONS_CONTRACT } from '@neusym/contract-operations';
 import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
 import { TOOLS_CONTRACT, TOOLS_EVENTS, TOOLS_POINTS, TOOLS_PORT } from '@neusym/contract-tools';
 import type { KitDefinition } from '@neusym/sdk';
@@ -11,7 +12,7 @@ export { TOOL_GATEWAY_KIT } from './constants.js';
 export const toolGatewayKit: KitDefinition = {
   manifest: TOOL_GATEWAY_KIT,
   contracts: {
-    ports: [TOOLS_CONTRACT, APPROVALS_CONTRACT, SECRETS_CONTRACT],
+    ports: [TOOLS_CONTRACT, APPROVALS_CONTRACT, OPERATIONS_CONTRACT, SECRETS_CONTRACT],
     points: TOOLS_POINTS,
     events: TOOLS_EVENTS,
   },

@@ -15,6 +15,7 @@
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-approvals": "^0.1.0",
+    "@neusym/contract-operations": "^0.1.0",
     "@neusym/contract-secrets": "^0.1.0",
     "@neusym/contract-tools": "^0.1.0"
   },
