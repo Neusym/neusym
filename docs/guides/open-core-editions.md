@@ -34,7 +34,7 @@ Package names are `@neusym/driver-<id>` for drivers, `@neusym/kit-<id>` for kits
 | Several systems | `saga`, `a2a-bridge`, `event-router` | undoing finished steps across systems in reverse order; tasks to and from other agents over A2A; routing incoming events by rules or by a checked model |
 | Models | `model-router`, `model-registry` | versioned routing between models with fallbacks and cost caps; a catalog of models with prices and capabilities |
 | Knowledge and reasoning | `knowledge-graph`, `search-graph`, `lineage`, `digital-twin`, `reasoner`, `solver`, `simulation` | entities and relations across sources; graph search; invalidating what was derived from changed data; a mirror of a live system; Datalog rules; constraint solving; dry runs of candidate plans |
-| Tools | `browser-agent` | a headless browser limited to listed domains, inside the sandbox runner |
+| Tools | `browser-agent` | a headless browser limited to listed domains, inside the sandbox runner; you provide the browser driver (a Playwright one is in `deploy/browser-driver`), since the bundled one is a stand-in that loads no page |
 
 ## Package counts by layer
 
