@@ -432,6 +432,26 @@ describe('Kernel event backbone: who and what caused every event, loop limits, d
     await h.stop();
   });
 
+  it('watchEvents names the tenant of each commit with events, and a throwing listener changes nothing', async () => {
+    let origin!: RuntimeHandles;
+    const h = await boot([originKit((x) => (origin = x))]);
+    const changed: string[] = [];
+    h.kernel.watchEvents(() => {
+      throw new Error('listener bug');
+    });
+    const unwatch = h.kernel.watchEvents((tenantId) => changed.push(tenantId));
+    for (const tenantId of ['t1', 't2']) {
+      const ctx = h.kernel.createContext({ tenantId, actorId: 'u1' });
+      await origin.storeFor(ctx).commit({ events: [{ type: 'job.requested', source: 'origin', traceId: ctx.traceId, payload: {} }] });
+    }
+    await origin.storeFor(h.kernel.createContext({ tenantId: 't3', actorId: 'u1' })).commit({ writes: [] });
+    unwatch();
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    await origin.storeFor(ctx).commit({ events: [{ type: 'job.requested', source: 'origin', traceId: ctx.traceId, payload: {} }] });
+    assert.deepEqual(changed, ['t1', 't2'], 'a commit without events tells nobody; an unwatched listener hears nothing more');
+    await h.stop();
+  });
+
   /** Listens to `job.requested` and fails the first `failures` deliveries. */
   function flakyKit(failures: number, delivery: KitManifest['events']['delivery'], calls: { n: number; ok?: () => void }): KitDefinition {
     return {
@@ -572,6 +592,12 @@ describe('Kernel event backbone: who and what caused every event, loop limits, d
     });
     capturedWatchOpts.onError?.(new Error('pg disconnect'), 't-err');
     assert.equal(issues.length, 2);
+    const changed: string[] = [];
+    const unwatch = auto.kernel.watchEvents((tenantId) => changed.push(tenantId));
+    capturedWatchOpts.onTenantChanged?.('t-peer');
+    unwatch();
+    capturedWatchOpts.onTenantChanged?.('t-after');
+    assert.deepEqual(changed, ['t-peer'], 'a peer commit the bus heard of reaches watchEvents listeners');
     assert.equal(issues[0]?.tenantId, 't-remote');
     assert.equal(issues[0]?.report?.failed, 1);
     assert.equal(issues[1]?.tenantId, 't-err');

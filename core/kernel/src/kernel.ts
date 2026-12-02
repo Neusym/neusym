@@ -571,6 +571,8 @@ export class Kernel {
   private stopped = false;
   /** Set when boot() failed: what it started was stopped, but its registrations stay, so it never boots again. */
   private bootFailed = false;
+  /** Hosts told when a tenant's event log may have grown (`watchEvents`). */
+  private readonly eventWatchers = new Set<(tenantId: string) => void>();
 
   constructor(private readonly options: KernelBootOptions) {
     const storeEntry = options.drivers.get('store');
@@ -656,7 +658,10 @@ export class Kernel {
         }
       }
       const result = await raw.commit(request);
-      if (result.events.length > 0) this.scheduleDelivery(request.tenantId);
+      if (result.events.length > 0) {
+        this.scheduleDelivery(request.tenantId);
+        this.tellEventWatchers(request.tenantId);
+      }
       return result;
     };
     return new Proxy(raw, {
@@ -666,6 +671,30 @@ export class Kernel {
         return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
       },
     });
+  }
+
+  /**
+   * Calls `listener` with a tenant whenever its event log may have grown: after each commit with
+   * events in this process, and, with automatic delivery on a bus that watches other processes
+   * (Postgres), when one of them committed. A hint for hosts that show the log live: read the log
+   * to see what is new; a call may repeat or name a tenant with nothing new. Returns the function
+   * that stops the calls. A listener that throws is ignored.
+   */
+  watchEvents(listener: (tenantId: string) => void): () => void {
+    this.eventWatchers.add(listener);
+    return () => {
+      this.eventWatchers.delete(listener);
+    };
+  }
+
+  private tellEventWatchers(tenantId: string): void {
+    for (const listener of [...this.eventWatchers]) {
+      try {
+        listener(tenantId);
+      } catch {
+        // A failing listener never fails the commit that told it.
+      }
+    }
   }
 
   /** With automatic delivery: one delivery per tenant waiting to start, however many commits asked. */
@@ -1094,6 +1123,9 @@ export class Kernel {
           if (report.failed > 0 || report.roundLimitReached) {
             this.reportDeliveryIssue(retryInMs !== undefined ? { tenantId, report, retryInMs } : { tenantId, report });
           }
+        },
+        onTenantChanged: (tenantId) => {
+          if (!this.stopping) this.tellEventWatchers(tenantId);
         },
         onError: (error, tenantId) => {
           if (this.stopping) return;
