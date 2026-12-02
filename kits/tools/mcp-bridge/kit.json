@@ -134,7 +134,7 @@
               "type": "boolean"
             },
             "idempotentByOpKey": {
-              "description": "Marks an \"execute\" or \"commit\" tool as remotely idempotent by opKey; requires opKeyArgName so the remote server receives the opKey.",
+              "description": "Marks an \"execute\" or \"commit\" tool as remotely idempotent by opKey; requires opKeyArgName or forwardHttpIdempotencyKey so the remote server receives the opKey.",
               "type": "boolean"
             },
             "opKeyArgName": {
@@ -196,6 +196,18 @@
                   "minimum": 100,
                   "maximum": 300000
                 }
+              }
+            },
+            "forwardHttpIdempotencyKey": {
+              "description": "For an \"execute\" or \"commit\" tool: also send the call's operation key (env.opKey) to the transport as the HTTP Idempotency-Key header, for servers (or API gateways) that deduplicate writes by it. Counts as forwarding the key for idempotentByOpKey.",
+              "type": "boolean"
+            },
+            "opKeyFields": {
+              "description": "For an \"execute\" or \"commit\" tool: the arguments that name the business operation; the gateway keys the call on them (tools@1 opKeyFields).",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
               }
             }
           }

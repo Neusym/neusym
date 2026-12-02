@@ -61,6 +61,8 @@ export interface McpBridgedToolConfig {
   readonly parallelSafe?: boolean;
   readonly idempotentByOpKey?: boolean;
   readonly opKeyArgName?: string;
+  readonly forwardHttpIdempotencyKey?: boolean;
+  readonly opKeyFields?: readonly string[];
   readonly declassifies?: McpDeclassifiesConfig;
   readonly targetStateReader?: McpTargetStateReaderConfig;
 }
@@ -238,9 +240,18 @@ export const mcpBridgeKit: KitDefinition = {
       }
       // A remote server can only deduplicate a retried write if it receives the opKey. Declaring
       // idempotency without forwarding it would let resilience retry an ambiguous write blind.
-      if (entry.idempotentByOpKey === true && entry.opKeyArgName === undefined) {
+      if (entry.idempotentByOpKey === true && entry.opKeyArgName === undefined && entry.forwardHttpIdempotencyKey !== true) {
         throw new Error(
-          `mcp-bridge tool "${entry.name}" idempotentByOpKey requires opKeyArgName, so the remote server receives the opKey it deduplicates on.`
+          `mcp-bridge tool "${entry.name}" idempotentByOpKey requires opKeyArgName or forwardHttpIdempotencyKey, so the remote server receives the opKey it deduplicates on.`
+        );
+      }
+      if (
+        (entry.forwardHttpIdempotencyKey === true || entry.opKeyFields !== undefined) &&
+        entry.effect !== 'execute' &&
+        entry.effect !== 'commit'
+      ) {
+        throw new Error(
+          `mcp-bridge tool "${entry.name}" forwardHttpIdempotencyKey and opKeyFields are only allowed when effect is "execute" or "commit" (got "${entry.effect}").`
         );
       }
       if (entry.opKeyArgName !== undefined) {
@@ -383,6 +394,7 @@ export const mcpBridgeKit: KitDefinition = {
             inputSchema: entry.inputSchema,
             ...(entry.parallelSafe === true ? { parallelSafe: true } : {}),
             ...(entry.idempotentByOpKey === true ? { idempotentByOpKey: true } : {}),
+            ...(entry.opKeyFields !== undefined ? { opKeyFields: entry.opKeyFields } : {}),
             ...(entry.declassifies !== undefined
               ? { declassifies: { outputSchema: entry.declassifies.outputSchema } }
               : {}),
@@ -426,6 +438,7 @@ export const mcpBridgeKit: KitDefinition = {
                 name: entry.remoteName,
                 args: callArgs,
                 timeoutMs: entry.timeoutMs ?? defaultTimeoutMs,
+                ...(entry.forwardHttpIdempotencyKey === true && env.opKey !== undefined ? { idempotencyKey: env.opKey } : {}),
               });
 
               if (result.isError) {

@@ -19,6 +19,10 @@ export const CODE_MCP_SCHEMA_DRIFT = 'MCP_SCHEMA_DRIFT' as const;
 export const CODE_MCP_SERVER_UNKNOWN = 'MCP_SERVER_UNKNOWN' as const;
 export const CODE_MCP_TOOL_NOT_FOUND = 'MCP_TOOL_NOT_FOUND' as const;
 export const CODE_MCP_TOOL_ERROR = 'MCP_TOOL_ERROR' as const;
+/** `McpCallToolRequest.idempotencyKey` is not 1-255 visible ASCII characters (it could not be a header). */
+export const CODE_MCP_INVALID_IDEMPOTENCY_KEY = 'MCP_INVALID_IDEMPOTENCY_KEY' as const;
+/** The header name an HTTP transport sends `McpCallToolRequest.idempotencyKey` in. */
+export const MCP_IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key' as const;
 
 export const MCP_TRANSPORT_CONTRACT: PortContract = {
   port: MCP_TRANSPORT_PORT,
@@ -56,6 +60,12 @@ export interface McpCallToolRequest {
   readonly args: Readonly<Record<string, unknown>>;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  /**
+   * The call's operation key, for a server that deduplicates writes by it. A transport with a
+   * request header sends it as `Idempotency-Key` (HTTP); others ignore it. 1-255 visible ASCII
+   * characters; anything else is refused (`MCP_INVALID_IDEMPOTENCY_KEY`).
+   */
+  readonly idempotencyKey?: string;
 }
 
 export interface McpCallToolResult {
