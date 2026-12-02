@@ -59,7 +59,7 @@ At `commit` level, `approvals` puts every `commit` call in front of a person. Th
 
 - the tool, its effect and a digest of the exact arguments (the stored copy is redacted);
 - the goal and its revision: if the goal is revised or closed, the approval goes stale (`APPROVAL_STALE`);
-- the current state of the target, when the tool can read it (`readTargetState`). The approver passes the hash of the state they checked (`--target-state`); if the target changes before the call runs, a new request opens;
+- the current state of the target, when the tool can read it (`readTargetState`). The approver passes the hash of the state they checked (`--target-state`), and the state is read again when they decide: a hash that is not the current state's is refused, and a target that changed since the request makes it stale. Over HTTP the server reads the target itself and never takes the client's word for it. If the target changes before the call runs, a new request opens, and the tool receives the hash it was authorized for (`targetStateHash`) to make a conditional write. A tool whose arguments may hold a secret names the arguments that pick its target (`targetStateKeyFields`), since the stored copy is redacted;
 - the operation key, the task and the person who asked.
 
 | `approvals` setting | Default | Effect |

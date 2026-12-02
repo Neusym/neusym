@@ -1160,9 +1160,20 @@ async function decideApproval(
   const reason = one(args, 'reason');
   const targetState = one(args, 'target-state');
   // An approval bound to the state of what its call would change is approved for a state the
-  // person saw: show the current one and its hash, and let them pass the hash back.
+  // person saw: show the current one and its hash, and let them pass the hash back. A hash passed
+  // back must still be the current state's (when it can be read here): a state that moved since
+  // the person checked it is shown again instead of being approved unseen.
+  const pending = decision === 'approved' ? await approvals.getApproval(ctx, approvalId) : undefined;
+  if (pending?.status === 'pending' && pending.targetStateHash !== undefined && targetState !== undefined) {
+    const reading = await session.port<ToolsPort>(TOOLS_PORT)?.readTargetState?.(ctx, pending.toolName, { ...pending.args });
+    if (reading !== undefined && reading.hash !== targetState) {
+      throw new Error(
+        `The state you checked (${targetState.slice(0, 12)}) is not the current state of what ${pending.toolName} would change (${reading.hash.slice(0, 12)}). ` +
+          `Run neusym approve <dir> ${approvalId} --as <actorId> without --target-state to see it.`
+      );
+    }
+  }
   if (decision === 'approved' && targetState === undefined) {
-    const pending = await approvals.getApproval(ctx, approvalId);
     if (pending?.targetStateHash !== undefined) {
       const reading = await session.port<ToolsPort>(TOOLS_PORT)?.readTargetState?.(ctx, pending.toolName, { ...pending.args });
       throw new Error(
