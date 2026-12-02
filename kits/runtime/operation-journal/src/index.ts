@@ -4,7 +4,7 @@ import { SCHEDULER_CONTRACT } from '@neusym/contract-scheduler';
 import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
 import { TASKS_EVENTS, TASKS_POINTS } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_POINTS } from '@neusym/contract-tools';
-import type { KitDefinition } from '@neusym/sdk';
+import { STORE_SLOT_PORT, type KitDefinition } from '@neusym/sdk';
 import { OPERATION_JOURNAL_KIT } from './constants.js';
 import { createOperationJournalEvents } from './events.js';
 import { createOperationJournalGuards } from './guards.js';
@@ -29,6 +29,19 @@ export const operationJournalKit: KitDefinition = {
     );
     const maxProbeAttempts = typeof config.maxProbeAttempts === 'number' ? config.maxProbeAttempts : 5;
     const preparedStaleMs = typeof config.preparedStaleMs === 'number' ? config.preparedStaleMs : 900_000;
+
+    // A journal on a store that forgets on restart cannot keep a write from running twice.
+    if (config.requireDurableStore === true) {
+      const store = handles.deployment.drivers.find((d) => d.port === STORE_SLOT_PORT);
+      if (store?.capabilities?.includes('durable') !== true) {
+        throw Object.assign(
+          new Error(
+            `operation-journal: requireDurableStore is set, but the store driver${store ? ` "${store.id}"` : ''} is not durable: bind a durable ${STORE_SLOT_PORT} (sqlite, postgres).`
+          ),
+          { code: 'DURABLE_STORE_REQUIRED' }
+        );
+      }
+    }
 
     const rt: OperationJournalRuntime = {
       handles,

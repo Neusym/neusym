@@ -24,7 +24,14 @@ import {
   OPERATION_SIGNAL_KIND,
   OPERATIONS_COLLECTION,
 } from './constants.js';
-import { isCasConflict, isDefinitiveRejection, isWriteEffect, opDocId, resolveExistingOperation } from './helpers.js';
+import {
+  findOperationDoc,
+  isCasConflict,
+  isDefinitiveRejection,
+  isWriteEffect,
+  opDocId,
+  resolveExistingOperation,
+} from './helpers.js';
 import type { OperationJournalRuntime } from './types.js';
 
 export function createOperationJournalIntercepts(rt: OperationJournalRuntime): NonNullable<KitInstance['intercepts']> {
@@ -64,7 +71,7 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
       const docId = opDocId(opKey);
 
       // 1. Check for existing journal record (idempotency replay / param-mismatch / unknown guard)
-      const existing = await store.get<OperationRecord>(OPERATIONS_COLLECTION, docId);
+      const existing = await findOperationDoc(store, opKey);
       if (existing) {
         return resolveExistingOperation(existing.data, input.toolName, paramsHash);
       }

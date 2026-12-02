@@ -6,7 +6,7 @@ import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contr
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import type { RuntimeContext, StoredDoc } from '@neusym/sdk';
 import { OPERATION_JOURNAL_KIT, OPERATION_SIGNAL_KIND, OPERATIONS_COLLECTION } from './constants.js';
-import { isCasConflict, opDocId } from './helpers.js';
+import { findOperationDoc, isCasConflict } from './helpers.js';
 import type { OperationJournalRuntime } from './types.js';
 
 /** What one probe of an `UNKNOWN` operation did. */
@@ -205,7 +205,7 @@ export function opKeyOfProbeTimer(ref: string): string | undefined {
  * meantime) is left alone.
  */
 export async function probeOnTimer(rt: OperationJournalRuntime, ctx: RuntimeContext, opKey: string): Promise<void> {
-  const doc = await rt.handles.storeFor(ctx).get<OperationRecord>(OPERATIONS_COLLECTION, opDocId(opKey));
+  const doc = await findOperationDoc(rt.handles.storeFor(ctx), opKey);
   if (!doc || doc.data.status !== 'UNKNOWN') return;
   if ((doc.data.probeAttempts ?? 0) >= rt.maxProbeAttempts) return;
   if (doc.data.nextProbeAtMs !== undefined && doc.data.nextProbeAtMs > ctx.nowMs()) return;

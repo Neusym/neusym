@@ -14,7 +14,7 @@ import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contr
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import type { RuntimeContext } from '@neusym/sdk';
 import { OPERATION_JOURNAL_KIT, OPERATION_SIGNAL_KIND, OPERATIONS_COLLECTION } from './constants.js';
-import { isCasConflict, opDocId, untrustedReconciledResult } from './helpers.js';
+import { findOperationDoc, isCasConflict, opDocId, untrustedReconciledResult } from './helpers.js';
 import { probeOperationOnce } from './probe.js';
 import type { OperationJournalRuntime } from './types.js';
 
@@ -22,7 +22,7 @@ export function createOperationsPort(rt: OperationJournalRuntime): OperationsPor
   const { handles, maxProbeAttempts } = rt;
   const operationsPort: OperationsPort = {
     async getByOpKey(ctx: RuntimeContext, opKey: string): Promise<OperationRecord | undefined> {
-      const doc = await handles.storeFor(ctx).get<OperationRecord>(OPERATIONS_COLLECTION, opDocId(opKey));
+      const doc = await findOperationDoc(handles.storeFor(ctx), opKey);
       return doc?.data;
     },
 
@@ -85,7 +85,8 @@ export function createOperationsPort(rt: OperationJournalRuntime): OperationsPor
           : undefined;
       const safeNote =
         input.note !== undefined ? (secrets ? secrets.redactText(ctx, input.note) : input.note) : undefined;
-      const docId = opDocId(opKey);
+      // A record an older journal wrote keeps its id: it is updated where it is.
+      const docId = (await findOperationDoc(store, opKey))?.id ?? opDocId(opKey);
       for (let attempt = 0; attempt < 5; attempt++) {
         const existing = await store.get<OperationRecord>(OPERATIONS_COLLECTION, docId);
         if (!existing) {

@@ -107,6 +107,11 @@
         "description": "Refuse an execute or commit call whose operation key is a made-up auto: key (BUSINESS_OP_KEY_REQUIRED): every write must carry a caller opKey or a business key from its tool's opKeyFields, so the same business operation is one journal record wherever it is made.",
         "type": "boolean",
         "default": false
+      },
+      "requireDurableStore": {
+        "description": "Refuse to start unless the bound store@1 driver advertises the durable capability (DURABLE_STORE_REQUIRED): a journal kept in memory forgets PREPARED and UNKNOWN writes on restart, so a retry could run them twice. Turn it on in production.",
+        "type": "boolean",
+        "default": false
       }
     }
   }
