@@ -221,6 +221,12 @@ export interface ResolvedTaskTarget {
   readonly canary: boolean;
 }
 
+/** A canary target a task runs: the release it belongs to and the target version to serve. */
+export interface CanaryTargetAssignment {
+  readonly releaseId: string;
+  readonly target: ReleaseTargetRef;
+}
+
 export interface ReleaseRecord {
   readonly id: string;
   readonly name: string;
@@ -348,6 +354,19 @@ export interface ReleasesPort {
     name: string,
     taskId: string
   ): Promise<ResolvedTaskTarget | undefined>;
+  /**
+   * The canary targets of `kind` that live task `taskId` runs: for every release in canary whose
+   * main or bundle target is of that kind, when the task falls in its current stage's share
+   * (deterministically by tenant, task and release). A provider of a non-agent target (a skill,
+   * rule table, constraint set or model route) asks before it serves the active version and serves
+   * these instead. The release manager records each task it answered for, and counts only such
+   * tasks as canary samples, so a canary is judged on runs that actually used the candidate.
+   */
+  resolveCanaryTargetsForTask?(
+    ctx: RuntimeContext,
+    taskId: string,
+    kind: ReleaseTargetKind
+  ): Promise<readonly CanaryTargetAssignment[]>;
 }
 
 export interface SeedEvalRunSpec {

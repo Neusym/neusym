@@ -9,6 +9,7 @@
   ],
   "requires": [],
   "optional": [
+    "releases@1",
     "runner@1",
     "secrets@1",
     "tasks@1",

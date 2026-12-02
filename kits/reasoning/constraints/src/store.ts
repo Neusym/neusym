@@ -10,6 +10,7 @@ import {
   type ConstraintSetVersionRecord,
   type RegisterConstraintSetInput,
 } from '@neusym/contract-constraints';
+import { RELEASES_PORT, type ReleasesPort } from '@neusym/contract-releases';
 import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { compareText, stableHash, StoreError, type RuntimeContext } from '@neusym/sdk';
 import { COLLECTION, CONSTRAINTS_KIT, MAX_CAS_ATTEMPTS, NAME_RE } from './constants.js';
@@ -278,6 +279,15 @@ export const effectiveSetsFor = async (
             );
           }
           merged.set(cand.name, cand);
+        }
+        // A live task a constraint-set canary's stage takes runs the candidate (the release
+        // manager records that it did, so the canary is judged on such tasks only).
+        if (task?.evalTrial === undefined && (ctx.mode ?? 'live') === 'live') {
+          const releases = handles.getPort<ReleasesPort>(RELEASES_PORT);
+          for (const a of (await releases?.resolveCanaryTargetsForTask?.(ctx, taskId, 'constraint_set')) ?? []) {
+            const cand = await getConstraintSet(rt, ctx, a.target.id);
+            if (cand) merged.set(cand.name, cand);
+          }
         }
       }
     }
