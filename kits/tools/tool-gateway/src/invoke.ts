@@ -23,6 +23,7 @@ import {
   type JsonSchema,
   type RuntimeContext,
 } from '@neusym/sdk';
+import { CODE_SHADOW_SIDE_EFFECT_BLOCKED } from './constants.js';
 import { deepFreeze, isPlainObject, matchesToolPattern, notStarted, redactedError, resolveOpKey } from './helpers.js';
 import { precheckTargetRead } from './precheck.js';
 import { replayConfirmed } from './replay.js';
@@ -353,6 +354,21 @@ export const invokeTool = async (
                   `An action.execute intercept changed the arguments of "${tool.name}" after they were authorized; refused.`
                 ),
                 { code: 'ACTION_ARGS_CHANGED' }
+              )
+            );
+          }
+          // Outside live work only a `read` reaches the live tool. A write in shadow or simulation
+          // mode is answered by a gate stage (an eval replay's recording, a simulation dry run, the
+          // release shadow gate); one that gets here met none of them, so it is refused before any
+          // credential is leased, whichever kits the workspace loads.
+          const nonLiveMode = [execCtx.mode, ctx.mode].find((m) => m !== undefined && m !== 'live');
+          if (nonLiveMode !== undefined && tool.effect !== 'read') {
+            throw notStarted(
+              Object.assign(
+                new Error(
+                  `Tool "${tool.name}" (${tool.effect}) is blocked in ${nonLiveMode} mode: no stage answered the call, and a side effect never runs live outside live work.`
+                ),
+                { code: CODE_SHADOW_SIDE_EFFECT_BLOCKED }
               )
             );
           }

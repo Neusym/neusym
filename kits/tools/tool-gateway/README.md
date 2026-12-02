@@ -6,6 +6,8 @@ A commit or execute tool that can read its target (`readTargetState`) has that l
 
 Every `execute` or `commit` call gets its operation key before any guard runs: the caller's `opKey`, else a business key from the tool's `opKeyFields` (`<opKeyPrefix ?? name>:<sha256>`, `OP_KEY_FIELD_MISSING` when one is absent), else an `auto:` key from the task and run (or trace), the model's call id, the tool and its arguments. Guards, approvals, `action.execute` intercepts and the tool (`env.opKey`) all see that key. When `operations@1` already holds it `CONFIRMED` for the same tool and arguments, the call is answered from the record (`idempotentReplay: true` on the result, its span and `action.completed`) after a precheck as a `read` of the tool, so no single-use approval, grant or budget is spent on a call that changes nothing; the same key with other arguments is refused (`OPERATION_PARAMS_MISMATCH`). A call from a tainted context (the request's `tainted`, or the calling run's checkpoint through `tasks@1`) is never answered from the record: it goes the normal way, where the taint guard refuses it like any tainted write, and learns nothing from the record.
 
+Outside live work only a `read` reaches the live tool. In `shadow` or `simulation` mode, a `draft`, `execute` or `commit` call that no `action.execute` gate stage answered (an eval replay's recording, a simulation dry run, the release shadow gate) is refused at the end of the chain with `SHADOW_SIDE_EFFECT_BLOCKED`, the code those gates use, before any credential is leased; the refusal is marked not started, so a write-ahead journal forgets it. A workspace that loads none of those kits still never runs a write from a replay or a simulation.
+
 ## Manifest Overview
 
 | Field | Value |

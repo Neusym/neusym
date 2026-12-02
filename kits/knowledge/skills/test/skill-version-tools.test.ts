@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { CODE_SHADOW_SIDE_EFFECT_BLOCKED } from '@neusym/contract-releases';
 import { SKILLS_PORT, type SkillsPort } from '@neusym/contract-skills';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
@@ -39,6 +40,7 @@ async function withSkills(
 
 interface PlaybookContent {
   readonly id: string;
+  readonly version?: number;
   readonly toolName?: string;
   readonly toolArgs?: Record<string, unknown>;
 }
@@ -97,7 +99,7 @@ describe('@neusym/kit-skills tools for registered skill versions', () => {
       }
     ));
 
-  it('runs a shadow candidate version\'s script for its trace only', () =>
+  it('shows a shadow candidate version for its trace only, and never runs its script live in shadow mode', () =>
     withSkills([], async (h, skills, tools) => {
       const live = h.kernel.createContext({ tenantId: 't1', traceId: 'tr-live', mode: 'live' });
       const shadow = h.kernel.createContext({ tenantId: 't1', traceId: 'tr-shadow', mode: 'shadow' });
@@ -109,9 +111,16 @@ describe('@neusym/kit-skills tools for registered skill versions', () => {
 
       const shadowItems = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, shadow, {}, []);
       const content = shadowItems[0]!.content as PlaybookContent;
+      assert.equal(content.version, v2.version);
+      const liveItems = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, live, {}, []);
+      assert.equal((liveItems[0]!.content as PlaybookContent).version, v1.version);
       const run = (ctx: typeof live) =>
         tools.invoke(ctx, { toolName: content.toolName!, args: { ...(content.toolArgs ?? {}), input: 'q' } });
-      assert.equal(((await run(shadow)).data as { stdout: string }).stdout, 'v2:q');
+      // A skill tool is a draft: outside live work the gateway refuses it unless a stage answers it
+      // (an eval replay answers it from its recording), so no script runs from a shadow trace.
+      const shadowRun = await run(shadow);
+      assert.equal(shadowRun.status, 'error');
+      assert.equal(shadowRun.code, CODE_SHADOW_SIDE_EFFECT_BLOCKED);
       assert.equal(((await run(live)).data as { stdout: string }).stdout, 'v1:q');
     }));
 
