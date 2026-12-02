@@ -23,6 +23,7 @@ import {
   registerWebhookProducers,
   runServerWorkerTick,
   signWebhookPayload,
+  type ServerRequestRecord,
 } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -1622,6 +1623,40 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     }
   });
 
+  it('reports the trace a request ran in, which the events it caused carry', async () => {
+    const wsDir = createTempCommitWorkspace();
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [{ text: 'ok' }] }, vault: { env: {} } },
+    });
+    const finished: ServerRequestRecord[] = [];
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      tokens: { 'tok-op': { tenantId: 'tenant-a', actorId: 'ops', roles: ['operator'] } },
+      onRequestFinished: (r) => finished.push(r),
+    });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const res = await fetch(`${url}/tasks`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-op', 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: 'traced' }),
+      });
+      assert.equal(res.status, 201);
+      const { task } = (await res.json()) as { task: { id: string } };
+      for (let i = 0; i < 100 && finished.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+      const traceId = finished[0]?.traceId;
+      assert.ok(traceId, 'the request made a context');
+      assert.equal(finished[0]!.tenantId, 'tenant-a');
+      const events = await ws.kernel.readEvents('tenant-a', { traceId });
+      assert.ok(events.some((e) => e.type === 'task.changed' && (e.payload as { taskId?: string }).taskId === task.id));
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
   it('hands the error behind a 500 to onInternalError, never to the client, and survives a throwing listener', async () => {
     const wsDir = createTempCommitWorkspace();
     const ws = await openServerWorkspace(wsDir, {
@@ -1638,7 +1673,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     const kernel = Object.create(ws.kernel, {
       getPort: { value: (port: string) => (port === APPROVALS_PORT ? broken : ws.kernel.getPort(port)) },
     }) as typeof ws.kernel;
-    const seen: { err: unknown; method: string; path: string; requestId?: string }[] = [];
+    const seen: { err: unknown; method: string; path: string; requestId?: string; traceId?: string }[] = [];
     let throwInListener = false;
     const srv = createOperatorServer({
       kernel,
@@ -1654,7 +1689,11 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       const res = await fetch(`${url}/approvals?status=pending`, { headers: auth });
       assert.equal(res.status, 500);
       assert.deepEqual(await res.json(), { error: 'INTERNAL_ERROR', message: 'Internal server error.' });
-      assert.deepEqual(seen, [{ err: failure, method: 'GET', path: '/approvals', requestId: res.headers.get('x-request-id') }]);
+      // With the trace of the context the request ran in, which its events carry too.
+      assert.match(seen[0]?.traceId ?? '', /^tr/);
+      assert.deepEqual(seen, [
+        { err: failure, method: 'GET', path: '/approvals', requestId: res.headers.get('x-request-id'), traceId: seen[0]!.traceId },
+      ]);
 
       // Errors the server raises on purpose (here a 401) are the client's answer, not an internal failure.
       assert.equal((await fetch(`${url}/approvals`)).status, 401);

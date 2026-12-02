@@ -10,9 +10,10 @@ import { KernelSupervisor, readConfigFile } from '@neusym/loader';
 import {
   createOperatorServer,
   type ServerPrincipal,
+  type ServerRequestRecord,
   type WebhookSourceConfig,
 } from './server.js';
-import { createServerLogger, serverLogFormatFrom } from './log.js';
+import { accessLogFrom, createServerLogger, serverLogFormatFrom } from './log.js';
 import { openServerWorkspace } from './workspace.js';
 
 export * from './workspace.js';
@@ -353,7 +354,25 @@ async function main(): Promise<void> {
         method: request.method,
         path: request.path,
         requestId: request.requestId,
+        traceId: request.traceId,
       }),
+    // An access log line per request, with NEUSYM_ACCESS_LOG=1.
+    ...(accessLogFrom(process.env.NEUSYM_ACCESS_LOG)
+      ? {
+          onRequestFinished: (request: ServerRequestRecord) =>
+            log.info('request', {
+              method: request.method,
+              path: request.path,
+              status: request.status,
+              route: request.route,
+              durationMs: request.durationMs,
+              requestId: request.requestId,
+              traceId: request.traceId,
+              tenantId: request.tenantId,
+              aborted: request.aborted,
+            }),
+        }
+      : {}),
     ...(process.env.NEUSYM_METRICS_TOKEN?.trim() ? { metricsToken: process.env.NEUSYM_METRICS_TOKEN.trim() } : {}),
     ...(trustedProxies.length > 0 ? { trustedProxies } : {}),
     onReadinessChange: (ready, failures) =>
