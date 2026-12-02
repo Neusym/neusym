@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkSourceFile, parseForbiddenGlobals } from './source-scan.mjs';
 import { checkKitLayout } from './kit-layout.mjs';
+import { portMethodsWithoutContext } from './port-methods.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const errors = [];
@@ -688,75 +689,16 @@ for (const [, { rel, pkg }] of allPackages) {
   }
 }
 
-// Every method of a kit port takes the caller's context first, so it acts for one tenant the kernel
-// vouched for. A method without one says why in its doc comment: `@hostSetup` (the host wires it at
-// boot) or `@platformScope` (it touches no tenant data).
-function portMethodsWithoutContext(source) {
-  const out = [];
-  const head = /export\s+interface\s+(\w+Port)\b[^{]*\{/g;
-  let h;
-  while ((h = head.exec(source)) !== null) {
-    let i = h.index + h[0].length;
-    let depth = 1;
-    let doc = '';
-    while (i < source.length && depth > 0) {
-      const rest = source.slice(i);
-      if (rest.startsWith('/**')) {
-        const end = source.indexOf('*/', i);
-        doc = source.slice(i, end + 2);
-        i = end + 2;
-        continue;
-      }
-      if (rest.startsWith('//')) {
-        i = source.indexOf('\n', i);
-        continue;
-      }
-      const ch = source[i];
-      if (ch === '{') depth++;
-      else if (ch === '}') depth--;
-      if (depth === 1) {
-        const member = /^\s*(?:readonly\s+)?(\w+)\s*(?:<[^>()]*>)?\s*\(/.exec(rest);
-        if (member && /[;{\n]/.test(source[i - 1] ?? '\n')) {
-          // First parameter: up to the first top-level comma or the closing parenthesis.
-          let j = i + member[0].length;
-          let level = 0;
-          let first = '';
-          for (; j < source.length; j++) {
-            const c = source[j];
-            if ('(<[{'.includes(c)) level++;
-            else if (')>]}'.includes(c)) {
-              if (level === 0) break;
-              level--;
-            } else if (c === ',' && level === 0) break;
-            first += c;
-          }
-          if (!/^\s*ctx\s*:\s*RuntimeContext\b/.test(first) && !/@hostSetup|@platformScope/.test(doc)) {
-            out.push(`${h[1]}.${member[1]}`);
-          }
-          doc = '';
-          // Skip to the end of this member.
-          let k = j;
-          let lv = 0;
-          for (; k < source.length; k++) {
-            const c = source[k];
-            if ('(<[{'.includes(c)) lv++;
-            else if (')>]}'.includes(c)) lv--;
-            else if (c === ';' && lv <= 0) break;
-          }
-          i = k + 1;
-          continue;
-        }
-      }
-      i++;
-    }
-  }
-  return out;
-}
+// Every method of a kit port takes the caller's context first (scripts/ci/port-methods.mjs), in
+// whichever file under the contract's src/ the port interface is declared.
 for (const [c, cj] of contractMap) {
-  const idx = join(ROOT, 'contracts', c, 'src/index.ts');
-  if (cj.kind !== 'kit' || !existsSync(idx)) continue;
-  for (const name of portMethodsWithoutContext(readFileSync(idx, 'utf8'))) {
-    fail(`contracts/${c}/src/index.ts: port method ${name} takes no ctx: RuntimeContext first (or mark it @hostSetup / @platformScope)`);
+  if (cj.kind !== 'kit') continue;
+  const srcDir = join(ROOT, 'contracts', c, 'src');
+  if (!existsSync(srcDir)) continue;
+  for (const file of readdirSync(srcDir, { recursive: true }).filter((f) => f.endsWith('.ts')).sort()) {
+    for (const name of portMethodsWithoutContext(readFileSync(join(srcDir, file), 'utf8'))) {
+      fail(`contracts/${c}/src/${file.split(sep).join('/')}: port method ${name} takes no ctx: RuntimeContext first (or mark it @hostSetup / @platformScope)`);
+    }
   }
 }
 

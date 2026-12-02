@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkSourceFile, parseForbiddenGlobals } from './source-scan.mjs';
 import { checkKitLayout } from './kit-layout.mjs';
+import { portMethodsWithoutContext } from './port-methods.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const rules = JSON.parse(readFileSync(join(ROOT, 'scripts/boundaries/rules.json'), 'utf8'));
@@ -645,9 +646,44 @@ for (const fx of layoutFixtures) {
   }
 }
 
-const total = fixtures.length + layoutFixtures.length;
+// Kit port methods take the caller's context first (scripts/ci/port-methods.mjs, run-check GATE 3):
+// optional methods and function-typed properties are methods too.
+const portFixtures = [
+  {
+    name: 'port methods: optional methods and function-typed properties need ctx first too',
+    source: `import type { RuntimeContext } from '@neusym/sdk';
+export interface DemoPort {
+  get(ctx: RuntimeContext, id: string): Promise<string>;
+  list?(ctx: RuntimeContext): Promise<string[]>;
+  drop?(id: string): Promise<void>;
+  readonly peek?: (id: string) => string;
+  readonly load: <T>(ctx: RuntimeContext, id: string) => Promise<T>;
+  watch<T>(id: string): T;
+  /** @hostSetup The host wires it at boot. */
+  wire?(listener: (e: string) => void): () => void;
+  /** @platformScope Acts for no single tenant. */
+  readonly sweep?: (limit: number) => Promise<number>;
+  readonly tags: (string | number)[];
+  readonly name?: string;
+}
+interface Helper { run(id: string): void }
+`,
+    expect: ['DemoPort.drop', 'DemoPort.peek', 'DemoPort.watch'],
+  },
+];
+for (const fx of portFixtures) {
+  const got = portMethodsWithoutContext(fx.source);
+  if (JSON.stringify(got) !== JSON.stringify(fx.expect)) {
+    failed++;
+    console.error(`FAIL check-self-test: ${fx.name}`);
+    console.error(`    expected: ${fx.expect.join(', ')}`);
+    console.error(`    got:      ${got.join(', ')}`);
+  }
+}
+
+const total = fixtures.length + layoutFixtures.length + portFixtures.length;
 if (failed) {
   console.error(`FAIL check-self-test (${failed} of ${total} fixture(s))`);
   process.exit(1);
 }
-console.log(`PASS check-self-test (${total} fixtures: import, module-loading, dynamic-code, network, determinism and raw-literal evasions caught; kit layout ceilings, index imports and value-free types.ts enforced; legitimate code clean).`);
+console.log(`PASS check-self-test (${total} fixtures: import, module-loading, dynamic-code, network, determinism and raw-literal evasions caught; kit layout ceilings, index imports and value-free types.ts enforced; port methods take ctx; legitimate code clean).`);
