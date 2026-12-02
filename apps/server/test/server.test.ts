@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { A2A_PORT } from '@neusym/contract-a2a';
 import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
 import { IDENTITY_PORT, type IdentityDriver } from '@neusym/contract-identity';
+import { EVENT_ROUTER_PORT } from '@neusym/contract-event-router';
 import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
 import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@neusym/contract-scheduler';
@@ -736,6 +737,64 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       assert.equal(res.status, 200);
       assert.equal(((await res.json()) as { name: string }).name, 'card of acme');
       assert.deepEqual(asked, ['acme']);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('never echoes why a reload or an event route registration failed, except a route the kit refused', async () => {
+    const leaky = (message: string, code?: string) => Object.assign(new Error(message), code !== undefined ? { code } : {});
+    let failNext: Error = leaky('route x');
+    const router = {
+      registerRoute: async () => {
+        throw failNext;
+      },
+    };
+    const kernel = {
+      getPort: (port: string) => (port === EVENT_ROUTER_PORT ? router : undefined),
+      createContext: (input: { tenantId: string; actorId?: string }) => ({ ...input, traceId: 'tr-1' }),
+    } as unknown as Parameters<typeof createOperatorServer>[0]['kernel'];
+    const internal: unknown[] = [];
+    const srv = createOperatorServer({
+      kernel,
+      tokens: { admin: { tenantId: 't1', actorId: 'ops', roles: ['operator', 'platform_admin'] } },
+      reloadWorkspace: async () => {
+        throw leaky("Cannot find package '@acme/kit-secret-sauce' imported from /srv/neusym/envs/acme/workspace.json");
+      },
+      onInternalError: (err) => internal.push(err),
+    });
+    const { url } = await srv.listen(0, '127.0.0.1');
+    const post = async (path: string, body?: unknown) => {
+      const res = await fetch(`${url}${path}`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer admin', 'content-type': 'application/json' },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      return { status: res.status, body: (await res.json()) as { error: string; message: string } };
+    };
+    const route = { id: 'r1', description: 'd', mode: 'rule', on: 'x.happened', target: { promptTemplate: 'p' } };
+    try {
+      const reload = await post('/admin/reload');
+      assert.deepEqual([reload.status, reload.body.error], [400, 'RELOAD_FAILED']);
+      assert.doesNotMatch(reload.body.message, /srv|acme|secret-sauce/);
+
+      // The store failing under the registration: a 500 the client learns nothing from.
+      failNext = leaky('SQLITE_CANTOPEN: unable to open database file /srv/neusym/tenants/t1/state.db', 'ERR_SQLITE_ERROR');
+      const storeDown = await post('/event-routes', route);
+      assert.deepEqual([storeDown.status, storeDown.body.error, storeDown.body.message], [500, 'INTERNAL_ERROR', 'Internal server error.']);
+      assert.equal(internal.length, 1);
+      assert.match((internal[0] as Error).message, /SQLITE_CANTOPEN/);
+
+      // A failure with no code at all is no route refusal either.
+      failNext = leaky('connect ECONNREFUSED 10.0.0.7:5432');
+      const uncoded = await post('/event-routes', route);
+      assert.deepEqual([uncoded.status, uncoded.body.message], [500, 'Internal server error.']);
+
+      // A route the kit refused keeps its reason: the operator's own input, and how to fix it.
+      failNext = leaky('event-router: route "r1" must declare "on" or a non-empty "onAny" list.', 'INVALID_EVENT_ROUTE');
+      const refused = await post('/event-routes', route);
+      assert.deepEqual([refused.status, refused.body.error], [400, 'INVALID_EVENT_ROUTE']);
+      assert.match(refused.body.message, /must declare "on"/);
     } finally {
       await srv.close();
     }

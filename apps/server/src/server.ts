@@ -894,6 +894,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'INVALID_DISPUTE':
     case 'INVALID_DISPUTE_CHOICE':
     case 'INVALID_APPROVAL_REQUEST':
+    case 'INVALID_EVENT_ROUTE':
     case 'INVALID_MODEL_ROUTE':
     case 'INVALID_PLAN':
     case 'INVALID_PLAN_CYCLE':
@@ -5250,12 +5251,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           );
         }
         const ctx = makeContext(principal, req);
-        try {
-          const route = await router.registerRoute(ctx, body as unknown as EventRouteDefinition);
-          sendJson(res, 201, { route });
-        } catch (err) {
-          throw new HttpError(400, 'INVALID_EVENT_ROUTE', err instanceof Error ? err.message : String(err));
-        }
+        // A route the kit refuses is `400 INVALID_EVENT_ROUTE` with its reason (mapDomainError); any
+        // other failure, such as the store's, is a 500 whose message the client never sees.
+        const route = await router.registerRoute(ctx, body as unknown as EventRouteDefinition);
+        sendJson(res, 201, { route });
         return;
       }
 
@@ -5313,12 +5312,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             kits: outcome.kits,
           });
           return;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+        } catch {
+          // The cause names files, packages or a driver's error: it goes to the host's log (neusym-server
+          // logs it in `reloadWorkspace`), never to the client.
           throw new HttpError(
             400,
             'RELOAD_FAILED',
-            `Workspace hot-reload failed cleanly; previous generation remains active: ${msg}`
+            'Workspace hot-reload failed cleanly; previous generation remains active.'
           );
         }
       }
