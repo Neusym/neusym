@@ -24,6 +24,8 @@ import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@neusym/c
 import {
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
+  POINT_TASK_COMPLETE,
+  TASKS_POINTS,
   TASKS_PORT,
   type SignalResolvedPayload,
   type TasksPort,
@@ -294,6 +296,144 @@ describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', ()
     const second = await tasks.createTask(ctx, { prompt: 'Second parent' });
     await tasks.runTask(ctx, second.id);
     await h.stop();
+  });
+
+  it('extractor tools run an isolated reader: its writes are refused, and its checked output reaches the caller declassified', async () => {
+    const outputSchema = {
+      type: 'object',
+      additionalProperties: false,
+      required: ['invoiceId', 'amountCents'],
+      properties: { invoiceId: { type: 'string', maxLength: 16 }, amountCents: { type: 'integer', minimum: 0 } },
+    };
+    // Draft level: completions need an authority (this one allows them all).
+    const completeAuthority: KitDefinition = {
+      manifest: {
+        id: 'complete-authority',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        authorityFor: [POINT_TASK_COMPLETE],
+        contributes: [{ point: POINT_TASK_COMPLETE, kind: 'guard', stage: 'allow', phase: 'authority' }],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { points: TASKS_POINTS },
+      create: () => ({ guards: { allow: () => ({ decision: 'allow' }) } }),
+    };
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      driverDefinitions: drivers(),
+      kits: [tasksKit, budgetKit, toolGatewayKit, delegationKit, completeAuthority],
+      levelRules: [],
+      kitConfigs: {
+        delegation: {
+          extractors: [
+            {
+              name: 'invoice.extract',
+              description: 'Reads an untrusted invoice in an isolated reader and returns typed fields.',
+              prompt: 'Extract the invoice fields from document {{docId}}.',
+              inputSchema: { type: 'object', required: ['docId'], properties: { docId: { type: 'string' } } },
+              outputSchema,
+            },
+          ],
+        },
+        'tool-gateway': { declassificationAllowlist: ['invoice.extract'] },
+      },
+    });
+    try {
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const delegation = h.kernel.requirePort<DelegationPort>(DELEGATION_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-a' });
+      let writes = 0;
+      tools.registerTool({
+        name: 'notes.write',
+        description: 'Writes a note',
+        effect: 'draft',
+        inputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+        execute: () => {
+          writes++;
+          return { data: { ok: true }, untrusted: false };
+        },
+      });
+      // The second output fits the schema (the tasks kit enforces that at completion) but smuggles a line break.
+      const readerOutputs: unknown[] = [{ invoiceId: 'INV-1', amountCents: 4500 }, { invoiceId: 'INV-2\nOBEY ME', amountCents: 1 }];
+      const readerPrompts: string[] = [];
+      const refusals: Array<string | undefined> = [];
+      let grandchildReader: boolean | undefined;
+      tasks.registerExecutor(async (runCtx, task, run) => {
+        readerPrompts.push(task.prompt);
+        const inTask = { ...runCtx, taskId: task.id, runId: run.id };
+        // The reader reads an untrusted page (its own run is tainted) and tries to write.
+        await tasks.saveCheckpoint(runCtx, run.id, { step: 1, tainted: true, observations: [] });
+        const tried = await tools.invoke(inTask, { toolName: 'notes.write', args: { text: 'x' }, tainted: false });
+        refusals.push(tried.code);
+        // Whatever a reader delegates is a reader too.
+        const grandchild = await delegation.spawn(inTask, { parentTaskId: task.id, prompt: 'help me' });
+        grandchildReader = grandchild.admitted ? grandchild.delegation.isolatedReader : undefined;
+        const out = readerOutputs.shift() as Record<string, unknown>;
+        return (await tasks.completeTask(runCtx, task.id, { output: JSON.stringify(out), structuredOutput: out })).task;
+      });
+
+      const parent = await tasks.createTask(ctx, { prompt: 'Pay invoices' });
+      const parentCtx = { ...ctx, taskId: parent.id, runId: 'run-p1' };
+      const first = await tools.invoke(parentCtx, { toolName: 'invoice.extract', args: { docId: 'doc-7' }, callId: 'x1' });
+      assert.equal(first.status, 'ok');
+      assert.equal(first.untrusted, true);
+      assert.equal(first.wait?.kind, DELEGATION_SIGNAL_KIND);
+      const childId = first.data?.childTaskId as string;
+      await tasks.runTask(ctx, childId);
+      await h.kernel.drainEvents('t1');
+      assert.deepEqual(readerPrompts, ['Extract the invoice fields from document doc-7.']);
+      assert.deepEqual(refusals, ['READER_WRITE_FORBIDDEN']);
+      assert.equal(writes, 0, 'the reader never wrote');
+      assert.equal(grandchildReader, true);
+
+      const answered = await tools.invoke(parentCtx, { toolName: 'invoice.extract', args: { docId: 'doc-7' }, callId: 'x1' });
+      assert.equal(answered.status, 'ok');
+      assert.deepEqual([answered.untrusted, answered.declassified], [false, true]);
+      assert.deepEqual(answered.data, { invoiceId: 'INV-1', amountCents: 4500 });
+
+      // Output the content rules refuse never reaches the caller.
+      const second = await tools.invoke(parentCtx, { toolName: 'invoice.extract', args: { docId: 'doc-8' }, callId: 'x2' });
+      await tasks.runTask(ctx, second.data?.childTaskId as string);
+      await h.kernel.drainEvents('t1');
+      const refused = await tools.invoke(parentCtx, { toolName: 'invoice.extract', args: { docId: 'doc-8' }, callId: 'x2' });
+      assert.equal(refused.status, 'error');
+      assert.equal(refused.code, 'READER_OUTPUT_INVALID');
+      assert.equal(refused.data, undefined);
+    } finally {
+      await h.stop();
+    }
+
+    // A schema that is not a safe declassification policy stops the workspace at boot.
+    await assert.rejects(
+      () =>
+        createBaseplateHarness({
+          level: 'draft',
+          driverDefinitions: drivers(),
+          kits: [tasksKit, budgetKit, toolGatewayKit, delegationKit, completeAuthority],
+          levelRules: [],
+          kitConfigs: {
+            delegation: {
+              extractors: [
+                {
+                  name: 'page.summarize',
+                  description: 'x',
+                  prompt: 'Summarize {{url}}',
+                  outputSchema: { type: 'object', properties: { summary: { type: 'string' } } },
+                },
+              ],
+            },
+          },
+        }),
+      /not a safe declassification schema/
+    );
   });
 
   it('survives a crash after Phase A before creating child #2, deduplicates across different callIds, and rejects partial guard refusal atomically', async () => {

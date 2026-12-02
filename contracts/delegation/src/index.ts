@@ -72,6 +72,17 @@ export const HALT_DELEGATION_PARENT_ENDED = 'DELEGATION_PARENT_ENDED' as const;
  */
 export const CODE_DELEGATION_TIMEOUT_UNSCHEDULABLE = 'DELEGATION_TIMEOUT_UNSCHEDULABLE' as const;
 
+/**
+ * A non-read action refused inside an isolated reader (`SpawnDelegationInput.isolatedReader`), or
+ * any task it delegated in turn: a reader reads untrusted content, so it never writes, and the
+ * credentials of write tools are never leased for it.
+ */
+export const CODE_READER_WRITE_FORBIDDEN = 'READER_WRITE_FORBIDDEN' as const;
+/** An isolated reader finished without a structured output its extractor's schema accepts. */
+export const CODE_READER_OUTPUT_INVALID = 'READER_OUTPUT_INVALID' as const;
+/** An isolated reader ended without completing (failed, halted, or cancelled). */
+export const CODE_READER_FAILED = 'READER_FAILED' as const;
+
 export interface DelegationSpawnInput {
   readonly taskId?: string;
   readonly goalId?: string;
@@ -101,6 +112,8 @@ export interface DelegationRecord {
   readonly haltCode?: string;
   readonly haltReason?: string;
   readonly childTainted?: boolean;
+  /** The child is an isolated reader: read-only, whatever it delegates in turn is one too. */
+  readonly isolatedReader?: boolean;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly completedAt?: string;
@@ -118,6 +131,14 @@ export interface SpawnDelegationInput {
   readonly agentDefId?: string;
   readonly workerRole?: string;
   readonly procedureInput?: Readonly<Record<string, unknown>>;
+  /**
+   * Runs the child as an isolated reader (the Reader/Actor pattern): every `action.authorize` of a
+   * non-read call made in it, or in anything it delegates, is refused (`READER_WRITE_FORBIDDEN`),
+   * so it can read untrusted content and return only a structured output. Its own run is tainted
+   * as usual; what makes its output usable by a clean parent is the extractor's declassification
+   * schema, checked by tools@1 when the extractor tool is allowlisted.
+   */
+  readonly isolatedReader?: boolean;
   /** Optional caller-supplied idempotency key for batching/deduplication. */
   readonly batchKey?: string;
 }

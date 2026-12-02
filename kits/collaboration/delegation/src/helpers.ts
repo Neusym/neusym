@@ -1,6 +1,7 @@
 import type { DelegationBarrierOutcome, DelegationRecord } from '@neusym/contract-delegation';
-import { stableHash, StoreError } from '@neusym/sdk';
-import type { BatchItem } from './types.js';
+import { findUnsafeDeclassificationSchema } from '@neusym/contract-tools';
+import { stableHash, StoreError, type JsonSchema } from '@neusym/sdk';
+import type { BatchItem, ExtractorSpec } from './types.js';
 
 export async function casRetryDelay(attempt: number, seed: string): Promise<void> {
   const capMs = Math.min(150, 25 * Math.pow(1.5, Math.min(attempt, 6)));
@@ -102,6 +103,8 @@ export function validateBatchItem(raw: unknown, index: number): BatchItem {
     ...(obj.procedureInput !== undefined
       ? { procedureInput: obj.procedureInput as Readonly<Record<string, unknown>> }
       : {}),
+    // Only ever narrows what the child may do, so any caller may ask for it.
+    ...(obj.isolatedReader === true ? { isolatedReader: true } : {}),
   };
 }
 
@@ -117,3 +120,41 @@ export const formatFinishedDelegation = (rec: DelegationRecord) => ({
     ...(rec.haltReason !== undefined ? { haltReason: rec.haltReason } : {}),
   },
 });
+
+/**
+ * The `extractors` config, checked at boot: every name unique, and every `outputSchema` one
+ * tool-gateway would accept as a declassification policy (bounded strings and arrays, no free-form
+ * objects). An unsafe schema stops the workspace instead of shipping a reader that leaks text.
+ */
+export function parseExtractors(raw: unknown): ExtractorSpec[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw codedError('INVALID_KIT_CONFIG', 'delegation: extractors must be an array.');
+  const seen = new Set<string>();
+  return raw.map((entry, idx) => {
+    const e = entry as Record<string, unknown>;
+    const name = requireNonEmptyString(e.name, `extractors[${idx}].name`, 'INVALID_KIT_CONFIG');
+    if (seen.has(name)) throw codedError('INVALID_KIT_CONFIG', `delegation: extractor "${name}" is defined twice.`);
+    seen.add(name);
+    const outputSchema = e.outputSchema as JsonSchema;
+    const issues = findUnsafeDeclassificationSchema(outputSchema);
+    if (issues.length > 0) {
+      throw codedError('INVALID_KIT_CONFIG', `delegation: extractor "${name}" outputSchema is not a safe declassification schema: ${issues.join(' ')}`);
+    }
+    return {
+      name,
+      description: requireNonEmptyString(e.description, `extractors[${idx}].description`, 'INVALID_KIT_CONFIG'),
+      prompt: requireNonEmptyString(e.prompt, `extractors[${idx}].prompt`, 'INVALID_KIT_CONFIG'),
+      inputSchema: (e.inputSchema as JsonSchema | undefined) ?? { type: 'object' },
+      outputSchema,
+      ...(typeof e.agentDefId === 'string' && e.agentDefId.trim().length > 0 ? { agentDefId: e.agentDefId.trim() } : {}),
+    };
+  });
+}
+
+/** An extractor's prompt with each `{{field}}` replaced by the call's scalar argument (else nothing). */
+export function renderExtractorPrompt(template: string, args: Readonly<Record<string, unknown>>): string {
+  return template.replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g, (_m, field: string) => {
+    const value = Object.hasOwn(args, field) ? args[field] : undefined;
+    return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? String(value) : '';
+  });
+}

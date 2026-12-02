@@ -242,6 +242,9 @@ export const spawnBatchInternal = async (
     values: [parentTask.id],
   });
   const depth = (parentLinks[0]?.data.depth ?? 0) + 1;
+  // Whatever an isolated reader delegates is an isolated reader too: it cannot hand its untrusted
+  // context to a child that may write.
+  const parentIsReader = parentLinks.some((l) => l.data.isolatedReader === true);
   if (depth > maxDepth) {
     return {
       admitted: false,
@@ -317,6 +320,7 @@ export const spawnBatchInternal = async (
       ...(item.arbiterId !== undefined ? { arbiterId: item.arbiterId } : {}),
       ...(item.parentRunId !== undefined ? { parentRunId: item.parentRunId } : {}),
       ...(item.callId !== undefined ? { callId: item.callId } : {}),
+      ...(item.isolatedReader === true || parentIsReader ? { isolatedReader: true } : {}),
       status: 'active',
       createdAt: now,
       updatedAt: now,
