@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
-import memoryStoreDriver from '@neusym/driver-store-memory';
+import memoryStoreDriver, { createMemoryStore } from '@neusym/driver-store-memory';
+import { bootKernel, Kernel, type BoundDriverEntry, type KernelBootOptions } from '@neusym/kernel';
 import {
   EMPTY_CONFIG_SCHEMA,
   EVENT_GUARD_REFUSED,
@@ -253,6 +254,48 @@ describe('Kernel tracing: spans around every extension point, stage and kit unit
     assert.equal((await handles2.runGuards('trace.check', ctx2, {})).decision, 'deny');
     assert.ok(broken.kernel.droppedSpans > 0);
     await broken.stop();
+  });
+
+  it('drops and counts spans that finish while spanMaxInFlight writes are pending', async () => {
+    const clock = new FakeClock();
+    const ids = new SeqIdGenerator();
+    const store = createMemoryStore({ clock, ids });
+    const bus = await inprocBusDriver.create(
+      { clock, ids, secrets: {}, requireDriver: () => store as never, getDriver: () => store as never },
+      {}
+    );
+    const settle: (() => void)[] = [];
+    const recorded: string[] = [];
+    let handles!: RuntimeHandles;
+    const options: KernelBootOptions = {
+      level: 'review',
+      profile: { id: 'test', version: '0.1.0', description: 'tracing', bindings: {} },
+      kits: [runnerKit((x) => (handles = x))],
+      drivers: new Map<string, BoundDriverEntry>([
+        ['store', { manifest: memoryStoreDriver.manifest, instance: store }],
+        ['bus', { manifest: inprocBusDriver.manifest, instance: bus }],
+      ]),
+      clock,
+      ids,
+      contracts: { points: TRACE_POINTS, events: TRACE_EVENTS },
+      levelRules: [],
+      spanSink: {
+        recordSpan: (s) => {
+          recorded.push(s.name);
+          return new Promise<void>((resolve) => settle.push(resolve));
+        },
+      },
+      spanMaxInFlight: 1,
+    };
+    assert.throws(() => new Kernel({ ...options, spanMaxInFlight: 0 }), /spanMaxInFlight/);
+    const kernel = await bootKernel(options);
+    const ctx = kernel.createContext({ tenantId: 't1' });
+    assert.equal(await handles.withSpan(ctx, 'first', async () => 1), 1);
+    assert.equal(await handles.withSpan(ctx, 'second', async () => 2), 2, 'the work is unaffected');
+    assert.deepEqual(recorded, ['first']);
+    assert.equal(kernel.droppedSpans, 1);
+    settle.forEach((resolve) => resolve());
+    await kernel.stop();
   });
 
   it('assigns span ids even with span recording off, so events still name their span', async () => {

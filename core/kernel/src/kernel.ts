@@ -508,6 +508,11 @@ export interface KernelBootOptions {
    * still pending then are counted as dropped, so a stuck sink cannot keep the host from stopping.
    */
   spanFlushTimeoutMs?: number;
+  /**
+   * How many asynchronous span writes may be pending at once (default `DEFAULT_SPAN_MAX_IN_FLIGHT`,
+   * 10 000); spans that finish while that many are pending are dropped and counted in `droppedSpans`.
+   */
+  spanMaxInFlight?: number;
   /** How committed events reach listeners (default `manual`). */
   eventDelivery?: EventDeliveryMode;
   /**
@@ -700,9 +705,13 @@ export class Kernel {
 
     this.level = this.plan.level;
     this.deployment = describeDeployment(this.level, options);
+    if (options.spanMaxInFlight !== undefined && (!Number.isInteger(options.spanMaxInFlight) || options.spanMaxInFlight < 1)) {
+      throw new Error(`Kernel spanMaxInFlight must be a positive integer, got ${options.spanMaxInFlight}.`);
+    }
     this.tracer = new Tracer(resolveSpanSink(options), options.clock, options.ids, {
       detail: this.observe.spans,
       sessions: this.observe.sessions,
+      ...(options.spanMaxInFlight !== undefined ? { maxInFlight: options.spanMaxInFlight } : {}),
     });
     this.resilience = new KitResilienceController(options.clock, options.resilience);
     this.executor = new ExtensionExecutor(
@@ -877,7 +886,11 @@ export class Kernel {
     return narrowestCapture(this.observe.capture, this.observe.tenantCapture[tenantId], requested);
   }
 
-  /** Spans the span sink refused (threw or rejected); the work they measured was unaffected. */
+  /**
+   * Spans not recorded: the span sink refused them (threw or rejected), `stop()` gave up waiting for
+   * them, or they finished while `spanMaxInFlight` writes were pending. The work they measured was
+   * unaffected.
+   */
   get droppedSpans(): number {
     return this.tracer.droppedSpans;
   }
