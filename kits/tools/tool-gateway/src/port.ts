@@ -1,5 +1,6 @@
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
+  CODE_TARGET_STATE_ARGS_REDACTED,
   CODE_TARGET_STATE_READ_DENIED,
   EVENT_ACTION_COMPLETED,
   type ActionCompletedPayload,
@@ -9,7 +10,7 @@ import {
 } from '@neusym/contract-tools';
 import { StoreError, validateJsonValue, type JsonSchema, type RuntimeContext } from '@neusym/sdk';
 import { TOOL_CALL_SPAN, TOOL_GATEWAY_KIT } from './constants.js';
-import { deepFreeze, describeTool, redactedError } from './helpers.js';
+import { deepFreeze, describeTool, redactedError, redactedTargetKeys } from './helpers.js';
 import { invokeTool, precheckTargetRead, probeRegisteredTool, readsTargetState, readTarget } from './invoke.js';
 import type { ToolGatewayRuntime } from './types.js';
 import { assertValidToolDefinition } from './validation.js';
@@ -40,6 +41,21 @@ export function createToolsPort(rt: ToolGatewayRuntime): ToolsPort {
       const registered = registry.get(toolName);
       if (!registered || validateJsonValue(registered.descriptor.inputSchema as unknown as JsonSchema, args).length > 0) {
         return undefined;
+      }
+      // An approval's stored arguments have leased secret values redacted: reading with them would
+      // look at another target (or none) and report its state as the one the call would change.
+      const redacted = readsTargetState(registered, ctx) ? redactedTargetKeys(registered.descriptor, args) : [];
+      if (redacted.length > 0) {
+        throw Object.assign(
+          new Error(
+            `The target of "${toolName}" cannot be read from these arguments: ${redacted.join(', ')} hold a redacted value${
+              registered.descriptor.targetStateKeyFields === undefined
+                ? ' (the tool declares no targetStateKeyFields, so every argument must be intact)'
+                : ''
+            }.`
+          ),
+          { code: CODE_TARGET_STATE_ARGS_REDACTED }
+        );
       }
       // Reading the target leases the tool's credential and reaches the live system, so it passes the
       // same authorization precheck `invoke` runs first: a kill switch, a revoked grant or a policy

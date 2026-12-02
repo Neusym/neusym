@@ -1,4 +1,5 @@
 import { ACTION_OUTCOME_NOT_STARTED, type ToolDefinition, type ToolDescriptor } from '@neusym/contract-tools';
+import { REDACTED } from '@neusym/sdk';
 
 /**
  * A refusal raised before the tool was called: nothing happened, so a stage before this one (a
@@ -58,8 +59,26 @@ export function describeTool(tool: ToolDefinition): ToolDescriptor {
     ...(tool.parallelSafe === true ? { parallelSafe: true } : {}),
     ...(tool.declassifies ? { declassifies: structuredClone(tool.declassifies) } : {}),
     ...(tool.probeDeclassifies ? { probeDeclassifies: structuredClone(tool.probeDeclassifies) } : {}),
+    ...(tool.targetStateKeyFields !== undefined ? { targetStateKeyFields: [...tool.targetStateKeyFields] } : {}),
     ...(typeof tool.readTargetState === 'function' ? { bindsTargetState: true } : {}),
     ...(typeof tool.probeOperation === 'function' ? { supportsProbe: true } : {}),
   };
   return deepFreeze(descriptor);
+}
+
+/** Whether `value` holds the redaction marker anywhere (a string, or inside an array or object). */
+export function holdsRedactedValue(value: unknown): boolean {
+  if (typeof value === 'string') return value.includes(REDACTED);
+  if (Array.isArray(value)) return value.some(holdsRedactedValue);
+  if (value !== null && typeof value === 'object') return Object.values(value).some(holdsRedactedValue);
+  return false;
+}
+
+/**
+ * The argument names that pick a target-reading tool's target and hold a redacted value: those of
+ * its `targetStateKeyFields`, or of all its arguments when it declares none.
+ */
+export function redactedTargetKeys(descriptor: ToolDescriptor, args: Readonly<Record<string, unknown>>): string[] {
+  const keys = descriptor.targetStateKeyFields ?? Object.keys(args);
+  return keys.filter((k) => Object.hasOwn(args, k) && holdsRedactedValue(args[k]));
 }

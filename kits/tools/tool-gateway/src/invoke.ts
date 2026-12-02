@@ -354,6 +354,7 @@ export const invokeTool = async (
               secretValue,
               ...(request.callId !== undefined ? { callId: request.callId } : {}),
               ...(request.opKey !== undefined ? { opKey: request.opKey } : {}),
+              ...(targetStateHash !== undefined ? { targetStateHash } : {}),
               ...(request.tainted !== undefined ? { tainted: request.tainted } : {}),
             });
           } finally {
