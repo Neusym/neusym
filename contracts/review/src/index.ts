@@ -129,6 +129,8 @@ export interface ReviewRequestRecord {
   readonly quorumMode?: ReviewQuorumMode;
   readonly minApproveCount?: number;
   readonly requireDistinctAgentDefs?: boolean;
+  /** Set when every reviewer was checked to use a model distinct from the others' and the producer's. */
+  readonly requireDistinctModels?: boolean;
   readonly expiresAtMs?: number;
   readonly reviewerVerdicts: readonly ReviewerVerdictRecord[];
   readonly status: ReviewStatus;
@@ -162,6 +164,12 @@ export interface RequestReviewInput {
   readonly quorumMode?: ReviewQuorumMode;
   readonly minApproveCount?: number;
   readonly requireDistinctAgentDefs?: boolean;
+  /**
+   * Refuse (`REVIEW_DIVERSITY_UNSATISFIED`) unless each reviewer's agent definition names a model no
+   * other reviewer and not the producer (the parent task's definition) uses. A definition without a
+   * model counts as the shared default model. Needs `executor@1` with versioned agent definitions.
+   */
+  readonly requireDistinctModels?: boolean;
   readonly reviewTimeoutMs?: number;
   readonly arbiterId?: string;
 }

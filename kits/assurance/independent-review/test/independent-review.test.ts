@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import { CONVERGENCE_PORT, type ConvergencePort } from '@neusym/contract-convergence';
+import { EXECUTOR_CONTRACT, EXECUTOR_PORT, type AgentDefRecord, type ExecutorPort } from '@neusym/contract-executor';
 import {
   CODE_INDEPENDENT_REVIEW_DISAGREED,
   CODE_INDEPENDENT_REVIEW_REQUIRED,
   REVIEW_PORT,
   buildReviewContractCases,
+  CODE_REVIEW_DIVERSITY_UNSATISFIED,
   type ReviewPort,
   type ReviewVerdictOutput,
 } from '@neusym/contract-review';
@@ -21,7 +23,7 @@ import convergenceKit from '@neusym/kit-convergence';
 import goalsKit from '@neusym/kit-goals';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import type { DriverDefinition, KitDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import independentReviewKit from '../src/index.js';
 
@@ -257,6 +259,69 @@ describe('@neusym/kit-independent-review (contract suite + isolation + completio
       const orphan = (await tasks.listTasks!(ctx, {})).find((t) => t.id.endsWith('-r1') && t.id !== req.reviewerTaskIds[0]);
       assert.equal(orphan?.status, 'halted');
       assert.equal(orphan?.haltCode, 'REVIEW_WITHDRAWN');
+    } finally {
+      await h.stop();
+    }
+  });
+  it('requireDistinctModels: each reviewer runs on a model of its own, never the producer\'s', async () => {
+    const def = (id: string, model?: string): AgentDefRecord => ({
+      id,
+      name: id,
+      version: 1,
+      instructions: `inst ${id}`,
+      ...(model !== undefined ? { model } : {}),
+      specHash: `h-${id}`,
+      createdAt: '2026-12-02T00:00:00.000Z',
+    });
+    const defs = new Map(
+      [def('rev-a', 'anthropic/claude-sonnet-4'), def('rev-b', 'openai/gpt-4.1'), def('rev-c', 'anthropic/claude-sonnet-4'), def('prod', 'openai/gpt-4.1'), def('plain')].map(
+        (d) => [d.id, d] as const
+      )
+    );
+    const executor: Partial<ExecutorPort> = { getAgentDef: async (_ctx, id) => defs.get(id) };
+    const executorKit: KitDefinition = {
+      manifest: {
+        id: 'agent-defs-stub',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [EXECUTOR_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { ports: [EXECUTOR_CONTRACT] },
+      create: () => ({ ports: { [EXECUTOR_PORT]: executor } }),
+    };
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      kits: [tasksKit, goalsKit, artifactsKit, completionGateKit, toolGatewayKit, executorKit, independentReviewKit],
+      kitConfigs: { 'independent-review': { requireDistinctModels: true } },
+      driverDefinitions: drivers(),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const review = h.kernel.requirePort<ReviewPort>(REVIEW_PORT);
+      const producer = await tasks.createTask(ctx, { prompt: 'Write the migration', agentDefId: 'prod' });
+      const request = (reviewerAgentDefIds: string[]) =>
+        review.requestReview(ctx, { subjectKind: 'action', subjectId: 'migrate', reviewerCount: 2, reviewerAgentDefIds, parentTaskId: producer.id });
+      const refused = (err: unknown) => (err as { code?: unknown }).code === CODE_REVIEW_DIVERSITY_UNSATISFIED;
+
+      await assert.rejects(request(['rev-a', 'rev-c']), refused, 'two reviewers on one model');
+      await assert.rejects(request(['rev-a', 'rev-b']), refused, "a reviewer on the producer's model");
+      await assert.rejects(request(['rev-a', 'missing']), refused, 'a model that cannot be read');
+      // Refused requests leave nothing behind.
+      assert.deepEqual(await review.listReviews(ctx, {}), []);
+
+      const ok = await request(['rev-a', 'plain']);
+      assert.equal(ok.requireDistinctModels, true);
+      assert.equal(ok.reviewerTaskIds.length, 2);
     } finally {
       await h.stop();
     }

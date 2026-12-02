@@ -13,6 +13,7 @@
   ],
   "optional": [
     "delegation@1",
+    "executor@1",
     "notifier@1",
     "tools@1",
     "diagnostics@1",
@@ -111,6 +112,11 @@
       },
       "requireDistinctAgentDefs": {
         "description": "When true and reviewerCount > 1, refuses review requests unless each reviewer uses a distinct agentDefId.",
+        "type": "boolean",
+        "default": false
+      },
+      "requireDistinctModels": {
+        "description": "When true, refuses review requests unless every reviewer's agent definition names a model that no other reviewer and not the producer (the parent task's definition) uses; a definition without a model counts as the shared default model. Needs executor@1 with versioned agent definitions.",
         "type": "boolean",
         "default": false
       },
