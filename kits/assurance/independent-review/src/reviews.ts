@@ -1,6 +1,8 @@
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { EXECUTOR_PORT, type ExecutorPort } from '@neusym/contract-executor';
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
-import type { ReviewArtifactDigest } from '@neusym/contract-review';
+import { CODE_REVIEW_DIVERSITY_UNSATISFIED, type ReviewArtifactDigest } from '@neusym/contract-review';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { compareText, type RuntimeContext } from '@neusym/sdk';
 import { REVIEW_GOAL_ID } from './constants.js';
 import { codedError } from './helpers.js';
@@ -47,4 +49,55 @@ export const loadArtifactDigests = async (
     out.push({ artifactId: art.id, sha256: art.sha256 });
   }
   return out;
+};
+
+/** The model a definition names; a definition without one runs on the shared default model. */
+const DEFAULT_MODEL = '(default model)';
+
+/**
+ * Refuses (`REVIEW_DIVERSITY_UNSATISFIED`) unless every reviewer's agent definition names a model no
+ * other reviewer and not the producer uses. The producer is the parent task's agent definition (the
+ * one its latest run pinned, else the task's own); without a parent task only the reviewers are
+ * compared. Fails closed when a definition cannot be read.
+ */
+export const assertDistinctReviewerModels = async (
+  rt: IndependentReviewRuntime,
+  ctx: RuntimeContext,
+  reviewerAgentDefIds: readonly (string | undefined)[],
+  producerTaskId: string | undefined
+): Promise<void> => {
+  const executor = rt.handles.getPort<ExecutorPort>(EXECUTOR_PORT);
+  if (!executor?.getAgentDef) {
+    throw codedError(
+      CODE_REVIEW_DIVERSITY_UNSATISFIED,
+      'requireDistinctModels needs executor@1 with versioned agent definitions to read each model.'
+    );
+  }
+  const modelOf = async (agentDefId: string | undefined): Promise<string> => {
+    if (agentDefId === undefined) return DEFAULT_MODEL;
+    const def = await executor.getAgentDef!(ctx, agentDefId);
+    if (!def) {
+      throw codedError(CODE_REVIEW_DIVERSITY_UNSATISFIED, `Agent definition "${agentDefId}" was not found, so its model is unknown.`);
+    }
+    return def.model ?? DEFAULT_MODEL;
+  };
+  const reviewerModels = await Promise.all(reviewerAgentDefIds.map(modelOf));
+  const seen = new Set<string>();
+  for (const model of reviewerModels) {
+    if (seen.has(model)) {
+      throw codedError(CODE_REVIEW_DIVERSITY_UNSATISFIED, `Two reviewers would run on the same model (${model}).`);
+    }
+    seen.add(model);
+  }
+  if (producerTaskId === undefined) return;
+  const tasks = rt.handles.requirePort<TasksPort>(TASKS_PORT);
+  const producer = await tasks.getTask(ctx, producerTaskId);
+  const pinned = (await tasks.getLatestRunForTask(ctx, producerTaskId))?.checkpoint.agentDefId;
+  const producerModel = await modelOf(pinned ?? producer?.agentDefId);
+  if (seen.has(producerModel)) {
+    throw codedError(
+      CODE_REVIEW_DIVERSITY_UNSATISFIED,
+      `A reviewer would run on the producer's own model (${producerModel}).`
+    );
+  }
 };

@@ -29,7 +29,7 @@ import {
   VALID_SUBJECT_KINDS,
 } from './constants.js';
 import { codedError, isCasConflict, pickLatestForBinding } from './helpers.js';
-import { ensureReviewGoal, loadArtifactDigests } from './reviews.js';
+import { assertDistinctReviewerModels, ensureReviewGoal, loadArtifactDigests } from './reviews.js';
 import type { IndependentReviewRuntime } from './types.js';
 
 export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
@@ -53,6 +53,7 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
           : rt.quorumMode;
       const minApproveCount = input.minApproveCount ?? rt.minApproveCount;
       const requireDistinct = input.requireDistinctAgentDefs ?? rt.requireDistinctAgentDefs;
+      const requireDistinctModels = input.requireDistinctModels ?? rt.requireDistinctModels;
       const candidateDefs = (input.reviewerAgentDefIds ?? reviewerAgentDefIds)
         .map((s) => s.trim())
         .filter(Boolean);
@@ -189,6 +190,7 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         quorumMode,
         ...(minApproveCount !== undefined ? { minApproveCount } : {}),
         ...(requireDistinct ? { requireDistinctAgentDefs: true } : {}),
+        ...(requireDistinctModels ? { requireDistinctModels: true } : {}),
         ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
         reviewerVerdicts: [],
         status: 'pending',
@@ -196,6 +198,9 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         updatedAt: now,
       };
 
+      if (requireDistinctModels) {
+        await assertDistinctReviewerModels(rt, ctx, reviewerSpecs.map((r) => r.agentDefId), parentTaskId);
+      }
       const store = handles.storeFor(ctx);
       await store.commit({
         writes: [
