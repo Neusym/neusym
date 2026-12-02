@@ -139,7 +139,7 @@ Text from outside, such as a web page, an email or a tool result, may carry inst
 │  ├─ ✗ tool.call refund_payment  denied  TAINTED_WRITE_BLOCKED  by injection-guard:taint-write-guard  3ms
 ```
 
-The guard reads the run's saved state, so leaving the flag off a call does not get around it. `taintedDraftAllowlist` lets named `draft` tools run in a tainted run, never `execute` or `commit` ones; `blockTaintedWrites: false` turns the guard off.
+The guard reads the run's saved state, so leaving the flag off a call does not get around it. `taintedDraftAllowlist` lets named `draft` tools run in a tainted run, never `execute` or `commit` ones. The guard cannot be switched off: `blockTaintedWrites: false` is refused at boot, since the guard is the taint phase every level from `review` up requires. A tool output that claims to be declassified is checked again here, against this guard's own limits, and fails closed when `tools@1` is not loaded.
 
 To use facts from untrusted documents, declassify them. A `read` tool declares `declassifies.outputSchema`, and `tool-gateway`'s `declassificationAllowlist` names the tool. Its output stays trusted only if it fits: a closed object, every string limited by `enum`, `const` or a `maxLength` of at most 256, arrays with `maxItems`, no newlines or control characters, 8 KB in total by default. Anything else is quarantined (`DECLASSIFICATION_SCHEMA_FAILED`). This keeps a clean run clean; it never cleans a run that is already tainted.
 

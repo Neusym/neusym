@@ -38,7 +38,8 @@
     "properties": {
       "blockTaintedWrites": {
         "type": "boolean",
-        "default": true
+        "default": true,
+        "description": "Must stay true: the taint-write guard is the taint phase every review-or-higher level requires, so false is refused at boot."
       },
       "allowDeclassifiedOutputs": {
         "type": "boolean",
@@ -53,6 +54,20 @@
           "minLength": 1
         },
         "default": []
+      },
+      "maxDeclassifiedStringLength": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 256,
+        "default": 256,
+        "description": "Upper bound on maxLength for string fields when this guard re-checks a declassified tool output; keep it at or below tool-gateway's."
+      },
+      "maxDeclassifiedBytes": {
+        "type": "integer",
+        "minimum": 64,
+        "maximum": 65536,
+        "default": 8192,
+        "description": "Maximum serialized UTF-8 size of a declassified tool output this guard accepts; keep it at or below tool-gateway's."
       }
     }
   }

@@ -75,7 +75,7 @@ export const MAX_DECLASSIFY_DEPTH = 4 as const;
 /** Default maximum serialized UTF-8 byte size for a declassified tool output payload. */
 export const DEFAULT_MAX_DECLASSIFY_BYTES = 8_192 as const;
 
-const DECLASSIFY_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+const DECLASSIFY_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
 /**
  * Declares that a `read`-effect tool transforms untrusted external inputs into strictly bounded,
@@ -239,8 +239,9 @@ export function findUnsafeDeclassificationSchema(
 /**
  * Checks runtime content constraints on a declassified payload beyond JSON Schema:
  * - Total serialized UTF-8 size must not exceed `maxBytes`.
- * - No string value may contain ASCII control characters (including newlines, carriage returns,
- *   tabs, or NUL bytes) that could smuggle multiline prompt-injection framing.
+ * - No string value may contain control characters (ASCII and C1, including newlines, carriage
+ *   returns, tabs, NUL bytes and NEL) or the Unicode line and paragraph separators (U+2028,
+ *   U+2029), any of which could smuggle multiline prompt-injection framing.
  */
 export function findDisallowedDeclassifiedContent(
   value: unknown,
