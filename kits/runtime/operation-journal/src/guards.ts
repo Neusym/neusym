@@ -1,8 +1,8 @@
 import { operationParamsHash, type OperationRecord } from '@neusym/contract-operations';
 import { COMPLETION_NEEDS_RECONCILIATION, type TaskCompleteInput } from '@neusym/contract-tasks';
-import type { ActionAuthorizeInput } from '@neusym/contract-tools';
+import { AUTO_OP_KEY_PREFIX, type ActionAuthorizeInput } from '@neusym/contract-tools';
 import type { KitInstance } from '@neusym/sdk';
-import { OPERATIONS_COLLECTION } from './constants.js';
+import { CODE_BUSINESS_OP_KEY_REQUIRED, OPERATIONS_COLLECTION } from './constants.js';
 import { isWriteEffect, opDocId } from './helpers.js';
 import type { OperationJournalRuntime } from './types.js';
 
@@ -21,7 +21,20 @@ export function createOperationJournalGuards(rt: OperationJournalRuntime): NonNu
         }
       }
 
-      // 2. Operation-key parameter match & unresolved-outcome guard for external writes (v5-15)
+      // 2. A workspace that requires business keys refuses a write keyed only by the call itself.
+      if (
+        rt.requireBusinessOpKeyOnWrite &&
+        isWriteEffect(proposal.effect) &&
+        (proposal.opKey === undefined || proposal.opKey.startsWith(AUTO_OP_KEY_PREFIX))
+      ) {
+        return {
+          decision: 'deny',
+          code: CODE_BUSINESS_OP_KEY_REQUIRED,
+          reason: `"${proposal.toolName}" (${proposal.effect}) has no business operation key: give the call an opKey, or the tool opKeyFields.`,
+        };
+      }
+
+      // 3. Operation-key parameter match & unresolved-outcome guard for external writes (v5-15)
       if (isWriteEffect(proposal.effect) && proposal.opKey !== undefined) {
         if (typeof proposal.opKey !== 'string' || proposal.opKey.trim().length === 0) {
           return {

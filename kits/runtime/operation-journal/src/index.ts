@@ -35,6 +35,7 @@ export const operationJournalKit: KitDefinition = {
       probeMaxDelayMs,
       maxProbeAttempts,
       preparedStaleMs,
+      requireBusinessOpKeyOnWrite: config.requireBusinessOpKeyOnWrite === true,
     };
     const operationsPort = createOperationsPort(rt);
 
