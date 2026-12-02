@@ -31,6 +31,11 @@ export interface KitMigrationPlanReport {
   readonly applied: boolean;
 }
 
+/**
+ * The steps that take a kit's data from `fromVersion` to `targetVersion`: the shortest path through
+ * the declared `migrations` (fewest steps), or `KIT_MIGRATION_MISSING` when none reaches the target
+ * and `KIT_SCHEMA_DOWNGRADE_FORBIDDEN` when the stored version is the newer one.
+ */
 export function resolveMigrationChain(
   kitId: string,
   fromVersion: number,
@@ -47,7 +52,7 @@ export function resolveMigrationChain(
   }
   if (fromVersion === targetVersion) return [];
 
-  const byFrom = new Map<number, KitMigration>();
+  const byFrom = new Map<number, KitMigration[]>();
   for (const m of migrations) {
     if (!Number.isInteger(m.fromVersion) || !Number.isInteger(m.toVersion) || m.toVersion <= m.fromVersion) {
       throw Object.assign(
@@ -55,26 +60,41 @@ export function resolveMigrationChain(
         { code: CODE_KIT_MIGRATION_MISSING, kitId }
       );
     }
-    const existing = byFrom.get(m.fromVersion);
-    if (!existing || m.toVersion > existing.toVersion) {
-      byFrom.set(m.fromVersion, m);
+    // A step past the target never helps: the data would end newer than the code reading it.
+    if (m.fromVersion < fromVersion || m.toVersion > targetVersion) continue;
+    const steps = byFrom.get(m.fromVersion) ?? [];
+    steps.push(m);
+    byFrom.set(m.fromVersion, steps);
+  }
+  // Larger jumps first (a step declared twice keeps its first declaration), so of equally short
+  // paths the one taking the larger jumps first wins, as the earlier greedy walk preferred.
+  for (const steps of byFrom.values()) steps.sort((a, b) => b.toVersion - a.toVersion);
+
+  // Breadth first from the stored version: the first step that reaches a version ends the shortest
+  // path to it. A greedy walk (always the largest jump) failed where that jump overshot the target or
+  // led to a version no step leaves, though smaller steps reached the target.
+  const reachedBy = new Map<number, KitMigration>();
+  const frontier: number[] = [fromVersion];
+  for (let i = 0; i < frontier.length && !reachedBy.has(targetVersion); i++) {
+    for (const step of byFrom.get(frontier[i]!) ?? []) {
+      if (reachedBy.has(step.toVersion)) continue;
+      reachedBy.set(step.toVersion, step);
+      frontier.push(step.toVersion);
     }
   }
-
+  if (!reachedBy.has(targetVersion)) {
+    throw Object.assign(
+      new Error(
+        `Kit "${kitId}" has no migration path from version ${fromVersion} to target dataSchemaVersion ${targetVersion}.`
+      ),
+      { code: CODE_KIT_MIGRATION_MISSING, kitId, fromVersion, targetVersion }
+    );
+  }
   const chain: KitMigration[] = [];
-  let cursor = fromVersion;
-  while (cursor < targetVersion) {
-    const step = byFrom.get(cursor);
-    if (!step || step.toVersion > targetVersion) {
-      throw Object.assign(
-        new Error(
-          `Kit "${kitId}" has no migration path from version ${cursor} to target dataSchemaVersion ${targetVersion}.`
-        ),
-        { code: CODE_KIT_MIGRATION_MISSING, kitId, fromVersion: cursor, targetVersion }
-      );
-    }
-    chain.push(step);
-    cursor = step.toVersion;
+  for (let version = targetVersion; version !== fromVersion; ) {
+    const step = reachedBy.get(version)!;
+    chain.unshift(step);
+    version = step.fromVersion;
   }
   return chain;
 }
