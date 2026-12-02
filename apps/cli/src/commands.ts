@@ -99,6 +99,7 @@ import {
   type ProposalsPort,
 } from '@neusym/contract-proposals';
 import {
+  CODE_RELEASE_GATE_REQUIRED,
   RELEASES_PORT,
   type ReleaseRecord,
   type ReleaseState,
@@ -2748,6 +2749,20 @@ async function reviewsCommand(
   throw new Error('Usage: neusym reviews list|request|resolve <dir> ...');
 }
 
+/**
+ * While a releases provider is loaded, a version goes live only by promoting a release (its eval
+ * gate, canary and rollback apply), so switching one live directly is refused, as the server does.
+ */
+function refuseDirectActivation(session: WorkspaceSession): void {
+  if (!session.port(RELEASES_PORT)) return;
+  throw Object.assign(
+    new Error(
+      `${CODE_RELEASE_GATE_REQUIRED}: direct activation is blocked while ${RELEASES_PORT} is loaded; create a release candidate and promote it with \`neusym releases promote\`.`
+    ),
+    { code: CODE_RELEASE_GATE_REQUIRED }
+  );
+}
+
 /** `neusym constraints list|register|activate <dir> ...` */
 async function constraintsCommand(
   session: WorkspaceSession,
@@ -2782,6 +2797,7 @@ async function constraintsCommand(
     if (!name || !entries || entries.length === 0) {
       throw new Error('Constraint set registration requires a non-empty name and entries array.');
     }
+    if (args.switches.has('activate')) refuseDirectActivation(session);
     const created = await constraints.registerConstraintSet(ctx, {
       name,
       ...(domain ? { domain } : {}),
@@ -2799,6 +2815,7 @@ async function constraintsCommand(
     if (!versionId || extra.length > 0) {
       throw new Error('Usage: neusym constraints activate <dir> <constraintSetVersionId> [--release id] [--as actorId] [--json]');
     }
+    refuseDirectActivation(session);
     const releaseId = one(args, 'release')?.trim();
     const active = await constraints.setActiveConstraintSet(ctx, {
       constraintSetVersionId: versionId,
