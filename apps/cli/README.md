@@ -99,7 +99,7 @@ Every command except `plan`, `lock`, `kit`, `migrate` and `db migrate` boots the
 | `neusym goals create\|list\|get <dir> ...` · `neusym plans create\|list\|get\|status <dir> ...` | Creates and inspects goals and their plans (`plans create --file [--continue-on-step-failure]` takes steps with `procedureInput`). |
 | `neusym retention prune <dir> (--days <n> \| --before <iso>) [--target tasks\|feedback\|evals\|events]... [--json]` | Prunes old terminal tasks, raw feedback, recordings, and events per tenant while preserving summaries and `audit-ledger`. |
 
-**Global Options (all commands except `plan`, `lock` and `kit`; `migrate` ignores `--model-turns`):**
+**Global Options (all commands except `plan`, `lock`, `kit` and `db migrate`, which refuses them; `migrate` ignores `--model-turns`):**
 - `--tenant <id>` (default `default`)
 - `--capture none|metadata|content` (only lowers the workspace/tenant ceiling)
 - `--model-turns <file.json|yaml>` (scripted model turns for offline runs and demos)
