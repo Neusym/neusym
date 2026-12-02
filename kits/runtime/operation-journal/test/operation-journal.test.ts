@@ -25,8 +25,9 @@ import {
 } from '@neusym/contract-tools';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
-import type { DriverDefinition, KitDefinition, RuntimeHandles } from '@neusym/sdk';
+import type { DriverDefinition, KitDefinition, RuntimeHandles, StoredDoc } from '@neusym/sdk';
 import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
+import { findOperationDoc, legacyOpDocId, opDocId } from '../src/helpers.js';
 import operationJournalKit from '../src/index.js';
 
 const drivers = (): Map<string, DriverDefinition> =>
@@ -424,6 +425,38 @@ describe('@neusym/kit-operation-journal (standalone isolation & operations@1 con
         { code: 'BUSINESS_OP_KEY_REQUIRED' }
       );
       assert.equal(executions, 0);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('journals under a SHA-256 document id and still finds a record an older journal wrote', async () => {
+    assert.match(opDocId('pay:INV-1'), /^op_[0-9a-f]{32}$/);
+    assert.notEqual(opDocId('pay:INV-1'), legacyOpDocId('pay:INV-1'));
+    const docs = new Map<string, unknown>();
+    const store = {
+      async get<T>(_collection: string, id: string) {
+        return docs.has(id) ? ({ id, version: 3, data: docs.get(id) } as unknown as StoredDoc<T>) : undefined;
+      },
+    };
+    docs.set(legacyOpDocId('pay:INV-1'), { opKey: 'pay:INV-1', status: 'CONFIRMED' });
+    assert.equal((await findOperationDoc(store, 'pay:INV-1'))?.id, legacyOpDocId('pay:INV-1'));
+    // A legacy id holding another key (a collision of the old hash) is not taken for this one.
+    docs.set(legacyOpDocId('pay:INV-2'), { opKey: 'something-else', status: 'CONFIRMED' });
+    assert.equal(await findOperationDoc(store, 'pay:INV-2'), undefined);
+    docs.set(opDocId('pay:INV-1'), { opKey: 'pay:INV-1', status: 'UNKNOWN' });
+    assert.equal((await findOperationDoc(store, 'pay:INV-1'))?.id, opDocId('pay:INV-1'), 'the current id wins');
+  });
+
+  it('requireDurableStore refuses to start on a store that forgets on restart', async () => {
+    await assert.rejects(
+      () => bootKitInIsolation(operationJournalKit, { level: 'execute', driverDefinitions: drivers(), kitConfig: { requireDurableStore: true } }),
+      { code: 'DURABLE_STORE_REQUIRED' }
+    );
+    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', driverDefinitions: drivers() });
+    try {
+      const store = h.kernel.deployment.drivers.find((d) => d.port === 'store@1');
+      assert.equal(store?.capabilities?.includes('durable') ?? false, false, 'the memory store is not durable');
     } finally {
       await h.stop();
     }

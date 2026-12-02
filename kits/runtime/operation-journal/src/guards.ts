@@ -3,7 +3,7 @@ import { COMPLETION_NEEDS_RECONCILIATION, type TaskCompleteInput } from '@neusym
 import { AUTO_OP_KEY_PREFIX, type ActionAuthorizeInput } from '@neusym/contract-tools';
 import type { KitInstance } from '@neusym/sdk';
 import { CODE_BUSINESS_OP_KEY_REQUIRED, OPERATIONS_COLLECTION } from './constants.js';
-import { isWriteEffect, opDocId } from './helpers.js';
+import { findOperationDoc, isWriteEffect } from './helpers.js';
 import type { OperationJournalRuntime } from './types.js';
 
 export function createOperationJournalGuards(rt: OperationJournalRuntime): NonNullable<KitInstance['guards']> {
@@ -43,7 +43,7 @@ export function createOperationJournalGuards(rt: OperationJournalRuntime): NonNu
             reason: 'Operation key (opKey) must be a non-empty string when provided.',
           };
         }
-        const existing = await store.get<OperationRecord>(OPERATIONS_COLLECTION, opDocId(proposal.opKey));
+        const existing = await findOperationDoc(store, proposal.opKey);
         if (existing) {
           const paramsHash = operationParamsHash(proposal.toolName, proposal.args);
           if (existing.data.toolName !== proposal.toolName || existing.data.paramsHash !== paramsHash) {
