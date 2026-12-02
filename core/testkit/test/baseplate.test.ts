@@ -832,6 +832,62 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
     }
   });
 
+  it('a kit port contract that lists readMembers keeps the others out of a guard\'s Phase 1', async () => {
+    let writes = 0;
+    const ledger = {
+      read(_ctx: RuntimeContext): number {
+        return writes;
+      },
+      write(_ctx: RuntimeContext): number {
+        return ++writes;
+      },
+    };
+    const provider: KitDefinition = {
+      manifest: testManifest({ id: 'p-ledger2', provides: ['ledger2@1'] }),
+      contracts: { ports: [{ port: 'ledger2@1', kind: 'kit', readMembers: ['read'] }] },
+      create: () => ({ ports: { 'ledger2@1': ledger } }),
+    };
+    let guardError: unknown;
+    let readInGuard = -1;
+    let consumerHandles!: RuntimeHandles;
+    const guarder: KitDefinition = {
+      manifest: testManifest({
+        id: 'p-guarder',
+        requires: ['ledger2@1'],
+        runs: ['thing.check'],
+        contributes: [{ point: 'thing.check', kind: 'guard', stage: 'peek', phase: 'first' }],
+      }),
+      create(handles) {
+        consumerHandles = handles;
+        return {
+          guards: {
+            peek: async ({ ctx }) => {
+              const port = handles.requirePort<typeof ledger>('ledger2@1');
+              readInGuard = port.read(ctx);
+              try {
+                port.write(ctx);
+              } catch (err) {
+                guardError = err;
+              }
+              return { decision: 'abstain' };
+            },
+          },
+        };
+      },
+    };
+    const { harness } = await bootTestUnit([guarder, provider]);
+    try {
+      const ctx = harness.kernel.createContext({ tenantId: 't1' });
+      await consumerHandles.runGuards('thing.check', ctx, {});
+      assert.equal(readInGuard, 0);
+      assert.equal((guardError as { code?: unknown } | undefined)?.code, 'PHASE1_WRITE_FORBIDDEN');
+      assert.equal(writes, 0);
+      assert.equal(consumerHandles.requirePort<typeof ledger>('ledger2@1').write(ctx), 1, 'outside a guard it works');
+    } finally {
+      await harness.stop();
+    }
+  });
+
   it('Rule 2: hands a kit only declared ports, no raw bus, rejects undeclared instance exports, and creates providers first', async () => {
     const thing = { hello: 'world', allow: (): boolean => false };
     const provider: KitDefinition = {

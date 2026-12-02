@@ -192,6 +192,19 @@ function bindTenant(port: string, member: string, binding: TenantBinding, args: 
   args[binding.arg] = bound(args[binding.arg]);
 }
 
+/** Refuses a call to `port`'s `member` while a guard's Phase 1 runs (it may call only `readMembers`). */
+function assertNotInGuardPhase(port: string, member: PropertyKey): void {
+  const frame = currentGuardPhase();
+  if (frame) {
+    throw Object.assign(
+      new Error(
+        `${port} ${String(member)}() called while guard "${frame.kitId}:${frame.stage}" on "${frame.point}" is being evaluated. Guard Phase 1 is read-only; only the port's readMembers may be called.`
+      ),
+      { code: 'PHASE1_WRITE_FORBIDDEN', port, member: String(member), ...frame }
+    );
+  }
+}
+
 function methodFacade(
   port: string,
   instance: unknown,
@@ -221,15 +234,7 @@ function methodFacade(
         const checkedMethod = reads.has(key)
           ? method
           : (...args: unknown[]) => {
-              const frame = currentGuardPhase();
-              if (frame) {
-                throw Object.assign(
-                  new Error(
-                    `${port} ${String(key)}() called while guard "${frame.kitId}:${frame.stage}" on "${frame.point}" is being evaluated. Guard Phase 1 is read-only; only the port's readMembers may be called.`
-                  ),
-                  { code: 'PHASE1_WRITE_FORBIDDEN', port, member: String(key), ...frame }
-                );
-              }
+              assertNotInGuardPhase(port, key);
               return method(...args);
             };
         if (bindMember === undefined) {
@@ -270,10 +275,17 @@ function inertMemberValue(value: unknown): unknown {
  * caller narrowed reaches the provider bound to that narrowing, so the provider cannot widen it back.
  */
 function kitPortFacade(
+  port: string,
   instance: unknown,
   latch: (arg: unknown) => unknown,
   /** contract review #20: the contract's `hostMembers`, which kits never get. */
-  hostOnly: ReadonlySet<PropertyKey> = new Set()
+  hostOnly: ReadonlySet<PropertyKey> = new Set(),
+  /**
+   * The contract's `readMembers`, when it lists them: while a guard's Phase 1 runs, only these may be
+   * called (review #5, as on driver ports). A contract without the list leaves every member callable;
+   * the provider's own store view still refuses its writes there.
+   */
+  reads?: ReadonlySet<PropertyKey>
 ): unknown {
   if (instance === null || typeof instance !== 'object') return instance;
   const facade: Record<PropertyKey, unknown> = {};
@@ -285,8 +297,12 @@ function kitPortFacade(
       const value: unknown = Reflect.get(instance, key, instance);
       if (typeof value === 'function') {
         const method = (value as (...args: unknown[]) => unknown).bind(instance);
+        const readOnlyChecked = reads !== undefined && !reads.has(key);
         Object.defineProperty(facade, key, {
-          value: (...args: unknown[]) => (args.length > 0 ? method(latch(args[0]), ...args.slice(1)) : method()),
+          value: (...args: unknown[]) => {
+            if (readOnlyChecked) assertNotInGuardPhase(port, key);
+            return args.length > 0 ? method(latch(args[0]), ...args.slice(1)) : method();
+          },
           enumerable: true,
           writable: false,
           configurable: false,
@@ -1495,10 +1511,13 @@ export class Kernel {
     if (!this.driverPorts.has(port)) {
       let facade = this.kitFacades.get(port);
       if (facade === undefined) {
+        const contract = this.plan.portContracts.get(port);
         facade = kitPortFacade(
+          port,
           value,
           (arg) => this.latchedContext(arg, port),
-          new Set<PropertyKey>(this.plan.portContracts.get(port)?.hostMembers ?? [])
+          new Set<PropertyKey>(contract?.hostMembers ?? []),
+          contract?.readMembers !== undefined ? new Set<PropertyKey>(contract.readMembers) : undefined
         );
         this.kitFacades.set(port, facade);
       }
