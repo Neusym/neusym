@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { A2A_PORT, type A2aPort } from '@neusym/contract-a2a';
+import { A2A_DELEGATE_TOOL, A2A_PORT, type A2aPort } from '@neusym/contract-a2a';
 import { BLACKBOARD_PORT, type BlackboardPort } from '@neusym/contract-blackboard';
 import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
 import { MEMORY_PORT, type MemoryClaimRecord, type MemoryPort } from '@neusym/contract-memory';
@@ -1287,8 +1287,10 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
 
       // Verify a2a card & exchanges when EE kit-a2a-bridge is present
       if (hasA2aBridgeKit) {
+        // Outbound delegation is an execute action (it goes through tools@1 even when called on
+        // the port), so the workspace that makes one is at execute level, with a grant for it.
         const a2aDir = createWorkspace({
-          level: 'review',
+          level: 'execute',
           profile: 'test',
           kits: [
             '@neusym/kit-tenancy@0.1.0',
@@ -1297,8 +1299,15 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
             '@neusym/kit-budget@0.1.0',
             '@neusym/kit-tasks@0.1.0',
             '@neusym/kit-intake@0.1.0',
+            '@neusym/kit-goals@0.1.0',
+            '@neusym/kit-artifacts@0.1.0',
+            '@neusym/kit-validators@0.1.0',
+            '@neusym/kit-completion-gate@0.1.0',
             '@neusym/kit-tool-gateway@0.1.0',
             '@neusym/kit-harness@0.1.0',
+            '@neusym/kit-action-gate@0.1.0',
+            '@neusym/kit-operation-journal@0.1.0',
+            '@neusym/kit-audit-ledger@0.1.0',
             '@neusym/kit-a2a-bridge@0.1.0',
           ],
           drivers: {
@@ -1344,6 +1353,9 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
             externalTaskId: 'ext-cli-in-1',
             message: { role: 'user', parts: [{ kind: 'text', text: 'Inspect status' }] },
           });
+          await a2aSession.kernel
+            .requirePort<GrantsPort>(GRANTS_PORT)
+            .issueGrant(a2aSession.newContext({ actorId: 'ops-1' }), { actorId: 'caller-1', tools: [A2A_DELEGATE_TOOL], effects: ['execute'] });
           await a2aPort.delegateOutboundTask(a2aSession.newContext({ actorId: 'caller-1' }), {
             peerId: 'peer-a',
             idempotencyKey: 'cli-out-1',
