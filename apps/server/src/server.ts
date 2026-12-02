@@ -2333,7 +2333,6 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
               : undefined;
 
         let cursor: number;
-        const explicitCursor = rawCursor !== undefined;
         if (rawCursor !== undefined) {
           if (!EVENT_CURSOR_RE.test(rawCursor)) {
             throw new HttpError(400, 'INVALID_CURSOR', 'Event stream cursor must be a 1 to 15 digit non-negative integer.');
@@ -2545,9 +2544,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         }, maxEventStreamMs);
         maxAgeTimer.unref?.();
 
-        if (explicitCursor) {
-          void runPoll();
-        }
+        // The first read runs only now that the stream listens for its tenant's hints. Without a
+        // cursor it starts from the tail read above, and an event committed between that read and
+        // the waker going in had its hint go to no one: it would wait for the fallback poll.
+        void runPoll();
         return RESPONSE_TAKEN;
       }
 
