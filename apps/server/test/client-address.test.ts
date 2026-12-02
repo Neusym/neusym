@@ -53,6 +53,38 @@ describe('@neusym/server client address behind trusted proxies', () => {
     }
   });
 
+  it('asks a host-supplied rate limiter per bucket, and lets requests through when it cannot answer', async () => {
+    const kernel = { getPort: () => undefined } as unknown as Kernel;
+    const asked: string[] = [];
+    let mode: 'deny' | 'throw' = 'deny';
+    const reported: unknown[] = [];
+    const srv = createOperatorServer({
+      kernel,
+      tokens: { 'op-1': { tenantId: 't1', actorId: 'a1', roles: ['operator'] } },
+      rateLimiter: {
+        async hit(key) {
+          asked.push(key);
+          if (mode === 'throw') throw new Error('redis down');
+          return key.startsWith('principal:') ? { allowed: false, retryAfterMs: 2_500 } : { allowed: true };
+        },
+      },
+      onInternalError: (err) => reported.push(err),
+    });
+    const { url } = await srv.listen(0, '127.0.0.1');
+    try {
+      const denied = await fetch(`${url}/waiting`, { headers: { authorization: 'Bearer op-1' } });
+      assert.equal(denied.status, 429);
+      assert.equal(denied.headers.get('retry-after'), '3');
+      assert.deepEqual(asked, ['ip:127.0.0.1', 'principal:t1:a1']);
+      mode = 'throw';
+      const through = await fetch(`${url}/waiting`, { headers: { authorization: 'Bearer op-1' } });
+      assert.notEqual(through.status, 429);
+      assert.equal(reported.filter((e) => (e as Error).message === 'redis down').length, 2, 'each failed hit is reported');
+    } finally {
+      await srv.close();
+    }
+  });
+
   it('refuses entries that are not addresses or ranges', () => {
     for (const bad of ['10.0.0.0/33', 'proxy.internal', '10.0.0.0/x', '::1/129', '']) {
       assert.throws(() => createClientAddressResolver([bad]), /trustedProxies entry/);

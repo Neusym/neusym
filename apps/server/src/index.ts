@@ -19,6 +19,7 @@ export * from './server.js';
 export * from './route-policy.js';
 export * from './metrics.js';
 export * from './client-address.js';
+export * from './rate-limit.js';
 // Kept in @neusym/operator, shared with the CLI; re-exported where they were before.
 export {
   applyDomainSeeds,

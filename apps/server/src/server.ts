@@ -190,6 +190,7 @@ import {
 } from '@neusym/operator';
 import { createClientAddressResolver } from './client-address.js';
 import { PROMETHEUS_CONTENT_TYPE, ServerMetrics } from './metrics.js';
+import { createMemoryRateLimiter, type RateLimitDecision, type ServerRateLimiter } from './rate-limit.js';
 import { createServerIds, serverSystemClock } from './workspace.js';
 
 export type ServerRole = 'operator' | 'approver' | 'client';
@@ -302,6 +303,12 @@ export interface OperatorServerOptions {
   readonly maxConcurrentRequests?: number;
   /** Per-client fixed-window rate limit (default: 600 req / 60s; pass `false` to disable). */
   readonly rateLimit?: ServerRateLimitOptions | false;
+  /**
+   * Counts requests instead of the in-process fixed window `rateLimit` configures: one backed by a
+   * store all replicas share makes the limit hold across them. Ignored when `rateLimit` is `false`. A
+   * limiter that throws lets the request through and is reported to `onInternalError`.
+   */
+  readonly rateLimiter?: ServerRateLimiter;
   /**
    * Reverse proxies (addresses or CIDR ranges) whose `X-Forwarded-For` is believed. Behind them the
    * client address that rate limits key on is the right-most address in the header that is not one
@@ -944,15 +951,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     if (watchedKernel !== undefined) followKernel();
   };
   let closing = false;
-  const rateLimitCfg =
+  const rateLimiter: ServerRateLimiter | undefined =
     options.rateLimit === false
       ? undefined
-      : {
+      : (options.rateLimiter ??
+        createMemoryRateLimiter({
           windowMs: Math.max(1, options.rateLimit?.windowMs ?? DEFAULT_RATE_LIMIT_WINDOW_MS),
           maxRequests: Math.max(1, options.rateLimit?.maxRequests ?? DEFAULT_RATE_LIMIT_MAX_REQUESTS),
           maxBuckets: Math.max(1, options.rateLimit?.maxBuckets ?? DEFAULT_RATE_LIMIT_MAX_BUCKETS),
-        };
-  const rateBuckets = new Map<string, { windowStartMs: number; count: number }>();
+        }));
   const clientAddress = createClientAddressResolver(options.trustedProxies ?? []);
   let inFlightRequests = 0;
   const metrics = new ServerMetrics();
@@ -964,34 +971,25 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   let workerLoopRunning = false;
   let lastWorkerTickFailed = false;
 
-  const checkRateLimit = (bucketKey: string, res: ServerResponse): void => {
-    if (!rateLimitCfg) return;
-    const now = clock.nowMs();
-    const existing = rateBuckets.get(bucketKey);
-    if (existing && now - existing.windowStartMs < rateLimitCfg.windowMs) {
-      if (existing.count >= rateLimitCfg.maxRequests) {
-        const retryAfterSec = Math.max(1, Math.ceil((existing.windowStartMs + rateLimitCfg.windowMs - now) / 1000));
-        res.setHeader('retry-after', String(retryAfterSec));
-        throw new HttpError(429, 'RATE_LIMITED', 'Too many requests; retry later.');
+  const checkRateLimit = async (bucketKey: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (!rateLimiter) return;
+    let decision: RateLimitDecision;
+    try {
+      decision = await rateLimiter.hit(bucketKey, clock.nowMs());
+    } catch (err) {
+      // A limiter that cannot answer (its shared store is down) lets the request through: the limit
+      // guards against floods, and refusing everyone would be the outage it guards against.
+      try {
+        options.onInternalError?.(err, { method: req.method ?? '', path: (req.url ?? '').split('?', 1)[0]! });
+      } catch {
+        // A failing listener changes nothing.
       }
-      existing.count++;
-      // Refresh LRU order
-      rateBuckets.delete(bucketKey);
-      rateBuckets.set(bucketKey, existing);
       return;
     }
-    if (existing) rateBuckets.delete(bucketKey);
-    if (rateBuckets.size >= rateLimitCfg.maxBuckets) {
-      for (const [k, v] of rateBuckets) {
-        if (now - v.windowStartMs >= rateLimitCfg.windowMs) rateBuckets.delete(k);
-        if (rateBuckets.size < rateLimitCfg.maxBuckets) break;
-      }
-      if (rateBuckets.size >= rateLimitCfg.maxBuckets) {
-        const oldest = rateBuckets.keys().next().value;
-        if (oldest !== undefined) rateBuckets.delete(oldest);
-      }
+    if (!decision.allowed) {
+      res.setHeader('retry-after', String(Math.max(1, Math.ceil(decision.retryAfterMs / 1000))));
+      throw new HttpError(429, 'RATE_LIMITED', 'Too many requests; retry later.');
     }
-    rateBuckets.set(bucketKey, { windowStartMs: now, count: 1 });
   };
 
   const webhooks = options.webhooks ?? {};
@@ -1612,19 +1610,19 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     try {
       const clientIp = clientAddress(req);
       if (policy.auth === 'metrics_token') {
-        checkRateLimit(`ip:${clientIp}`, res);
+        await checkRateLimit(`ip:${clientIp}`, req, res);
         await serveMetrics(req, res);
         return;
       }
       if (policy.auth === 'webhook_hmac') {
-        checkRateLimit(`webhook:${params.source!}:${clientIp}`, res);
+        await checkRateLimit(`webhook:${params.source!}:${clientIp}`, req, res);
         await handleWebhook(req, res, params.source!);
         return;
       }
 
       // Apply IP-level guard before auth so unauthenticated floods cannot hammer JWKS/token checks,
       // then apply a principal-scoped bucket once authenticated.
-      checkRateLimit(`ip:${clientIp}`, res);
+      await checkRateLimit(`ip:${clientIp}`, req, res);
       if (policy.id === 'a2a.agent_card' && options.exposePublicAgentCard === true && !req.headers.authorization) {
         const a2a = kernel.getPort<A2aPort>(A2A_PORT);
         if (!a2a) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${A2A_PORT}" is not loaded.`);
@@ -1633,7 +1631,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         return;
       }
       const principal = await authenticate(req);
-      checkRateLimit(`principal:${principal.tenantId}:${principal.actorId}`, res);
+      await checkRateLimit(`principal:${principal.tenantId}:${principal.actorId}`, req, res);
       if (policy.roles && policy.roles.length > 0) {
         requireRole(principal, policy.roles);
       }
