@@ -783,6 +783,55 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
     }
   });
 
+  it('refuses an unissued context at another kit\'s port; other first arguments pass as they are', async () => {
+    const received: unknown[] = [];
+    const desk = {
+      look(ctx: RuntimeContext): string {
+        received.push(ctx);
+        return ctx.tenantId;
+      },
+      /** @platformScope options, a tenant among them. */
+      runPending(options?: { tenantId?: string; limit?: number }): number {
+        received.push(options);
+        return options?.limit ?? 0;
+      },
+      /** @hostSetup */
+      register(def: { name: string }): string {
+        received.push(def);
+        return def.name;
+      },
+    };
+    const provider: KitDefinition = {
+      manifest: testManifest({ id: 'p-desk', provides: ['desk@1'] }),
+      create: () => ({ ports: { 'desk@1': desk } }),
+    };
+    let port!: typeof desk;
+    const consumer: KitDefinition = {
+      manifest: testManifest({ id: 'p-caller', requires: ['desk@1'] }),
+      create(handles) {
+        port = handles.requirePort<typeof desk>('desk@1');
+        return {};
+      },
+    };
+    const { harness } = await bootTestUnit([consumer, provider]);
+    try {
+      const ctx = harness.kernel.createContext({ tenantId: 't1' });
+      assert.equal(port.look(ctx), 't1');
+      // A hand-made context (it names a tenant and a trace, but the kernel never issued it).
+      const { tenantId: _t, ...rest } = ctx;
+      const handMade = { ...Object.fromEntries(Object.entries(rest)), tenantId: 't2' } as unknown as RuntimeContext;
+      assert.throws(() => port.look(handMade), { code: 'CONTEXT_NOT_ISSUED' });
+      assert.throws(() => port.look({ tenantId: 't2', traceId: 'tr-x' } as RuntimeContext), { code: 'CONTEXT_NOT_ISSUED' });
+      assert.equal(received.length, 1, 'neither reached the provider');
+      // Arguments of members that take no context pass untouched.
+      assert.equal(port.runPending({ tenantId: 't2', limit: 3 }), 3);
+      assert.equal(port.register({ name: 'tool' }), 'tool');
+      assert.equal(port.runPending(), 0);
+    } finally {
+      await harness.stop();
+    }
+  });
+
   it('Rule 2: hands a kit only declared ports, no raw bus, rejects undeclared instance exports, and creates providers first', async () => {
     const thing = { hello: 'world', allow: (): boolean => false };
     const provider: KitDefinition = {

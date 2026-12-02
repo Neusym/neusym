@@ -1466,11 +1466,25 @@ export class Kernel {
 
   /**
    * A kernel-issued context handed to another kit's port, checked and with any narrowing of its mode
-   * or capture latched onto its binding (review #4). Anything else (a `@hostSetup` or
-   * `@platformScope` method's first argument) passes through untouched.
+   * or capture latched onto its binding (review #4). An object without a binding that names a tenant
+   * and a trace (the identity every `RuntimeContext` carries) is a context the kernel never issued,
+   * and is refused here rather than handed to the provider. Anything else (a `@hostSetup` or
+   * `@platformScope` method's first argument: a tool definition, a model request, run options that
+   * may name a tenant but never a trace) passes through untouched.
    */
   private latchedContext(arg: unknown, port: string): unknown {
-    if (arg === null || typeof arg !== 'object' || !(CONTEXT_BINDING in arg)) return arg;
+    if (arg === null || typeof arg !== 'object') return arg;
+    if (!(CONTEXT_BINDING in arg)) {
+      const claimed = arg as { readonly tenantId?: unknown; readonly traceId?: unknown };
+      if (typeof claimed.tenantId === 'string' && typeof claimed.traceId === 'string') {
+        throw new StoreError(
+          'CONTEXT_NOT_ISSUED',
+          `A caller of ${port} used a context this kernel did not issue. Pass on the context you were handed (or a copy of it).`,
+          { port }
+        );
+      }
+      return arg;
+    }
     return this.checkedContext(arg as unknown as RuntimeContext, `caller of ${port}`);
   }
 
