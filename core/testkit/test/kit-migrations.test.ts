@@ -322,6 +322,66 @@ describe('runKitMigrationsForTenant: steps run under the migration fence', () =>
     assert.equal(await store.get('t1', KIT_SCHEMA_VERSIONS_COLLECTION, 'catalog'), undefined);
   });
 
+  it('stamps the version after each step, so a chain that failed part-way resumes after the last step that finished', async () => {
+    const { store, makeContext } = setup();
+    const ran: string[] = [];
+    let failThird = true;
+    const migrations: KitMigration[] = [
+      {
+        fromVersion: 1,
+        toVersion: 2,
+        async migrate(kitStore) {
+          ran.push('1->2');
+          await kitStore.commit(put('v2'));
+        },
+      },
+      {
+        fromVersion: 2,
+        toVersion: 3,
+        async migrate(kitStore) {
+          ran.push('2->3');
+          if (failThird) throw new Error('2->3 failed');
+          await kitStore.commit(put('v3'));
+        },
+      },
+    ];
+    const run = () => runKitMigrationsForTenant({ store, tenantId: 't1', manifest: catalog(3), migrations, makeContext });
+    await assert.rejects(run(), /2->3 failed/);
+    const stamped = await store.get<{ version: number }>('t1', KIT_SCHEMA_VERSIONS_COLLECTION, 'catalog');
+    assert.equal(stamped?.data.version, 2, 'the step that finished is recorded');
+
+    failThird = false;
+    const report = await run();
+    assert.deepEqual(ran, ['1->2', '2->3', '2->3'], '1->2 never runs twice');
+    assert.deepEqual([report?.fromVersion, report?.steps.map((st) => st.toVersion), report?.applied], [2, [3], true]);
+    const done = await store.get<{ version: number }>('t1', KIT_SCHEMA_VERSIONS_COLLECTION, 'catalog');
+    assert.equal(done?.data.version, 3);
+    assert.equal((await run())?.applied, false, 'nothing left to do');
+  });
+
+  it('a migrator that lost the fence to one that finished reports nothing applied', async () => {
+    const { store, makeContext } = setup();
+    const migrations: KitMigration[] = [
+      {
+        fromVersion: 1,
+        toVersion: 2,
+        async migrate(kitStore) {
+          // Another process takes the fence and finishes the migration first.
+          const epoch = await store.acquireFence('t1', '__kit_migration:catalog');
+          await store.commit({
+            tenantId: 't1',
+            fence: { scope: '__kit_migration:catalog', epoch },
+            writes: [{ kind: 'put', collection: KIT_SCHEMA_VERSIONS_COLLECTION, id: 'catalog', data: { kitId: 'catalog', version: 2 } }],
+          });
+          await kitStore.commit(put('late'));
+        },
+      },
+    ];
+    const report = await runKitMigrationsForTenant({ store, tenantId: 't1', manifest: catalog(2), migrations, makeContext });
+    assert.deepEqual([report?.applied, report?.steps.length], [false, 0]);
+    assert.equal(await store.get('t1', ITEMS, 'late'), undefined);
+  });
+
   it('refuses a step commit that names a fence of its own, which would replace the migration fence', async () => {
     const { store, makeContext } = setup();
     const migrations: KitMigration[] = [

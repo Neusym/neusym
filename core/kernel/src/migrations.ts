@@ -188,37 +188,47 @@ export async function runKitMigrationsForTenant(options: {
   const effectiveChain = resolveMigrationChain(manifest.id, reloadedVersion, targetVersion, migrations);
 
   const ctx = makeContext(tenantId);
-  if (effectiveChain.length > 0) {
-    const scope = createKitDataScope(manifest);
-    const fenced = commitsUnderFence(store, { scope: fenceScope, epoch }, manifest.id);
-    const kitStore = createTenantStoreView(fenced, tenantId, scope, eventRunContextOf(ctx));
-    for (const step of effectiveChain) {
-      await step.migrate(kitStore, ctx);
-    }
-  }
-
-  const record: StoredKitSchemaVersion = {
-    kitId: manifest.id,
-    version: targetVersion,
-    migratedAt: ctx.nowIso(),
-  };
-
-  try {
+  const fence: FenceCheck = { scope: fenceScope, epoch };
+  // The stored version follows each step (stamped under the fence, compare-and-set on the record), so
+  // a chain that fails part-way resumes after the last step that finished instead of running it
+  // again on data it already migrated. A crash inside a step, between its own commits and its stamp,
+  // still runs that step again: a step should be safe to repeat, or make its writes in one commit.
+  let expectedVersion = reloadedDoc ? reloadedDoc.version : 0;
+  const stamp = async (version: number): Promise<void> => {
+    const record: StoredKitSchemaVersion = { kitId: manifest.id, version, migratedAt: ctx.nowIso() };
     await store.commit({
       tenantId,
-      fence: { scope: fenceScope, epoch },
+      fence,
       writes: [
         {
           kind: 'put',
           collection: KIT_SCHEMA_VERSIONS_COLLECTION,
           id: manifest.id,
           data: record as unknown as Record<string, unknown>,
-          expectedVersion: reloadedDoc ? reloadedDoc.version : 0,
+          expectedVersion,
         },
       ],
     });
+    const stamped = await store.get(tenantId, KIT_SCHEMA_VERSIONS_COLLECTION, manifest.id);
+    expectedVersion = stamped?.version ?? expectedVersion + 1;
+  };
+
+  try {
+    if (effectiveChain.length > 0) {
+      const scope = createKitDataScope(manifest);
+      const fenced = commitsUnderFence(store, fence, manifest.id);
+      const kitStore = createTenantStoreView(fenced, tenantId, scope, eventRunContextOf(ctx));
+      for (const step of effectiveChain) {
+        await step.migrate(kitStore, ctx);
+        await stamp(step.toVersion);
+      }
+    } else if (reloadedDoc === undefined) {
+      // Nothing to migrate, but the tenant's data is at the target from now on.
+      await stamp(targetVersion);
+    }
   } catch (err) {
-    const code = (err as { code?: unknown }).code;
+    // Another migrator took the fence (or the record) and finished: nothing was left for this one.
+    const code = (err as { code?: unknown } | null)?.code;
     if (code === 'CAS_CONFLICT' || code === 'FENCE_STALE') {
       const checkDoc = await store.get<StoredKitSchemaVersion>(
         tenantId,
