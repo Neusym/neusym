@@ -250,6 +250,8 @@ export interface DefectRoutingRecommendation {
   readonly defectId: string;
   readonly ownerLayer: DefectOwnerLayer;
   readonly targetKind?: ReleaseTargetKind;
+  /** The target's name, when the defect definition's `remediationTarget` is `"<kind>:<name>"`. */
+  readonly targetName?: string;
   readonly operatorAction?: string;
   readonly count: number;
   readonly reason: string;
