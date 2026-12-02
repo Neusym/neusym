@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { IDENTITY_PORT, type IdentityDriver } from '@neusym/contract-identity';
@@ -255,6 +255,23 @@ async function main(): Promise<void> {
     }
   }
 
+  // Native TLS: both files or neither. They are read again on SIGHUP, so a renewed certificate is
+  // served without a restart.
+  const tlsCertFile = process.env.NEUSYM_TLS_CERT_FILE?.trim() || undefined;
+  const tlsKeyFile = process.env.NEUSYM_TLS_KEY_FILE?.trim() || undefined;
+  if ((tlsCertFile === undefined) !== (tlsKeyFile === undefined)) {
+    console.error('NEUSYM_TLS_CERT_FILE and NEUSYM_TLS_KEY_FILE must be set together.');
+    process.exit(1);
+  }
+  const readTls = () => (tlsCertFile && tlsKeyFile ? { cert: readFileSync(tlsCertFile), key: readFileSync(tlsKeyFile) } : undefined);
+  let tls: ReturnType<typeof readTls>;
+  try {
+    tls = readTls();
+  } catch (err) {
+    console.error(`Cannot read the TLS certificate or key: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+
   const fallbackRoot = fileURLToPath(new URL('../../../..', import.meta.url));
   // Every generation of the workspace (the first, and each one `POST /admin/reload` or SIGHUP boots)
   // opens the same way and gets the webhook producers registered.
@@ -323,6 +340,7 @@ async function main(): Promise<void> {
     ids: ws.ids,
     queueRoles: ws.queueRoles,
     ...(webhooks !== undefined ? { webhooks } : {}),
+    ...(tls !== undefined ? { tls } : {}),
     onInternalError: (err, request) =>
       log.error(`${request.method} ${request.path} failed with 500`, err, {
         method: request.method,
@@ -368,9 +386,18 @@ async function main(): Promise<void> {
   };
   process.once('SIGINT', () => void shutdown());
   process.once('SIGTERM', () => void shutdown());
-  // SIGHUP reloads the workspace in place, as POST /admin/reload does.
+  // SIGHUP reloads the workspace in place, as POST /admin/reload does, and the TLS files.
   process.on('SIGHUP', () => {
-    if (!shuttingDown) void reloadWorkspace().catch(() => undefined);
+    if (shuttingDown) return;
+    if (tls !== undefined) {
+      try {
+        srv.setTls(readTls()!);
+        log.info('neusym-server reloaded its TLS certificate');
+      } catch (err) {
+        log.error('TLS certificate reload failed; the previous one keeps serving', err);
+      }
+    }
+    void reloadWorkspace().catch(() => undefined);
   });
 }
 
