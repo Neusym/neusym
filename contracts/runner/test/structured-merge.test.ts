@@ -258,4 +258,146 @@ describe('@neusym/contract-runner structured 3-way merge & exported symbol extra
       'notes.md#<unsupported-language>',
     ]);
   });
+  const merged = (path: string, base: string, ours: string, theirs: string): string => {
+    const res = mergeStructured3Way(path, base, ours, theirs);
+    assert.ok(res.ok, `${path}: ${JSON.stringify(!res.ok && res.conflicts)}`);
+    return res.merged;
+  };
+
+  it('writes untouched regions back exactly: no blank lines added between units', () => {
+    assert.equal(
+      merged(
+        'a.ts',
+        "import { a } from './a';\nexport const x = 1;\nexport const y = 1;\n",
+        "import { a } from './a';\nexport const x = 2;\nexport const y = 1;\n",
+        "import { a } from './a';\nexport const x = 1;\nexport const y = 3;\n"
+      ),
+      "import { a } from './a';\nexport const x = 2;\nexport const y = 3;\n"
+    );
+  });
+
+  it('reads JSX text as text in .jsx/.tsx: an apostrophe opens no string', () => {
+    assert.equal(
+      merged(
+        'view.tsx',
+        "export function A() { return <p title='t'>Don't stop</p>; }\nexport function B() { return 1; }\n",
+        "export function A() { return <p title='t'>Don't stop</p>; }\nexport function B() { return 2; }\n",
+        "export function A() { return <p title='t'>Don't {'stop'} now</p>; }\nexport function B() { return 1; }\n"
+      ),
+      "export function A() { return <p title='t'>Don't {'stop'} now</p>; }\nexport function B() { return 2; }\n"
+    );
+    // A generic arrow in .tsx is not an element.
+    assert.equal(
+      merged(
+        'g.tsx',
+        'export const id = <T,>(x: T) => x;\nexport const k = 1;\n',
+        'export const id = <T,>(x: T) => x;\nexport const k = 2;\n',
+        "export const id = <T,>(x: T) => x;\nexport const k = 1;\nexport const q = 'it';\n"
+      ),
+      "export const id = <T,>(x: T) => x;\nexport const k = 2;\nexport const q = 'it';\n"
+    );
+  });
+
+  it('keeps an overloaded function one entity: an added overload and an edited implementation both land', () => {
+    assert.equal(
+      merged(
+        'f.ts',
+        'export function f(a: string): string;\nexport function f(a: any) { return a; }\nexport const k = 1;\n',
+        'export function f(a: string): string;\nexport function f(a: any) { return String(a); }\nexport const k = 1;\n',
+        'export function f(a: string): string;\nexport function f(a: number): number;\nexport function f(a: any) { return a; }\nexport const k = 2;\n'
+      ),
+      'export function f(a: string): string;\nexport function f(a: number): number;\nexport function f(a: any) { return String(a); }\nexport const k = 2;\n'
+    );
+    const symbols = extractExportedSymbols('f.ts', 'export function f(a: string): string;\nexport function f(a: any) { return a; }\n');
+    assert.deepEqual(symbols.map((s) => s.name), ['f']);
+  });
+
+  it('merges export lists and import attributes as sets, never as duplicate statements', () => {
+    assert.equal(
+      merged(
+        'r.ts',
+        "export { a } from './m';\nconst x = 1;\nexport { x };\n",
+        "export { a, b } from './m';\nconst x = 1;\nconst y = 2;\nexport { x, y };\n",
+        "export { a, c } from './m';\nconst x = 1;\nexport { x };\nexport * from './n';\n"
+      ),
+      "export { a, b, c } from './m';\nconst x = 1;\nconst y = 2;\nexport { x, y };\nexport * from './n';\n"
+    );
+    assert.equal(
+      merged(
+        'j.ts',
+        "import { a } from './d.json' with { type: 'json' };\nexport const k = a;\n",
+        "import { a, b } from './d.json' with { type: 'json' };\nexport const k = a;\n",
+        "import { a, c } from './d.json' with { type: 'json' };\nexport const k = a;\n"
+      ),
+      "import { a, b, c } from './d.json' with { type: 'json' };\nexport const k = a;\n"
+    );
+    const attrs = mergeStructured3Way(
+      'j.ts',
+      "import a from './d.json' with { type: 'json' };\n",
+      "import a from './d.json' with { type: 'jsonc' };\n",
+      "import a from './d.json' with { type: 'text' };\n"
+    );
+    assert.equal(attrs.ok, false);
+  });
+
+  it('keeps decorators with their declaration', () => {
+    assert.equal(
+      merged(
+        'c.ts',
+        "@Injectable()\nexport class A {}\n\n@Injectable()\nexport class B {}\n",
+        "@Injectable()\n@Logged('a')\nexport class A {}\n\n@Injectable()\nexport class B {}\n",
+        "@Injectable()\nexport class A {}\n\n@Injectable()\nexport class B { y = 2; }\n"
+      ),
+      "@Injectable()\n@Logged('a')\nexport class A {}\n\n@Injectable()\nexport class B { y = 2; }\n"
+    );
+    const [cls] = extractExportedSymbols('c.ts', "@Component({ selector: 'x' })\nexport class A { run(a) {} }\n");
+    assert.deepEqual([cls?.name, cls?.kind, cls?.signature], ['A', 'class', 'class:{run(a)}']);
+  });
+
+  it('never runs two versions of one statement: edits both sides make to statements merge by lines', () => {
+    const both = mergeStructured3Way(
+      'srv.ts',
+      "import { app } from './app';\napp.listen(3000);\n",
+      "import { app } from './app';\napp.listen(3001);\n",
+      "import { app } from './app';\napp.listen(3002);\n"
+    );
+    assert.equal(both.ok, false);
+    // One side inserts a statement, the other edits one: the edit replaces, it does not add.
+    assert.equal(
+      merged('mw.ts', 'app.use(a);\napp.use(b);\n', 'app.use(z);\napp.use(a);\napp.use(b);\n', 'app.use(a);\napp.use(c);\n'),
+      'app.use(z);\napp.use(a);\napp.use(c);\n'
+    );
+    // A reorder is kept, even when the other side only edits a declaration.
+    assert.equal(
+      merged(
+        'mw.ts',
+        'app.use(a);\napp.use(b);\n\nexport const k = 1;\n',
+        'app.use(b);\napp.use(a);\n\nexport const k = 1;\n',
+        'app.use(a);\napp.use(b);\n\nexport const k = 2;\n'
+      ),
+      'app.use(b);\napp.use(a);\n\nexport const k = 2;\n'
+    );
+  });
+
+  it('keys a destructured export by its source and reports each name it binds', () => {
+    assert.equal(
+      merged(
+        'd.ts',
+        'export const { a, b } = obj;\nexport const k = 1;\n',
+        'export const { a, b, c } = obj;\nexport const k = 1;\n',
+        'export const { a, b } = obj;\nexport const k = 2;\n'
+      ),
+      'export const { a, b, c } = obj;\nexport const k = 2;\n'
+    );
+    assert.deepEqual(
+      extractExportedSymbols('d.ts', 'export const { a, b: renamed, ...rest } = obj;\n').map((s) => s.name),
+      ['a', 'renamed', 'rest']
+    );
+  });
+
+  it('checkSymbolWriteScope treats a new export list as a change to what the file exposes', () => {
+    const before = 'function hidden() {}\nexport function allowed() { return 1; }\n';
+    const after = 'function hidden() {}\nexport function allowed() { return 2; }\nexport { hidden };\n';
+    assert.deepEqual(checkSymbolWriteScope('s.ts', before, after, new Set(['allowed'])), ['s.ts#<top-level>']);
+  });
 });
