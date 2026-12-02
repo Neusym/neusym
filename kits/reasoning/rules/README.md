@@ -14,7 +14,7 @@ Versioned declarative rule-table kit (`rules@1`) evaluating deny-precedence admi
 | **Minimum Level** | `review` |
 | **Provides Ports** | `rules@1` |
 | **Requires Ports** | — |
-| **Optional Ports** | `approvals@1`, `tasks@1` |
+| **Optional Ports** | `approvals@1`, `releases@1`, `tasks@1` |
 | **Capabilities** | `versioned-rules` |
 
 ## Extension Points
@@ -24,6 +24,7 @@ Versioned declarative rule-table kit (`rules@1`) evaluating deny-precedence admi
 | `trigger.admit` | `guard` | `admission-rules` | `policy` | Yes |
 | `action.authorize` | `guard` | `action-rules` | `policy` | No |
 | `task.complete` | `guard` | `completion-rules` | `policy` | No |
+| `context.build` | `collect` | `rule-table-canary` | `skills` | Yes |
 
 ## Events
 
@@ -55,6 +56,10 @@ Every point checks `actorId`, `actorIn`, `goalId` and the combinators `all`, `an
 ### Live trial pinning
 
 When `tasks@1` is bound and a live task carries `evalTrial.target` of kind `rule_table` (set by `evals.startTrialRun`), that exact version is used for the same logical name for that task only, in any workspace sharing the store; active pointers never change. A missing version fails closed with `TRIAL_TARGET_NOT_FOUND` (not retried). Shadow replays keep using their per-trace overrides.
+
+### Canary rollouts
+
+When `releases@1` is bound, a live task that a rule-table canary's current stage takes (`resolveCanaryTargetsForTask`) is judged by the candidate version in place of the active one, at every rule point. A guard cannot record anything (Phase 1 is read-only), so the `rule-table-canary` collector asks once more as the task's run builds its context, where the release manager can record that the task runs the candidate; only such tasks count as the canary's samples. The collector adds no context items. A task that never builds a context (one a procedure runs) is judged by the candidate but is not counted.
 
 ## Workspace Wiring
 

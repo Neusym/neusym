@@ -382,7 +382,9 @@ export interface ReleasesPort {
    * (deterministically by tenant, task and release). A provider of a non-agent target (a skill,
    * rule table, constraint set or model route) asks before it serves the active version and serves
    * these instead. The release manager records each task it answered for, and counts only such
-   * tasks as canary samples, so a canary is judged on runs that actually used the candidate.
+   * tasks as canary samples, so a canary is judged on runs that actually used the candidate. It
+   * cannot record while a guard is evaluated (Phase 1 is read-only), so a provider whose target
+   * applies only in guards (a rule table) also asks as the task's run builds its context.
    */
   resolveCanaryTargetsForTask?(
     ctx: RuntimeContext,
