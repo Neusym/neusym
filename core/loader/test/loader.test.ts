@@ -516,6 +516,59 @@ export default {
     assert.equal(calls.length, after, 'stop() ends the refreshing');
   });
 
+  it('stopSecretRefresh() ends the refreshing and leaves the drivers open; stop() closes each driver once', async () => {
+    let leases = 0;
+    const closed: string[] = [];
+    const vault = fakeDriver('counting-vault', 'vault@1', () => ({
+      lease: async (key: string, ttlSeconds: number) => ({
+        leaseId: `lease-${++leases}`,
+        value: `${key}-value`,
+        expiresAtMs: clock.nowMs() + ttlSeconds * 1000,
+      }),
+      close: async () => void closed.push('vault'),
+    }));
+    const model = fakeDriver('fake-model', 'model@1', () => ({
+      updateSecrets: () => undefined,
+      close: async () => {
+        // A driver whose close must not run twice (as SQLite's).
+        if (closed.includes('model')) throw new Error('closed twice');
+        closed.push('model');
+      },
+    }));
+    const loaded = await instantiateDriversFromProfile({
+      profile: {
+        id: 'test',
+        version: '0.1.0',
+        description: 'test',
+        bindings: {
+          vault: { driver: 'counting-vault', config: {}, secrets: {} },
+          model: { driver: 'fake-model', config: {}, secrets: { apiKey: 'vault:MODEL_API_KEY' } },
+        },
+      },
+      definitions: new Map([
+        ['vault', vault],
+        ['model', model],
+      ]),
+      clock,
+      ids,
+      secretRefresh: { ttlSeconds: 0.1 },
+    });
+    for (let waited = 0; leases < 3; waited += 20) {
+      assert.ok(waited < 3_000, 'the refresher never leased again');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await loaded.stopSecretRefresh();
+    await loaded.stopSecretRefresh();
+    const atStop = leases;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(leases, atStop, 'no lease after stopSecretRefresh()');
+    assert.deepEqual(closed, [], 'the drivers stay open');
+
+    await Promise.all([loaded.stop(), loaded.stop()]);
+    await loaded.stop();
+    assert.deepEqual(closed, ['model', 'vault'], 'each driver closed once, in reverse dependency order');
+  });
+
   it("review #23/#27: vault failures that are not a missing key fail boot, as does the vault's own missing secret", async () => {
     const vaultSchema = { type: 'object' as const, additionalProperties: false, properties: {} };
     // A vault that is misconfigured: its error mentions "missing" but is not VAULT_KEY_NOT_FOUND.
