@@ -1,4 +1,10 @@
-import { operationParamsHash, OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@neusym/contract-operations';
+import {
+  CODE_OPERATION_PARAMS_MISMATCH,
+  operationParamsHash,
+  OPERATIONS_PORT,
+  type OperationRecord,
+  type OperationsPort,
+} from '@neusym/contract-operations';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import type { ToolDescriptor, ToolInvocationResult } from '@neusym/contract-tools';
 import type { RuntimeContext } from '@neusym/sdk';
@@ -70,7 +76,7 @@ export async function replayConfirmed(
   if (op.toolName !== tool.name || op.paramsHash !== operationParamsHash(tool.name, args)) {
     return {
       status: 'denied',
-      code: 'OPERATION_PARAMS_MISMATCH',
+      code: CODE_OPERATION_PARAMS_MISMATCH,
       reason: `Operation key "${opKey}" was confirmed for another call; it cannot be reused with different tool or parameters.`,
     };
   }

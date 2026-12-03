@@ -1,4 +1,11 @@
-import { operationParamsHash, type OperationRecord } from '@neusym/contract-operations';
+import {
+  CODE_INVALID_OP_KEY,
+  CODE_OPERATION_IN_FLIGHT,
+  CODE_OPERATION_OUTCOME_UNKNOWN,
+  CODE_OPERATION_PARAMS_MISMATCH,
+  operationParamsHash,
+  type OperationRecord,
+} from '@neusym/contract-operations';
 import { COMPLETION_NEEDS_RECONCILIATION, type TaskCompleteInput } from '@neusym/contract-tasks';
 import { AUTO_OP_KEY_PREFIX, type ActionAuthorizeInput } from '@neusym/contract-tools';
 import type { KitInstance } from '@neusym/sdk';
@@ -39,7 +46,7 @@ export function createOperationJournalGuards(rt: OperationJournalRuntime): NonNu
         if (typeof proposal.opKey !== 'string' || proposal.opKey.trim().length === 0) {
           return {
             decision: 'deny',
-            code: 'INVALID_OP_KEY',
+            code: CODE_INVALID_OP_KEY,
             reason: 'Operation key (opKey) must be a non-empty string when provided.',
           };
         }
@@ -49,21 +56,21 @@ export function createOperationJournalGuards(rt: OperationJournalRuntime): NonNu
           if (existing.data.toolName !== proposal.toolName || existing.data.paramsHash !== paramsHash) {
             return {
               decision: 'deny',
-              code: 'OPERATION_PARAMS_MISMATCH',
+              code: CODE_OPERATION_PARAMS_MISMATCH,
               reason: `Operation key "${proposal.opKey}" cannot be reused with different tool or parameters.`,
             };
           }
           if (existing.data.status === 'UNKNOWN') {
             return {
               decision: 'deny',
-              code: 'OPERATION_OUTCOME_UNKNOWN',
+              code: CODE_OPERATION_OUTCOME_UNKNOWN,
               reason: `Operation "${proposal.opKey}" has UNKNOWN outcome and must be reconciled before retrying.`,
             };
           }
           if (existing.data.status === 'PREPARED') {
             return {
               decision: 'deny',
-              code: 'OPERATION_IN_FLIGHT',
+              code: CODE_OPERATION_IN_FLIGHT,
               reason: `Operation "${proposal.opKey}" is currently PREPARED/in-flight and must be reconciled before retrying.`,
             };
           }

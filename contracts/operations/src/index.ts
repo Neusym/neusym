@@ -20,6 +20,29 @@ export const OPERATIONS_CONTRACT: PortContract = {
 
 export const EVENT_OPERATION_CHANGED = 'operation.changed' as const;
 
+/**
+ * The tool definitively refused the write (`REJECTED`); the default `errorCode` of such a record, and
+ * the code a retry of its op key is refused with.
+ */
+export const CODE_OPERATION_REJECTED = 'OPERATION_REJECTED' as const;
+/**
+ * The write may or may not have happened (`UNKNOWN`): its op key is refused until the operation is
+ * reconciled (a person, or a probe), and an executor halts a task that needs it with this code.
+ */
+export const CODE_OPERATION_OUTCOME_UNKNOWN = 'OPERATION_OUTCOME_UNKNOWN' as const;
+/** An op key reused with a different tool or different arguments. */
+export const CODE_OPERATION_PARAMS_MISMATCH = 'OPERATION_PARAMS_MISMATCH' as const;
+/** An op key whose write is still `PREPARED` (in flight, or its process stopped mid-call). */
+export const CODE_OPERATION_IN_FLIGHT = 'OPERATION_IN_FLIGHT' as const;
+/** An op key that is not a non-empty string. */
+export const CODE_INVALID_OP_KEY = 'INVALID_OP_KEY' as const;
+/** `reconcileOperation` of an op key the tenant has no operation for. */
+export const CODE_OPERATION_NOT_FOUND = 'OPERATION_NOT_FOUND' as const;
+/** `reconcileOperation` of an operation already `CONFIRMED` or `REJECTED`. */
+export const CODE_OPERATION_ALREADY_TERMINAL = 'OPERATION_ALREADY_TERMINAL' as const;
+/** `reconcileOperation` with a status other than `CONFIRMED` or `REJECTED`. */
+export const CODE_INVALID_RECONCILE_STATUS = 'INVALID_RECONCILE_STATUS' as const;
+
 export const OPERATIONS_EVENTS: readonly EventContract[] = contractJson.events as readonly EventContract[];
 
 export type OperationStatus = 'PREPARED' | 'CONFIRMED' | 'REJECTED' | 'UNKNOWN';

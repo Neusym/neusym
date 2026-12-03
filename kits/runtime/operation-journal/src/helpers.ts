@@ -1,4 +1,10 @@
-import type { OperationRecord } from '@neusym/contract-operations';
+import {
+  CODE_OPERATION_IN_FLIGHT,
+  CODE_OPERATION_OUTCOME_UNKNOWN,
+  CODE_OPERATION_PARAMS_MISMATCH,
+  CODE_OPERATION_REJECTED,
+  type OperationRecord,
+} from '@neusym/contract-operations';
 import type { ActionAuthorizeInput, ActionExecuteOutput } from '@neusym/contract-tools';
 import { sha256Hex, stableHash, StoreError, type StoredDoc } from '@neusym/sdk';
 import { ACTION_OUTPUT_ENVELOPE_KEYS, OPERATIONS_COLLECTION } from './constants.js';
@@ -34,7 +40,7 @@ export function isCasConflict(err: unknown): boolean {
 export function isDefinitiveRejection(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const e = err as { code?: unknown; outcome?: unknown };
-  return e.code === 'OPERATION_REJECTED' || e.outcome === 'rejected';
+  return e.code === CODE_OPERATION_REJECTED || e.outcome === 'rejected';
 }
 
 export function isWriteEffect(effect: ActionAuthorizeInput['effect']): boolean {
@@ -88,7 +94,7 @@ export const resolveExistingOperation = (
       new Error(
         `Operation key "${existing.opKey}" already exists with different parameters (expected "${existing.toolName}").`
       ),
-      { code: 'OPERATION_PARAMS_MISMATCH' }
+      { code: CODE_OPERATION_PARAMS_MISMATCH }
     );
   }
   if (existing.status === 'CONFIRMED') {
@@ -102,13 +108,13 @@ export const resolveExistingOperation = (
   if (existing.status === 'REJECTED') {
     throw Object.assign(
       new Error(existing.errorMessage ?? `Operation "${existing.opKey}" was previously rejected.`),
-      { code: existing.errorCode ?? 'OPERATION_REJECTED' }
+      { code: existing.errorCode ?? CODE_OPERATION_REJECTED }
     );
   }
   throw Object.assign(
     new Error(
       `Operation "${existing.opKey}" is in status "${existing.status}" and must be reconciled before retrying.`
     ),
-    { code: existing.status === 'UNKNOWN' ? 'OPERATION_OUTCOME_UNKNOWN' : 'OPERATION_IN_FLIGHT' }
+    { code: existing.status === 'UNKNOWN' ? CODE_OPERATION_OUTCOME_UNKNOWN : CODE_OPERATION_IN_FLIGHT }
   );
 };

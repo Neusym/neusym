@@ -1,5 +1,10 @@
 import { NOTIFIER_PORT, type NotifierKitPort } from '@neusym/contract-notifier';
-import { EVENT_OPERATION_CHANGED, type OperationChangedPayload, type OperationRecord } from '@neusym/contract-operations';
+import {
+  CODE_OPERATION_REJECTED,
+  EVENT_OPERATION_CHANGED,
+  type OperationChangedPayload,
+  type OperationRecord,
+} from '@neusym/contract-operations';
 import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
 import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
@@ -133,7 +138,7 @@ export async function probeOperationOnce(
       ...(resultEnvelope !== undefined ? { result: resultEnvelope } : {}),
       ...(finalStatus === 'REJECTED'
         ? {
-            errorCode: probeOutcome.errorCode ?? 'OPERATION_REJECTED',
+            errorCode: probeOutcome.errorCode ?? CODE_OPERATION_REJECTED,
             errorMessage: probeOutcome.reason ?? `Operation "${op.opKey}" rejected according to probe.`,
           }
         : {}),

@@ -9,7 +9,13 @@ import {
   type ExecutorPort,
   type HarnessStepInput,
 } from '@neusym/contract-executor';
-import { OPERATIONS_CONTRACT, OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
+import {
+  CODE_OPERATION_OUTCOME_UNKNOWN,
+  CODE_OPERATION_REJECTED,
+  OPERATIONS_CONTRACT,
+  OPERATIONS_PORT,
+  type OperationsPort,
+} from '@neusym/contract-operations';
 import { REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
   TASKS_CONTRACT,
@@ -229,7 +235,7 @@ export const procedureExecutorKit: KitDefinition = {
           return {
             action: 'return',
             task: await tasks.transitionTask(ctx, task.id, 'failed', {
-              haltCode: op.errorCode ?? 'OPERATION_REJECTED',
+              haltCode: op.errorCode ?? CODE_OPERATION_REJECTED,
               haltReason: op.errorMessage ?? `Journaled operation "${opKey}" was rejected.`,
             }),
           };
@@ -238,7 +244,7 @@ export const procedureExecutorKit: KitDefinition = {
         return {
           action: 'return',
           task: await tasks.transitionTask(ctx, task.id, 'reconciling', {
-            haltCode: op.errorCode ?? 'OPERATION_OUTCOME_UNKNOWN',
+            haltCode: op.errorCode ?? CODE_OPERATION_OUTCOME_UNKNOWN,
             haltReason: op.errorMessage ?? `Operation "${opKey}" is "${op.status}" and awaits reconciliation.`,
           }),
         };
@@ -352,7 +358,7 @@ export const procedureExecutorKit: KitDefinition = {
           const op = await operations.getByOpKey(ctx, opKey);
           if (op?.status === 'UNKNOWN' || op?.status === 'PREPARED') {
             return tasks.transitionTask(ctx, task.id, 'reconciling', {
-              haltCode: result.code ?? op.errorCode ?? 'OPERATION_OUTCOME_UNKNOWN',
+              haltCode: result.code ?? op.errorCode ?? CODE_OPERATION_OUTCOME_UNKNOWN,
               haltReason: result.reason ?? op.errorMessage ?? `Operation "${opKey}" ended in "${op.status}".`,
             });
           }
