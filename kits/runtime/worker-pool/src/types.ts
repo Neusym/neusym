@@ -11,17 +11,38 @@ export interface StoredWakeOrigin {
   readonly updatedAt: string;
 }
 
-/** A deferred kit job's record, kept under the job's id: what the job runs with, never read from the queue. */
+/**
+ * A deferred kit job's record, kept under the job's queue key: what the job runs with, never read from
+ * the queue. Written before the job is enqueued (so no job of ours is ever leased without one), then
+ * bound to the id the queue gave the job: only that job runs with it.
+ */
 export interface StoredKitJob {
   readonly id: string;
   readonly tenantId: string;
-  readonly jobId: string;
   readonly queue: string;
+  /** The fresh key the job was put on the queue under (one per job, never the kit's key). */
+  readonly queueKey: string;
+  /** The queue's id for the job, once enqueued. */
+  readonly jobId?: string;
   readonly kind: string;
   readonly key: string;
   readonly payload: unknown;
   readonly origin: JobOrigin;
   readonly createdAt: string;
+  readonly createdAtMs: number;
+}
+
+/**
+ * The open jobs of one kit key, by queue key: at most two (one may run, one waits). Which job a defer
+ * joins is decided from here, never from the queue's own per-key deduplication, which any kit bound
+ * to `queue@1` can feed.
+ */
+export interface StoredKitSlots {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly kind: string;
+  readonly key: string;
+  readonly queueKeys: readonly string[];
 }
 
 /** A kind registered through `jobs@1` `registerRunner` in this process. */

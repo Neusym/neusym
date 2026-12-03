@@ -82,13 +82,14 @@ export interface JobOrigin {
 
 /**
  * The payload of a job on a kind's queue (`jobQueueFor(kind)`): what it is, never what it carries.
- * Any kit bound to `queue@1` can put a job on any queue, so the provider keeps each job's payload and
- * origin where only it can write them (its own collection, under the job's id) and runs a job only
- * with what it recorded there itself.
+ * Any kit bound to `queue@1` can put a job on any queue under any key, so the provider keeps each
+ * job's payload, origin and key where only it can write them (its own collection), puts every job on
+ * the queue under a fresh key of its own, and decides from its own records, never from the queue's
+ * per-key deduplication, which job a defer joins. A job it holds no record of is never run.
  */
 export interface KitJobPayload {
   readonly kind: string;
-  /** The key the kit deferred it under (the queue's key adds the job's slot). */
+  /** The key the kit deferred it under (the job's queue key is a fresh one). */
   readonly key: string;
 }
 

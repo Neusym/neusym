@@ -145,17 +145,17 @@ export interface WorkOutcome {
 /**
  * How one run of a deferred kit job (`jobs@1`) ended:
  * - `done`: the runner returned and the job is done;
- * - `retry`: the runner threw, and the job is leased again after its backoff. A job the `jobs@1`
- *   provider holds no record of (put on the queue some other way, or whose record is still being
- *   written) is never run: it fails the same way, and dies once it used its attempts;
+ * - `retry`: the runner threw, and the job is leased again after its backoff;
+ * - `skipped`: not run, and done: the `jobs@1` provider holds no record of it (it was put on the
+ *   queue some other way), so there is nothing it could ever run with;
  * - `gave_up`: the job is dead and stays listed as a dead job of its kind's queue (`jobs:<kind>`):
  *   its runner threw on its last attempt, or it died without a worker answering (one that crashed on
  *   its last attempt), which the next call that runs jobs reports once;
  * - `requeued`: not run, given back without counting an attempt: the other job of its key was
- *   running, or this process no longer has the kind's runner;
+ *   running, its defer was still recording it, or this process no longer has the kind's runner;
  * - `lease_lost`: another worker took the job over (this one was too slow), so this one stopped.
  */
-export type JobOutcomeKind = 'done' | 'retry' | 'gave_up' | 'requeued' | 'lease_lost';
+export type JobOutcomeKind = 'done' | 'retry' | 'gave_up' | 'requeued' | 'skipped' | 'lease_lost';
 
 export interface JobOutcome {
   readonly tenantId: string;

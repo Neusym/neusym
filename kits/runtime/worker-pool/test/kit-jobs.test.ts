@@ -190,7 +190,9 @@ describe('@neusym/kit-worker-pool jobs@1 (work kits defer out of their event han
       assert.equal(state.handlerCalls, 1);
       assert.equal(seen.length, 0);
       const [queued] = await queue.listJobs(jobQueueFor('probe/work'));
-      assert.deepEqual([queued?.tenantId, queued?.key, queued?.status], ['t1', '0:k1', 'ready']);
+      assert.deepEqual([queued?.tenantId, queued?.status], ['t1', 'ready']);
+      // Queued under a fresh key of its own, never the kit's key.
+      assert.match(String(queued?.key), /^kjob_/);
       // The queue holds what the job is, never what it carries.
       assert.deepEqual(queued?.payload, { kind: 'probe/work', key: 'k1' });
 
@@ -309,7 +311,7 @@ describe('@neusym/kit-worker-pool jobs@1 (work kits defer out of their event han
       await change(state.handles!, ctx, { key: 'k', payload: { n: 4 } });
       await h.kernel.drainEvents('t1');
       const open = (await queue.listJobs(jobQueueFor('probe/work'))).filter((j) => j.status === 'ready' || j.status === 'leased');
-      assert.deepEqual(open.map((j) => [j.key, j.status]).sort(), [['0:k', 'leased'], ['1:k', 'ready']]);
+      assert.deepEqual(open.map((j) => j.status).sort(), ['leased', 'ready']);
       // The waiting job does not run beside the running one.
       const beside = await workers.runPending();
       assert.deepEqual(beside.jobOutcomes?.map((o) => o.outcome), ['requeued']);
@@ -426,18 +428,63 @@ describe('@neusym/kit-worker-pool jobs@1 (work kits defer out of their event han
       await writer.requirePort<QueueKitPort>(QUEUE_PORT).enqueue(mallory, {
         tenantId: 't1',
         queue: jobQueueFor('probe/work'),
-        key: '0:k',
+        key: 'k',
         payload: { kind: 'probe/work', key: 'k', payload: {}, origin: { traceId: 'x', depth: 0, mode: 'live', actorId: 'admin' } },
-        maxAttempts: 2,
+        maxAttempts: 1000,
       });
-      const first = await workers.runPending();
-      assert.deepEqual(first.jobOutcomes?.map((o) => o.outcome), ['retry']);
-      assert.match(first.jobOutcomes![0]!.error ?? '', /no jobs@1 record/);
-      h.clock.advance(4_000);
-      const second = await workers.runPending();
-      assert.deepEqual(second.jobOutcomes?.map((o) => o.outcome), ['gave_up']);
+      // Nothing it could ever run with: done at once, whatever attempts it asked for.
+      const report = await workers.runPending();
+      assert.deepEqual(report.jobOutcomes?.map((o) => [o.outcome, o.error]), [['skipped', 'JOB_RECORD_MISSING']]);
       assert.equal(calls, 0);
-      assert.equal((await queue.listJobs(jobQueueFor('probe/work')))[0]?.status, 'dead');
+      assert.equal((await queue.listJobs(jobQueueFor('probe/work')))[0]?.status, 'done');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a job put under a kit key, or under a queue key it saw, neither absorbs nor blocks a real defer', async () => {
+    let writer!: RuntimeHandles;
+    const runs: unknown[] = [];
+    const state = newState();
+    const { h, workers, queue } = await boot([
+      jobKit('probe', 'probe/work', async (_ctx, job) => void runs.push(job.payload), state),
+      queueKit((x) => (writer = x)),
+    ]);
+    try {
+      const forger = writer.requirePort<QueueKitPort>(QUEUE_PORT);
+      const mallory = h.kernel.createContext({ tenantId: 't1', actorId: 'mallory' });
+      const forge = (key: string, delayMs = 0) =>
+        forger.enqueue(mallory, {
+          tenantId: 't1',
+          queue: jobQueueFor('probe/work'),
+          key,
+          payload: { kind: 'probe/work', key: 'k' },
+          delayMs,
+        });
+      // Every key a forger could guess from the kit's key, one of them held back for good.
+      for (const key of ['k', '0:k', '1:k']) await forge(key);
+      await forge('k#later', 10 * 365 * 24 * 3_600_000);
+
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const first = await defer(state, ctx, { key: 'k', payload: { n: 1 } });
+      assert.equal(first.deduplicated, false);
+      // A key the forger can see on the queue: queueing under it changes nothing for the real job.
+      const seen = (await forger.listJobs(mallory, jobQueueFor('probe/work'))).find((j) => j.id === first.jobId)!;
+      await forge(seen.key);
+      // A second defer of the key joins the real job that waits, not one of the forger's.
+      const second = await defer(state, ctx, { key: 'k', payload: { n: 2 } });
+      assert.deepEqual([second.jobId, second.deduplicated], [first.jobId, true]);
+
+      const report = await workers.runPending({ refill: true, limit: 10 });
+      const outcomes = (report.jobOutcomes ?? []).map((o) => o.outcome).sort();
+      assert.deepEqual(outcomes, ['done', 'skipped', 'skipped', 'skipped']);
+      assert.deepEqual(runs, [{ n: 1 }]);
+      // Done and forgotten: the next defer of the key gets a job of its own.
+      const third = await defer(state, ctx, { key: 'k', payload: { n: 3 } });
+      assert.equal(third.deduplicated, false);
+      await workers.runPending();
+      assert.deepEqual(runs, [{ n: 1 }, { n: 3 }]);
+      assert.equal((await queue.listJobs(jobQueueFor('probe/work'))).filter((j) => j.key === 'k#later')[0]?.status, 'ready');
     } finally {
       await h.stop();
     }
