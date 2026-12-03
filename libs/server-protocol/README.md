@@ -2,8 +2,21 @@
 
 The shapes of the `neusym-server` HTTP API that the server and its clients share.
 
-This package is a placeholder. Its index exports nothing yet. The types the terminal UI declares for the server's responses in `apps/tui/src/client.ts` move here: the task, approval, operation, release, agent-definition and activity rows, the workspace snapshot, the budget ledger, task trees and the stream events. The server then types its responses with them and a client types its calls without depending on `@neusym/server`.
+| Type | Route |
+|---|---|
+| `TaskRow` | `GET /tasks`, `POST /tasks`, `POST /tasks/:id/run` |
+| `TaskTreeView`, `TaskTreeNode` | `GET /workspace/tasks/:id/tree` |
+| `ApprovalRow` | `GET /approvals` |
+| `TargetStateView` | `GET /approvals/:id/target-state` |
+| `OperationRow` | `GET /operations` |
+| `ReleaseRow` | `GET /releases` |
+| `AgentDefRow` | `GET /agent-defs`, `POST /agent-defs` |
+| `SnapshotView`, `ActivityRow` | `GET /workspace` |
+| `LedgerView` | `GET /budget/scopes/:scopeId` |
+| `StreamEvent` | each `data:` frame of `GET /events/stream` |
+
+Each type names the fields a client reads, under the names the server sends them; the server sends more (a task row is the whole task record). The terminal UI (`@neusym/tui`) types its client with them, so it depends on no server code for them.
 
 ## Rules
 
-This is a `libs/*` package (see [ARCHITECTURE.md](../../ARCHITECTURE.md)). It holds types and pure helpers only: it imports no `node:` module, loads no code at runtime and reads no clock or randomness. The HTTP client itself (fetch, retries, the event stream) stays in the app that calls the server.
+This is a `libs/*` package (see [ARCHITECTURE.md](../../ARCHITECTURE.md)). It holds types only: its compiled index is empty, it imports no `node:` module, loads no code at runtime and reads no clock or randomness. The HTTP client itself (fetch, retries, the event stream) stays in the app that calls the server.

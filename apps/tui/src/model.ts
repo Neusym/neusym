@@ -10,7 +10,7 @@ import type {
   TargetStateView,
   TaskRow,
   TaskTreeView,
-} from './client.js';
+} from '@neusym/lib-server-protocol';
 
 export type ScreenId = 'home' | 'agents' | 'waiting' | 'releases' | 'envs' | 'events';
 
