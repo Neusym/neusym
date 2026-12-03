@@ -1521,9 +1521,32 @@ function resolveDriverConfigPaths(
 }
 
 /**
+ * The ports a workspace's packs ask for: each pack's `needsPorts`, and the `requires` and `optional`
+ * of each connector it declares (read from the connectors' manifests, no code run). A pack whose
+ * connector needs a driver port no kit requires would otherwise find that driver never loaded.
+ */
+export function workspacePackPorts(
+  workspaceDir: string,
+  packs: readonly LoadedWorkspacePackManifest[],
+  fallbackDirs: readonly string[] = []
+): readonly string[] {
+  const ports = new Set<string>();
+  const searchFallback = [resolve(workspaceDir), ...fallbackDirs];
+  for (const pack of packs) {
+    for (const port of pack.manifest.needsPorts ?? []) ports.add(port);
+    for (const spec of Object.values(pack.manifest.connectors ?? {})) {
+      const connector = readJsonFile<ConnectorManifest>(locateConnectorManifestPath(spec, pack.packDir, searchFallback).manifestPath);
+      for (const port of [...(connector.requires ?? []), ...(connector.optional ?? [])]) ports.add(port);
+    }
+  }
+  return [...ports];
+}
+
+/**
  * Selects only the driver ports needed by a workspace (demand-driven):
  * - Always `store` and `bus` (kernel slots)
  * - Driver ports referenced by any loaded kit's `requires`, or `optional` (if bound in profile)
+ * - Driver ports the workspace's packs and their connectors ask for (`packPorts`, see `workspacePackPorts`)
  * - Driver ports required by the workspace's authority level (from the level policy)
  * - `telemetry` when explicitly requested via `bindingOverrides.telemetry` or `observe.spans` (other than `'off'`)
  * - Transitive driver dependencies (`manifest.requires`)
@@ -1540,8 +1563,10 @@ export function selectNeededDriverPorts(options: {
   observe?: ObserveSettings;
   /** Additional host-requested driver ports to load when bound in the profile (e.g. `['identity']`). */
   extraPorts?: readonly string[];
+  /** The ports the workspace's packs and their connectors ask for (`workspacePackPorts`). */
+  packPorts?: readonly string[];
 }): ReadonlyMap<string, DriverManifest> {
-  const { profile, level, levelPolicy, kits, getDriverManifest, bindingOverrides, observe, extraPorts } = options;
+  const { profile, level, levelPolicy, kits, getDriverManifest, bindingOverrides, observe, extraPorts, packPorts } = options;
   const boundPorts = new Set([
     ...Object.keys(profile.bindings),
     ...Object.keys(bindingOverrides ?? {}),
@@ -1579,7 +1604,7 @@ export function selectNeededDriverPorts(options: {
     }
   }
 
-  for (const portSpec of extraPorts ?? []) {
+  for (const portSpec of [...(packPorts ?? []), ...(extraPorts ?? [])]) {
     enqueueIfBound(portSpec.split('@')[0]!, false);
   }
 
@@ -1874,6 +1899,8 @@ export interface LoadDriversFromProfileOptions {
   observe?: ObserveSettings;
   /** Additional host-requested driver ports to load when bound in the profile (e.g. `['identity']`). */
   extraPorts?: readonly string[];
+  /** The workspace's packs (`loadWorkspacePackManifests`): the driver ports they and their connectors ask for load too. */
+  packs?: readonly LoadedWorkspacePackManifest[];
   clock: Clock;
   ids: IdGenerator;
   bootstrapSecrets?: Readonly<Record<string, string | undefined>>;
@@ -1905,6 +1932,7 @@ export async function loadDriversFromProfile(
     bindingOverrides: options.bindingOverrides,
     observe: options.observe,
     ...(options.extraPorts ? { extraPorts: options.extraPorts } : {}),
+    ...(options.packs ? { packPorts: workspacePackPorts(options.fromDir, options.packs, fallbackDirs) } : {}),
     getDriverManifest: (_port, driverSpec) =>
       loadDriverManifestByPackage(driverSpec, options.fromDir, fallbackDirs),
   });
@@ -1995,6 +2023,7 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     kitManifests.push(manifest);
   }
 
+  const loadedPacks = loadWorkspacePackManifests(wsDir, ws.packs, fallbackDirs);
   const selectedDrivers = selectNeededDriverPorts({
     profile,
     level: ws.level,
@@ -2003,6 +2032,7 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     bindingOverrides: ws.bindingOverrides,
     ...(ws.observe ? { observe: ws.observe } : {}),
     ...(options.extraPorts ? { extraPorts: options.extraPorts } : {}),
+    packPorts: workspacePackPorts(wsDir, loadedPacks, fallbackDirs),
     getDriverManifest: (_port, driverSpec) => loadDriverManifestByPackage(driverSpec, wsDir, fallbackDirs),
   });
 
@@ -2018,7 +2048,6 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     recordContractDeps(pkgDir);
   }
 
-  const loadedPacks = loadWorkspacePackManifests(wsDir, ws.packs, fallbackDirs);
   for (const loadedPack of loadedPacks) {
     if (!loadedPack.isPath) {
       const packPkgName = loadedPack.packageName ?? loadedPack.manifest.id;
