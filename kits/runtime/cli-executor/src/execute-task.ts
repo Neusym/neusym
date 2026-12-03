@@ -75,12 +75,11 @@ import {
   CODE_CLI_LEASE_SCOPE_VIOLATION,
   CODE_CLI_SESSION_IMAGE_NOT_ALLOWED,
   CODE_INVALID_ARCHIVE_ARTIFACT,
-  HALT_REQUEUE_LIMIT_EXCEEDED,
   MAX_FAILURE_DETAIL_BYTES,
   MAX_SPAN_TEXT_CHARS,
   RAW_STREAM_CONTENT_TYPE,
 } from './constants.js';
-import { deadlockYieldPause, leaseRefusalAction, releaseRunLeases } from './lease-refusal.js';
+import { acquireRunLease } from './lease.js';
 import {
   decodeBase64Utf8,
   deterministicSessionRefusal,
@@ -251,88 +250,8 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
 
   // 4.5. Acquire blackboard path lease (when configured or supplied in procedureInput.lease)
   const effectiveLeaseTtlMs = leaseSpec !== undefined ? (leaseSpec.ttlMs ?? leaseTtlMs) : undefined;
-  if (leaseSpec !== undefined || requireBlackboardLease) {
-    if (!blackboard || !leaseSpec) {
-      return tasks.transitionTask(ctx, task.id, 'failed', {
-        haltCode: CODE_CLI_LEASE_REQUIRED,
-        haltReason: !blackboard
-          ? `Task "${task.id}" requires blackboard@1 for path leases, which is not bound.`
-          : `Task "${task.id}" omits procedureInput.lease.`,
-      });
-    }
-    let acq: Awaited<ReturnType<BlackboardPort['acquireLease']>>;
-    try {
-      acq = await blackboard.acquireLease(ctx, {
-        resourceScope: leaseSpec.resourceScope,
-        paths: leaseSpec.paths,
-        ...(leaseSpec.mode !== undefined ? { mode: leaseSpec.mode } : {}),
-        ttlMs: effectiveLeaseTtlMs,
-        holderRunId: run.id,
-      });
-    } catch (err) {
-      // A coded refusal (a TTL over the blackboard's maximum, too many leases on the scope, a bad
-      // path) repeats on every retry: fail the task with it instead of throwing into the worker.
-      // Transient concurrency errors (`FENCE_STALE`, `CAS_CONFLICT`) are retried/requeued instead.
-      const code = errorCodeOf(err);
-      if (code === undefined || code === 'FENCE_STALE') throw err;
-      if (code === 'CAS_CONFLICT') {
-        if (leaseConflictBehavior === 'requeue') {
-          const requeues = (cliRun.leaseRequeues?.step === step ? cliRun.leaseRequeues.count : 0) + 1;
-          if (requeues > maxLeaseRequeues) {
-            return tasks.transitionTask(ctx, task.id, 'halted', {
-              haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
-              haltReason: `Step ${step} hit transient blackboard CAS conflict ${requeues} times in a row (limit ${maxLeaseRequeues}).`,
-            });
-          }
-          cliRun.leaseRequeues = { step, count: requeues };
-          await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
-          return tasks.transitionTask(ctx, task.id, 'queued', {
-            haltCode: 'CAS_CONFLICT',
-            haltReason: err instanceof Error ? err.message : String(err),
-            requeues,
-          });
-        }
-        throw err;
-      }
-      return tasks.transitionTask(ctx, task.id, 'failed', {
-        haltCode: CODE_CLI_LEASE_INVALID,
-        haltReason: `The blackboard refused the path lease (${code}): ${err instanceof Error ? err.message : String(err)}`,
-      });
-    }
-    if (!acq.ok) {
-      const refusal = leaseRefusalAction(acq, leaseSpec.resourceScope, leaseConflictBehavior);
-      if (refusal.releaseOwnLeases) await releaseRunLeases(blackboard, ctx, task.id, run.id);
-      if (refusal.kind === 'requeue') {
-        const requeues = (cliRun.leaseRequeues?.step === step ? cliRun.leaseRequeues.count : 0) + 1;
-        if (requeues > maxLeaseRequeues) {
-          return tasks.transitionTask(ctx, task.id, 'halted', {
-            haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
-            haltReason: `Step ${step} conflicted on blackboard lease ${requeues} times in a row (limit ${maxLeaseRequeues}): ${refusal.reason}`,
-          });
-        }
-        cliRun.leaseRequeues = { step, count: requeues };
-        await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
-        if (refusal.releaseOwnLeases) await deadlockYieldPause(run.id, requeues);
-        return tasks.transitionTask(ctx, task.id, 'queued', {
-          haltCode: refusal.haltCode,
-          haltReason: refusal.reason,
-          requeues,
-        });
-      }
-      return tasks.transitionTask(ctx, task.id, 'failed', { haltCode: refusal.haltCode, haltReason: refusal.reason });
-    }
-    cliRun.heldLease = acq.lease;
-    if (cliRun.leaseRequeues !== undefined) {
-      cliRun.leaseRequeues = undefined;
-      try {
-        await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
-      } catch (err) {
-        // Not yet inside the try that releases the lease: release it here before giving up.
-        await blackboard.releaseLease(ctx, cliRun.heldLease.id).catch(() => undefined);
-        throw err;
-      }
-    }
-  }
+  const leaseRefused = await acquireRunLease(cliRun, leaseSpec, effectiveLeaseTtlMs);
+  if (leaseRefused) return leaseRefused;
 
   const claimEpoch = run.claimEpoch ?? 1;
   const budgetScopeId = budgetScopeFor({ goalId: task.goalId, scopeId: task.scopeId, taskId: task.id }) ?? task.id;
