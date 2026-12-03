@@ -456,6 +456,9 @@
     },
     {
       "path": "./libs/model-catalog"
+    },
+    {
+      "path": "./libs/search-bm25"
     }
   ]
 }

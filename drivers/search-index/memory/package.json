@@ -7,7 +7,8 @@
   "description": "In-memory keyword & scope-filtered index so every kit runs in CI.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
-    "@neusym/contract-search-index": "^0.1.0"
+    "@neusym/contract-search-index": "^0.1.0",
+    "@neusym/lib-search-bm25": "^0.1.0"
   },
   "exports": {
     ".": {
