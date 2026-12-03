@@ -210,14 +210,10 @@
     "process.hrtime"
   ],
   "kitLayout": {
-    "description": "Kit source layout guard (scripts/ci/kit-layout.mjs, kits/README.md \"Source Layout Inside a Kit\"). allowFileLines caps the few files that are still long by design: the two executors' executeTask (moved whole; splitting it is a separate, reviewed change) and evals' port object.",
+    "description": "Kit source layout guard (scripts/ci/kit-layout.mjs, kits/README.md \"Source Layout Inside a Kit\"). allowFileLines would cap a file that is still long by design; none is now, so every kit source file stays within maxFileLines.",
     "maxIndexLines": 500,
     "maxFileLines": 1000,
-    "allowFileLines": {
-      "kits/assurance/evals/src/port.ts": 1050,
-      "kits/runtime/cli-executor/src/execute-task.ts": 1150,
-      "kits/runtime/harness/src/execute-task.ts": 1700
-    },
+    "allowFileLines": {},
     "allowIndexImports": [
       "kits/knowledge/skills/src/skill-md.ts"
     ]

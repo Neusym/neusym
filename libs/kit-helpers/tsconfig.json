@@ -7,6 +7,12 @@
   "references": [
     {
       "path": "../../core/sdk"
+    },
+    {
+      "path": "../../contracts/executor"
+    },
+    {
+      "path": "../../contracts/tasks"
     }
   ],
   "include": [

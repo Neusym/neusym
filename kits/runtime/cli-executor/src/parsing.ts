@@ -4,7 +4,6 @@ import {
   normalizeLeaseTarget,
   type LeaseMode,
 } from '@neusym/contract-blackboard';
-import type { ActiveAgentDefPointer, AgentDefRecord } from '@neusym/contract-executor';
 import type { ArchiveConflictStrategy, RunnerArchiveEntry } from '@neusym/contract-runner';
 import { TASK_PROMPT_CONTEXT_KIND, TASK_PROMPT_ITEM_ID_PREFIX, type RunCheckpoint } from '@neusym/contract-tasks';
 import type { ContextItem } from '@neusym/sdk';
@@ -14,12 +13,7 @@ import type {
   LeaseSpec,
   SessionRefusal,
   SessionSourceSpec,
-  StoredActiveAgentDefPointer,
-  StoredAgentDefDoc,
 } from './types.js';
-
-export const activeDocIdFor = (name: string): string => `__active__:${name}`;
-export const headDocIdFor = (name: string): string => `__head__:${name}`;
 
 /**
  * Whether an archive entry path lies inside one of the leased paths (already normalized by the
@@ -40,22 +34,6 @@ export function deterministicSessionRefusal(err: unknown): SessionRefusal | unde
   const code = errorCodeOf(err);
   if (code === undefined || !DETERMINISTIC_SESSION_CODES.has(code)) return undefined;
   return { code, message: err instanceof Error ? err.message : String(err) };
-}
-
-export function toAgentDefRecord(doc: StoredAgentDefDoc): AgentDefRecord {
-  const { kind: _kind, ...record } = doc;
-  return record;
-}
-
-export function toActivePointer(doc: StoredActiveAgentDefPointer): ActiveAgentDefPointer {
-  return {
-    name: doc.pointerName,
-    agentDefId: doc.agentDefId,
-    version: doc.version,
-    ...(doc.releaseId !== undefined ? { releaseId: doc.releaseId } : {}),
-    activatedAt: doc.activatedAt,
-    ...(doc.activatedBy !== undefined ? { activatedBy: doc.activatedBy } : {}),
-  };
 }
 
 export function readState(checkpoint: RunCheckpoint): CliExecutorState | undefined {

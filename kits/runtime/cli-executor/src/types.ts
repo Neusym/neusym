@@ -1,4 +1,3 @@
-import type { AgentDefRecord } from '@neusym/contract-executor';
 import type { ArchiveConflictStrategy } from '@neusym/contract-runner';
 import type { RuntimeHandles } from '@neusym/sdk';
 import type { STATE_FORMAT } from './constants.js';
@@ -6,25 +5,6 @@ import type { STATE_FORMAT } from './constants.js';
 export interface SessionRefusal {
   readonly code: string;
   readonly message: string;
-}
-
-export interface StoredAgentDefHead {
-  readonly kind: 'head';
-  readonly latestVersion: number;
-}
-
-export interface StoredAgentDefDoc extends AgentDefRecord {
-  readonly kind: 'def';
-}
-
-export interface StoredActiveAgentDefPointer {
-  readonly kind: 'active';
-  readonly pointerName: string;
-  readonly agentDefId: string;
-  readonly version: number;
-  readonly releaseId?: string;
-  readonly activatedAt: string;
-  readonly activatedBy?: string;
 }
 
 export interface CliExecutorState {
