@@ -79,6 +79,9 @@ export interface SkillsPort {
   /**
    * Binds an inactive candidate version for shadow-mode evaluation under `ctx.traceId` without
    * mutating the live active pointer. Pass `undefined` to clear. Ignored in live mode.
+   * Candidates of several skills may be bound for one trace; a provider may refuse a second version
+   * of a skill already bound there, and should keep bindings where every process sharing the store
+   * sees them.
    */
   setShadowSkillOverride?(ctx: RuntimeContext, skillVersionId: string | undefined): Promise<void>;
 }

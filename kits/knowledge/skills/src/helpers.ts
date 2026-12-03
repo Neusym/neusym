@@ -1,5 +1,5 @@
 import type { ActiveSkillPointer, SkillVersionRecord } from '@neusym/contract-skills';
-import { StoreError, type RuntimeContext } from '@neusym/sdk';
+import { StoreError } from '@neusym/sdk';
 import type { StoredActiveSkillPointer, StoredSkillVersion } from './types.js';
 
 export const headDocId = (name: string): string => `__head__:${name}`;
@@ -25,4 +25,5 @@ export function isCasConflict(err: unknown): boolean {
   return err instanceof StoreError && err.code === 'CAS_CONFLICT';
 }
 
-export const shadowKey = (ctx: RuntimeContext): string => `${ctx.tenantId}:${ctx.traceId}`;
+/** A trace's shadow overrides, in the tenant's store (so the tenant is part of the key). */
+export const shadowDocId = (traceId: string): string => `__shadow__:${traceId}`;

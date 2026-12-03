@@ -47,6 +47,10 @@ With `runner@1` and `tools@1` bound, the kit registers its tools once at start (
 
 When `tasks@1` is bound and a live task carries `evalTrial.target` of kind `skill` (set by `evals.startTrialRun`), that exact version is used for the same logical name for that task only, in any workspace sharing the store; active pointers never change. A missing version fails closed with `TRIAL_TARGET_NOT_FOUND` (not retried). Shadow replays keep using their per-trace overrides.
 
+### Shadow overrides
+
+`setShadowSkillOverride` binds a candidate version for one trace, read only in shadow mode, beside the candidates of other skills bound for that trace, so an eval bundle replays all of them. The binding is kept in `skill_packages` (`__shadow__:<traceId>`), so a replay task that a worker on another process runs under the same trace sees it too. A second version of a skill already bound for the trace fails with `SHADOW_OVERRIDE_CONFLICT`, and an unknown version with `TRIAL_TARGET_NOT_FOUND`; `undefined` clears every binding of the trace. Bindings that a stopped run never cleared are swept a day after their last write.
+
 ## Workspace Wiring
 
 ```yaml

@@ -47,8 +47,6 @@ export const skillsKit: KitDefinition = {
       );
     }
 
-    // Per-trace shadow evaluation overrides (consulted ONLY when ctx.mode === 'shadow').
-    const shadowOverrides = new Map<string, string>();
     const ownedTools = new Set<string>();
 
     const rt: SkillsRuntime = {
@@ -56,7 +54,6 @@ export const skillsKit: KitDefinition = {
       allowScriptsWithoutRunner,
       packages,
       runner,
-      shadowOverrides,
       ownedTools,
     };
     const port = createSkillsPort(rt);
