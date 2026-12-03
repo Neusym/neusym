@@ -88,8 +88,12 @@ export function scaffoldKitPackage(spec: string, targetRootDir: string): {
   if (!(KIT_SECTIONS as readonly string[]).includes(sectionRaw)) {
     throw new Error(`Unknown kit section "${sectionRaw}" (expected one of: ${KIT_SECTIONS.join(', ')}).`);
   }
-  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(id)) {
-    throw new Error(`Invalid kit id "${id}" (expected lowercase kebab-case).`);
+  // The id also names the generated code's exports (`<id>Kit` in camelCase, `<ID>_KIT`), so it is
+  // kebab-case words that start with a letter: `2fa`, `-x`, `x-` or `a--b` would make no identifier.
+  if (id.length > 63 || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(id)) {
+    throw new Error(
+      `Invalid kit id "${id}" (expected lowercase kebab-case words, starting with a letter, at most 63 characters).`
+    );
   }
   const section = sectionRaw as KitSection;
   const kitDir = join(resolve(targetRootDir), 'kits', section, id);
