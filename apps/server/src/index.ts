@@ -7,6 +7,7 @@ import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import { WORKER_ROLE_RE } from '@neusym/contract-tasks';
 import type { DeliveryIssue, Kernel } from '@neusym/kernel';
 import { KernelSupervisor, readConfigFile } from '@neusym/loader';
+import type { QueuePruneSettings } from '@neusym/operator';
 import {
   createOperatorServer,
   type ServerPrincipal,
@@ -220,6 +221,23 @@ export function parseSeedTenants(
   return out.length > 0 ? out : undefined;
 }
 
+const DAY_MS = 86_400_000;
+
+/**
+ * The worker loop's queue pruning from `NEUSYM_QUEUE_PRUNE_AFTER_DAYS`: closed jobs (`done`, `dead`)
+ * older than that many days (a positive number; fractions allowed) are deleted, once an hour.
+ * Unset or blank: never. Anything else throws.
+ */
+export function parseQueuePruneAfterDays(raw: string | undefined): QueuePruneSettings | undefined {
+  const text = raw?.trim();
+  if (!text) return undefined;
+  const days = /^\d+(?:\.\d+)?$/.test(text) ? Number(text) : Number.NaN;
+  if (!Number.isFinite(days) || days <= 0) {
+    throw new Error(`NEUSYM_QUEUE_PRUNE_AFTER_DAYS must be a positive number of days, got ${JSON.stringify(raw)}.`);
+  }
+  return { olderThanMs: Math.round(days * DAY_MS) };
+}
+
 /** One line naming what an automatic event delivery reported: each failed handler (the first five), a round limit, the retry. */
 export function describeDeliveryIssue(issue: DeliveryIssue): string {
   const parts: string[] = [];
@@ -312,6 +330,13 @@ async function main(): Promise<void> {
     } catch (err) {
       failStart(messageOf(err), err);
     }
+  }
+
+  let pruneCompleted: QueuePruneSettings | undefined;
+  try {
+    pruneCompleted = parseQueuePruneAfterDays(process.env.NEUSYM_QUEUE_PRUNE_AFTER_DAYS);
+  } catch (err) {
+    failStart(messageOf(err), err);
   }
 
   // Native TLS: both files or neither. They are read again on SIGHUP, so a renewed certificate is
@@ -433,6 +458,7 @@ async function main(): Promise<void> {
             ...(intervalMs !== undefined ? { intervalMs } : {}),
             // The tenants the workspace was seeded for are swept from the start.
             ...(seedTenants !== undefined ? { tenantIds: seedTenants } : {}),
+            ...(pruneCompleted !== undefined ? { pruneCompleted } : {}),
             onError: (err: unknown) => log.error('worker tick failed', err),
           },
         }
@@ -446,6 +472,9 @@ async function main(): Promise<void> {
     throw err;
   }
   log.info(`neusym-server listening on ${bound.url} (level: ${ws.level})`, { url: bound.url, level: ws.level });
+  if (pruneCompleted !== undefined && !watch) {
+    log.info('NEUSYM_QUEUE_PRUNE_AFTER_DAYS is set, but only the --watch worker loop prunes the queue');
+  }
 
   let shuttingDown = false;
   const shutdown = async () => {
