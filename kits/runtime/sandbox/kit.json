@@ -11,7 +11,7 @@
   ],
   "optional": [
     "artifacts@1",
-    "secrets@1",
+    "redactor@1",
     "tools@1"
   ],
   "owns": [],

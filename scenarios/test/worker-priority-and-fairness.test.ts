@@ -141,8 +141,8 @@ describe('Priority Queue, Tenant-Fair Leasing, Cross-Process Wake Origin & Drain
 
     try {
       const intakeA = nodeA.kernel.requirePort<IntakePort>(INTAKE_PORT);
-      intakeA.registerTrustedProducer('webhook-1', 'secret-1');
       const ctxRate = nodeA.kernel.createContext({ tenantId: 'tenant-rate', actorId: 'user-r' });
+      await intakeA.registerTrustedProducer(ctxRate, 'webhook-1', 'secret-1');
 
       // 1. Intake debounce & rate limit check
       const adm1 = await intakeA.admit(ctxRate, {

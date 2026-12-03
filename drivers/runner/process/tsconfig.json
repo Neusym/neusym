@@ -12,7 +12,7 @@
       "path": "../../../contracts/runner"
     },
     {
-      "path": "../docker"
+      "path": "../../../libs/runner-sessions"
     }
   ],
   "include": [

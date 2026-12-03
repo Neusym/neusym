@@ -44,6 +44,23 @@ export const EVENT_SIGNAL_RESOLVED = 'signal.resolved' as const;
  */
 export const COMPLETION_NEEDS_RECONCILIATION = 'OPERATION_OUTCOME_UNKNOWN' as const;
 
+/** A task id the tenant has no task for. */
+export const CODE_TASK_NOT_FOUND = 'TASK_NOT_FOUND' as const;
+/** `runTask` with a context that acts for another actor than the one the task was created for. */
+export const CODE_TASK_ACTOR_MISMATCH = 'TASK_ACTOR_MISMATCH' as const;
+/** `completeTask` refused: neither an output nor a structured output. */
+export const CODE_EMPTY_OUTPUT = 'EMPTY_OUTPUT' as const;
+/** `completeTask` refused: an evidence id that is no `ok` observation persisted on the run. */
+export const CODE_EVIDENCE_NOT_OBSERVED = 'EVIDENCE_NOT_OBSERVED' as const;
+/** `completeTask` refused: structured output that does not match the task's `outputSchema`. */
+export const CODE_OUTPUT_SCHEMA_INVALID = 'OUTPUT_SCHEMA_INVALID' as const;
+/** `completeTask` refused by a `task.complete` guard that named no code of its own. */
+export const CODE_COMPLETION_BLOCKED = 'COMPLETION_BLOCKED' as const;
+/** The output refused by an `output.release` guard that named no code of its own (`blocked_output`). */
+export const CODE_OUTPUT_BLOCKED = 'OUTPUT_BLOCKED' as const;
+/** What an executor halts a task with when `completeTask` refused it without a code. */
+export const CODE_COMPLETION_DENIED = 'COMPLETION_DENIED' as const;
+
 /**
  * Context item kind reserved for a task's own prompt, which the executor adds itself. `createTask`
  * refuses context items of this kind or with an id starting `TASK_PROMPT_ITEM_ID_PREFIX`, so no
@@ -818,13 +835,13 @@ export function buildTasksContractCases(
 
           const empty = await tasks.completeTask(ctx, task.id, { output: '   ' });
           assert.equal(empty.completed, false);
-          assert.equal(empty.code, 'EMPTY_OUTPUT');
+          assert.equal(empty.code, CODE_EMPTY_OUTPUT);
           assert.equal((await tasks.getTask(ctx, task.id))?.status, 'running');
 
           // Citing evidence when no run observed anything is refused.
           const unverified = await tasks.completeTask(ctx, task.id, { output: 'claimed', evidenceIds: ['tc-1'] });
           assert.equal(unverified.completed, false);
-          assert.equal(unverified.code, 'EVIDENCE_NOT_OBSERVED');
+          assert.equal(unverified.code, CODE_EVIDENCE_NOT_OBSERVED);
 
           const done = await tasks.completeTask(ctx, task.id, { output: 'real answer' });
           assert.equal(done.completed, true);
@@ -859,14 +876,14 @@ export function buildTasksContractCases(
               },
             });
             assert.equal(forged.completed, false);
-            assert.equal(forged.code, 'EVIDENCE_NOT_OBSERVED');
+            assert.equal(forged.code, CODE_EVIDENCE_NOT_OBSERVED);
 
             const filtered = await tasks.completeTask(runCtx, t.id, {
               output: 'filtered evidence',
               evidenceIds: ['tc-drop'],
             });
             assert.equal(filtered.completed, false);
-            assert.equal(filtered.code, 'EVIDENCE_NOT_OBSERVED');
+            assert.equal(filtered.code, CODE_EVIDENCE_NOT_OBSERVED);
 
             const done = await tasks.completeTask(runCtx, t.id, {
               output: 'verified answer',
@@ -902,9 +919,9 @@ export function buildTasksContractCases(
             () =>
               tasks.createTask(ctx, {
                 prompt: 'p',
-                outputSchema: { anyOf: [{ type: 'string' }, { type: 'number' }] },
+                outputSchema: { allOf: [{ type: 'string' }, { minLength: 1 }] },
               }),
-            /anyOf/
+            /allOf/
           );
 
           const task = await tasks.createTask(ctx, {
@@ -920,11 +937,11 @@ export function buildTasksContractCases(
 
           const missing = await tasks.completeTask(ctx, task.id, { output: 'it is ok' });
           assert.equal(missing.completed, false);
-          assert.equal(missing.code, 'OUTPUT_SCHEMA_INVALID');
+          assert.equal(missing.code, CODE_OUTPUT_SCHEMA_INVALID);
 
           const wrong = await tasks.completeTask(ctx, task.id, { structuredOutput: { status: 'fine' } });
           assert.equal(wrong.completed, false);
-          assert.equal(wrong.code, 'OUTPUT_SCHEMA_INVALID');
+          assert.equal(wrong.code, CODE_OUTPUT_SCHEMA_INVALID);
           assert.equal((await tasks.getTask(ctx, task.id))?.structuredOutput, undefined);
 
           const ok = await tasks.completeTask(ctx, task.id, { structuredOutput: { status: 'ok' } });

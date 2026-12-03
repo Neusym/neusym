@@ -30,10 +30,16 @@
       "path": "../../../contracts/runner"
     },
     {
-      "path": "../../../contracts/secrets"
+      "path": "../../../contracts/redactor"
     },
     {
       "path": "../../../contracts/tasks"
+    },
+    {
+      "path": "../../../libs/kit-helpers"
+    },
+    {
+      "path": "../../../libs/workspace-merge"
     },
     {
       "path": "../../../core/testkit"

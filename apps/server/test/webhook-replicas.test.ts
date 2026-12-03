@@ -36,7 +36,7 @@ describe('@neusym/server webhook deliveries across replicas', () => {
       JSON.stringify({ level: 'commit', profile: 'test', kits: KITS, grants: { systemStore: ['tenancy'] } }, null, 2)
     );
     const ws = await openServerWorkspace(dir, { fallbackRoot: repoRoot });
-    ws.kernel.requirePort<IntakePort>(INTAKE_PORT).registerTrustedProducer('crm', 'prod-crm');
+    await ws.kernel.requirePort<IntakePort>(INTAKE_PORT).registerTrustedProducer(ws.kernel.createContext({ tenantId: 't1' }), 'crm', 'prod-crm');
     const webhooks = { crm: { secret: 'whsec-crm', tenantId: 't1', producerToken: 'prod-crm' } };
     // Each server's in-memory replay record knows only what it admitted itself; the intake record
     // of (source, event id), kept in the store, refuses the repeat everywhere.

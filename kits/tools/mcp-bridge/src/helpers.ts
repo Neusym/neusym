@@ -1,8 +1,22 @@
 import { CODE_MCP_SCHEMA_DRIFT } from '@neusym/contract-mcp-transport';
 import { ACTION_OUTCOME_NOT_STARTED, type ToolProbeResult } from '@neusym/contract-tools';
 import { readOwnDottedPath } from '@neusym/sdk';
-import { CODE_MCP_DECLASSIFY_EXTRACT_FAILED, MAX_ERROR_SUMMARY_CHARS } from './constants.js';
+import { CODE_MCP_DECLASSIFY_EXTRACT_FAILED, MAX_ERROR_SUMMARY_CHARS, MAX_VERIFIED_PINS } from './constants.js';
 import type { McpProbeReaderConfig } from './types.js';
+
+/**
+ * Caches a pin verified at `nowMs` (`cacheMs` > 0) as the newest entry. The map is in the order
+ * pins were verified, so the expired ones are at its front and go, and past `MAX_VERIFIED_PINS` the
+ * oldest go too: a process serving many tenants keeps no pin forever.
+ */
+export function rememberVerifiedPin(pins: Map<string, number>, pinKey: string, nowMs: number, cacheMs: number): void {
+  pins.delete(pinKey);
+  pins.set(pinKey, nowMs);
+  for (const [oldKey, verifiedAt] of pins) {
+    if (pins.size <= MAX_VERIFIED_PINS && nowMs - verifiedAt < cacheMs) break;
+    pins.delete(oldKey);
+  }
+}
 
 export function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);

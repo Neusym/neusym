@@ -14,6 +14,11 @@ export const SUITE_KIND = 'suite';
 export const SUITE_NAME = /^[A-Za-z0-9._-]{1,64}$/;
 export const MAX_ERROR_CHARS = 300;
 export const MAX_CAS_ATTEMPTS = 5;
+/**
+ * At most this many judge verdicts are kept for `judgeCooldownMs` (one per tenant, candidate and
+ * case). Past it the oldest goes first: its case is judged again, which costs a call, not a verdict.
+ */
+export const MAX_JUDGE_CACHE_ENTRIES = 5_000;
 
 /** Error codes callers (and the auto-capture handler) can tell apart. */
 export const CASE_EXISTS = 'EVAL_CASE_EXISTS';

@@ -4,6 +4,6 @@
   "audience": "host",
   "rules": [],
   "hasContractSuite": false,
-  "description": "Host-only: runs queued tasks for every tenant, each under a context the kernel issues for the task's own tenant, actor and event origin.",
+  "description": "Host-only: runs queued tasks and deferred kit jobs (jobs@1) for every tenant, each under a context the kernel issues for its own tenant, actor and event origin.",
   "capabilities": []
 }

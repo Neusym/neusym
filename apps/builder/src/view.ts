@@ -13,7 +13,7 @@ import {
   wrap,
   type Rect,
   type Style,
-} from '@neusym/tui';
+} from '@neusym/lib-tui-primitives';
 import { RIGHT_TABS, selectedFile, type Model, type RightTab } from './state.js';
 import { firstSentence } from './catalog.js';
 

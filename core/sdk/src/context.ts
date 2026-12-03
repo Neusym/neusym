@@ -44,8 +44,12 @@ export interface RuntimeContext {
   readonly spanId?: string;
   readonly parentSpanId?: string;
   /**
-   * Informational copy of the workspace level. The kernel never trusts this field:
-   * the level ceiling is enforced from the kernel's own composition plan.
+   * The workspace level. Every context the kernel checks (handed to another kit's port, the
+   * extension-point runners, an intercept's `next`, or a driver member that takes it) gets `level`,
+   * `nowMs`, `nowIso`, `nextId`, `sleep`, `causationId` and `eventDepth` back from the kernel's own
+   * plan, clock and record of the context, so a kit that changes them on a copy changes nothing.
+   * Kits read it as the workspace's level ceiling (policy-engine matches rule conditions on it); the
+   * kernel enforces that ceiling from its own composition plan.
    */
   readonly level: WorkspaceLevel;
   nowMs(): number;
@@ -125,6 +129,28 @@ export interface RuntimeHandles {
    */
   getPort<T = unknown>(port: string): T | undefined;
   requirePort<T = unknown>(port: string): T;
+  /**
+   * The id of the kit whose call to one of this kit's ports is being handled, or `undefined`. The
+   * kernel sets it in the port object each consumer kit gets (one per port and consumer), never from
+   * anything the caller passes, so a kit cannot answer with another kit's id. Use it to attribute what
+   * a call registers (a tool's owner, a job kind's kit) or to refuse a kit that names what it does not
+   * own.
+   *
+   * - `undefined` outside a call to one of this kit's ports (in `create`, `start`, `stop`, an event
+   *   listener or an extension stage), and when the host called the port itself: `kernel.getPort`
+   *   hands the host the port object, not a kit's facade.
+   * - It answers for this kit's ports only. While kit A handles a call from kit B, a callback of kit
+   *   C that A runs reads `undefined` from C's handles, not `"B"`. A port A calls in turn reads `"A"`,
+   *   and once that call returns, A reads `"B"` again.
+   * - Read it when the call starts and keep the answer. It follows the call's async chain, so work
+   *   the call spawns and does not wait for (a timer, a promise left running, a background loop) still
+   *   reads that caller after the call returned.
+   * - A kit that hands the port object it got to another kit lends its identity with it: calls
+   *   through that object read as the kit the kernel made it for, as with any capability passed on.
+   * - A kit run in a worker isolate reads the same answers: the host reads the id from the kernel
+   *   when the call reaches it and sends it with the call, so nothing the isolate sends names a caller.
+   */
+  callerKitId(): string | undefined;
   /** Runs 2-phase guard voting for an extension point declared in this kit's `runs`. */
   runGuards<TInput>(point: string, ctx: RuntimeContext, input: TInput, options?: RunGuardsOptions): Promise<GuardTallyResult>;
   /** Runs intercept middleware chain for an extension point declared in this kit's `runs`. */

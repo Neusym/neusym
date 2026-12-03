@@ -19,6 +19,7 @@
     "properties": {
       "path": {
         "type": "string",
+        "x-resolvePath": true,
         "minLength": 1
       }
     }

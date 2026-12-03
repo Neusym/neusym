@@ -5,7 +5,7 @@
   "description": "The platform's level policy (Rule 8): the ports, authorities and extension-point phases each authority level requires, cumulative from review to commit. Never names a kit.",
   "levels": {
     "review": {
-      "ports": ["store@1", "bus@1", "tasks@1", "tools@1", "scopes@1", "budget@1", "secrets@1"],
+      "ports": ["store@1", "bus@1", "tasks@1", "tools@1", "scopes@1", "budget@1", "secrets@1", "redactor@1"],
       "authorities": [],
       "phases": [
         { "point": "action.authorize", "kind": "guard", "phase": "budget" },

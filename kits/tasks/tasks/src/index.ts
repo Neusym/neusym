@@ -1,7 +1,7 @@
 import { BUDGET_EVENTS } from '@neusym/contract-budget';
 import { EXECUTOR_CONTRACT } from '@neusym/contract-executor';
 import { OPERATIONS_CONTRACT, OPERATIONS_EVENTS } from '@neusym/contract-operations';
-import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { TASKS_CONTRACT, TASKS_EVENTS, TASKS_POINTS, TASKS_PORT, type TaskRecord } from '@neusym/contract-tasks';
 import type { KitDefinition } from '@neusym/sdk';
 import { TASKS_KIT } from './constants.js';
@@ -14,7 +14,7 @@ export { HALT_BUDGET_EXCEEDED, TASK_ACTOR_MISMATCH, TASKS_KIT } from './constant
 export const tasksKit: KitDefinition = {
   manifest: TASKS_KIT,
   contracts: {
-    ports: [TASKS_CONTRACT, EXECUTOR_CONTRACT, OPERATIONS_CONTRACT, SECRETS_CONTRACT],
+    ports: [TASKS_CONTRACT, EXECUTOR_CONTRACT, OPERATIONS_CONTRACT, REDACTOR_CONTRACT],
     points: TASKS_POINTS,
     events: [...TASKS_EVENTS, ...BUDGET_EVENTS, ...OPERATIONS_EVENTS],
   },

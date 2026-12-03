@@ -1,5 +1,5 @@
 import { assertSafeImageRef, assertSafeRelativePath, assertSafeWorkspaceName } from '@neusym/contract-runner';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import type { ToolsPort } from '@neusym/contract-tools';
 import { assertZeroSecretSandboxInputs } from '../env-hygiene.js';
 import { truncateUtf8 } from '../helpers.js';
@@ -87,7 +87,7 @@ export function registerSandboxExecTool(rt: SandboxRuntime, tools: ToolsPort): v
         throw new Error(`Sandbox timeoutMs (${timeoutMs}) exceeds configured maxTimeoutMs (${maxTimeoutMs}).`);
       }
       const extractPatch = args.extractPatch === true;
-      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
 
       // contract review #17: the command, arguments and staged files too (the default).
       assertZeroSecretSandboxInputs({

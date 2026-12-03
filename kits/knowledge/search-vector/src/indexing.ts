@@ -8,7 +8,7 @@ import {
   type SearchIndexScopeFilter,
 } from '@neusym/contract-search-index';
 import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
-import { sha256Hex, type RuntimeContext, type WriteOp } from '@neusym/sdk';
+import { sha256Hex, type FenceCheck, type RuntimeContext, type WriteOp } from '@neusym/sdk';
 import { COLLECTION } from './constants.js';
 import { embeddingInputFor } from './helpers.js';
 import type { SearchVectorRuntime, VectorEmbeddingDoc } from './types.js';
@@ -58,7 +58,13 @@ export const deleteByIds = async (rt: SearchVectorRuntime, ctx: RuntimeContext, 
   return writes.length;
 };
 
-export const indexDocuments = async (rt: SearchVectorRuntime, ctx: RuntimeContext, docs: readonly SearchIndexDocument[]): Promise<number> => {
+/** With `fence`, the writes are refused (`FENCE_STALE`) once that fence moved past its epoch. */
+export const indexDocuments = async (
+  rt: SearchVectorRuntime,
+  ctx: RuntimeContext,
+  docs: readonly SearchIndexDocument[],
+  fence?: FenceCheck
+): Promise<number> => {
   const { handles, configuredModel } = rt;
   if (docs.length === 0) return 0;
   const embedding = handles.requirePort<EmbeddingDriver>(EMBEDDING_PORT);
@@ -161,7 +167,7 @@ export const indexDocuments = async (rt: SearchVectorRuntime, ctx: RuntimeContex
   }
 
   if (writes.length > 0) {
-    await store.commit({ writes });
+    await store.commit({ writes, ...(fence !== undefined ? { fence } : {}) });
   }
   return writes.length;
 };
@@ -170,7 +176,8 @@ export const syncFromIndexByIds = async (
   rt: SearchVectorRuntime,
   ctx: RuntimeContext,
   ids: readonly string[],
-  scopeFilter?: SearchIndexScopeFilter
+  scopeFilter?: SearchIndexScopeFilter,
+  fence?: FenceCheck
 ): Promise<number> => {
   const { handles } = rt;
   if (ids.length === 0) return 0;
@@ -182,5 +189,5 @@ export const syncFromIndexByIds = async (
     if (scopeFilter !== undefined && !isDocumentVisibleToScope(doc, scopeFilter)) continue;
     loaded.push(doc);
   }
-  return indexDocuments(rt, ctx, loaded);
+  return indexDocuments(rt, ctx, loaded, fence);
 };

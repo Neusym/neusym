@@ -38,6 +38,9 @@
       "path": "./contracts/secrets"
     },
     {
+      "path": "./contracts/redactor"
+    },
+    {
       "path": "./contracts/tools"
     },
     {
@@ -168,6 +171,9 @@
     },
     {
       "path": "./contracts/workers"
+    },
+    {
+      "path": "./contracts/jobs"
     },
     {
       "path": "./contracts/scheduler"
@@ -444,6 +450,27 @@
     },
     {
       "path": "./contracts/browser-agent"
+    },
+    {
+      "path": "./libs/tui-primitives"
+    },
+    {
+      "path": "./libs/server-protocol"
+    },
+    {
+      "path": "./libs/workspace-merge"
+    },
+    {
+      "path": "./libs/model-catalog"
+    },
+    {
+      "path": "./libs/search-bm25"
+    },
+    {
+      "path": "./libs/kit-helpers"
+    },
+    {
+      "path": "./libs/runner-sessions"
     }
   ]
 }

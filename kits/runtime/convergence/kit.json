@@ -12,7 +12,7 @@
   ],
   "optional": [
     "artifacts@1",
-    "secrets@1",
+    "redactor@1",
     "notifier@1",
     "working-state@1"
   ],

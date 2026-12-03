@@ -1,5 +1,6 @@
 import type { RunCategory, RunSummary, SessionSummary } from '@neusym/contract-diagnostics';
 import { HALT_LOOP_DETECTED, HALT_MAX_STEPS_EXCEEDED } from '@neusym/contract-executor';
+import { CODE_OUTPUT_SCHEMA_INVALID } from '@neusym/contract-tasks';
 import type { StoredEvent } from '@neusym/sdk';
 import {
   BUDGET_HALT_PREFIX,
@@ -95,7 +96,7 @@ export function classifyRun(
     case 'failed':
       if (haltCode === 'MODEL_OUTPUT_TRUNCATED') return 'model_truncated';
       if (haltCode === 'EMPTY_MODEL_OUTPUT') return 'empty_output';
-      if (haltCode === 'OUTPUT_SCHEMA_INVALID') return 'output_schema';
+      if (haltCode === CODE_OUTPUT_SCHEMA_INVALID) return 'output_schema';
       if (haltCode !== undefined && haltCode.startsWith('MODEL_')) return 'model_error';
       if (haltCode === 'RETRIES_EXHAUSTED') return modelFailed ? 'model_error' : 'other';
       if (haltCode !== undefined && COMPLETION_REFUSALS.has(haltCode)) return 'completion_refused';

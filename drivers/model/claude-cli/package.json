@@ -14,6 +14,7 @@
   "description": "Model driver that answers through a locally installed, logged-in claude CLI (claude -p), under the account and plan it is logged in to.",
   "dependencies": {
     "@neusym/contract-model": "^0.1.0",
+    "@neusym/lib-model-catalog": "^0.1.0",
     "@neusym/sdk": "^0.1.0"
   },
   "license": "Apache-2.0",

@@ -8,6 +8,7 @@ import type { Kernel } from '@neusym/kernel';
 import type { DeliveryFailureRecord, RuntimeContext } from '@neusym/sdk';
 import {
   collectWaitingSnapshot,
+  deriveRoutePermission,
   EVENT_STREAM_FIELDS,
   matchRoutePolicy,
   SERVER_ERROR_CODES,
@@ -60,9 +61,24 @@ describe('@neusym/server closed-table route & error-code policy', () => {
     }
   });
 
+  it('never lets a read permission reach a write route', () => {
+    for (const route of SERVER_ROUTES) {
+      if (route.access !== 'write') continue;
+      const required = route.requiredPermissions ?? [deriveRoutePermission(route)];
+      for (const perm of required) {
+        assert.ok(!perm.endsWith(':read'), `Write route ${route.id} is reachable with ${perm}`);
+      }
+    }
+    // Setting a plan's status changes it: a token that may only read plans cannot.
+    assert.equal(deriveRoutePermission({ id: 'plans.status', access: 'write' }), 'plans:status');
+    assert.equal(deriveRoutePermission({ id: 'plans.get', access: 'read' }), 'plans:read');
+    assert.equal(deriveRoutePermission({ id: 'releases.active', access: 'read' }), 'releases:read');
+  });
+
   it('registers every HttpError and mapped domain error code across apps/server/src in SERVER_ERROR_CODES', () => {
     const emitted = new Set<string>();
-    const tsFiles = readdirSync(serverSrcDir).filter((name) => name.endsWith('.ts'));
+    // Every module under src/, the route modules in src/routes/ included.
+    const tsFiles = readdirSync(serverSrcDir, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.ts'));
 
     for (const file of tsFiles) {
       const source = readFileSync(join(serverSrcDir, file), 'utf8');

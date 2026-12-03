@@ -9,7 +9,7 @@ import {
   type QueueKitPort,
   type QueuePlatformKitPort,
 } from '@neusym/contract-queue';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { EVENT_SIGNAL_RESOLVED, EVENT_TASK_CHANGED, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import {
   CODE_WORKER_ROLE_MISMATCH,
@@ -140,13 +140,10 @@ function hookedQueue(hooks: Partial<Record<keyof QueueDriver, (next: QueueCall, 
 
 const SECRET = 'sk-live-0123456789';
 
-/** Provides secrets@1 (the worker pool's optional port), redacting one known secret. */
+/** Provides redactor@1 (the worker pool's optional port), redacting one known secret. */
 function secretsKit(): KitDefinition {
-  const secrets: SecretsPort = {
-    registerRef: async () => {},
-    leaseForTarget: async () => {
-      throw new Error('unused');
-    },
+  const secrets: RedactorPort = {
+    warmTenant: async () => {},
     redactText: (_ctx, text) => text.split(SECRET).join('[REDACTED]'),
     redactValue: (_ctx, value) => value,
     containsSecret: (_ctx, text) => text.includes(SECRET),
@@ -156,7 +153,7 @@ function secretsKit(): KitDefinition {
       id: 'fake-secrets',
       version: '0.1.0',
       needs: { minLevel: 'review' },
-      provides: [SECRETS_PORT],
+      provides: [REDACTOR_PORT],
       requires: [],
       optional: [],
       owns: [],
@@ -166,8 +163,8 @@ function secretsKit(): KitDefinition {
       events: { publishes: [], listens: [] },
       configSchema: EMPTY_CONFIG_SCHEMA,
     },
-    contracts: { ports: [SECRETS_CONTRACT] },
-    create: () => ({ ports: { [SECRETS_PORT]: secrets } }),
+    contracts: { ports: [REDACTOR_CONTRACT] },
+    create: () => ({ ports: { [REDACTOR_PORT]: secrets } }),
   };
 }
 
@@ -762,7 +759,7 @@ describe('@neusym/kit-worker-pool (queued tasks run by workers under their origi
     await h.stop();
   });
 
-  it('stops and awaits the heartbeat before answering the job, and redacts errors through secrets@1', async () => {
+  it('stops and awaits the heartbeat before answering the job, and redacts errors through redactor@1', async () => {
     const calls: string[] = [];
     const queueDriver = hookedQueue({
       heartbeat: async (next, ...args) => {

@@ -118,3 +118,95 @@ describe('KernelSupervisor leases', () => {
     assert.equal(ws.opened[1]!.closed, true);
   });
 });
+
+describe('KernelSupervisor start, close and retirement', () => {
+  /** Workspaces whose opening waits until the test lets it finish. */
+  function gatedWorkspaces() {
+    const ws = fakeWorkspaces();
+    const gates: Array<() => void> = [];
+    return {
+      opened: ws.opened,
+      gates,
+      async open() {
+        await new Promise<void>((resolve) => gates.push(resolve));
+        return ws.open();
+      },
+    };
+  }
+
+  it('concurrent start() calls share one boot', async () => {
+    const ws = gatedWorkspaces();
+    const supervisor = new KernelSupervisor({ openWorkspace: ws.open });
+    const first = supervisor.start();
+    const second = supervisor.start();
+    await tick();
+    assert.equal(ws.gates.length, 1, 'one workspace is opening');
+    ws.gates[0]!();
+    const [a, b] = await Promise.all([first, second]);
+    assert.equal(a, b);
+    assert.equal(ws.opened.length, 1);
+    assert.equal(await supervisor.start(), a);
+    await supervisor.close();
+  });
+
+  it('a supervisor closed while start() opens its workspace closes that workspace and refuses', async () => {
+    const ws = gatedWorkspaces();
+    const supervisor = new KernelSupervisor({ openWorkspace: ws.open });
+    const starting = supervisor.start();
+    await tick();
+    let closed = false;
+    const closing = supervisor.close().then(() => (closed = true));
+    await tick();
+    assert.equal(closed, false, 'close() waits for the boot in progress');
+    ws.gates[0]!();
+    await assert.rejects(starting, { code: 'SUPERVISOR_CLOSED' });
+    await closing;
+    assert.equal(ws.opened[0]!.closed, true, 'the workspace opened for nothing is closed');
+    assert.throws(() => supervisor.current, /closed/);
+  });
+
+  it('a supervisor closed while a reload opens its workspace does not swap it in', async () => {
+    let gated = false;
+    const ws = gatedWorkspaces();
+    const plain = fakeWorkspaces();
+    const supervisor = new KernelSupervisor({
+      openWorkspace: () => (gated ? ws.open() : plain.open()),
+    });
+    await supervisor.start();
+    const swaps: number[] = [];
+    supervisor.onSwap((next) => void swaps.push((next as FakeHandle).n));
+    gated = true;
+    const reloading = supervisor.reload();
+    await tick();
+    const closing = supervisor.close();
+    ws.gates[0]!();
+    await assert.rejects(reloading, { code: 'SUPERVISOR_CLOSED' });
+    await closing;
+    assert.deepEqual(swaps, [], 'no swap after close()');
+    assert.equal(ws.opened[0]!.closed, true, 'the new generation is closed');
+    assert.equal(plain.opened[0]!.closed, true, 'the serving generation is retired by close()');
+  });
+
+  it("reports a retired generation's close error to onRetireError, and the reload still succeeds", async () => {
+    const ws = fakeWorkspaces();
+    const reported: Array<{ message: string; generation: number }> = [];
+    const supervisor = new KernelSupervisor({
+      openWorkspace: async () => {
+        const handle = await ws.open();
+        if (handle.n === 1) {
+          handle.close = async () => {
+            throw new Error('flush failed');
+          };
+        }
+        return handle;
+      },
+      onRetireError: (err, generation) => void reported.push({ message: (err as Error).message, generation }),
+    });
+    await supervisor.start();
+    const outcome = await supervisor.reload();
+    await outcome.retired;
+    assert.deepEqual(reported, [{ message: 'flush failed', generation: 1 }]);
+    assert.equal(outcome.generation, 2);
+    await supervisor.close();
+  });
+});

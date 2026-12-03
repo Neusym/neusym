@@ -7,6 +7,7 @@ import {
   type SpawnBatchInput,
 } from '@neusym/contract-delegation';
 import { isTaskCreateRefusal, type CreateTaskInput, type TaskRecord } from '@neusym/contract-tasks';
+import { casRetryDelay, isCasConflict } from '@neusym/lib-kit-helpers';
 import { stableHash, type ContextItem, type RuntimeContext, type WriteOp } from '@neusym/sdk';
 import {
   BATCHES_COLLECTION,
@@ -15,14 +16,7 @@ import {
   DELEGATIONS_COLLECTION,
   MAX_CAS_RETRIES,
 } from './constants.js';
-import {
-  casRetryDelay,
-  codedError,
-  isCasConflict,
-  requireNonEmptyString,
-  stripEphemeralForHash,
-  validateBatchItem,
-} from './helpers.js';
+import { codedError, requireNonEmptyString, stripEphemeralForHash, validateBatchItem } from './helpers.js';
 import { finalizeChildDelegations } from './lifecycle.js';
 import type { BatchItem, DelegationRuntime, InternalSpawnBatchResult } from './types.js';
 

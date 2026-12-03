@@ -22,6 +22,8 @@ Production Streamable HTTP MCP transport driver (JSON-RPC 2.0 over HTTPS with JS
 |---|---|---|---|---|
 | `clientName` | `string` | `"neusym"` | No | *(minLength: 1)* |
 | `clientVersion` | `string` | `"0.1.0"` | No | *(minLength: 1)* |
+| `maxSessions` | `integer` | `1000` | No | Sessions kept at once (one per tenant and server). A new one ends the least recently used idle one and sends its DELETE; sessions serving a call are never ended for it. |
+| `sessionIdleMs` | `integer` | `600000` | No | A session with no call for this long is ended and its DELETE sent; `0` keeps it until it is evicted or the driver closes. |
 | `servers` | `object` | `{}` | No | — |
 
 ## Idempotency keys

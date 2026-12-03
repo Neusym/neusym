@@ -1,4 +1,4 @@
-import { StoreError } from '@neusym/sdk';
+import { hmacSha256Hex, StoreError } from '@neusym/sdk';
 
 /**
  * One record per (source, eventId), under an id derived from that pair. The create-only write of
@@ -23,6 +23,30 @@ export function triggerStateId(ruleId: string, groupKey: string): string {
 
 export function rateBucketId(scope: string, bucketKey: string): string {
   return JSON.stringify([scope, bucketKey]);
+}
+
+/** The key of a producer's registration in one tenant (`IntakeRuntime.trustedProducers`). */
+export function producerKey(tenantId: string, producerId: string): string {
+  return JSON.stringify([tenantId, producerId]);
+}
+
+/**
+ * What is kept of a producer's token: a hash keyed by the tenant and producer, so the stored value
+ * proves nothing about the token anywhere else, and equal tokens of two producers hash apart.
+ */
+export function producerTokenHash(tenantId: string, producerId: string, token: string): string {
+  return hmacSha256Hex(`neusym-intake-producer\u0000${tenantId}\u0000${producerId}`, token);
+}
+
+/** Sets `key` as the most recently used entry of `map`, dropping the least recently used past `max`. */
+export function touchBounded<V>(map: Map<string, V>, key: string, value: V, max: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next();
+    if (oldest.done === true) break;
+    map.delete(oldest.value);
+  }
 }
 
 /** Compares without stopping at the first difference, so timing does not reveal the token. */

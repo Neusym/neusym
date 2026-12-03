@@ -49,7 +49,7 @@ Each driver contract declares, per member, how the tenant is bound:
 
 - `{ "arg": n }`: positional tenant id parameter, which must be the context's tenant.
 - `{ "arg": n, "field": "f" }`: an object argument (absent counts as `{}`) whose field `f` must be the context's tenant and is set to it when absent. This covers filters (`listNotices`, `listJobs`): a kit can never list across tenants.
-- `{ "arg": n, "field": "f", "each": true }`: an array argument, every element bound that way.
+- `{ "arg": n, "field": "f", "each": true }`: an array argument, every element bound that way. The driver gets a new plain array of bound copies, each element read once by index (never the caller's own `map`), and a missing element (a hole, `undefined` or `null`) is refused.
 - `"none"`: tenant-free (`runner.exec`, `vault.*`, `identity.verify*`). Called as `method(ctx, ...args)` all the same, so every kit-facing driver call carries a context.
 - `{ "ctx": n }`: the member already takes the caller's context at argument `n` (`model.propose(request, ctx)`). Its shape is unchanged, and the kernel checks that context in place.
 - `"platform"`: crosses tenants by design (`queue.lease`, `heartbeat`, `complete`, `fail`, and `listAllJobs`, added for worker-pool's sweep of jobs whose worker died). Only kits granted `contextIssuer` get these members. Those kits (worker-pool, scheduler) already act for every tenant, so no new grant is needed. Every other kit's facade omits them.

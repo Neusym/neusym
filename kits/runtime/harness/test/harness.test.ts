@@ -14,7 +14,7 @@ import {
   type ModelCalledPayload,
 } from '@neusym/contract-executor';
 import type { ModelResponse } from '@neusym/contract-model';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
   TASKS_PORT,
   type CompleteTaskPayload,
@@ -863,11 +863,8 @@ describe('@neusym/kit-harness (standalone)', () => {
 
   it('records a failed model call (code, redacted message, step, manifest) and rethrows, leaving the run resumable', async () => {
     const LEAKED = 'sk-live-123';
-    const fakeSecrets: SecretsPort = {
-      async registerRef() {},
-      async leaseForTarget() {
-        throw new Error('unused');
-      },
+    const fakeSecrets: RedactorPort = {
+      warmTenant: async () => {},
       redactText: (_ctx, s) => s.split(LEAKED).join('[REDACTED]'),
       redactValue: <T>(_ctx: unknown, v: T) => v,
       containsSecret: (_ctx, s) => s.includes(LEAKED),
@@ -883,7 +880,7 @@ describe('@neusym/kit-harness (standalone)', () => {
           throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
         },
       ],
-      { stubPorts: { [SECRETS_PORT]: fakeSecrets } }
+      { stubPorts: { [REDACTOR_PORT]: fakeSecrets } }
     );
     const task = await stubs.tasksPort.createTask(ctx, { prompt: 'p' });
 
@@ -999,10 +996,7 @@ describe('@neusym/kit-harness (standalone)', () => {
     const SECRET = 'sk-long-secret-across-boundary-999999';
     const stubs = createStubs();
     const fakeSecrets = {
-      registerRef: async () => {},
-      leaseForTarget: async () => {
-        throw new Error('unused');
-      },
+      warmTenant: async () => {},
       redactText: (_c: RuntimeContext, text: string) => text.split(SECRET).join('[REDACTED]'),
       redactValue: <T>(_c: RuntimeContext, value: T): T => value,
       containsSecret: (_c: RuntimeContext, text: string) => text.includes(SECRET),
@@ -1041,7 +1035,7 @@ describe('@neusym/kit-harness (standalone)', () => {
         },
         { text: 'approved answer' },
       ],
-      { stubPorts: { [SECRETS_PORT]: fakeSecrets }, extraKits: [reserveGuard] }
+      { stubPorts: { [REDACTOR_PORT]: fakeSecrets }, extraKits: [reserveGuard] }
     );
 
     const task = await stubs.tasksPort.createTask(ctx, { prompt: 'Wait for approval' });

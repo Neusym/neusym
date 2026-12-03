@@ -1,4 +1,7 @@
 import {
+  CODE_INVALID_OP_KEY,
+  CODE_OPERATION_OUTCOME_UNKNOWN,
+  CODE_OPERATION_REJECTED,
   EVENT_OPERATION_CHANGED,
   operationParamsHash,
   type OperationChangedPayload,
@@ -6,11 +9,12 @@ import {
   type OperationStatus,
 } from '@neusym/contract-operations';
 import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
 import {
   ACTION_OUTCOME_NOT_STARTED,
   AUTO_OP_KEY_PREFIX,
+  CODE_SHADOW_SIDE_EFFECT_BLOCKED,
   isActionNotStarted,
   TOOLS_PORT,
   type ActionExecuteInput,
@@ -46,14 +50,25 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
       if (!isWriteEffect(input.effect)) {
         return next(ctx, input);
       }
+      // A write outside live work is answered by a gate stage before this one (an eval replay's
+      // recording, a simulation dry run). One that gets here would run live: it is refused, not
+      // journaled, and marked not started so no stage before this one records an outcome for it.
+      if ((ctx.mode ?? 'live') !== 'live') {
+        throw Object.assign(
+          new Error(
+            `"${input.toolName}" (${input.effect}) is blocked in ${ctx.mode} mode: no stage answered the write, and it is never run or journaled outside live work.`
+          ),
+          { code: CODE_SHADOW_SIDE_EFFECT_BLOCKED, outcome: ACTION_OUTCOME_NOT_STARTED }
+        );
+      }
 
       if (input.opKey !== undefined && (typeof input.opKey !== 'string' || input.opKey.trim().length === 0)) {
         throw Object.assign(new Error('Operation key (opKey) must be a non-empty string when provided.'), {
-          code: 'INVALID_OP_KEY',
+          code: CODE_INVALID_OP_KEY,
         });
       }
       const store = handles.storeFor(ctx);
-      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
       const paramsHash = operationParamsHash(input.toolName, input.args);
       // Without an opKey the key binds the write to the work it belongs to: the task run, or, outside
       // any task or run, the trace (one request), so separate requests making the same write are not
@@ -156,8 +171,8 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
           err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
             ? (err as { code: string }).code
             : nextStatus === 'REJECTED'
-              ? 'OPERATION_REJECTED'
-              : 'OPERATION_OUTCOME_UNKNOWN';
+              ? CODE_OPERATION_REJECTED
+              : CODE_OPERATION_OUTCOME_UNKNOWN;
         const rawErrMsg = err instanceof Error ? err.message : String(err);
         const errMsg = secrets ? secrets.redactText(ctx, rawErrMsg) : rawErrMsg;
         const failedRec: OperationRecord = {

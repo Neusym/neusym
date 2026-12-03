@@ -1,0 +1,13 @@
+{
+  "port": "redactor@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Read-only secret redaction: scrubs and detects a tenant's secret values in text and values, without leasing or registering credentials.",
+  "capabilities": [],
+  "readMembers": [
+    "redactText",
+    "redactValue",
+    "containsSecret"
+  ]
+}

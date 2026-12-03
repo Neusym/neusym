@@ -1,6 +1,6 @@
 import { BLACKBOARD_CONTRACT, BLACKBOARD_EVENTS, BLACKBOARD_PORT } from '@neusym/contract-blackboard';
 import { EXECUTOR_POINTS } from '@neusym/contract-executor';
-import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { TASKS_CONTRACT, TASKS_EVENTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT } from '@neusym/contract-tools';
 import type { KitDefinition, KitManifest } from '@neusym/sdk';
@@ -22,7 +22,7 @@ export type { BlackboardKitConfig } from './types.js';
 export const blackboardKit: KitDefinition = {
   manifest: kitManifestJson as unknown as KitManifest,
   contracts: {
-    ports: [BLACKBOARD_CONTRACT, TASKS_CONTRACT, TOOLS_CONTRACT, SECRETS_CONTRACT],
+    ports: [BLACKBOARD_CONTRACT, TASKS_CONTRACT, TOOLS_CONTRACT, REDACTOR_CONTRACT],
     points: [...EXECUTOR_POINTS],
     events: [...BLACKBOARD_EVENTS, ...TASKS_EVENTS],
   },

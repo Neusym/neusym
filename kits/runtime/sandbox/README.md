@@ -14,7 +14,7 @@ Isolated offline code/command execution tool kit (`sandbox.exec` at `draft` effe
 | **Minimum Level** | `draft` |
 | **Provides Ports** | — |
 | **Requires Ports** | `runner@1`, `blobs@1` |
-| **Optional Ports** | `artifacts@1`, `secrets@1`, `tools@1` |
+| **Optional Ports** | `artifacts@1`, `redactor@1`, `tools@1` |
 
 ## Configuration (`configSchema`)
 

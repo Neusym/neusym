@@ -40,6 +40,9 @@ import evalsKit, {
   scoreTokenOverlap,
   scoreWithModelJudge,
 } from '../src/index.js';
+import { MAX_JUDGE_CACHE_ENTRIES } from '../src/constants.js';
+import { rememberJudgeVerdict } from '../src/helpers.js';
+import type { JudgeCacheEntry } from '../src/types.js';
 
 function drivers(): Map<string, DriverDefinition> {
   return new Map<string, DriverDefinition>([
@@ -575,6 +578,26 @@ describe('@neusym/kit-evals scorers, cost comparison, held-out suites, and sessi
     } finally {
       await h.stop();
     }
+  });
+
+  it('keeps judge verdicts only for the cooldown, and at most MAX_JUDGE_CACHE_ENTRIES of them', () => {
+    const cache = new Map<string, JudgeCacheEntry>();
+    const verdict = (atMs: number): JudgeCacheEntry => ({
+      atMs,
+      answerHash: 'h',
+      result: { kind: 'model-judge', passed: true, score: 1, threshold: 0.85, rationale: 'ok' },
+    });
+    const cooldownMs = 60_000;
+    // More cases than the cap within one cooldown: the oldest go first.
+    for (let i = 0; i <= MAX_JUDGE_CACHE_ENTRIES; i++) rememberJudgeVerdict(cache, `case-${i}`, verdict(1_000 + i), cooldownMs);
+    assert.equal(cache.size, MAX_JUDGE_CACHE_ENTRIES);
+    assert.equal(cache.has('case-0'), false);
+    assert.equal(cache.has(`case-${MAX_JUDGE_CACHE_ENTRIES}`), true);
+    // A case judged again is the newest, so it outlives the ones judged before it.
+    rememberJudgeVerdict(cache, 'case-1', verdict(30_000), cooldownMs);
+    // Past their cooldown, every older verdict goes on the next one kept.
+    rememberJudgeVerdict(cache, 'late', verdict(1_000 + MAX_JUDGE_CACHE_ENTRIES + cooldownMs), cooldownMs);
+    assert.deepEqual([...cache.keys()], ['case-1', 'late']);
   });
 
   it('review #90: the judge cooldown of one candidate never leaves another candidate unjudged', async () => {

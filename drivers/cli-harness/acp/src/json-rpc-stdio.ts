@@ -17,10 +17,19 @@ export class JsonRpcRemoteError extends Error {
 }
 
 export interface JsonRpcStdioOptions {
+  /**
+   * Writes one line to the agent's stdin. `false` is backpressure, as from a Node stream past its
+   * high-water mark: the line is still queued and delivered, so it is not a failed write.
+   */
   readonly writeLine: (line: string) => boolean;
   readonly onNotification?: (method: string, params: Record<string, unknown>) => Promise<void> | void;
   readonly onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown;
   readonly maxRawLogBytes?: number;
+  /**
+   * The longest line (one JSON-RPC message) taken from the agent, in UTF-8 bytes. A longer one
+   * closes the client with an error, since the message it held is lost (default 8 MiB).
+   */
+  readonly maxLineBytes?: number;
 }
 
 interface PendingCall {
@@ -30,15 +39,19 @@ interface PendingCall {
 }
 
 const DEFAULT_MAX_RAW_LOG_BYTES = 1_048_576;
+const DEFAULT_MAX_LINE_BYTES = 8 * 1_048_576;
 
 export class JsonRpcStdioClient {
   private readonly writeLine: (line: string) => boolean;
   private readonly onNotification?: (method: string, params: Record<string, unknown>) => Promise<void> | void;
   private readonly onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown;
   private readonly maxRawLogBytes: number;
+  private readonly maxLineBytes: number;
   private readonly pending = new Map<number, PendingCall>();
   private nextId = 1;
   private lineBuffer = '';
+  /** UTF-8 bytes in `lineBuffer`, which never holds a newline between calls to feedStdout. */
+  private lineBufferBytes = 0;
   private closed = false;
   private rawLogChunks: string[] = [];
   private rawLogBytes = 0;
@@ -50,6 +63,7 @@ export class JsonRpcStdioClient {
     this.onNotification = options.onNotification;
     this.onRequest = options.onRequest;
     this.maxRawLogBytes = Math.max(0, options.maxRawLogBytes ?? DEFAULT_MAX_RAW_LOG_BYTES);
+    this.maxLineBytes = Math.max(1, options.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES);
   }
 
   getRawStreamLog(): { readonly text: string; readonly truncated: boolean } {
@@ -72,6 +86,7 @@ export class JsonRpcStdioClient {
     if (this.closed || chunk.length === 0) return;
     this.lineBuffer += chunk;
     let nlIdx = this.lineBuffer.indexOf('\n');
+    const hadLine = nlIdx >= 0;
     while (nlIdx >= 0) {
       const rawLine = this.lineBuffer.slice(0, nlIdx).replace(/\r$/, '');
       this.lineBuffer = this.lineBuffer.slice(nlIdx + 1);
@@ -81,11 +96,23 @@ export class JsonRpcStdioClient {
       }
       nlIdx = this.lineBuffer.indexOf('\n');
     }
+    // What is left is a line still being written. After a newline it is the tail of this chunk,
+    // so it is counted afresh; otherwise this chunk only adds to it. Counting stays linear.
+    this.lineBufferBytes = hadLine
+      ? Buffer.byteLength(this.lineBuffer, 'utf8')
+      : this.lineBufferBytes + Buffer.byteLength(chunk, 'utf8');
+    if (this.lineBufferBytes > this.maxLineBytes) {
+      this.lineBuffer = '';
+      this.lineBufferBytes = 0;
+      this.rawLogTruncated = true;
+      this.close(`ACP agent sent a line over ${this.maxLineBytes} bytes without a newline.`);
+    }
   }
 
   flushBuffer(): void {
     const rest = this.lineBuffer.trim();
     this.lineBuffer = '';
+    this.lineBufferBytes = 0;
     if (rest.length > 0) {
       this.recordRawLine(rest);
       this.handleLine(rest);
@@ -119,11 +146,16 @@ export class JsonRpcStdioClient {
       }, Math.max(1, timeoutMs));
       timer.unref?.();
       this.pending.set(id, { resolve, reject, timer });
-      const ok = this.writeLine(`${payload}\n`);
-      if (!ok) {
+      // `false` only says the pipe is past its high-water mark (any line over ~16 KB, such as a
+      // long prompt, does that); the line is queued and still reaches the agent. A pipe that is
+      // really gone ends the process, and close() then rejects this call; a line that never
+      // arrives runs into the timeout.
+      try {
+        this.writeLine(`${payload}\n`);
+      } catch (err) {
         clearTimeout(timer);
         this.pending.delete(id);
-        reject(new Error(`Failed to write JSON-RPC request "${method}" to stdin.`));
+        reject(new Error(`Failed to write JSON-RPC request "${method}" to stdin: ${err instanceof Error ? err.message : String(err)}`));
       }
     });
   }

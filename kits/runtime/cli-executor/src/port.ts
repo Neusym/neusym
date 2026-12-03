@@ -6,19 +6,20 @@ import {
   listAgentDefs,
   registerAgentDef,
   setActiveAgentDef,
-} from './agent-defs.js';
+} from '@neusym/lib-kit-helpers';
 import { executeTask } from './execute-task.js';
 import type { CliExecutorRuntime } from './types.js';
 
 export function createExecutorPort(rt: CliExecutorRuntime): ExecutorPort {
+  const { handles } = rt;
   const executorPort: ExecutorPort = {
     executeTask: (ctx, task, run) => executeTask(rt, ctx, task, run),
-    registerAgentDef: (ctx, input) => registerAgentDef(rt, ctx, input),
-    getAgentDef: (ctx, agentDefId) => getAgentDef(rt, ctx, agentDefId),
-    listAgentDefs: (ctx, name) => listAgentDefs(rt, ctx, name),
-    setActiveAgentDef: (ctx, input) => setActiveAgentDef(rt, ctx, input),
-    getActiveAgentDef: (ctx, name) => getActiveAgentDef(rt, ctx, name),
-    getRunManifest: (ctx, runId) => getRunManifest(rt, ctx, runId),
+    registerAgentDef: (ctx, input) => registerAgentDef(handles.storeFor(ctx), ctx, input),
+    getAgentDef: (ctx, agentDefId) => getAgentDef(handles.storeFor(ctx), agentDefId),
+    listAgentDefs: (ctx, name) => listAgentDefs(handles.storeFor(ctx), name),
+    setActiveAgentDef: (ctx, input) => setActiveAgentDef(handles.storeFor(ctx), ctx, input),
+    getActiveAgentDef: (ctx, name) => getActiveAgentDef(handles.storeFor(ctx), name),
+    getRunManifest: (ctx, runId) => getRunManifest(handles.storeFor(ctx), runId),
   };
   return executorPort;
 }

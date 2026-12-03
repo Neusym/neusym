@@ -30,7 +30,7 @@
       "path": "../../../contracts/saga"
     },
     {
-      "path": "../../../contracts/secrets"
+      "path": "../../../contracts/redactor"
     },
     {
       "path": "../../../contracts/tasks"

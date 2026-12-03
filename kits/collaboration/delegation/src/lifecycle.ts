@@ -12,6 +12,7 @@ import {
   type DisputeRecord,
 } from '@neusym/contract-delegation';
 import { EVENT_SIGNAL_RESOLVED, isTerminalTaskStatus, type SignalResolvedPayload } from '@neusym/contract-tasks';
+import { casRetryDelay, isCasConflict } from '@neusym/lib-kit-helpers';
 import type { EventInput, RuntimeContext, WriteOp } from '@neusym/sdk';
 import {
   BARRIERS_COLLECTION,
@@ -20,7 +21,7 @@ import {
   DISPUTES_COLLECTION,
   MAX_CAS_RETRIES,
 } from './constants.js';
-import { casRetryDelay, evaluateBarrier, isCasConflict } from './helpers.js';
+import { evaluateBarrier } from './helpers.js';
 import type { DelegationRuntime } from './types.js';
 
 /** Best-effort halt of a non-terminal delegated child task (a finished one is left alone). */

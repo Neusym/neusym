@@ -1,27 +1,9 @@
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
-import {
-  closeSync,
-  constants as fsConstants,
-  existsSync,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  readSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-  type Stats,
-} from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, sep } from 'node:path';
+import { join } from 'node:path';
 import {
-  CODE_UNKNOWN_RUNNER_WORKSPACE,
   DEFAULT_EXCLUDE_DIRS,
   DEFAULT_PATCH_IGNORE_DIRS,
   RUNNER_CONTRACT,
@@ -29,67 +11,41 @@ import {
   assertSafeImageRef,
   assertSafeMountTarget,
   assertSafeRelativePath,
-  assertSafeWorkspaceName,
-  isExcludedSecretFileName,
-  matchesSimplePattern,
   type RunnerDriver,
   type RunnerExecRequest,
   type RunnerExecResult,
-  type RunnerFilePatch,
   type RunnerMountSpec,
   type RunnerSnapshotStrategy,
   type RunnerWorkspaceSpec,
 } from '@neusym/contract-runner';
 import type { Clock, DriverDefinition, DriverManifest } from '@neusym/sdk';
 import driverJson from '../driver.json' with { type: 'json' };
-import type { ExternalStructuredMerger } from './session-tree.js';
 import {
+  assertValidHostMountPath,
+  captureOutput,
+  commandMaxOutputBytes,
+  commandTimeoutMs,
   createSessionManager,
+  DEFAULT_MAX_PATCH_FILE_BYTES,
+  DEFAULT_MAX_PATCH_TOTAL_BYTES,
   DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
   DEFAULT_MAX_SESSION_FILES,
+  DEFAULT_MAX_TIMEOUT_MS,
   DEFAULT_SESSION_TTL_MS,
+  notStartedProcess,
+  notStartedResult,
+  planOneShotRun,
+  prepareOneShotWorkDir,
+  type ExternalStructuredMerger,
+  type OneShotSettings,
   type RelaySocketCleanupFn,
   type RelaySocketProvider,
   type SessionVcsExecFn,
-} from './sessions.js';
-
-export {
-  applySessionArchiveToDir,
-  applySessionArchivesToDir,
-  diffTrees,
-  isRelativeSymlinkWithinTree,
-  readSessionFileNoFollow,
-  scanTree,
-  snapshotTree,
-  type ApplySessionArchiveOptions,
-  type ApplySessionArchivesOptions,
-  type ExternalStructuredMerger,
-  type ScanTreeOptions,
-  type SnapshotTreeOptions,
-} from './session-tree.js';
-export {
-  createSessionManager,
-  DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
-  DEFAULT_MAX_SESSION_FILES,
-  DEFAULT_SESSION_TTL_MS,
-  type RelaySocketCleanupFn,
-  type RelaySocketCloseContext,
-  type RelaySocketCloseReason,
-  type RelaySocketContext,
-  type RelaySocketProvider,
-  type SessionExecutionHooks,
-  type SessionManagerConfig,
-  type StoredSessionMeta,
-} from './sessions.js';
+} from '@neusym/lib-runner-sessions';
 
 export const DOCKER_RUNNER_MANIFEST: DriverManifest = driverJson as DriverManifest;
 
 const DEFAULT_IMAGE = 'node:22-alpine';
-const DEFAULT_TIMEOUT_MS = 10_000;
-const DEFAULT_MAX_TIMEOUT_MS = 120_000;
-const DEFAULT_MAX_OUTPUT_BYTES = 262_144;
-const DEFAULT_MAX_PATCH_FILE_BYTES = 1_048_576;
-const DEFAULT_MAX_PATCH_TOTAL_BYTES = 4_194_304;
 const DEFAULT_MEMORY = '256m';
 const DEFAULT_CPUS = 1;
 const DEFAULT_PIDS_LIMIT = 128;
@@ -191,65 +147,6 @@ export interface DockerRunnerOptions {
   execFn?: DockerExecFn;
 }
 
-function finiteOr(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isFinite(value) ? value : fallback;
-}
-
-function sha256(buf: Buffer): string {
-  return createHash('sha256').update(buf).digest('hex');
-}
-
-function assertValidHostMountPath(hostPath: string): void {
-  if (
-    typeof hostPath !== 'string' ||
-    hostPath.length === 0 ||
-    hostPath.includes('\0') ||
-    hostPath.includes('\n') ||
-    hostPath.includes('\r') ||
-    hostPath.includes(':')
-  ) {
-    throw new Error(`Invalid runner mount hostPath "${String(hostPath)}".`);
-  }
-}
-
-function resolveMountRoots(roots: readonly string[] | undefined): readonly string[] {
-  if (!roots || roots.length === 0) return [];
-  const resolved: string[] = [];
-  for (const r of roots) {
-    if (typeof r !== 'string' || r.trim().length === 0 || !existsSync(r)) continue;
-    const real = realpathSync(r);
-    if (statSync(real).isDirectory()) resolved.push(real);
-  }
-  return resolved;
-}
-
-function resolveAllowedHostDir(
-  hostPath: string,
-  allowedRealRoots: readonly string[],
-  requireRootCheck: boolean
-): string {
-  assertValidHostMountPath(hostPath);
-  if (!existsSync(hostPath)) {
-    throw new Error(`Sandbox directory "${hostPath}" does not exist.`);
-  }
-  const real = realpathSync(hostPath);
-  if (!statSync(real).isDirectory()) {
-    throw new Error(`Sandbox path "${hostPath}" must be a directory.`);
-  }
-  if (requireRootCheck) {
-    if (allowedRealRoots.length === 0) {
-      throw new Error('Sandbox ad-hoc baseDir/mounts require configured allowedMountRoots.');
-    }
-    const inside = allowedRealRoots.some((root) =>
-      root === sep ? real.startsWith(sep) : real === root || real.startsWith(root + sep)
-    );
-    if (!inside) {
-      throw new Error(`Sandbox path "${hostPath}" is outside allowedMountRoots.`);
-    }
-  }
-  return real;
-}
-
 /**
  * Builds hardened `docker run` CLI arguments enforcing offline isolation, dropped capabilities,
  * read-only rootfs, no-new-privileges, bounded tmpfs/memory/CPU/PIDs, explicit env, and validated mounts.
@@ -292,7 +189,12 @@ export function writeDockerEnvFile(env: Readonly<Record<string, string>> | undef
   }
   const dir = mkdtempSync(join(tmpdir(), 'neusym-env-'));
   const path = join(dir, 'env');
-  writeFileSync(path, `${lines.join('\n')}\n`, { mode: 0o600 });
+  try {
+    writeFileSync(path, `${lines.join('\n')}\n`, { mode: 0o600 });
+  } catch (err) {
+    rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
   return { path, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
@@ -402,172 +304,6 @@ export function buildDockerRunArgs(params: {
   if (params.envFile !== undefined) out.push('--env-file', params.envFile);
   out.push(params.image, params.command, ...params.args);
   return out;
-}
-
-function snapshotDirectory(options: {
-  srcRoot: string;
-  destRoot: string;
-  excludeDirs: ReadonlySet<string>;
-  excludePatterns: readonly string[];
-  relativeMountTargets: ReadonlySet<string>;
-  baselineHashes: Map<string, string>;
-  prefix?: string;
-}): void {
-  const { srcRoot, destRoot, excludeDirs, excludePatterns, relativeMountTargets, baselineHashes, prefix = '' } = options;
-  for (const entry of readdirSync(srcRoot)) {
-    const rel = prefix ? `${prefix}/${entry}` : entry;
-    if (relativeMountTargets.has(rel)) continue;
-    const srcFull = join(srcRoot, entry);
-    const st = lstatSync(srcFull);
-    if (st.isSymbolicLink()) {
-      // Never follow symlinks when snapshotting a host directory into an isolated workspace
-      continue;
-    }
-    if (st.isDirectory()) {
-      if (excludeDirs.has(entry)) continue;
-      if (excludePatterns.some((pat) => matchesSimplePattern(rel, pat))) continue;
-      snapshotDirectory({
-        srcRoot: srcFull,
-        destRoot,
-        excludeDirs,
-        excludePatterns,
-        relativeMountTargets,
-        baselineHashes,
-        prefix: rel,
-      });
-    } else if (st.isFile()) {
-      if (isExcludedSecretFileName(rel)) continue;
-      if (excludePatterns.some((pat) => matchesSimplePattern(rel, pat))) continue;
-      const buf = readFileSync(srcFull);
-      const destFull = join(destRoot, rel);
-      mkdirSync(dirname(destFull), { recursive: true });
-      writeFileSync(destFull, buf);
-      baselineHashes.set(rel, sha256(buf));
-    }
-  }
-}
-
-function hasIgnoredSegment(
-  relPath: string,
-  ignoreDirs: ReadonlySet<string>,
-  relativeMountTargets: ReadonlySet<string>
-): boolean {
-  if (relativeMountTargets.has(relPath)) return true;
-  const parts = relPath.split('/');
-  let prefix = '';
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i]!;
-    prefix = prefix ? `${prefix}/${part}` : part;
-    if (relativeMountTargets.has(prefix)) return true;
-    if (i < parts.length - 1 && ignoreDirs.has(part)) return true;
-  }
-  return false;
-}
-
-/** Files larger than this are never hashed for patch extraction; a change to one is reported as truncated. */
-const MAX_PATCH_HASH_SCAN_BYTES = 268_435_456;
-const PATCH_HASH_CHUNK_BYTES = 1_048_576;
-
-/**
- * Reads a workspace file that `lstat` reported as `st`, for patch extraction. It never follows a
- * symlink swapped in after the `lstat` (O_NOFOLLOW, then the same device and inode), and never
- * loads more than `maxBytes`: a larger file is hashed in chunks (up to MAX_PATCH_HASH_SCAN_BYTES)
- * so an unchanged one is still recognised. Returns `undefined` when the path no longer names that
- * file; `hash` is absent when the file is too large to hash.
- */
-function readPatchFile(
-  full: string,
-  st: Stats,
-  maxBytes: number
-): { readonly hash?: string; readonly content?: Buffer } | undefined {
-  let fd: number;
-  try {
-    fd = openSync(full, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
-  } catch {
-    return undefined;
-  }
-  try {
-    const fst = fstatSync(fd);
-    if (!fst.isFile() || fst.ino !== st.ino || fst.dev !== st.dev) return undefined;
-    if (fst.size <= maxBytes) {
-      const content = readFileSync(fd);
-      return content.byteLength <= maxBytes ? { hash: sha256(content), content } : { hash: sha256(content) };
-    }
-    if (fst.size > MAX_PATCH_HASH_SCAN_BYTES) return {};
-    const hash = createHash('sha256');
-    const chunk = Buffer.allocUnsafe(PATCH_HASH_CHUNK_BYTES);
-    for (let n = readSync(fd, chunk, 0, chunk.length, null); n > 0; n = readSync(fd, chunk, 0, chunk.length, null)) {
-      hash.update(chunk.subarray(0, n));
-    }
-    return { hash: hash.digest('hex') };
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function collectPatchDiff(options: {
-  workDir: string;
-  baselineHashes: ReadonlyMap<string, string>;
-  ignoreDirs: ReadonlySet<string>;
-  relativeMountTargets: ReadonlySet<string>;
-  maxPatchFileBytes: number;
-  maxPatchTotalBytes: number;
-}): { patches: readonly RunnerFilePatch[]; patchesTruncated: boolean } {
-  const { workDir, baselineHashes, ignoreDirs, relativeMountTargets, maxPatchFileBytes, maxPatchTotalBytes } = options;
-  const patches: RunnerFilePatch[] = [];
-  const seenFiles = new Set<string>();
-  const budget = { usedBytes: 0, truncated: false };
-
-  const walk = (dir: string, prefix = ''): void => {
-    for (const entry of readdirSync(dir)) {
-      const rel = prefix ? `${prefix}/${entry}` : entry;
-      if (relativeMountTargets.has(rel)) continue;
-      const full = join(dir, entry);
-      const st = lstatSync(full);
-      if (st.isSymbolicLink()) {
-        // Never follow symlinks created inside untrusted workspaces
-        continue;
-      }
-      if (st.isDirectory()) {
-        if (ignoreDirs.has(entry)) continue;
-        walk(full, rel);
-      } else if (st.isFile()) {
-        seenFiles.add(rel);
-        const prevHash = baselineHashes.get(rel);
-        // A new file over the per-file limit is never read (review #36).
-        if (prevHash === undefined && st.size > maxPatchFileBytes) {
-          budget.truncated = true;
-          continue;
-        }
-        const read = readPatchFile(full, st, maxPatchFileBytes);
-        if (read?.hash !== undefined && prevHash !== undefined && read.hash === prevHash) {
-          continue;
-        }
-        const buf = read?.content;
-        if (buf === undefined || budget.usedBytes + buf.byteLength > maxPatchTotalBytes) {
-          budget.truncated = true;
-          continue;
-        }
-        budget.usedBytes += buf.byteLength;
-        patches.push({
-          path: rel,
-          kind: prevHash === undefined ? 'added' : 'modified',
-          content: buf.toString('utf8'),
-        });
-      }
-    }
-  };
-
-  walk(workDir);
-
-  for (const rel of baselineHashes.keys()) {
-    if (!seenFiles.has(rel) && !hasIgnoredSegment(rel, ignoreDirs, relativeMountTargets)) {
-      patches.push({ path: rel, kind: 'deleted' });
-    }
-  }
-
-  patches.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  return { patches, patchesTruncated: budget.truncated };
 }
 
 /**
@@ -694,57 +430,11 @@ const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const outChunks: Buffer[] = [];
-    const errChunks: Buffer[] = [];
-    let outBytes = 0;
-    let errBytes = 0;
-    let stdoutTruncated = false;
-    let stderrTruncated = false;
+    const output = captureOutput(maxOutputBytes, { onStdout });
+    child.stdout.on('data', output.stdout);
+    child.stderr.on('data', output.stderr);
     let timedOut = false;
     let aborted = false;
-
-    const pushBounded = (
-      chunks: Buffer[],
-      chunk: Buffer,
-      currentBytes: number,
-      setTruncated: () => void
-    ): number => {
-      if (currentBytes >= maxOutputBytes) {
-        setTruncated();
-        return currentBytes;
-      }
-      const remaining = maxOutputBytes - currentBytes;
-      if (chunk.length > remaining) {
-        chunks.push(chunk.subarray(0, remaining));
-        setTruncated();
-        return maxOutputBytes;
-      }
-      chunks.push(chunk);
-      return currentBytes + chunk.length;
-    };
-
-    // One decoder per stream: a character split across two chunks is passed on whole.
-    const stdoutDecoder = new TextDecoder('utf-8');
-    const streamStdout = (text: string): void => {
-      if (!onStdout || text.length === 0) return;
-      try {
-        onStdout(text);
-      } catch {
-        // caller streaming callback errors must not break capture
-      }
-    };
-    const flushStdout = (): void => streamStdout(stdoutDecoder.decode());
-    child.stdout.on('data', (chunk: Buffer) => {
-      streamStdout(stdoutDecoder.decode(chunk, { stream: true }));
-      outBytes = pushBounded(outChunks, chunk, outBytes, () => {
-        stdoutTruncated = true;
-      });
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      errBytes = pushBounded(errChunks, chunk, errBytes, () => {
-        stderrTruncated = true;
-      });
-    });
 
     const nameIdx = dockerArgs.indexOf('--name');
     const containerName = nameIdx >= 0 ? dockerArgs[nameIdx + 1] : undefined;
@@ -800,15 +490,12 @@ const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes
       reject(err);
     });
     child.once('close', (code) => {
-      flushStdout();
+      output.flush();
       cleanupListeners();
       void containerGone.then(() =>
         resolvePromise({
           exitCode: aborted ? null : code,
-          stdout: Buffer.concat(outChunks).toString('utf8'),
-          stderr: Buffer.concat(errChunks).toString('utf8'),
-          stdoutTruncated,
-          stderrTruncated,
+          ...output.result(),
           timedOut,
         })
       );
@@ -825,13 +512,18 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
   const pidsLimit = options.pidsLimit ?? DEFAULT_PIDS_LIMIT;
   const tmpfsSize = options.tmpfsSize ?? DEFAULT_TMPFS_SIZE;
   const maxTimeoutMs = options.maxTimeoutMs ?? DEFAULT_MAX_TIMEOUT_MS;
-  const maxPatchFileBytes = options.maxPatchFileBytes ?? DEFAULT_MAX_PATCH_FILE_BYTES;
-  const maxPatchTotalBytes = options.maxPatchTotalBytes ?? DEFAULT_MAX_PATCH_TOTAL_BYTES;
   const allowWritableMounts = options.allowWritableMounts === true;
-  const defaultExcludeDirs = options.defaultExcludeDirs ?? DEFAULT_EXCLUDE_DIRS;
-  const defaultPatchIgnoreDirs = options.defaultPatchIgnoreDirs ?? DEFAULT_PATCH_IGNORE_DIRS;
-  const extraSecretFilePatterns = options.extraSecretFilePatterns ?? [];
   const configuredWorkspaces = options.workspaces ?? {};
+  const oneShot: OneShotSettings = {
+    workspaces: configuredWorkspaces,
+    ...(options.allowedMountRoots !== undefined ? { allowedMountRoots: options.allowedMountRoots } : {}),
+    maxTimeoutMs,
+    defaultExcludeDirs: options.defaultExcludeDirs ?? DEFAULT_EXCLUDE_DIRS,
+    defaultPatchIgnoreDirs: options.defaultPatchIgnoreDirs ?? DEFAULT_PATCH_IGNORE_DIRS,
+    extraSecretFilePatterns: options.extraSecretFilePatterns ?? [],
+    maxPatchFileBytes: options.maxPatchFileBytes ?? DEFAULT_MAX_PATCH_FILE_BYTES,
+    maxPatchTotalBytes: options.maxPatchTotalBytes ?? DEFAULT_MAX_PATCH_TOTAL_BYTES,
+  };
   const execFn = options.execFn ?? defaultDockerExec;
   const userOption = options.user ?? 'auto';
   const hostUser =
@@ -856,6 +548,19 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
   const sessionClock: Clock = options.clock ?? {
     nowMs: () => Date.now(),
     nowIso: () => new Date().toISOString(),
+  };
+
+  /**
+   * The commands this driver has running in containers (one-shot runs, session commands, session
+   * processes), each with how to stop it and a promise that settles once its container is gone:
+   * `close()` stops them all and waits.
+   */
+  const activeCommands = new Set<{ readonly stop: () => void; readonly settled: Promise<void> }>();
+  const trackCommand = <T>(stop: () => void, running: Promise<T>): Promise<T> => {
+    const entry = { stop, settled: running.then(() => undefined, () => undefined) };
+    activeCommands.add(entry);
+    void entry.settled.then(() => activeCommands.delete(entry));
+    return running;
   };
 
   const sessions = createSessionManager(
@@ -896,11 +601,8 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
         await stopDockerSessionContainers(sessionId, maxEpoch);
       },
       execCommand: async (meta, workDir, request, assertStillHeld) => {
-        const timeoutMs = Math.max(
-          1,
-          Math.min(finiteOr(request.timeoutMs, DEFAULT_TIMEOUT_MS), maxTimeoutMs)
-        );
-        const maxOutputBytes = Math.max(0, finiteOr(request.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES));
+        const timeoutMs = commandTimeoutMs(request.timeoutMs, maxTimeoutMs);
+        const maxOutputBytes = commandMaxOutputBytes(request.maxOutputBytes);
         const startedMs = Date.now();
         const containerName = newContainerName('ses');
         const runAs = await runAsUser();
@@ -930,49 +632,47 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
           ...(meta.relaySocketPath !== undefined ? { relaySocketPath: meta.relaySocketPath } : {}),
           ...(runAs !== undefined ? { user: runAs } : {}),
         });
-        const outcome = await execFn(dockerArgs, {
-          timeoutMs,
-          maxOutputBytes,
-          workDir,
-          ...(request.signal !== undefined ? { signal: request.signal } : {}),
-          ...(request.onStdout !== undefined ? { onStdout: request.onStdout } : {}),
-        });
-        return {
-          ...outcome,
-          durationMs: Math.max(0, Date.now() - startedMs),
-        };
+        // Stopped by the caller's signal or by close(); either way the container is removed.
+        const stopRun = new AbortController();
+        const onCallerAbort = (): void => stopRun.abort();
+        if (request.signal?.aborted) stopRun.abort();
+        else request.signal?.addEventListener('abort', onCallerAbort, { once: true });
+        try {
+          const outcome = await trackCommand(
+            () => stopRun.abort(),
+            execFn(dockerArgs, {
+              timeoutMs,
+              maxOutputBytes,
+              workDir,
+              signal: stopRun.signal,
+              ...(request.onStdout !== undefined ? { onStdout: request.onStdout } : {}),
+            })
+          );
+          return {
+            ...outcome,
+            durationMs: Math.max(0, Date.now() - startedMs),
+          };
+        } finally {
+          request.signal?.removeEventListener('abort', onCallerAbort);
+        }
         } finally {
           envFile.cleanup();
         }
       },
       spawnCommand: async (meta, workDir, request, assertStillHeld) => {
-        const timeoutMs = Math.max(
-          1,
-          Math.min(finiteOr(request.timeoutMs, DEFAULT_TIMEOUT_MS), maxTimeoutMs)
-        );
-        const maxOutputBytes = Math.max(0, finiteOr(request.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES));
+        const timeoutMs = commandTimeoutMs(request.timeoutMs, maxTimeoutMs);
+        const maxOutputBytes = commandMaxOutputBytes(request.maxOutputBytes);
         const startedMs = Date.now();
-        if (request.signal?.aborted) {
-          return {
-            writeStdin: () => false,
-            endStdin: () => {},
-            kill: () => {},
-            done: Promise.resolve({
-              exitCode: null,
-              stdout: '',
-              stderr: '',
-              stdoutTruncated: false,
-              stderrTruncated: false,
-              timedOut: false,
-              durationMs: 0,
-            }),
-          };
-        }
+        if (request.signal?.aborted) return notStartedProcess();
         const containerName = newContainerName('ses');
         const runAs = await runAsUser();
         assertStillHeld();
         const envFile = writeDockerEnvFile(request.env);
-        const dockerArgs = buildDockerRunArgs({
+        // Until the CLI child runs, nothing else removes the env file: a refusal here (bad limits,
+        // an argument spawn rejects) removes it before it propagates.
+        const child = (() => {
+          try {
+            const dockerArgs = buildDockerRunArgs({
           workDir,
           network,
           containerName,
@@ -994,76 +694,30 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
           },
           ...(meta.relaySocketPath !== undefined ? { relaySocketPath: meta.relaySocketPath } : {}),
           ...(runAs !== undefined ? { user: runAs } : {}),
-        });
-        const child = spawn('docker', [...dockerArgs], {
-          shell: false,
-          stdio: ['pipe', 'pipe', 'pipe'],
-        });
-        const outChunks: Buffer[] = [];
-        const errChunks: Buffer[] = [];
-        let outBytes = 0;
-        let errBytes = 0;
-        let stdoutTruncated = false;
-        let stderrTruncated = false;
+            });
+            return spawn('docker', [...dockerArgs], {
+              shell: false,
+              stdio: ['pipe', 'pipe', 'pipe'],
+            });
+          } catch (err) {
+            envFile.cleanup();
+            throw err;
+          }
+        })();
+        const output = captureOutput(maxOutputBytes, { onStdout: request.onStdout, onStderr: request.onStderr });
+        child.stdout.on('data', output.stdout);
+        child.stderr.on('data', output.stderr);
         let timedOut = false;
         let aborted = false;
         let killRequested = false;
-
-        const pushBounded = (
-          chunks: Buffer[],
-          chunk: Buffer,
-          currentBytes: number,
-          setTruncated: () => void
-        ): number => {
-          if (currentBytes >= maxOutputBytes) {
-            setTruncated();
-            return currentBytes;
-          }
-          const remaining = maxOutputBytes - currentBytes;
-          if (chunk.length > remaining) {
-            chunks.push(chunk.subarray(0, remaining));
-            setTruncated();
-            return maxOutputBytes;
-          }
-          chunks.push(chunk);
-          return currentBytes + chunk.length;
-        };
-
-        const stdoutDecoder = new TextDecoder('utf-8');
-        const stderrDecoder = new TextDecoder('utf-8');
-        const emitStdout = (text: string): void => {
-          if (!request.onStdout || text.length === 0) return;
-          try {
-            request.onStdout(text);
-          } catch {
-            // ignore
-          }
-        };
-        const emitStderr = (text: string): void => {
-          if (!request.onStderr || text.length === 0) return;
-          try {
-            request.onStderr(text);
-          } catch {
-            // ignore
-          }
-        };
-
-        child.stdout.on('data', (chunk: Buffer) => {
-          emitStdout(stdoutDecoder.decode(chunk, { stream: true }));
-          outBytes = pushBounded(outChunks, chunk, outBytes, () => {
-            stdoutTruncated = true;
-          });
-        });
-        child.stderr.on('data', (chunk: Buffer) => {
-          emitStderr(stderrDecoder.decode(chunk, { stream: true }));
-          errBytes = pushBounded(errChunks, chunk, errBytes, () => {
-            stderrTruncated = true;
-          });
-        });
         child.stdin.on('error', () => {
           // ignore broken pipe
         });
 
+        // Killing the CLI child does not stop the container: until `docker rm -f` has finished, it
+        // can still write into the session's work tree. `done`, and with it the session's busy lock,
+        // waits for the removal, bounded like a one-shot run's (review #35).
+        let containerGone: Promise<void> = Promise.resolve();
         const forceStopContainer = (): void => {
           if (killRequested) return;
           killRequested = true;
@@ -1072,8 +726,20 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
           } catch {
             // ignore
           }
-          const rmChild = spawn('docker', ['rm', '-f', containerName], { shell: false, stdio: 'ignore' });
-          rmChild.on('error', () => {});
+          containerGone = new Promise<void>((gone) => {
+            const bound = setTimeout(gone, CONTAINER_REMOVAL_WAIT_MS);
+            const finish = (): void => {
+              clearTimeout(bound);
+              gone();
+            };
+            try {
+              const rmChild = spawn('docker', ['rm', '-f', containerName], { shell: false, stdio: 'ignore' });
+              rmChild.once('error', finish);
+              rmChild.once('close', finish);
+            } catch {
+              finish();
+            }
+          });
         };
 
         const timer = setTimeout(() => {
@@ -1101,19 +767,19 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
           });
           child.once('close', (code) => {
             cleanup();
-            emitStdout(stdoutDecoder.decode());
-            emitStderr(stderrDecoder.decode());
-            resolvePromise({
-              exitCode: aborted ? null : code,
-              stdout: Buffer.concat(outChunks).toString('utf8'),
-              stderr: Buffer.concat(errChunks).toString('utf8'),
-              stdoutTruncated,
-              stderrTruncated,
-              timedOut: timedOut && !aborted,
-              durationMs: Math.max(0, Date.now() - startedMs),
-            });
+            output.flush();
+            void containerGone.then(() =>
+              resolvePromise({
+                exitCode: aborted ? null : code,
+                ...output.result(),
+                timedOut: timedOut && !aborted,
+                durationMs: Math.max(0, Date.now() - startedMs),
+              })
+            );
           });
         });
+
+        void trackCommand(forceStopContainer, done);
 
         return {
           writeStdin: (chunk: string) => {
@@ -1144,6 +810,22 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
 
   return {
     limits: () => ({ maxTimeoutMs }),
+    /**
+     * Stops every command this driver has running and waits until their containers are removed
+     * (each removal is bounded by CONTAINER_REMOVAL_WAIT_MS, and so is the whole wait).
+     */
+    async close() {
+      const running = [...activeCommands];
+      for (const command of running) command.stop();
+      let bound: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.all(running.map((command) => command.settled)),
+        new Promise<void>((resolve) => {
+          bound = setTimeout(resolve, CONTAINER_REMOVAL_WAIT_MS);
+        }),
+      ]);
+      clearTimeout(bound);
+    },
     openSession: sessions.openSession,
     execInSession: sessions.execInSession,
     spawnInSession: sessions.spawnInSession!,
@@ -1152,186 +834,74 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
     closeSession: sessions.closeSession,
     reapExpiredSessions: sessions.reapExpiredSessions,
     async exec(request: RunnerExecRequest): Promise<RunnerExecResult> {
-      if (typeof request.command !== 'string' || request.command.trim().length === 0) {
-        throw new Error('Docker runner exec command must be a non-empty string.');
-      }
-      if (request.workspace !== undefined && request.baseDir !== undefined) {
-        throw new Error('Runner exec request cannot specify both "workspace" and "baseDir".');
-      }
-      if (request.cwd !== undefined) {
-        assertSafeRelativePath(request.cwd);
-      }
-
-      const files = request.files ?? {};
-      for (const relPath of Object.keys(files)) {
-        assertSafeRelativePath(relPath);
-      }
-
-      const allowedRealRoots = resolveMountRoots(options.allowedMountRoots);
-
-      let wsSpec: RunnerWorkspaceSpec | undefined;
-      let effectiveBaseDir: string | undefined;
-      if (request.workspace !== undefined) {
-        assertSafeWorkspaceName(request.workspace);
-        wsSpec = configuredWorkspaces[request.workspace];
-        if (!wsSpec) {
-          throw Object.assign(new Error(`Unknown sandbox workspace "${request.workspace}".`), {
-            code: CODE_UNKNOWN_RUNNER_WORKSPACE,
-          });
-        }
-        effectiveBaseDir = resolveAllowedHostDir(wsSpec.baseDir, allowedRealRoots, false);
-      } else if (request.baseDir !== undefined) {
-        effectiveBaseDir = resolveAllowedHostDir(request.baseDir, allowedRealRoots, true);
-      }
-
-      const effectiveImage = request.image?.trim() || wsSpec?.image?.trim() || defaultImage;
-      assertSafeImageRef(effectiveImage, 'Docker');
-      if (allowedImages && !allowedImages.has(effectiveImage)) {
-        throw new Error(`Docker image "${effectiveImage}" is not on the allowedImages list.`);
-      }
-
-      const validatedMounts: RunnerMountSpec[] = [];
-      const relativeMountTargets = new Set<string>();
-      const seenTargets = new Set<string>();
-      const registerMounts = (list: readonly RunnerMountSpec[] | undefined, requireRootCheck: boolean): void => {
-        for (const m of list ?? []) {
-          assertSafeMountTarget(m.target);
-          const containerTarget = m.target.startsWith('/') ? m.target : `/workspace/${m.target}`;
-          if (seenTargets.has(containerTarget)) {
-            throw new Error(`Duplicate sandbox mount target "${m.target}".`);
-          }
-          seenTargets.add(containerTarget);
-          const readOnly = m.readOnly !== false;
-          if (m.strategy !== undefined && m.strategy !== 'copy' && m.strategy !== 'link') {
-            throw new Error(`Invalid sandbox mount strategy "${String(m.strategy)}".`);
-          }
+      const plan = planOneShotRun(request, oneShot, {
+        name: 'Docker runner',
+        checkMount: (m, readOnly) => {
           if (m.strategy === 'link' && !readOnly) {
             throw new Error('Sandbox mount strategy "link" requires readOnly: true.');
           }
           if (!readOnly && !allowWritableMounts) {
             throw new Error('Writable sandbox mounts require allowWritableMounts: true.');
           }
-          const realHost = resolveAllowedHostDir(m.hostPath, allowedRealRoots, requireRootCheck);
-          validatedMounts.push({ hostPath: realHost, target: m.target, readOnly });
-          if (!m.target.startsWith('/')) {
-            relativeMountTargets.add(m.target);
-          }
-        }
-      };
-      registerMounts(wsSpec?.mounts, false);
-      registerMounts(request.mounts, true);
+        },
+      });
 
-      // A non-finite limit (NaN, Infinity) falls back to the default instead of disabling it (review #43).
-      const timeoutMs = Math.max(
-        1,
-        Math.min(finiteOr(request.timeoutMs, DEFAULT_TIMEOUT_MS), maxTimeoutMs)
-      );
-      const maxOutputBytes = Math.max(0, finiteOr(request.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES));
-      const workDir = mkdtempSync(join(tmpdir(), 'neusym-docker-run-'));
-      const startedMs = Date.now();
+      const effectiveImage = plan.image?.trim() || plan.workspace?.image?.trim() || defaultImage;
+      assertSafeImageRef(effectiveImage, 'Docker');
+      if (allowedImages && !allowedImages.has(effectiveImage)) {
+        throw new Error(`Docker image "${effectiveImage}" is not on the allowedImages list.`);
+      }
+      if (plan.signal?.aborted) return notStartedResult();
+
+      // Relative mount targets are empty folders in the work tree; docker binds the host folders there.
+      const work = prepareOneShotWorkDir(plan, oneShot, {
+        prefix: 'neusym-docker-run-',
+        relativeMounts: 'mount-points',
+      });
+      // Stopped by the caller's signal or by close(); either way the container is removed.
+      const stopRun = new AbortController();
+      const onCallerAbort = (): void => stopRun.abort();
+      plan.signal?.addEventListener('abort', onCallerAbort, { once: true });
 
       try {
-        const baselineHashes = new Map<string, string>();
-        const useBaseExcludes = request.replaceDefaultExcludes !== true && wsSpec?.replaceDefaultExcludes !== true;
-        const excludeDirs = new Set<string>([
-          ...(useBaseExcludes ? defaultExcludeDirs : []),
-          ...(wsSpec?.excludeDirs ?? []),
-          ...(request.excludeDirs ?? []),
-        ]);
-        const excludePatterns = [...extraSecretFilePatterns, ...(wsSpec?.excludePatterns ?? [])];
-
-        if (effectiveBaseDir !== undefined) {
-          snapshotDirectory({
-            srcRoot: effectiveBaseDir,
-            destRoot: workDir,
-            excludeDirs,
-            excludePatterns,
-            relativeMountTargets,
-            baselineHashes,
-          });
-        }
-
-        for (const [relPath, content] of Object.entries(files)) {
-          const full = join(workDir, relPath);
-          mkdirSync(dirname(full), { recursive: true });
-          const buf = Buffer.from(content, 'utf8');
-          writeFileSync(full, buf);
-          if (effectiveBaseDir === undefined) {
-            baselineHashes.set(relPath, sha256(buf));
-          }
-        }
-
-        for (const relTarget of relativeMountTargets) {
-          rmSync(join(workDir, relTarget), { recursive: true, force: true });
-          mkdirSync(join(workDir, relTarget), { recursive: true });
-        }
-
-        if (request.cwd !== undefined) {
-          const cwdPath = join(workDir, request.cwd);
-          if (!existsSync(cwdPath) || !statSync(cwdPath).isDirectory()) {
-            throw new Error(`Sandbox cwd "${request.cwd}" does not exist as a directory.`);
-          }
-        }
-
         const containerName = newContainerName('run');
         const runAs = await runAsUser();
-        const envFile = writeDockerEnvFile(request.env);
+        const envFile = writeDockerEnvFile(plan.env);
         let outcome: DockerSpawnResult;
         try {
           const dockerArgs = buildDockerRunArgs({
-            workDir,
+            workDir: work.workDir,
             network,
             containerName,
             ...(runtime !== undefined ? { runtime } : {}),
             image: effectiveImage,
-            command: request.command,
-            args: request.args ?? [],
+            command: plan.command,
+            args: plan.args,
             ...(envFile.path !== undefined ? { envFile: envFile.path } : {}),
             memory,
             cpus,
             pidsLimit,
             tmpfsSize,
-            ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
-            ...(validatedMounts.length > 0 ? { mounts: validatedMounts } : {}),
+            ...(plan.cwd !== undefined ? { cwd: plan.cwd } : {}),
+            ...(plan.mounts.length > 0 ? { mounts: plan.mounts } : {}),
             ...(runAs !== undefined ? { user: runAs } : {}),
           });
-          outcome = await execFn(dockerArgs, { timeoutMs, maxOutputBytes, workDir });
+          outcome = await trackCommand(
+            () => stopRun.abort(),
+            execFn(dockerArgs, {
+              timeoutMs: plan.timeoutMs,
+              maxOutputBytes: plan.maxOutputBytes,
+              workDir: work.workDir,
+              signal: stopRun.signal,
+            })
+          );
         } finally {
           envFile.cleanup();
         }
-        // A timed-out run's workspace is not trusted for patches: the container may have been
-        // stopped mid-write, or not at all if its removal failed (review #35).
-        const useBasePatchIgnores =
-          request.replaceDefaultPatchIgnores !== true && wsSpec?.replaceDefaultPatchIgnores !== true;
-        const patchResult =
-          request.extractPatch && !outcome.timedOut
-          ? collectPatchDiff({
-              workDir,
-              baselineHashes,
-              ignoreDirs: new Set([
-                ...(useBasePatchIgnores ? defaultPatchIgnoreDirs : []),
-                ...(wsSpec?.patchIgnoreDirs ?? []),
-                ...excludeDirs,
-                ...(request.patchIgnoreDirs ?? []),
-              ]),
-              relativeMountTargets,
-              maxPatchFileBytes,
-              maxPatchTotalBytes,
-            })
-          : undefined;
-
-        return {
-          ...outcome,
-          durationMs: Math.max(0, Date.now() - startedMs),
-          ...(patchResult !== undefined
-            ? {
-                patches: patchResult.patches,
-                ...(patchResult.patchesTruncated ? { patchesTruncated: true } : {}),
-              }
-            : {}),
-        };
+        return work.finish(outcome, { stopped: stopRun.signal.aborted });
       } finally {
-        rmSync(workDir, { recursive: true, force: true });
+        plan.signal?.removeEventListener('abort', onCallerAbort);
+        work.dispose();
       }
     },
   };

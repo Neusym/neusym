@@ -22,8 +22,19 @@ export interface StoredActiveRulePointer {
   readonly activatedBy?: string;
 }
 
+/**
+ * The candidate versions bound for one shadow trace (`setShadowRuleTableOverride`), at most one per
+ * table name, so a bundle with several tables replays all of them. No `tenantId` field: the
+ * document is not one of the tenant's tables (`by_tenant`).
+ */
+export interface StoredShadowOverrides {
+  readonly kind: 'shadow';
+  readonly traceId: string;
+  readonly candidates: readonly { readonly name: string; readonly ruleTableVersionId: string }[];
+  readonly updatedAtMs: number;
+}
+
 export interface RulesRuntime {
   readonly handles: RuntimeHandles;
   readonly staticTables: readonly DeclarativeRuleTable[];
-  readonly shadowOverrides: Map<string, string>;
 }

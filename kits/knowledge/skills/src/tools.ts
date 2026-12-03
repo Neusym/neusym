@@ -1,4 +1,4 @@
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { TOOLS_PORT, type ToolRawResult, type ToolsPort } from '@neusym/contract-tools';
 import type { RuntimeContext } from '@neusym/sdk';
 import { SKILL_RUN_TOOL, SKILL_TOOL_PREFIX } from './constants.js';
@@ -35,7 +35,7 @@ async function runSkillScript(
     ...(script.files !== undefined ? { files: script.files } : {}),
     ...(typeof input === 'string' ? { env: { SKILL_INPUT: input } } : {}),
   });
-  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
   const stdout = secrets ? secrets.redactText(ctx, res.stdout) : res.stdout;
   const stderr = secrets ? secrets.redactText(ctx, res.stderr) : res.stderr;
   return {

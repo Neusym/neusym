@@ -11,7 +11,7 @@ import type { WorkerPoolRuntime } from './types.js';
  * The queue's settled dead job ids, trimmed to the jobs in `dead` (the queue's whole dead listing):
  * an id the queue no longer lists is never looked up again, and one it still lists is never forgotten.
  */
-const settledIn = (rt: WorkerPoolRuntime, q: string, dead: readonly QueueJob[]): Set<string> => {
+export const settledIn = (rt: WorkerPoolRuntime, q: string, dead: readonly QueueJob[]): Set<string> => {
   let settledIds = rt.settledDeadJobs.get(q);
   if (settledIds === undefined) {
     settledIds = new Set<string>();
@@ -25,7 +25,7 @@ const settledIn = (rt: WorkerPoolRuntime, q: string, dead: readonly QueueJob[]):
 };
 
 /** Newest death first (a dead job never changes again, so `updatedAt` is when it died). */
-const newestDeathFirst = (a: QueueJob, b: QueueJob): number =>
+export const newestDeathFirst = (a: QueueJob, b: QueueJob): number =>
   (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
 
 /**

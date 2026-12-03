@@ -580,7 +580,7 @@ describe('@neusym/server extended routes (proposals, releases, evals, diagnostic
 
     const booted = await openServerWorkspace(dir, { fallbackRoot: repoRoot, env: {} });
     const intake = booted.kernel.requirePort<IntakePort>(INTAKE_PORT);
-    intake.registerTrustedProducer('github', 'prod-secret-gh');
+    await intake.registerTrustedProducer(booted.kernel.createContext({ tenantId: 't1' }), 'github', 'prod-secret-gh');
     const nowMs = 1_767_225_600_000;
     const clock = { nowMs: () => nowMs, nowIso: () => new Date(nowMs).toISOString() };
     const opToken = 'tok-op';

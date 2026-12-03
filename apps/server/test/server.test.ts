@@ -3,8 +3,10 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { A2A_PORT } from '@neusym/contract-a2a';
 import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
 import { IDENTITY_PORT, type IdentityDriver } from '@neusym/contract-identity';
+import { EVENT_ROUTER_PORT } from '@neusym/contract-event-router';
 import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
 import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@neusym/contract-scheduler';
@@ -88,7 +90,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     const crmProducerToken = 'prod_crm_secret';
 
     const intake = ws.kernel.requirePort<IntakePort>(INTAKE_PORT);
-    intake.registerTrustedProducer('crm', crmProducerToken);
+    await intake.registerTrustedProducer(ws.kernel.createContext({ tenantId: 'tenant-a' }), 'crm', crmProducerToken);
 
     const srv = createOperatorServer({
       kernel: ws.kernel,
@@ -447,6 +449,96 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     }
   });
 
+  it('answers 202 with a run handle when a run outlasts syncRunWaitMs, and keeps the kernel leased until it ends', async () => {
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-server-sync-wait-'));
+    writeFileSync(
+      join(wsDir, 'workspace.json'),
+      JSON.stringify({
+        level: 'review',
+        profile: 'test',
+        kits: ['intake', 'tasks', 'harness', 'tool-gateway', 'secrets', 'budget', 'tenancy', 'injection-guard'].map(
+          (id) => `@neusym/kit-${id}@0.1.0`
+        ),
+        grants: { systemStore: ['tenancy'] },
+      })
+    );
+    // The first run's model call waits for the test; the second answers at once.
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: {
+        model: {
+          turns: [
+            async () => {
+              await answered;
+              return { modelId: 'scripted', text: 'slow answer', toolCalls: [], usage: { inputTokens: 1, outputTokens: 1 }, finishReason: 'stop' };
+            },
+            { text: 'quick answer' },
+          ],
+        },
+        vault: { env: {} },
+      },
+    });
+    let leased = 0;
+    const workspace = {
+      kernel: ws.kernel,
+      acquire: () => {
+        leased++;
+        let released = false;
+        return {
+          kernel: ws.kernel,
+          release: () => {
+            if (!released) leased--;
+            released = true;
+          },
+        };
+      },
+    };
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      workspace,
+      syncRunWaitMs: 100,
+      tokens: { 'tok-op': { tenantId: 'tenant-a', actorId: 'op', roles: ['operator'] } },
+    });
+    const auth = { authorization: 'Bearer tok-op', 'content-type': 'application/json' };
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const slow = await fetch(`${url}/tasks`, { method: 'POST', headers: auth, body: JSON.stringify({ prompt: 'slow', run: true }) });
+      assert.equal(slow.status, 202);
+      const going = (await slow.json()) as {
+        task: { id: string; status: string; activeRunId?: string };
+        sessionId: string;
+        run: { taskId: string; status: string; runId?: string };
+      };
+      assert.equal(slow.headers.get('location'), `/tasks/${going.task.id}`);
+      assert.equal(going.task.status, 'running');
+      assert.ok(going.sessionId.startsWith('sess_'));
+      assert.deepEqual(going.run, { taskId: going.task.id, status: 'running', runId: going.task.activeRunId });
+      assert.equal(leased, 1, 'the request answered, but its run still holds the kernel');
+
+      answer();
+      const deadline = Date.now() + 3_000;
+      let task = going.task;
+      while (task.status === 'running' && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+        task = ((await (await fetch(`${url}/tasks/${going.task.id}`, { headers: auth })).json()) as { task: typeof task }).task;
+      }
+      assert.equal(task.status, 'completed');
+      while (leased > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(leased, 0, 'the lease ends with the run');
+
+      // A run that ends within the wait is answered as before.
+      const quick = await fetch(`${url}/tasks`, { method: 'POST', headers: auth, body: JSON.stringify({ prompt: 'quick', run: true }) });
+      assert.equal(quick.status, 201);
+      assert.equal(((await quick.json()) as { task: { status: string } }).task.status, 'completed');
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
   it('authenticates Bearer requests through @neusym/driver-identity-local-token (identity@1)', async () => {
     const wsDir = createTempCommitWorkspace();
     const ws = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot });
@@ -712,6 +804,92 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     }
   });
 
+  it('serves the public agent card of the tenant it is told to, and refuses to guess one', async () => {
+    const asked: string[] = [];
+    const a2a = {
+      getAgentCard: async (ctx: { tenantId: string }) => {
+        asked.push(ctx.tenantId);
+        return { protocolVersion: '1.0', name: `card of ${ctx.tenantId}` };
+      },
+    };
+    const kernel = {
+      getPort: (port: string) => (port === A2A_PORT ? a2a : undefined),
+      createContext: (input: { tenantId: string; actorId: string }) => ({ tenantId: input.tenantId, actorId: input.actorId }),
+    } as unknown as Parameters<typeof createOperatorServer>[0]['kernel'];
+    // No tenant named: the server never picks one ("default" may be some customer's tenant).
+    assert.throws(() => createOperatorServer({ kernel, exposePublicAgentCard: true }), /publicAgentCardTenantId/);
+    assert.throws(() => createOperatorServer({ kernel, exposePublicAgentCard: true, publicAgentCardTenantId: ' ' }), /publicAgentCardTenantId/);
+
+    const srv = createOperatorServer({ kernel, exposePublicAgentCard: true, publicAgentCardTenantId: 'acme' });
+    const { url } = await srv.listen(0, '127.0.0.1');
+    try {
+      const res = await fetch(`${url}/.well-known/agent-card.json`);
+      assert.equal(res.status, 200);
+      assert.equal(((await res.json()) as { name: string }).name, 'card of acme');
+      assert.deepEqual(asked, ['acme']);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('never echoes why a reload or an event route registration failed, except a route the kit refused', async () => {
+    const leaky = (message: string, code?: string) => Object.assign(new Error(message), code !== undefined ? { code } : {});
+    let failNext: Error = leaky('route x');
+    const router = {
+      registerRoute: async () => {
+        throw failNext;
+      },
+    };
+    const kernel = {
+      getPort: (port: string) => (port === EVENT_ROUTER_PORT ? router : undefined),
+      createContext: (input: { tenantId: string; actorId?: string }) => ({ ...input, traceId: 'tr-1' }),
+    } as unknown as Parameters<typeof createOperatorServer>[0]['kernel'];
+    const internal: unknown[] = [];
+    const srv = createOperatorServer({
+      kernel,
+      tokens: { admin: { tenantId: 't1', actorId: 'ops', roles: ['operator', 'platform_admin'] } },
+      reloadWorkspace: async () => {
+        throw leaky("Cannot find package '@acme/kit-secret-sauce' imported from /srv/neusym/envs/acme/workspace.json");
+      },
+      onInternalError: (err) => internal.push(err),
+    });
+    const { url } = await srv.listen(0, '127.0.0.1');
+    const post = async (path: string, body?: unknown) => {
+      const res = await fetch(`${url}${path}`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer admin', 'content-type': 'application/json' },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+      return { status: res.status, body: (await res.json()) as { error: string; message: string } };
+    };
+    const route = { id: 'r1', description: 'd', mode: 'rule', on: 'x.happened', target: { promptTemplate: 'p' } };
+    try {
+      const reload = await post('/admin/reload');
+      assert.deepEqual([reload.status, reload.body.error], [400, 'RELOAD_FAILED']);
+      assert.doesNotMatch(reload.body.message, /srv|acme|secret-sauce/);
+
+      // The store failing under the registration: a 500 the client learns nothing from.
+      failNext = leaky('SQLITE_CANTOPEN: unable to open database file /srv/neusym/tenants/t1/state.db', 'ERR_SQLITE_ERROR');
+      const storeDown = await post('/event-routes', route);
+      assert.deepEqual([storeDown.status, storeDown.body.error, storeDown.body.message], [500, 'INTERNAL_ERROR', 'Internal server error.']);
+      assert.equal(internal.length, 1);
+      assert.match((internal[0] as Error).message, /SQLITE_CANTOPEN/);
+
+      // A failure with no code at all is no route refusal either.
+      failNext = leaky('connect ECONNREFUSED 10.0.0.7:5432');
+      const uncoded = await post('/event-routes', route);
+      assert.deepEqual([uncoded.status, uncoded.body.message], [500, 'Internal server error.']);
+
+      // A route the kit refused keeps its reason: the operator's own input, and how to fix it.
+      failNext = leaky('event-router: route "r1" must declare "on" or a non-empty "onAny" list.', 'INVALID_EVENT_ROUTE');
+      const refused = await post('/event-routes', route);
+      assert.deepEqual([refused.status, refused.body.error], [400, 'INVALID_EVENT_ROUTE']);
+      assert.match(refused.body.message, /must declare "on"/);
+    } finally {
+      await srv.close();
+    }
+  });
+
   it('review #21: a failed request never unbinds a session another request already used', async () => {
     const wsDir = createTempCommitWorkspace();
     const ws = await openServerWorkspace(wsDir, {
@@ -723,18 +901,19 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     const slowFailure = new Promise<void>((resolve) => (failSlow = resolve));
     let slowBound!: () => void;
     const slowStarted = new Promise<void>((resolve) => (slowBound = resolve));
-    const realTasks = ws.kernel.requirePort<TasksPort>(TASKS_PORT);
-    const tasks = new Proxy(realTasks, {
+    // POST /tasks admits through intake@1 when it is loaded, as here: its admission is what fails.
+    const realIntake = ws.kernel.requirePort<IntakePort>(INTAKE_PORT);
+    const intake = new Proxy(realIntake, {
       get(target, prop, receiver) {
         const value = Reflect.get(target, prop, receiver) as unknown;
-        if (prop !== 'createTask') return typeof value === 'function' ? value.bind(target) : value;
-        return async (ctx: Parameters<TasksPort['createTask']>[0], input: Parameters<TasksPort['createTask']>[1]) => {
-          if (input.prompt === 'slow-fail') {
+        if (prop !== 'admit') return typeof value === 'function' ? value.bind(target) : value;
+        return async (ctx: Parameters<IntakePort['admit']>[0], trigger: Parameters<IntakePort['admit']>[1]) => {
+          if (trigger.prompt === 'slow-fail') {
             slowBound();
             await slowFailure;
             throw new Error('task store unavailable');
           }
-          return target.createTask(ctx, input);
+          return target.admit(ctx, trigger);
         };
       },
     });
@@ -742,7 +921,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       get(target, prop, receiver) {
         const value = Reflect.get(target, prop, receiver) as unknown;
         if (prop === 'getPort' || prop === 'requirePort') {
-          return (port: string) => (port === TASKS_PORT ? tasks : (value as (p: string) => unknown).call(target, port));
+          return (port: string) => (port === INTAKE_PORT ? intake : (value as (p: string) => unknown).call(target, port));
         }
         return typeof value === 'function' ? value.bind(target) : value;
       },
@@ -802,7 +981,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     assert.ok(ws.kernel.getPort<IdentityDriver>(IDENTITY_PORT), 'expected openServerWorkspace to load identity@1');
 
     const intake = ws.kernel.requirePort<IntakePort>(INTAKE_PORT);
-    intake.registerTrustedProducer('stripe', 'prod_stripe');
+    await intake.registerTrustedProducer(ws.kernel.createContext({ tenantId: 'tenant-id' }), 'stripe', 'prod_stripe');
 
     const srv = createOperatorServer({
       kernel: ws.kernel,
@@ -1230,7 +1409,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       }),
       'tenant-a'
     );
-    assert.equal(registerWebhookProducers(ws.kernel, webhooks), 1);
+    assert.equal(await registerWebhookProducers(ws.kernel, webhooks), 1);
 
     const srv = createOperatorServer({
       kernel: ws.kernel,
@@ -1593,7 +1772,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       clock: fakeClock,
       runtimeOverrides: { model: { turns: [{ text: 'ok' }] }, vault: { env: {} } },
     });
-    assert.equal(registerWebhookProducers(ws.kernel, parsed), 1);
+    assert.equal(await registerWebhookProducers(ws.kernel, parsed), 1);
     const srv = createOperatorServer({ kernel: ws.kernel, clock: fakeClock, webhooks: parsed });
     try {
       const { url } = await srv.listen(0, '127.0.0.1');

@@ -76,6 +76,7 @@
       },
       "allowedMountRoots": {
         "type": "array",
+        "x-resolvePathArray": true,
         "items": {
           "type": "string",
           "minLength": 1
@@ -120,6 +121,7 @@
           "properties": {
             "baseDir": {
               "type": "string",
+              "x-resolvePath": true,
               "minLength": 1
             },
             "image": {
@@ -165,6 +167,7 @@
                 "properties": {
                   "hostPath": {
                     "type": "string",
+                    "x-resolvePath": true,
                     "minLength": 1
                   },
                   "target": {
@@ -196,6 +199,7 @@
       },
       "sessionRootDir": {
         "type": "string",
+        "x-resolvePath": true,
         "minLength": 1
       },
       "sessionTtlMs": {
@@ -215,6 +219,7 @@
       },
       "allowedRelaySocketDirs": {
         "type": "array",
+        "x-resolvePathArray": true,
         "default": [],
         "items": {
           "type": "string",

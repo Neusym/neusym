@@ -36,6 +36,7 @@
       },
       "allowedMountRoots": {
         "type": "array",
+        "x-resolvePathArray": true,
         "items": {
           "type": "string",
           "minLength": 1
@@ -67,6 +68,7 @@
       },
       "sessionRootDir": {
         "type": "string",
+        "x-resolvePath": true,
         "minLength": 1
       },
       "sessionTtlMs": {
@@ -117,6 +119,7 @@
           "properties": {
             "baseDir": {
               "type": "string",
+              "x-resolvePath": true,
               "minLength": 1
             },
             "image": {
@@ -162,6 +165,7 @@
                 "properties": {
                   "hostPath": {
                     "type": "string",
+                    "x-resolvePath": true,
                     "minLength": 1
                   },
                   "target": {

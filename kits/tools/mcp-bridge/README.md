@@ -26,7 +26,7 @@ Schema-pinned Model Context Protocol (MCP) tool bridge connecting operator-decla
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `defaultTimeoutMs` | `integer` | `30000` | No | Default timeout in milliseconds passed to mcp-transport callTool. *(min: 100, max: 300000)* |
-| `schemaPinCacheMs` | `integer` | `0` | No | How long in milliseconds a verified remote schema hash is cached per (tenant, server, tool). 0 (default) re-verifies before every call. *(min: 0, max: 3600000)* |
+| `schemaPinCacheMs` | `integer` | `0` | No | How long in milliseconds a verified remote schema hash is cached per (tenant, server, tool). 0 (default) re-verifies before every call. A process caches at most 10,000 pins and drops the oldest first. *(min: 0, max: 3600000)* |
 | `tools` | `object[]` | `[]` | No | Pinned remote MCP tools registered onto tools@1 with operator-authored Neusym input schemas and remote schema SHA-256 hashes. |
 
 ### Per-tool options (`tools[]`)

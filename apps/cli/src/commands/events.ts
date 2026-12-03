@@ -1,0 +1,98 @@
+// `neusym events`, `session` and `sessions`: the event log and the sessions it records.
+
+import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@neusym/contract-diagnostics';
+import type { EventQuery } from '@neusym/kernel';
+import {
+  renderDeliveryFailures,
+  renderEvents,
+  renderFailureRecords,
+  renderSession,
+  renderSessions,
+} from '../render.js';
+import type { WorkspaceSession } from '../session.js';
+import { type CommandResult, type ParsedArgs, one, all, positiveInt, requirePort, json } from './common.js';
+
+/** Events `neusym events` lists when no `--limit` is given. */
+const DEFAULT_EVENT_LIMIT = 200;
+
+/**
+ * `neusym events <dir> [--run id] [--task id] [--trace id] [--cause eventId] [--type t]... [--after seq]
+ * [--limit n] [--json]`, `neusym events <dir> --failures [--json]`, or
+ * `neusym events <dir> --redeliver [--consumer id] [--seq n]... [--json]`
+ */
+export async function listEvents(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
+  if (args.switches.has('failures')) {
+    const failures = await session.kernel.listDeliveryFailures(session.tenantId);
+    return args.switches.has('json') ? json(failures) : { exitCode: 0, stdout: renderFailureRecords(failures) };
+  }
+  if (args.switches.has('redeliver')) {
+    const seqs = all(args, 'seq').map((raw) => {
+      const n = Number(raw);
+      if (!Number.isInteger(n) || n < 1) throw new Error(`--seq must be a positive integer, got "${raw}".`);
+      return n;
+    });
+    const consumerId = one(args, 'consumer');
+    const report = await session.kernel.redeliverDeadLetters(session.tenantId, {
+      ...(consumerId !== undefined ? { consumerId } : {}),
+      ...(seqs.length > 0 ? { seqs } : {}),
+    });
+    const exitCode = report.failed > 0 ? 1 : 0;
+    if (args.switches.has('json')) return { exitCode, stdout: JSON.stringify(report, null, 2) };
+    const failures = report.failures ?? [];
+    if (report.delivered === 0 && failures.length === 0) return { exitCode, stdout: 'No dead-lettered events to redeliver.' };
+    return {
+      exitCode,
+      stdout: [`redelivered ${report.delivered} dead-lettered event(s)`, ...renderDeliveryFailures(failures)].join('\n'),
+    };
+  }
+  const limit = positiveInt(args, 'limit') ?? DEFAULT_EVENT_LIMIT;
+  const afterRaw = one(args, 'after');
+  const afterSeq = afterRaw === undefined ? undefined : Number(afterRaw);
+  if (afterSeq !== undefined && (!Number.isInteger(afterSeq) || afterSeq < 0)) {
+    throw new Error(`--after must be a non-negative integer, got "${afterRaw}".`);
+  }
+  const query: EventQuery = {
+    limit,
+    ...(afterSeq !== undefined ? { afterSeq } : {}),
+    ...(all(args, 'type').length > 0 ? { types: all(args, 'type') } : {}),
+  };
+  for (const [flag, key] of [
+    ['run', 'runId'],
+    ['task', 'taskId'],
+    ['trace', 'traceId'],
+    ['cause', 'causationId'],
+    ['session', 'sessionId'],
+  ] as const) {
+    const value = one(args, flag);
+    if (value !== undefined) query[key] = value;
+  }
+  const events = await session.kernel.readEvents(session.tenantId, query);
+  if (args.switches.has('json')) return json(events);
+  const more = events.length === limit ? `\n(first ${limit}; continue with --after ${events.at(-1)!.seq})` : '';
+  return { exitCode: 0, stdout: renderEvents(events) + more };
+}
+
+/**
+ * `neusym session <dir> <sessionId> [--limit n] [--full] [--json]`: one session from start to end, its
+ * summary (with `diagnostics`), its event timeline and the span tree of every trace it made.
+ */
+export async function showSession(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
+  const sessionId = args.positionals[0];
+  if (sessionId === undefined) throw new Error('Usage: neusym session <dir> <sessionId> [--limit n] [--full] [--json]');
+  const limit = positiveInt(args, 'limit') ?? DEFAULT_EVENT_LIMIT;
+  const summary = await session.port<DiagnosticsPort>(DIAGNOSTICS_PORT)?.getSession(session.newContext(), sessionId);
+  const events = await session.kernel.readEvents(session.tenantId, { sessionId, limit });
+  const spans = await session.readSpans({ sessionId });
+  if (!summary && events.length === 0 && spans.length === 0) return { exitCode: 1, stdout: `No recorded session "${sessionId}".` };
+  if (args.switches.has('json')) return json({ sessionId, summary, events, spans });
+  const more = events.length === limit ? `\n(first ${limit} events; see the rest with neusym events --session ${sessionId} --after ${events.at(-1)!.seq})` : '';
+  return { exitCode: 0, stdout: renderSession(sessionId, summary, events, spans, { full: args.switches.has('full') }) + more };
+}
+
+/** `neusym sessions <dir> [--limit n] [--json]`: recorded sessions, most recent first. */
+export async function listSessions(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
+  const diagnostics = requirePort<DiagnosticsPort>(session, DIAGNOSTICS_PORT);
+  const limit = positiveInt(args, 'limit');
+  const sessions = await diagnostics.listSessions(session.newContext(), limit !== undefined ? { limit } : {});
+  return args.switches.has('json') ? json(sessions) : { exitCode: 0, stdout: renderSessions(sessions) };
+}

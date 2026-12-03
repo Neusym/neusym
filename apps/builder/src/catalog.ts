@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
+import { resolvePackagePath } from '@neusym/loader';
 import type { AuthorityLevel, LevelPolicy, RequiredPhaseSocket } from '@neusym/sdk';
 
 /** The kit sections, in the order the board and the written workspace file list them. */
@@ -11,10 +12,6 @@ export const LEVELS: readonly AuthorityLevel[] = ['review', 'draft', 'execute', 
 
 /** The kits that run tasks: an environment that runs agents needs exactly one of them. */
 export const EXECUTOR_PORT = 'executor@1';
-
-// Every @neusym kit is either open source under this license or Enterprise Edition. The check names the
-// open license, not the EE one, so the public repository never points at a license file it does not ship.
-const OSS_LICENSE = 'Apache-2.0';
 
 export interface KitConfigOption {
   readonly name: string;
@@ -53,6 +50,11 @@ export interface KitCatalog {
   byId(id: string): KitInfo | undefined;
   /** The kit a workspace `kits` entry names (`@neusym/kit-x`, `@neusym/kit-x@0.1.0`), if installed. */
   bySpec(spec: string): KitInfo | undefined;
+  /**
+   * The version of package `name` installed where the catalog looked (any package, not only a
+   * kit: `@neusym/cli`, a driver), the nearest copy first; `undefined` when none is.
+   */
+  versionOf(name: string): string | undefined;
 }
 
 function readJson(path: string): Record<string, unknown> {
@@ -69,12 +71,41 @@ export function packageOfSpec(spec: string): string {
   return at > 0 ? spec.slice(0, at) : spec;
 }
 
-function sectionOf(realDir: string): Section {
+function knownSection(name: string | undefined): Section | undefined {
+  return (SECTIONS as readonly string[]).includes(name ?? '') ? (name as Section) : undefined;
+}
+
+/**
+ * A kit's section, from its package.json: `repository.directory` is `kits/<section>/<id>` for every
+ * open-source @neusym kit (the licensing check holds it to the kit's folder), and an installed
+ * package keeps it. A package that names no directory (an Enterprise kit, whose source is not in
+ * the public repository) is placed by its folder when that is a checkout's kits/<section>/<id>;
+ * any other kit is `other`.
+ */
+function sectionOf(pkg: Record<string, unknown>, realDir: string): Section {
+  const repo = pkg.repository;
+  const declared = repo !== null && typeof repo === 'object' ? (repo as { directory?: unknown }).directory : undefined;
+  if (typeof declared === 'string') {
+    const m = /^kits\/([^/]+)\/[^/]+\/?$/.exec(declared.replace(/\\/g, '/'));
+    return knownSection(m?.[1]) ?? 'other';
+  }
   // In a checkout kits live at kits/<section>/<id>; an installed package carries no section.
   const parts = realDir.split(sep);
   const i = parts.lastIndexOf('kits');
-  const name = i >= 0 ? parts[i + 1] : undefined;
-  return (SECTIONS as readonly string[]).includes(name ?? '') ? (name as Section) : 'other';
+  return (i >= 0 && i === parts.length - 3 ? knownSection(parts[i + 1]) : undefined) ?? 'other';
+}
+
+/**
+ * A kit's edition, from its package.json `license`. An SPDX license expression (`Apache-2.0`,
+ * `MIT`, `(MIT OR Apache-2.0)`) is open source. A reference to a license file (`SEE LICENSE IN
+ * <file>`, how Enterprise Edition packages name theirs), `UNLICENSED`, or no license is a license
+ * to agree to first: `ee`, which the board marks and the baseline picks last. Every @neusym kit is
+ * either open source or Enterprise Edition, and the rule names no license file, so the public
+ * repository never points at a license file it does not ship.
+ */
+function editionOf(license: unknown): 'oss' | 'ee' {
+  const text = typeof license === 'string' ? license.trim() : '';
+  return text.length === 0 || /^UNLICENSED$/i.test(text) || /^SEE LICENSE IN\b/i.test(text) ? 'ee' : 'oss';
 }
 
 function readKit(pkgDir: string): KitInfo | undefined {
@@ -84,6 +115,8 @@ function readKit(pkgDir: string): KitInfo | undefined {
   const kit = readJson(kitPath);
   const pkg = readJson(pkgPath);
   if (typeof kit.id !== 'string' || typeof pkg.name !== 'string' || typeof pkg.version !== 'string') return undefined;
+  // A kit.json of some other tool is no kit manifest: a kit's manifest names its version, needs and ports.
+  if (typeof kit.version !== 'string' || typeof kit.needs !== 'object' || kit.needs === null || !Array.isArray(kit.provides)) return undefined;
   const needs = (kit.needs ?? {}) as { minLevel?: string };
   const requests = (kit.requests ?? {}) as Record<string, unknown>;
   const props = ((kit.configSchema as { properties?: Record<string, Record<string, unknown>> } | undefined)?.properties) ?? {};
@@ -93,8 +126,8 @@ function readKit(pkgDir: string): KitInfo | undefined {
     packageName: pkg.name,
     version: pkg.version,
     spec: `${pkg.name}@${pkg.version}`,
-    section: sectionOf(realDir),
-    edition: pkg.license === OSS_LICENSE ? 'oss' : 'ee',
+    section: sectionOf(pkg, realDir),
+    edition: editionOf(pkg.license),
     summary: typeof pkg.description === 'string' ? pkg.description : '',
     minLevel: (LEVELS as readonly string[]).includes(needs.minLevel ?? '') ? (needs.minLevel as AuthorityLevel) : 'review',
     provides: strings(kit.provides),
@@ -116,40 +149,103 @@ function readKit(pkgDir: string): KitInfo | undefined {
   };
 }
 
-/** Every `node_modules/@neusym` folder Node would search from `dir`: `dir` and each folder above it. */
-function scopeDirsFrom(dir: string): string[] {
+/** Every `node_modules` folder Node would search from `dir`: `dir`'s, then each one above (none inside a node_modules). */
+function nodeModulesFrom(dir: string): string[] {
   const out: string[] = [];
   let cur = resolve(dir);
   for (;;) {
-    out.push(join(cur, 'node_modules', '@neusym'));
+    if (basename(cur) !== 'node_modules') out.push(join(cur, 'node_modules'));
     const up = dirname(cur);
     if (up === cur) return out;
     cur = up;
   }
 }
 
+/** The package folders directly in a `node_modules` folder, by name: `<name>` and `@<scope>/<name>`. */
+function packagesIn(nodeModules: string): { readonly name: string; readonly dir: string }[] {
+  const out: { name: string; dir: string }[] = [];
+  for (const entry of readdirSync(nodeModules).sort()) {
+    if (entry.startsWith('.')) continue;
+    if (!entry.startsWith('@')) {
+      out.push({ name: entry, dir: join(nodeModules, entry) });
+      continue;
+    }
+    const scope = join(nodeModules, entry);
+    let subs: string[];
+    try {
+      subs = readdirSync(scope).sort();
+    } catch {
+      continue; // a file or a dangling link where a scope folder would be
+    }
+    for (const sub of subs) if (!sub.startsWith('.')) out.push({ name: `${entry}/${sub}`, dir: join(scope, sub) });
+  }
+  return out;
+}
+
+/**
+ * Whether the loader finds this folder's kit.json for `name` from where the folder is installed:
+ * the package exports `./kit.json` (or has no `exports`), is installed under its own name, and no
+ * nearer copy shadows it. This is the test the loader applies, so the board offers only kits that
+ * a workspace listing `name` can plan.
+ */
+function loaderFindsKit(name: string, pkgDir: string, nodeModules: string): boolean {
+  try {
+    return realpathSync(resolvePackagePath(name, 'kit.json', dirname(nodeModules))) === realpathSync(join(pkgDir, 'kit.json'));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The kits installed where a workspace in `workspaceDir` resolves packages from (its `node_modules`
- * folders, then each fallback root's). A catalog is discovery, so it lists folders; planning and
- * booting still resolve each kit by package name.
+ * folders, then those Node searches from each fallback root, as the loader does). A kit is any
+ * package, in any scope or none, whose kit.json the loader resolves by the package's name; the
+ * nearest copy of a package, and the first package with a kit id, win. A catalog is discovery, so
+ * it lists folders; planning and booting still resolve each kit by package name.
  */
 export function loadKitCatalog(workspaceDir: string, fallbackRoots: readonly string[] = []): KitCatalog {
   const byPackage = new Map<string, KitInfo>();
-  const scopes = [...scopeDirsFrom(workspaceDir), ...fallbackRoots.map((r) => join(resolve(r), 'node_modules', '@neusym'))];
-  for (const scope of scopes) {
-    if (!existsSync(scope)) continue;
-    for (const entry of readdirSync(scope).sort()) {
-      if (!entry.startsWith('kit-')) continue;
-      const name = `@neusym/${entry}`;
-      if (byPackage.has(name)) continue;
-      const info = readKit(join(scope, entry));
-      if (info) byPackage.set(name, info);
+  const ids = new Set<string>();
+  const folders = [...new Set([workspaceDir, ...fallbackRoots].flatMap(nodeModulesFrom))];
+  for (const nodeModules of folders) {
+    if (!existsSync(nodeModules)) continue;
+    for (const { name, dir } of packagesIn(nodeModules)) {
+      if (byPackage.has(name) || !existsSync(join(dir, 'kit.json'))) continue;
+      let info: KitInfo | undefined;
+      try {
+        info = readKit(dir);
+      } catch {
+        continue; // unreadable JSON: not a kit the loader could load either
+      }
+      if (!info || info.packageName !== name || ids.has(info.id) || !loaderFindsKit(name, dir, nodeModules)) continue;
+      byPackage.set(name, info);
+      ids.add(info.id);
     }
   }
-  return catalogOf([...byPackage.values()]);
+  const versions = new Map<string, string | undefined>();
+  const installedVersion = (name: string): string | undefined => {
+    if (!versions.has(name)) {
+      let found: string | undefined;
+      for (const nodeModules of folders) {
+        const path = join(nodeModules, name, 'package.json');
+        if (!existsSync(path)) continue;
+        try {
+          const v = readJson(path).version;
+          found = typeof v === 'string' ? v : undefined;
+        } catch {
+          found = undefined;
+        }
+        break;
+      }
+      versions.set(name, found);
+    }
+    return versions.get(name);
+  };
+  return catalogOf([...byPackage.values()], installedVersion);
 }
 
-export function catalogOf(list: readonly KitInfo[]): KitCatalog {
+/** A catalog of `list`; `installedVersion` answers `versionOf` for packages that are not one of its kits. */
+export function catalogOf(list: readonly KitInfo[], installedVersion: (name: string) => string | undefined = () => undefined): KitCatalog {
   const kits = [...list].sort((a, b) => SECTIONS.indexOf(a.section) - SECTIONS.indexOf(b.section) || a.id.localeCompare(b.id));
   const ids = new Map(kits.map((k) => [k.id, k]));
   const pkgs = new Map(kits.map((k) => [k.packageName, k]));
@@ -157,6 +253,7 @@ export function catalogOf(list: readonly KitInfo[]): KitCatalog {
     kits,
     byId: (id) => ids.get(id),
     bySpec: (spec) => pkgs.get(packageOfSpec(spec)),
+    versionOf: (name) => pkgs.get(name)?.version ?? installedVersion(name),
   };
 }
 

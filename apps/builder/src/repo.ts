@@ -97,18 +97,31 @@ export function renderReadme(d: Draft, catalog: KitCatalog, notes: ProjectNotes,
   return `${out.join('\n')}\n`;
 }
 
-/** The environment's package.json: its `@neusym/*` dependencies and the plan, run and lock scripts. */
+/**
+ * The environment's package.json: its `@neusym/*` dependencies and the plan, run and lock scripts.
+ * Each dependency asks for the version installed where the builder planned the environment (a
+ * caret range from it), so `npm install` in the new repository gets what the plan was run against.
+ * A package installed nowhere the catalog looked (the plan cannot have passed with it) asks for any
+ * version.
+ */
 export function renderPackageJson(d: Draft, catalog: KitCatalog, plan: PlanResult | undefined, notes: ProjectNotes): string {
-  const deps: Record<string, string> = { '@neusym/cli': '^0.1.0' };
-  if (d.profile === 'test' || d.profile === 'local') deps['@neusym/profiles'] = '^0.1.0';
+  const range = (name: string): string => {
+    const version = catalog.versionOf(name);
+    return version !== undefined ? `^${version}` : '*';
+  };
+  const deps: Record<string, string> = { '@neusym/cli': range('@neusym/cli') };
+  if (d.profile === 'test' || d.profile === 'local') deps['@neusym/profiles'] = range('@neusym/profiles');
   for (const id of draftKitIds(d, catalog)) {
     const kit = catalog.byId(id)!;
     deps[kit.packageName] = `^${kit.version}`;
   }
-  if (plan?.ok) for (const driverId of Object.values(plan.drivers)) deps[`@neusym/driver-${driverId}`] = '^0.1.0';
+  if (plan?.ok) for (const driverId of Object.values(plan.drivers)) deps[`@neusym/driver-${driverId}`] = range(`@neusym/driver-${driverId}`);
   for (const b of Object.values(d.bindingOverrides)) {
     const driver = (b as { driver?: unknown }).driver;
-    if (typeof driver === 'string' && driver.startsWith('@neusym/driver-')) deps[driver.replace(/@[^@/]+$/, '')] = '^0.1.0';
+    if (typeof driver === 'string' && driver.startsWith('@neusym/driver-')) {
+      const name = driver.replace(/@[^@/]+$/, '');
+      deps[name] = range(name);
+    }
   }
   const slug = basename(d.dir).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '') || 'neusym-environment';
   const pkg = {

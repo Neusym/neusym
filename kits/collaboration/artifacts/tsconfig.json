@@ -15,13 +15,16 @@
       "path": "../../../contracts/blobs"
     },
     {
-      "path": "../../../contracts/secrets"
+      "path": "../../../contracts/redactor"
     },
     {
       "path": "../../../contracts/tasks"
     },
     {
       "path": "../../../contracts/tools"
+    },
+    {
+      "path": "../../../libs/kit-helpers"
     },
     {
       "path": "../../../core/testkit"

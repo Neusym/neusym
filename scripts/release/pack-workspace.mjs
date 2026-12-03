@@ -6,6 +6,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { computePackageDigest, versionSatisfies } from '../../core/loader/dist/src/index.js';
+import { orphanedBuildOutputs } from './build-outputs.mjs';
 
 const execFileAsync = promisify(execFile);
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -180,6 +181,15 @@ async function packOne(entry) {
     if (p === 'src' || p.startsWith('src/') || p === 'dist/test' || p.startsWith('dist/test/')) {
       throw new Error(`${rel}: packed tarball includes forbidden path "${p}".`);
     }
+  }
+  // A dist/ file no source produces (built from a source since deleted or renamed) is stale and
+  // must not ship. `npm run pack:*` builds into empty build folders; this also catches a pack run
+  // by hand over an old build.
+  const orphans = orphanedBuildOutputs(packedPaths, (file) => existsSync(join(dir, file)));
+  if (orphans.length > 0) {
+    throw new Error(
+      `${rel}: packed tarball includes build output no source produces: ${orphans.join(', ')} (run npm run clean && npm run build, as npm run pack:* does).`
+    );
   }
   if (!packedPaths.has(LICENSE_FILE[entry.edition])) {
     throw new Error(`${rel}: packed tarball is missing its ${LICENSE_FILE[entry.edition]} file.`);

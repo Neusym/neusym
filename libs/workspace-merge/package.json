@@ -1,0 +1,33 @@
+{
+  "name": "@neusym/lib-workspace-merge",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "description": "Deterministic 3-way merges of workspace files: a line merge, and a merge by top-level entity for JSON, JavaScript/TypeScript, Python, Go, Rust, YAML and SQL, with exported-symbol extraction and write-scope checks.",
+  "dependencies": {
+    "@neusym/sdk": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "libs/workspace-merge"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/libs/workspace-merge#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
+  "files": [
+    "dist/src"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

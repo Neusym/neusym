@@ -9,7 +9,7 @@
     "telemetry@1"
   ],
   "optional": [
-    "secrets@1"
+    "redactor@1"
   ],
   "owns": [],
   "collections": [],
@@ -35,7 +35,7 @@
         "default": true
       },
       "eventPayloads": {
-        "description": "Include event payloads, redacted through secrets@1 when bound (only for work whose capture is content).",
+        "description": "Include event payloads, redacted through redactor@1 when bound (only for work whose capture is content).",
         "type": "boolean",
         "default": true
       },

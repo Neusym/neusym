@@ -188,6 +188,9 @@ export interface ModelRouterPort {
   /**
    * Binds an inactive candidate route version for shadow-mode evaluation under `ctx.traceId`
    * without mutating the live route. Pass `undefined` to clear. Ignored in live mode.
+   * Candidates of several routes may be bound for one trace; a provider may refuse a second version
+   * of a route already bound there, and should keep bindings where every process sharing the store
+   * sees them.
    */
   setShadowRouteOverride?(ctx: RuntimeContext, routeVersionId: string | undefined): Promise<void>;
   recordBanditSample?(ctx: RuntimeContext, input: RecordBanditSampleInput): Promise<ModelRouteBanditStats>;

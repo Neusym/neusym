@@ -105,6 +105,26 @@ export class MemoryQueue implements QueueDriver {
     };
   }
 
+  /**
+   * Deletes done and dead jobs of every queue last updated more than `olderThanMs` ago (on the
+   * injected clock, which stamps `updatedAt`) and returns how many went. Open jobs are never touched.
+   */
+  async pruneCompleted(olderThanMs: number): Promise<number> {
+    if (!Number.isFinite(olderThanMs) || olderThanMs < 0) {
+      throw new Error(`pruneCompleted olderThanMs must be a non-negative number, got ${olderThanMs}.`);
+    }
+    const cutoffIso = new Date(this.options.clock.nowMs() - olderThanMs).toISOString();
+    const before = this.jobs.length;
+    // In place, keeping enqueue order
+    let kept = 0;
+    for (const job of this.jobs) {
+      if ((job.status === 'done' || job.status === 'dead') && job.updatedAt < cutoffIso) continue;
+      this.jobs[kept++] = job;
+    }
+    this.jobs.length = kept;
+    return before - kept;
+  }
+
   private notifyQueue(queue: string): void {
     const set = this.subscribers.get(queue);
     if (!set) return;

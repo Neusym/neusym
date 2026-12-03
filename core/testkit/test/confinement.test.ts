@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
+import { runInDelivery, runInGuardPhase } from '@neusym/kernel';
 import {
   EMPTY_CONFIG_SCHEMA,
   narrowestCapture,
@@ -282,6 +283,137 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
     }
   });
 
+  it('binds every element of a batch read once by index: no own map, subclass, proxy or hole gets past it', async () => {
+    class BatchProbe extends Probe {
+      received: unknown;
+      add(docs: unknown): number {
+        this.received = docs;
+        return (docs as unknown[]).length;
+      }
+    }
+    let driver!: BatchProbe;
+    const batchProbe: DriverDefinition<BatchProbe> = {
+      ...(probeDriver as unknown as DriverDefinition<BatchProbe>),
+      contract: {
+        port: PROBE_PORT,
+        kind: 'driver',
+        members: ['add'],
+        readMembers: [],
+        tenantBinding: { add: { arg: 0, field: 'tenantId', each: true } },
+      },
+      create: (env) => (driver = new BatchProbe(env.requireDriver<StoreSlot>('store@1'))),
+    };
+    let prober!: RuntimeHandles;
+    const h = await boot([probeKit((x) => (prober = x))], {
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['probe', batchProbe],
+      ]),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const port = prober.requirePort<{ add(c: RuntimeContext, docs: unknown): number }>(PROBE_PORT);
+      const mismatch = { code: 'CONTEXT_TENANT_MISMATCH' };
+      const foreign = [{ id: 'x', tenantId: 't2' }];
+      /** What the driver got must be a plain array of copies, each bound to the context's tenant. */
+      const boundCopies = (expected: number): void => {
+        const got = driver.received as Record<string, unknown>[];
+        assert.equal(Object.getPrototypeOf(got), Array.prototype, 'a plain array, not the caller\'s');
+        assert.equal(got.length, expected);
+        for (let i = 0; i < got.length; i++) {
+          assert.ok(Object.hasOwn(got, i), `element ${i} is there`);
+          assert.equal(got[i]!.tenantId, 't1');
+        }
+      };
+
+      // An own `map` that hands back the foreign items unbound.
+      const ownMap = [{ id: 'a' }] as unknown as { map: unknown };
+      ownMap.map = () => foreign;
+      assert.equal(port.add(ctx, ownMap), 1);
+      boundCopies(1);
+
+      // A subclass whose `map` does the same.
+      class Sneaky extends Array<Record<string, unknown>> {
+        override map<U>(): U[] {
+          return foreign as unknown as U[];
+        }
+      }
+      const sneaky = new Sneaky();
+      sneaky.push({ id: 'b' });
+      assert.equal(port.add(ctx, sneaky), 1);
+      boundCopies(1);
+      assert.throws(() => port.add(ctx, Sneaky.from(foreign)), mismatch);
+
+      // A proxy that shows the check one element and the driver another is read once per index.
+      let reads = 0;
+      const shifting = new Proxy([{ id: 'c' }], {
+        get(target, key, receiver) {
+          if (key === '0') return reads++ === 0 ? { id: 'c' } : { id: 'c', tenantId: 't2' };
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      assert.equal(port.add(ctx, shifting), 1);
+      boundCopies(1);
+      assert.equal(reads, 1);
+
+      // A hole (or a missing element) is refused, never handed on.
+      assert.throws(() => port.add(ctx, [{ id: 'd' }, , { id: 'e' }]), mismatch);
+      assert.throws(() => port.add(ctx, [{ id: 'd' }, undefined]), mismatch);
+      assert.throws(() => port.add(ctx, [null]), mismatch);
+      assert.throws(() => port.add(ctx, foreign), mismatch);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('names the kit that called a driver port with a bad context, not the first kit that asked for the port', async () => {
+    class EchoProbe extends Probe {
+      echo(tenantId: string): string {
+        return tenantId;
+      }
+    }
+    const echoProbe: DriverDefinition<EchoProbe> = {
+      ...(probeDriver as unknown as DriverDefinition<EchoProbe>),
+      contract: {
+        port: PROBE_PORT,
+        kind: 'driver',
+        members: ['echo'],
+        readMembers: ['echo'],
+        tenantBinding: { echo: { arg: 0 } },
+      },
+      create: (env) => new EchoProbe(env.requireDriver<StoreSlot>('store@1')),
+    };
+    let first!: RuntimeHandles;
+    let second!: RuntimeHandles;
+    const h = await boot([probeKit((x) => (first = x)), probeKit((x) => (second = x), { id: 'second-prober', collections: [], runs: [], events: { publishes: [], listens: [] } })], {
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['probe', echoProbe],
+      ]),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      type Echo = { echo(c: RuntimeContext, tenantId: string): string };
+      assert.equal(first.requirePort<Echo>(PROBE_PORT).echo(ctx, 't1'), 't1');
+      const forged = { tenantId: 't1' } as unknown as RuntimeContext;
+      assert.throws(
+        () => second.requirePort<Echo>(PROBE_PORT).echo(forged, 't1'),
+        (err: unknown) => {
+          const e = err as { code?: unknown; details?: { kitId?: unknown }; message: string };
+          return e.code === 'CONTEXT_NOT_ISSUED' && e.details?.kitId === 'second-prober' && e.message.includes('"second-prober"');
+        }
+      );
+      assert.throws(
+        () => first.requirePort<Echo>(PROBE_PORT).echo(forged, 't1'),
+        (err: unknown) => (err as { details?: { kitId?: unknown } }).details?.kitId === 'prober'
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('review #5: a guard may call only the read members of a driver port', async () => {
     class WritingProbe extends Probe {
       writes = 0;
@@ -343,6 +475,56 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
       assert.equal(driver.writes, 0);
       // Outside a guard the same method works.
       assert.equal(prober.requirePort<KitDriverPort<WritingProbe>>(PROBE_PORT).poke(ctx), 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a host that re-enters a guard phase or delivery depth after a hop gets the kernel checks of that frame', async () => {
+    class WritingProbe extends Probe {
+      writes = 0;
+      poke(): number {
+        return ++this.writes;
+      }
+    }
+    const writingProbe: DriverDefinition<WritingProbe> = {
+      ...(probeDriver as unknown as DriverDefinition<WritingProbe>),
+      contract: {
+        port: PROBE_PORT,
+        kind: 'driver',
+        members: ['ping', 'poke'],
+        readMembers: ['ping'],
+        tenantBinding: { ping: 'none', poke: 'none' },
+      },
+      create: (env) => new WritingProbe(env.requireDriver<StoreSlot>('store@1')),
+    };
+    let prober!: RuntimeHandles;
+    const h = await boot([probeKit((x) => (prober = x))], {
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['probe', writingProbe],
+      ]),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const probe = prober.requirePort<KitDriverPort<WritingProbe>>(PROBE_PORT);
+      const frame = { point: 'probe.check', kitId: 'prober', stage: 'only' };
+      // A worker's call back arrives outside the guard's async chain: re-entered, it is read-only.
+      assert.throws(() => runInGuardPhase(frame, () => probe.poke(ctx)), { code: 'PHASE1_WRITE_FORBIDDEN' });
+      assert.equal(runInGuardPhase(frame, () => probe.ping(ctx)), 'pong');
+      await assert.rejects(
+        runInGuardPhase(frame, () =>
+          prober.storeFor(ctx).commit({ writes: [{ kind: 'put', collection: 'probe_docs', id: 'x', data: {} }] })
+        ),
+        { code: 'PHASE1_WRITE_FORBIDDEN' }
+      );
+      // ... and a call back made while handling a delivery commits at least that deep.
+      const res = await runInDelivery(3, () =>
+        prober.storeFor(ctx).commit({ events: [{ type: 'probe.noted', source: 'prober', traceId: ctx.traceId, payload: {} }] })
+      );
+      assert.equal(res.events[0]!.depth, 3);
+      assert.equal(probe.poke(ctx), 1, 'outside the frame the same call works');
     } finally {
       await h.stop();
     }

@@ -1,16 +1,18 @@
 import {
   SEARCH_INDEX_CONTRACT,
-  buildWeightedTermFrequencies,
-  computeBm25Score,
   isDocumentVisibleToScope,
   normalizeSearchIndexDocument,
-  tokenizeSearchIndexText,
   type SearchIndexCountFilter,
   type SearchIndexDocument,
   type SearchIndexDriver,
   type SearchIndexHit,
   type SearchIndexQuery,
 } from '@neusym/contract-search-index';
+import {
+  buildWeightedTermFrequencies,
+  computeBm25Score,
+  tokenizeSearchIndexText,
+} from '@neusym/lib-search-bm25';
 import type { DriverDefinition, DriverManifest } from '@neusym/sdk';
 import driverJson from '../driver.json' with { type: 'json' };
 

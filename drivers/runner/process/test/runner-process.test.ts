@@ -15,8 +15,13 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { buildRunnerContractCases, buildRunnerSessionContractCases, CODE_FENCE_STALE } from '@neusym/contract-runner';
-import { applySessionArchiveToDir } from '@neusym/driver-runner-docker';
+import {
+  buildRunnerContractCases,
+  buildRunnerSessionContractCases,
+  CODE_FENCE_STALE,
+  type RunnerMountSpec,
+} from '@neusym/contract-runner';
+import { applySessionArchiveToDir } from '@neusym/lib-runner-sessions';
 import { createProcessRunnerDriver } from '../src/index.js';
 
 describe('@neusym/driver-runner-process (runner@1 contract)', () => {
@@ -221,6 +226,31 @@ describe('@neusym/driver-runner-process (runner@1 contract)', () => {
   });
 });
 
+describe('@neusym/driver-runner-process (close)', () => {
+  it('close() stops a running one-shot exec and the processes it started', async () => {
+    const runner = createProcessRunnerDriver({ testOnly: true });
+    const started = Date.now();
+    // The command starts a grandchild in its process group, then waits.
+    const running = runner.exec({
+      command: process.execPath,
+      args: [
+        '-e',
+        "require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{stdio:'inherit'});setTimeout(()=>{},30000)",
+      ],
+      timeoutMs: 60_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await runner.close?.();
+    const res = await Promise.race([
+      running,
+      new Promise<'still running'>((resolve) => setTimeout(() => resolve('still running'), 10_000).unref()),
+    ]);
+    assert.notEqual(res, 'still running', 'close() left the one-shot command running');
+    assert.equal((res as { timedOut: boolean }).timedOut, false);
+    assert.ok(Date.now() - started < 10_000);
+  });
+});
+
 describe('@neusym/driver-runner-process (streamed output)', () => {
   it('passes a character split across two output chunks to onStdout whole', async () => {
     const root = mkdtempSync(join(tmpdir(), 'neusym-proc-utf8-'));
@@ -311,7 +341,7 @@ describe('@neusym/driver-runner-process (session takeover)', () => {
     }
   });
 
-  it('supports zero-copy read-only link mount strategy preserving internal symlinks without leaking into archives or patches', async () => {
+  it('materializes a read-only link mount without a host alias, preserving internal symlinks and leaking into neither archives nor patches', async () => {
     const root = mkdtempSync(join(tmpdir(), 'neusym-proc-link-mount-'));
     try {
       const baseDir = join(root, 'base');
@@ -349,11 +379,14 @@ describe('@neusym/driver-runner-process (session takeover)', () => {
           command: process.execPath,
           args: [
             '-e',
-            "const fs=require('fs');const isLink=fs.lstatSync('assets').isSymbolicLink();const txt=fs.readFileSync('assets/alias.txt','utf8');fs.writeFileSync('out.txt',txt);console.log(JSON.stringify({isLink,txt}));",
+            "const fs=require('fs');const isLink=fs.lstatSync('assets').isSymbolicLink();const aliasIsLink=fs.lstatSync('assets/alias.txt').isSymbolicLink();const txt=fs.readFileSync('assets/alias.txt','utf8');fs.writeFileSync('out.txt',txt);fs.writeFileSync('assets/real/clause.txt','overwritten');fs.writeFileSync('assets/dropped.txt','x');console.log(JSON.stringify({isLink,aliasIsLink,txt}));",
           ],
         });
         assert.equal(res.exitCode, 0, res.stderr);
-        assert.deepEqual(JSON.parse(res.stdout.trim()), { isLink: true, txt: 'linked-clause-v1' });
+        assert.deepEqual(JSON.parse(res.stdout.trim()), { isLink: false, aliasIsLink: true, txt: 'linked-clause-v1' });
+        // Writes into the read-only mount never reach the host folder.
+        assert.equal(readFileSync(join(sharedRefDir, 'real/clause.txt'), 'utf8'), 'linked-clause-v1');
+        assert.equal(existsSync(join(sharedRefDir, 'dropped.txt')), false);
 
         const archive = await runner.exportSessionArchive!({
           tenantId: 't1',
@@ -370,7 +403,7 @@ describe('@neusym/driver-runner-process (session takeover)', () => {
           command: process.execPath,
           args: [
             '-e',
-            "const fs=require('fs');console.log(fs.readFileSync('ref/alias.txt','utf8'));fs.writeFileSync('note.txt','ok');",
+            "const fs=require('fs');console.log(fs.readFileSync('ref/alias.txt','utf8'));fs.writeFileSync('note.txt','ok');fs.writeFileSync('ref/real/clause.txt','overwritten');",
           ],
           baseDir,
           mounts: [{ hostPath: sharedRefDir, target: 'ref', readOnly: true, strategy: 'link' }],
@@ -379,6 +412,7 @@ describe('@neusym/driver-runner-process (session takeover)', () => {
         assert.equal(execRes.exitCode, 0, execRes.stderr);
         assert.equal(execRes.stdout.trim(), 'linked-clause-v1');
         assert.deepEqual(execRes.patches?.map((p) => p.path), ['note.txt']);
+        assert.equal(readFileSync(join(sharedRefDir, 'real/clause.txt'), 'utf8'), 'linked-clause-v1');
 
         // 3. Writable link mount is rejected in both openSession and exec
         await assert.rejects(
@@ -406,6 +440,95 @@ describe('@neusym/driver-runner-process (session takeover)', () => {
         await runner.close?.();
       }
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('@neusym/driver-runner-process (a request is read once)', () => {
+  /** A mount whose target reads `first` once, and `then` every time after. */
+  const shiftingMount = (hostPath: string, first: string, then: string): RunnerMountSpec => {
+    let reads = 0;
+    return {
+      hostPath,
+      readOnly: true,
+      get target() {
+        return reads++ === 0 ? first : then;
+      },
+    };
+  };
+
+  it('writes only the files whose paths it checked, and lays out only the mount targets it checked', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-proc-read-once-'));
+    const escapeName = `neusym-escape-${process.pid}-${Date.now()}.txt`;
+    const victim = mkdtempSync(join(tmpdir(), 'neusym-victim-'));
+    writeFileSync(join(victim, 'keep.txt'), 'host file', 'utf8');
+    const runner = createProcessRunnerDriver({ testOnly: true, allowedMountRoots: [root] });
+    try {
+      const ref = join(root, 'ref');
+      mkdirSync(ref);
+      writeFileSync(join(ref, 'r.txt'), 'ref', 'utf8');
+      // Lists "ok.txt" the first time its keys are read, and a path out of the work tree after that.
+      let keyReads = 0;
+      const files = new Proxy({} as Record<string, string>, {
+        ownKeys: () => (keyReads++ === 0 ? ['ok.txt'] : ['ok.txt', `../${escapeName}`]),
+        getOwnPropertyDescriptor: () => ({ value: 'x', enumerable: true, configurable: true, writable: true }),
+        get: () => 'x',
+      });
+      const res = await runner.exec({
+        command: process.execPath,
+        args: ['-e', "process.stdout.write(require('fs').readdirSync('.').sort().join(','))"],
+        files,
+        mounts: [shiftingMount(ref, 'ref', `../${victim.split('/').pop()!}`)],
+      });
+      assert.equal(res.exitCode, 0, res.stderr);
+      assert.equal(res.stdout, 'ok.txt,ref');
+      assert.equal(existsSync(join(tmpdir(), escapeName)), false, 'a file was written outside the work tree');
+      assert.equal(readFileSync(join(victim, 'keep.txt'), 'utf8'), 'host file', 'a host folder was replaced');
+    } finally {
+      await runner.close?.();
+      rmSync(join(tmpdir(), escapeName), { force: true });
+      rmSync(victim, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('opens a session at the mount targets it checked', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-proc-read-once-ses-'));
+    const runner = createProcessRunnerDriver({
+      testOnly: true,
+      allowedMountRoots: [root],
+      sessionRootDir: join(root, 'sessions'),
+    });
+    try {
+      const baseDir = join(root, 'base');
+      const ref = join(root, 'ref');
+      const victim = join(root, 'victim');
+      mkdirSync(baseDir);
+      mkdirSync(ref);
+      mkdirSync(victim);
+      writeFileSync(join(baseDir, 'a.txt'), 'a', 'utf8');
+      writeFileSync(join(victim, 'keep.txt'), 'host file', 'utf8');
+      // From <root>/sessions/<id>/work, "../../../victim" is <root>/victim.
+      const handle = await runner.openSession!({
+        tenantId: 't1',
+        sessionKey: 'read-once',
+        claimEpoch: 1,
+        baseDir,
+        mounts: [shiftingMount(ref, 'ref', '../../../victim')],
+      });
+      assert.equal(readFileSync(join(victim, 'keep.txt'), 'utf8'), 'host file', 'a host folder was replaced');
+      const ls = await runner.execInSession!({
+        tenantId: 't1',
+        sessionId: handle.sessionId,
+        claimEpoch: 1,
+        command: process.execPath,
+        args: ['-e', "process.stdout.write(require('fs').readdirSync('.').sort().join(','))"],
+      });
+      assert.equal(ls.stdout, 'a.txt,ref');
+      await runner.closeSession!({ tenantId: 't1', sessionId: handle.sessionId, claimEpoch: 1 });
+    } finally {
+      await runner.close?.();
       rmSync(root, { recursive: true, force: true });
     }
   });
