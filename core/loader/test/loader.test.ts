@@ -372,7 +372,8 @@ export default {
         /Duplicate connector id "conn-a"/
       );
 
-      // resolveDriverConfigPaths resolves relative allowedMountRoots & workspaces paths without mutating input
+      // The paths a driver's configSchema marks (x-resolvePath, x-resolvePathArray) resolve against the
+      // workspace, at any depth, without mutating the input; an unmarked string stays as it is.
       let capturedConfig: Record<string, unknown> | undefined;
       const fakeRunnerDef: DriverDefinition = {
         manifest: {
@@ -388,7 +389,9 @@ export default {
             type: 'object',
             additionalProperties: false,
             properties: {
-              allowedMountRoots: { type: 'array', items: { type: 'string' } },
+              allowedMountRoots: { type: 'array', 'x-resolvePathArray': true, items: { type: 'string' } },
+              path: { type: 'string', 'x-resolvePath': true },
+              label: { type: 'string' },
               workspaces: {
                 type: 'object',
                 additionalProperties: {
@@ -396,21 +399,21 @@ export default {
                   additionalProperties: false,
                   required: ['baseDir'],
                   properties: {
-                    baseDir: { type: 'string' },
+                    baseDir: { type: 'string', 'x-resolvePath': true },
                     mounts: {
                       type: 'array',
                       items: {
                         type: 'object',
                         additionalProperties: false,
                         required: ['hostPath', 'target'],
-                        properties: { hostPath: { type: 'string' }, target: { type: 'string' } },
+                        properties: { hostPath: { type: 'string', 'x-resolvePath': true }, target: { type: 'string' } },
                       },
                     },
                   },
                 },
               },
             },
-          },
+          } as DriverDefinition['manifest']['configSchema'],
         },
         create(_env, cfg) {
           capturedConfig = cfg;
@@ -419,6 +422,8 @@ export default {
       };
       const rawWsConfig = {
         allowedMountRoots: ['./roots'],
+        path: ':memory:',
+        label: './not-a-path',
         workspaces: {
           app: {
             baseDir: './repos/app',
@@ -442,6 +447,8 @@ export default {
       try {
         assert.deepEqual(capturedConfig, {
           allowedMountRoots: [resolve(dir, 'roots')],
+          path: ':memory:',
+          label: './not-a-path',
           workspaces: {
             app: {
               baseDir: resolve(dir, 'repos/app'),

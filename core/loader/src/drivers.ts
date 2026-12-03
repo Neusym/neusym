@@ -99,78 +99,67 @@ export function mergeProfileBinding(
   };
 }
 
-/** Config keys in driver manifests that hold filesystem paths relative to the workspace directory. */
-const DRIVER_PATH_CONFIG_KEYS: readonly string[] = ['path', 'file', 'rootDir', 'sessionRootDir'];
+/**
+ * The configSchema annotations that mark a filesystem path a driver's config holds: a string at a
+ * property marked `"x-resolvePath": true`, or each string of an array marked
+ * `"x-resolvePathArray": true`. Config validation ignores them; the loader resolves those paths
+ * against the workspace directory, so a relative path means the same from the CLI and the server,
+ * whatever folder they run in.
+ */
+const RESOLVE_PATH = 'x-resolvePath';
+const RESOLVE_PATH_ARRAY = 'x-resolvePathArray';
 
+type SchemaNode = Readonly<Record<string, unknown>>;
+
+/** A relative path resolved against `baseDir`; an absolute or empty one, or SQLite's `:memory:`, as it is. */
+function resolveConfigPath(value: unknown, baseDir: string): unknown {
+  return typeof value === 'string' && value.length > 0 && value !== ':memory:' && !isAbsolute(value)
+    ? resolve(baseDir, value)
+    : value;
+}
+
+/**
+ * `value` with the paths its schema marks resolved, at any depth (`properties`,
+ * `additionalProperties`, `items`). Copies only what changes: an unchanged value is returned as it
+ * is, and the caller's config is never written to.
+ */
+function resolveSchemaPaths(schema: SchemaNode | undefined, value: unknown, baseDir: string): unknown {
+  if (schema === undefined) return value;
+  if (schema[RESOLVE_PATH] === true) return resolveConfigPath(value, baseDir);
+  if (Array.isArray(value)) {
+    const items = isPlainObject(schema.items) ? schema.items : undefined;
+    const marked = schema[RESOLVE_PATH_ARRAY] === true;
+    if (!marked && items === undefined) return value;
+    let changed = false;
+    const next = value.map((entry) => {
+      const out = marked ? resolveConfigPath(entry, baseDir) : resolveSchemaPaths(items, entry, baseDir);
+      if (out !== entry) changed = true;
+      return out;
+    });
+    return changed ? next : value;
+  }
+  if (isPlainObject(value)) {
+    const properties = isPlainObject(schema.properties) ? schema.properties : {};
+    const additional = isPlainObject(schema.additionalProperties) ? schema.additionalProperties : undefined;
+    let next: Record<string, unknown> | undefined;
+    for (const [key, entry] of Object.entries(value)) {
+      const child = Object.hasOwn(properties, key) && isPlainObject(properties[key]) ? properties[key] : additional;
+      const out = resolveSchemaPaths(child, entry, baseDir);
+      if (out !== entry) (next ??= { ...value })[key] = out;
+    }
+    return next ?? value;
+  }
+  return value;
+}
+
+/** A driver's validated config with the paths its `configSchema` marks resolved against `baseDir`. */
 function resolveDriverConfigPaths(
   config: Record<string, unknown>,
+  configSchema: DriverManifest['configSchema'],
   baseDir: string | undefined
 ): Record<string, unknown> {
   if (!baseDir) return config;
-  let changed = false;
-  const out: Record<string, unknown> = { ...config };
-  for (const key of DRIVER_PATH_CONFIG_KEYS) {
-    const val = out[key];
-    if (typeof val === 'string' && val.length > 0 && val !== ':memory:' && !isAbsolute(val)) {
-      out[key] = resolve(baseDir, val);
-      changed = true;
-    }
-  }
-  for (const arrayKey of ['allowedMountRoots', 'allowedRelaySocketDirs'] as const) {
-    const rawArr = out[arrayKey];
-    if (Array.isArray(rawArr)) {
-      let arrChanged = false;
-      const nextArr = rawArr.map((entry) => {
-        if (typeof entry === 'string' && entry.length > 0 && !isAbsolute(entry)) {
-          arrChanged = true;
-          return resolve(baseDir, entry);
-        }
-        return entry;
-      });
-      if (arrChanged) {
-        out[arrayKey] = nextArr;
-        changed = true;
-      }
-    }
-  }
-  if (isPlainObject(out.workspaces)) {
-    let workspacesChanged = false;
-    const nextWorkspaces: Record<string, unknown> = {};
-    for (const [wsName, rawSpec] of Object.entries(out.workspaces)) {
-      if (!isPlainObject(rawSpec)) {
-        nextWorkspaces[wsName] = rawSpec;
-        continue;
-      }
-      let specChanged = false;
-      const nextSpec: Record<string, unknown> = { ...rawSpec };
-      if (typeof nextSpec.baseDir === 'string' && nextSpec.baseDir.length > 0 && !isAbsolute(nextSpec.baseDir)) {
-        nextSpec.baseDir = resolve(baseDir, nextSpec.baseDir);
-        specChanged = true;
-      }
-      if (Array.isArray(nextSpec.mounts)) {
-        let mountsChanged = false;
-        const nextMounts = nextSpec.mounts.map((rawMount) => {
-          if (!isPlainObject(rawMount)) return rawMount;
-          if (typeof rawMount.hostPath === 'string' && rawMount.hostPath.length > 0 && !isAbsolute(rawMount.hostPath)) {
-            mountsChanged = true;
-            return { ...rawMount, hostPath: resolve(baseDir, rawMount.hostPath) };
-          }
-          return rawMount;
-        });
-        if (mountsChanged) {
-          nextSpec.mounts = nextMounts;
-          specChanged = true;
-        }
-      }
-      nextWorkspaces[wsName] = specChanged ? nextSpec : rawSpec;
-      if (specChanged) workspacesChanged = true;
-    }
-    if (workspacesChanged) {
-      out.workspaces = nextWorkspaces;
-      changed = true;
-    }
-  }
-  return changed ? out : config;
+  return resolveSchemaPaths(configSchema as unknown as SchemaNode, config, baseDir) as Record<string, unknown>;
 }
 
 /**
@@ -277,7 +266,7 @@ export interface InstantiateDriversOptions {
   /** Driver definitions keyed by short port name (e.g. `store`, `bus`, `vault`, `model`). */
   definitions: ReadonlyMap<string, DriverDefinition>;
   bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
-  /** Workspace root used to resolve relative filesystem paths (`path`, `file`, `rootDir`) in driver configs. */
+  /** Workspace root the relative filesystem paths a driver's configSchema marks (`x-resolvePath`) resolve against. */
   baseDir?: string;
   clock: Clock;
   ids: IdGenerator;
@@ -366,7 +355,7 @@ export async function instantiateDriversFromProfile(
           `Invalid config for driver "${def.manifest.id}" (${portName}): ${cfgResult.errors.join('; ')}`
         );
       }
-      const resolvedConfig = resolveDriverConfigPaths(cfgResult.value, options.baseDir);
+      const resolvedConfig = resolveDriverConfigPaths(cfgResult.value, def.manifest.configSchema, options.baseDir);
 
       // Resolve declared secrets (`vault:KEY` required, `vault?:KEY` optional, `env:KEY` optional)
       const resolvedSecrets: Record<string, string> = {};

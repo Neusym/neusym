@@ -19,6 +19,7 @@
     "properties": {
       "file": {
         "type": "string",
+        "x-resolvePath": true,
         "minLength": 1
       }
     }
