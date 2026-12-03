@@ -33,6 +33,7 @@ import {
   DEFAULT_MAX_TIMEOUT_MS,
   DEFAULT_SESSION_TTL_MS,
   notStartedProcess,
+  notStartedResult,
   planOneShotRun,
   prepareOneShotWorkDir,
   type ExternalStructuredMerger,
@@ -850,12 +851,17 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
       if (allowedImages && !allowedImages.has(effectiveImage)) {
         throw new Error(`Docker image "${effectiveImage}" is not on the allowedImages list.`);
       }
+      if (plan.signal?.aborted) return notStartedResult();
 
       // Relative mount targets are empty folders in the work tree; docker binds the host folders there.
       const work = prepareOneShotWorkDir(plan, oneShot, {
         prefix: 'neusym-docker-run-',
         relativeMounts: 'mount-points',
       });
+      // Stopped by the caller's signal or by close(); either way the container is removed.
+      const stopRun = new AbortController();
+      const onCallerAbort = (): void => stopRun.abort();
+      plan.signal?.addEventListener('abort', onCallerAbort, { once: true });
 
       try {
         const containerName = newContainerName('run');
@@ -880,7 +886,6 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
             ...(plan.mounts.length > 0 ? { mounts: plan.mounts } : {}),
             ...(runAs !== undefined ? { user: runAs } : {}),
           });
-          const stopRun = new AbortController();
           outcome = await trackCommand(
             () => stopRun.abort(),
             execFn(dockerArgs, {
@@ -893,8 +898,9 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
         } finally {
           envFile.cleanup();
         }
-        return work.finish(outcome);
+        return work.finish(outcome, { stopped: stopRun.signal.aborted });
       } finally {
+        plan.signal?.removeEventListener('abort', onCallerAbort);
         work.dispose();
       }
     },

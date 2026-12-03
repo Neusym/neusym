@@ -340,6 +340,42 @@ describe('@neusym/driver-runner-docker (hardened offline container flags & patch
     assert.equal(res.patches, undefined);
   });
 
+  it('stops a one-shot run on its caller\'s signal, never starts one already aborted, and reports no patches', async () => {
+    let calls = 0;
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const runner = createDockerRunnerDriver({
+      // Stands in for the docker CLI: writes into the tree, then runs until its signal aborts.
+      execFn: (_args, { workDir, signal }) => {
+        calls++;
+        writeFileSync(join(workDir, 'half-written.txt'), 'partial', 'utf8');
+        started();
+        return new Promise((resolve) => {
+          signal?.addEventListener('abort', () => resolve({ ...ok(), exitCode: null }), { once: true });
+        });
+      },
+    });
+
+    const aborted = new AbortController();
+    aborted.abort();
+    const notStarted = await runner.exec({ command: 'node', extractPatch: true, signal: aborted.signal });
+    assert.equal(calls, 0, 'the container started although the signal was aborted');
+    assert.equal(notStarted.exitCode, null);
+    assert.equal(notStarted.timedOut, false);
+
+    const stop = new AbortController();
+    const run = runner.exec({ command: 'node', extractPatch: true, signal: stop.signal });
+    await running;
+    stop.abort();
+    const stopped = await run;
+    assert.equal(calls, 1);
+    assert.equal(stopped.exitCode, null);
+    assert.equal(stopped.timedOut, false);
+    assert.equal(stopped.patches, undefined, 'a stopped run reported the patches of its half-written tree');
+  });
+
   it('review #35: a timed-out run returns only after its container is removed', async () => {
     const binDir = mkdtempSync(join(tmpdir(), 'neusym-fake-docker-'));
     const marker = join(binDir, 'removed');

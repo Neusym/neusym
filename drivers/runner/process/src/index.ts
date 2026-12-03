@@ -83,8 +83,8 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
   let ephemeralSessionRoot: string | undefined;
   /** Running session commands per session, each with the claim epoch that started it. */
   const activeChildren = new Map<string, Map<ChildProcess, number>>();
-  /** Running one-shot `exec()` commands, stopped by `close()` like session commands. */
-  const oneShotChildren = new Set<ChildProcess>();
+  /** How to stop each running one-shot `exec()` command: `close()` stops them like session commands. */
+  const oneShotStops = new Set<() => void>();
   /** Forgets a session command that ended, and the session's entry once it has none left. */
   const untrackSessionChild = (sessionId: string, child: ChildProcess): void => {
     const running = activeChildren.get(sessionId);
@@ -334,8 +334,8 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
         for (const ch of children.keys()) killProcessTree(ch);
       }
       activeChildren.clear();
-      for (const ch of oneShotChildren) killProcessTree(ch);
-      oneShotChildren.clear();
+      for (const stop of oneShotStops) stop();
+      oneShotStops.clear();
       if (ephemeralSessionRoot) {
         rmSync(ephemeralSessionRoot, { recursive: true, force: true });
         ephemeralSessionRoot = undefined;
@@ -353,6 +353,7 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
           }
         },
       });
+      if (plan.signal?.aborted) return notStartedResult();
       const work = prepareOneShotWorkDir(plan, oneShot, {
         prefix: 'neusym-proc-run-',
         relativeMounts: 'private-copies',
@@ -367,6 +368,7 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
           ...(plan.env ?? {}),
         };
 
+        let stopped = false;
         const outcome = await new Promise<CommandOutcome>((resolvePromise, reject) => {
           // review #38: the command runs as the leader of its own process group, so a timeout kills
           // everything it started; killing the direct child alone left grandchildren holding the
@@ -379,7 +381,6 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
             stdio: ['ignore', 'pipe', 'pipe'],
             detached: groupKill,
           });
-          oneShotChildren.add(child);
 
           const output = captureOutput(plan.maxOutputBytes);
           child.stdout.on('data', output.stdout);
@@ -391,24 +392,37 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
             killProcessTree(child, groupKill);
           }, plan.timeoutMs);
 
-          child.once('error', (err) => {
+          // Stopped by the caller's signal or by close(): the whole group is killed, and the run
+          // reports a null exit code and no patches.
+          const stop = (): void => {
+            stopped = true;
+            killProcessTree(child, groupKill);
+          };
+          oneShotStops.add(stop);
+          plan.signal?.addEventListener('abort', stop, { once: true });
+
+          const cleanup = (): void => {
             clearTimeout(timer);
-            oneShotChildren.delete(child);
+            oneShotStops.delete(stop);
+            plan.signal?.removeEventListener('abort', stop);
+          };
+
+          child.once('error', (err) => {
+            cleanup();
             reject(err);
           });
 
           child.once('close', (code) => {
-            clearTimeout(timer);
-            oneShotChildren.delete(child);
+            cleanup();
             resolvePromise({
-              exitCode: code,
+              exitCode: stopped ? null : code,
               ...output.result(),
-              timedOut,
+              timedOut: timedOut && !stopped,
             });
           });
         });
 
-        return work.finish(outcome);
+        return work.finish(outcome, { stopped });
       } finally {
         work.dispose();
       }
