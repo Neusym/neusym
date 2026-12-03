@@ -3,10 +3,10 @@ import { existsSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detectColorDepth, processTerminal } from '@neusym/lib-tui-primitives';
+import { packageRoot } from '@neusym/loader';
 import { BuilderAgent } from './agent.js';
 import { BuilderApp } from './app.js';
 import { folderLabel, loadKitCatalog } from './catalog.js';
-import { packageRoot } from './package-root.js';
 import { DraftSession } from './session.js';
 import { tryInEnvironment } from './try.js';
 
