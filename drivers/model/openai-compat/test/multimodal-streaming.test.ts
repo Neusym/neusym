@@ -191,7 +191,7 @@ describe('@neusym/driver-model-openai-compat multimodal and streaming (R1-5A)', 
       req.on('end', () => {
         const model = (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { model: string }).model;
         res.writeHead(200, { 'content-type': 'text/event-stream' });
-        if (model === 'long') return trickle(res, 100, 6, 'data: [DONE]\n\n'); // 700 ms, never 250 ms silent
+        if (model === 'long') return trickle(res, 250, 12, 'data: [DONE]\n\n'); // over 3 s, never 2 s silent
         if (model === 'stall') return trickle(res, 50, 1, undefined); // one chunk, then silence
         if (model === 'forever') return trickle(res, 50, Number.MAX_SAFE_INTEGER, undefined);
         if (model === 'error-then-more') {
@@ -214,16 +214,17 @@ describe('@neusym/driver-model-openai-compat multimodal and streaming (R1-5A)', 
       const ask = (model: string) => ({ model, messages: [{ role: 'user' as const, content: 'hi' }], onStreamChunk: () => {} });
       const timeout = (pattern: RegExp) => (err: unknown) => isModelError(err) && err.code === 'MODEL_TIMEOUT' && pattern.test(err.message);
 
-      const long = await within(make(250).propose(ask('long'), makeCtx()), 3_000);
-      assert.equal(long.text, 'p1 p2 p3 p4 p5 p6 ');
+      // Timings leave room for a loaded machine: the stream outlasts timeoutMs, its gaps never near it.
+      const long = await within(make(2_000).propose(ask('long'), makeCtx()), 8_000);
+      assert.equal(long.text, 'p1 p2 p3 p4 p5 p6 p7 p8 p9 p10 p11 p12 ');
 
       await assert.rejects(
         within(make(5_000, { streamIdleTimeoutMs: 200 }).propose(ask('stall'), makeCtx()), 3_000),
         timeout(/sent nothing for 200ms/)
       );
       await assert.rejects(
-        within(make(250, { maxStreamMs: 1_000 }).propose(ask('forever'), makeCtx()), 4_000),
-        timeout(/ran past maxStreamMs \(1000ms\)/)
+        within(make(5_000, { streamIdleTimeoutMs: 1_000, maxStreamMs: 2_500 }).propose(ask('forever'), makeCtx()), 8_000),
+        timeout(/ran past maxStreamMs \(2500ms\)/)
       );
 
       await assert.rejects(
