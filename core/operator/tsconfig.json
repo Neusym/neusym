@@ -39,6 +39,9 @@
       "path": "../../contracts/intake"
     },
     {
+      "path": "../../contracts/jobs"
+    },
+    {
       "path": "../../contracts/model-router"
     },
     {
@@ -46,6 +49,9 @@
     },
     {
       "path": "../../contracts/policy"
+    },
+    {
+      "path": "../../contracts/queue"
     },
     {
       "path": "../../contracts/releases"
@@ -57,6 +63,9 @@
       "path": "../../contracts/rules"
     },
     {
+      "path": "../../contracts/saga"
+    },
+    {
       "path": "../../contracts/scopes"
     },
     {
@@ -64,6 +73,12 @@
     },
     {
       "path": "../../contracts/tasks"
+    },
+    {
+      "path": "../../contracts/timers"
+    },
+    {
+      "path": "../../contracts/workers"
     },
     {
       "path": "../../contracts/workspace-ui"
@@ -78,10 +93,16 @@
       "path": "../../drivers/bus/inproc"
     },
     {
+      "path": "../../drivers/queue/memory"
+    },
+    {
       "path": "../../kits/tasks/tasks"
     },
     {
       "path": "../../kits/tasks/intake"
+    },
+    {
+      "path": "../../kits/runtime/worker-pool"
     }
   ],
   "include": [
