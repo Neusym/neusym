@@ -7,9 +7,33 @@ import { POINT_DELEGATION_SPAWN } from '@neusym/contract-delegation';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
 import { EVENT_TASK_CHANGED, TASKS_PORT, type RunRecord, type TasksPort } from '@neusym/contract-tasks';
-import type { DriverDefinition, StoreSlot } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type StoreSlot } from '@neusym/sdk';
 import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import budgetKit from '../src/index.js';
+
+/** A kit that asks for `port` and keeps the facade the kernel hands it. */
+function probeKit(port: string, keep: (facade: unknown) => void): KitDefinition {
+  return {
+    manifest: {
+      id: 'probe-consumer',
+      version: '0.1.0',
+      needs: { minLevel: 'review' },
+      provides: [],
+      requires: [port],
+      optional: [],
+      owns: [],
+      collections: [],
+      runs: [],
+      contributes: [],
+      events: { publishes: [], listens: [] },
+      configSchema: EMPTY_CONFIG_SCHEMA,
+    },
+    create(handles) {
+      keep(handles.requirePort(port));
+      return {};
+    },
+  };
+}
 
 function drivers(): Map<string, DriverDefinition> {
   return new Map<string, DriverDefinition>([
@@ -55,6 +79,22 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   })) {
     it(`contract: ${tc.name}`, () => tc.run());
   }
+
+  it('hands kits setScopeBudget but never setKillSwitch, which only the host throws (hostMembers)', async () => {
+    let facade: BudgetPort | undefined;
+    const h = await bootKitInIsolation(budgetKit, {
+      driverDefinitions: drivers(),
+      extraKits: [probeKit(BUDGET_PORT, (p) => (facade = p as BudgetPort))],
+    });
+    try {
+      assert.equal(facade?.setKillSwitch, undefined);
+      // evals sets the budget of the scope its trial runs in.
+      assert.equal(typeof facade?.setScopeBudget, 'function');
+      assert.equal(typeof h.kernel.requirePort<BudgetPort>(BUDGET_PORT).setKillSwitch, 'function');
+    } finally {
+      await h.stop();
+    }
+  });
 
   it('enforces step/action/delegation budgets, kill switch, and idempotent model.called accounting', async () => {
     const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });

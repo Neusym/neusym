@@ -8,6 +8,8 @@ export const SECRETS_CONTRACT: PortContract = {
   port: SECRETS_PORT,
   kind: 'kit',
   capabilities: contractJson.capabilities,
+  /** Registering a credential ref is the host's: no kit names which vault key a target leases. */
+  hostMembers: contractJson.hostMembers,
   description: contractJson.description,
 };
 
@@ -32,6 +34,11 @@ export interface LeasedCredential {
 }
 
 export interface SecretsPort {
+  /**
+   * Registers (or replaces) the credential ref for `ref.target`, so a lease for that target leases
+   * `ref.vaultKey`. Host only (`hostMembers`): a kit that could register refs could point a target
+   * it may lease at any vault key the allow-list admits.
+   */
   registerRef(ctx: RuntimeContext, ref: CredentialRef): Promise<void>;
   /**
    * Leases the credential registered for `target`. A dynamic one is a fresh credential that lives

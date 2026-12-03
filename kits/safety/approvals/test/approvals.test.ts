@@ -17,6 +17,30 @@ import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type Ru
 import { bootKitInIsolation } from '@neusym/testkit';
 import approvalsKit from '../src/index.js';
 
+/** A kit that asks for `port` and keeps the facade the kernel hands it. */
+function probeKit(port: string, keep: (facade: unknown) => void): KitDefinition {
+  return {
+    manifest: {
+      id: 'probe-consumer',
+      version: '0.1.0',
+      needs: { minLevel: 'review' },
+      provides: [],
+      requires: [port],
+      optional: [],
+      owns: [],
+      collections: [],
+      runs: [],
+      contributes: [],
+      events: { publishes: [], listens: [] },
+      configSchema: EMPTY_CONFIG_SCHEMA,
+    },
+    create(handles) {
+      keep(handles.requirePort(port));
+      return {};
+    },
+  };
+}
+
 const drivers = (): Map<string, DriverDefinition> =>
   new Map<string, DriverDefinition>([
     ['store', memoryStoreDriver],
@@ -85,6 +109,23 @@ describe('@neusym/kit-approvals (standalone isolation & approvals@1 contract)', 
       await tc.run();
     });
   }
+
+  it('hands kits every member but decideApproval, which only the host calls (hostMembers)', async () => {
+    let facade: ApprovalsPort | undefined;
+    const h = await bootKitInIsolation(approvalsKit, {
+      level: 'commit',
+      driverDefinitions: drivers(),
+      stubPorts: { [GRANTS_PORT]: stubGrants() },
+      extraKits: [probeKit(APPROVALS_PORT, (p) => (facade = p as ApprovalsPort))],
+    });
+    try {
+      assert.equal(facade?.decideApproval, undefined);
+      assert.equal(typeof facade?.ensureApproval, 'function');
+      assert.equal(typeof h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT).decideApproval, 'function');
+    } finally {
+      await h.stop();
+    }
+  });
 
   it('notifies inbox on request, returns require_approval until approved, and emits signal.resolved on decision', async () => {
     const h = await bootKitInIsolation(approvalsKit, {

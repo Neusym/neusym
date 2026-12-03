@@ -8,6 +8,11 @@ export const BUDGET_CONTRACT: PortContract = {
   port: BUDGET_PORT,
   kind: 'kit',
   capabilities: contractJson.capabilities,
+  /**
+   * The tenant's kill switch is the host's to throw (an operator, through the CLI or the server).
+   * `setScopeBudget` is not host only: evals sets the budget of the scope its trial runs in.
+   */
+  hostMembers: contractJson.hostMembers,
   description: contractJson.description,
 };
 
@@ -254,6 +259,10 @@ export function countableModelUsage(usage: Partial<ModelUsageRecord> | undefined
 export interface BudgetPort {
   setScopeBudget(ctx: RuntimeContext, scopeId: string, limits: BudgetLimits): Promise<BudgetLedger>;
   getScopeBudget(ctx: RuntimeContext, scopeId: string): Promise<BudgetLedger | undefined>;
+  /**
+   * Turns the tenant's kill switch on or off. Host only (`hostMembers`): a kit could otherwise halt
+   * every run of the tenant, or let them go on after an operator stopped them.
+   */
   setKillSwitch(ctx: RuntimeContext, enabled: boolean, reason?: string): Promise<void>;
   isKillSwitchEnabled(ctx: RuntimeContext): Promise<boolean>;
   /**
