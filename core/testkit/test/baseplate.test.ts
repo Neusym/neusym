@@ -629,6 +629,265 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
     }
   });
 
+  it('a checked context carries the kernel\'s level, clock, ids, sleep, cause and depth, whatever the copy says', async () => {
+    const seen: RuntimeContext[] = [];
+    const echo = {
+      look(ctx: RuntimeContext): RuntimeContext {
+        seen.push(ctx);
+        return ctx;
+      },
+    };
+    const provider: KitDefinition = {
+      manifest: testManifest({
+        id: 'p-echo',
+        provides: ['echo@1'],
+        contributes: [{ point: 'thing.check', kind: 'guard', stage: 'look', phase: 'first' }],
+      }),
+      create: () => ({
+        ports: { 'echo@1': echo },
+        guards: {
+          look: ({ ctx }) => {
+            seen.push(ctx);
+            return { decision: 'abstain' };
+          },
+        },
+      }),
+    };
+    let rootCtx!: RuntimeContext;
+    let consumerHandles!: RuntimeHandles;
+    let port!: typeof echo;
+    const consumer: KitDefinition = {
+      manifest: testManifest({
+        id: 'p-forger',
+        requires: ['echo@1'],
+        runs: ['thing.check'],
+        events: { publishes: ['thing.made'], listens: ['thing.made'] },
+      }),
+      create(handles) {
+        consumerHandles = handles;
+        port = handles.requirePort<typeof echo>('echo@1');
+        // A handler that reaches the port through an older, shallower context it kept.
+        return { events: { 'thing.made': () => void port.look(rootCtx) } };
+      },
+    };
+    const clock = new FakeClock();
+    const { harness } = await bootTestUnit([consumer, provider], { clock });
+    try {
+      const ctx = harness.kernel.createContext({ tenantId: 't1', actorId: 'u1', causationId: 'evt-1', eventDepth: 2 });
+      let slept = false;
+      const forged = {
+        ...ctx,
+        level: 'commit',
+        nowMs: () => 0,
+        nowIso: () => '1970-01-01T00:00:00.000Z',
+        nextId: () => 'chosen-id',
+        sleep: async () => {
+          slept = true;
+        },
+        causationId: 'evt-forged',
+        eventDepth: 0,
+      } as RuntimeContext;
+      const checkPinned = (got: RuntimeContext): void => {
+        assert.equal(got.level, 'review');
+        assert.equal(got.nowMs(), clock.nowMs());
+        assert.equal(got.nowIso(), clock.nowIso());
+        assert.notEqual(got.nextId('x'), 'chosen-id');
+        assert.equal(got.causationId, 'evt-1');
+        assert.equal(got.eventDepth, 2);
+      };
+
+      // Through another kit's port ...
+      const viaPort = port.look(forged);
+      checkPinned(viaPort);
+      const before = clock.nowMs();
+      await viaPort.sleep!(50);
+      assert.equal(slept, false, 'the copy\'s own sleep never runs');
+      assert.equal(clock.nowMs(), before + 50, 'the kernel clock\'s sleep runs');
+      // ... and through a point the consumer runs.
+      seen.length = 0;
+      await consumerHandles.runGuards('thing.check', forged, {});
+      checkPinned(seen[0]!);
+
+      // A copy that drops the cause and depth gets them back; one issued with none gains none.
+      const { causationId: _cause, eventDepth: _depth, ...bare } = ctx;
+      assert.deepEqual([port.look(bare as RuntimeContext).causationId, port.look(bare as RuntimeContext).eventDepth], ['evt-1', 2]);
+      rootCtx = harness.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const plain = port.look({ ...rootCtx, causationId: 'evt-forged', eventDepth: 7 });
+      assert.deepEqual([plain.causationId, plain.eventDepth], [undefined, 0]);
+
+      // What kits set on a copy of their own work still passes.
+      const own = port.look({ ...ctx, runId: 'run-9', taskId: 'task-9', traceId: 'tr-9', sessionId: 'sess-9' });
+      assert.deepEqual([own.runId, own.taskId, own.traceId, own.sessionId], ['run-9', 'task-9', 'tr-9', 'sess-9']);
+
+      // review #6: inside a delivery, even an older context reads at least the delivery's depth.
+      seen.length = 0;
+      await consumerHandles.storeFor(rootCtx).commit({
+        events: [{ type: 'thing.made', source: 'p-forger', traceId: rootCtx.traceId, payload: {} }],
+      });
+      await harness.kernel.drainEvents('t1');
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0]!.eventDepth, 1);
+    } finally {
+      await harness.stop();
+    }
+  });
+
+  it('review #1: another kit\'s port hands on only values a consumer cannot change the provider through', async () => {
+    const shared = {
+      name: 'ledger',
+      tags: ['a', 'b'],
+      config: { allowAll: false },
+      registry: new Map<string, string>([['k', 'v']]),
+      later: undefined as unknown,
+      reads: 0,
+      get live(): number {
+        return ++this.reads;
+      },
+      allowed(): boolean {
+        return this.config.allowAll;
+      },
+    };
+    const provider: KitDefinition = {
+      manifest: testManifest({ id: 'p-ledger', provides: ['ledger@1'] }),
+      create: () => ({ ports: { 'ledger@1': shared } }),
+    };
+    let port!: Record<string, unknown> & { allowed(): boolean };
+    const consumer: KitDefinition = {
+      manifest: testManifest({ id: 'p-reader', requires: ['ledger@1'] }),
+      create(handles) {
+        port = handles.requirePort('ledger@1');
+        return {};
+      },
+    };
+    const { harness } = await bootTestUnit([consumer, provider]);
+    try {
+      // Primitives read through, live.
+      assert.equal(port.name, 'ledger');
+      const first = port.live as number;
+      assert.equal(port.live, first + 1);
+      // A list of strings is a frozen copy: the provider's own list cannot be changed through it.
+      const tags = port.tags as string[];
+      assert.deepEqual(tags, ['a', 'b']);
+      assert.throws(() => tags.push('c'), TypeError);
+      assert.notEqual(tags, shared.tags);
+      // An object (the provider's config, its registry), now or later, is not handed on at all.
+      assert.equal(port.config, undefined);
+      assert.equal(port.registry, undefined);
+      shared.later = { set: 'afterwards' };
+      assert.equal(port.later, undefined);
+      assert.equal(port.allowed(), false);
+      assert.deepEqual(shared.config, { allowAll: false });
+      assert.equal(shared.registry.get('k'), 'v');
+    } finally {
+      await harness.stop();
+    }
+  });
+
+  it('refuses an unissued context at another kit\'s port; other first arguments pass as they are', async () => {
+    const received: unknown[] = [];
+    const desk = {
+      look(ctx: RuntimeContext): string {
+        received.push(ctx);
+        return ctx.tenantId;
+      },
+      /** @platformScope options, a tenant among them. */
+      runPending(options?: { tenantId?: string; limit?: number }): number {
+        received.push(options);
+        return options?.limit ?? 0;
+      },
+      /** @hostSetup */
+      register(def: { name: string }): string {
+        received.push(def);
+        return def.name;
+      },
+    };
+    const provider: KitDefinition = {
+      manifest: testManifest({ id: 'p-desk', provides: ['desk@1'] }),
+      create: () => ({ ports: { 'desk@1': desk } }),
+    };
+    let port!: typeof desk;
+    const consumer: KitDefinition = {
+      manifest: testManifest({ id: 'p-caller', requires: ['desk@1'] }),
+      create(handles) {
+        port = handles.requirePort<typeof desk>('desk@1');
+        return {};
+      },
+    };
+    const { harness } = await bootTestUnit([consumer, provider]);
+    try {
+      const ctx = harness.kernel.createContext({ tenantId: 't1' });
+      assert.equal(port.look(ctx), 't1');
+      // A hand-made context (it names a tenant and a trace, but the kernel never issued it).
+      const { tenantId: _t, ...rest } = ctx;
+      const handMade = { ...Object.fromEntries(Object.entries(rest)), tenantId: 't2' } as unknown as RuntimeContext;
+      assert.throws(() => port.look(handMade), { code: 'CONTEXT_NOT_ISSUED' });
+      assert.throws(() => port.look({ tenantId: 't2', traceId: 'tr-x' } as RuntimeContext), { code: 'CONTEXT_NOT_ISSUED' });
+      assert.equal(received.length, 1, 'neither reached the provider');
+      // Arguments of members that take no context pass untouched.
+      assert.equal(port.runPending({ tenantId: 't2', limit: 3 }), 3);
+      assert.equal(port.register({ name: 'tool' }), 'tool');
+      assert.equal(port.runPending(), 0);
+    } finally {
+      await harness.stop();
+    }
+  });
+
+  it('a kit port contract that lists readMembers keeps the others out of a guard\'s Phase 1', async () => {
+    let writes = 0;
+    const ledger = {
+      read(_ctx: RuntimeContext): number {
+        return writes;
+      },
+      write(_ctx: RuntimeContext): number {
+        return ++writes;
+      },
+    };
+    const provider: KitDefinition = {
+      manifest: testManifest({ id: 'p-ledger2', provides: ['ledger2@1'] }),
+      contracts: { ports: [{ port: 'ledger2@1', kind: 'kit', readMembers: ['read'] }] },
+      create: () => ({ ports: { 'ledger2@1': ledger } }),
+    };
+    let guardError: unknown;
+    let readInGuard = -1;
+    let consumerHandles!: RuntimeHandles;
+    const guarder: KitDefinition = {
+      manifest: testManifest({
+        id: 'p-guarder',
+        requires: ['ledger2@1'],
+        runs: ['thing.check'],
+        contributes: [{ point: 'thing.check', kind: 'guard', stage: 'peek', phase: 'first' }],
+      }),
+      create(handles) {
+        consumerHandles = handles;
+        return {
+          guards: {
+            peek: async ({ ctx }) => {
+              const port = handles.requirePort<typeof ledger>('ledger2@1');
+              readInGuard = port.read(ctx);
+              try {
+                port.write(ctx);
+              } catch (err) {
+                guardError = err;
+              }
+              return { decision: 'abstain' };
+            },
+          },
+        };
+      },
+    };
+    const { harness } = await bootTestUnit([guarder, provider]);
+    try {
+      const ctx = harness.kernel.createContext({ tenantId: 't1' });
+      await consumerHandles.runGuards('thing.check', ctx, {});
+      assert.equal(readInGuard, 0);
+      assert.equal((guardError as { code?: unknown } | undefined)?.code, 'PHASE1_WRITE_FORBIDDEN');
+      assert.equal(writes, 0);
+      assert.equal(consumerHandles.requirePort<typeof ledger>('ledger2@1').write(ctx), 1, 'outside a guard it works');
+    } finally {
+      await harness.stop();
+    }
+  });
+
   it('Rule 2: hands a kit only declared ports, no raw bus, rejects undeclared instance exports, and creates providers first', async () => {
     const thing = { hello: 'world', allow: (): boolean => false };
     const provider: KitDefinition = {

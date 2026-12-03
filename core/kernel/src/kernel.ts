@@ -175,10 +175,34 @@ function bindTenant(port: string, member: string, binding: TenantBinding, args: 
   if (binding.each === true) {
     const list = args[binding.arg];
     if (!Array.isArray(list)) throw refuse(undefined);
-    args[binding.arg] = list.map(bound);
+    // The driver gets a new plain array, each index read once, never the caller's: an own or
+    // subclass `map` could hand back unbound items, a proxy could show the check one element and
+    // the driver another, and `map` keeps holes the driver would read as missing items.
+    const length = list.length;
+    const copies: Record<string, unknown>[] = [];
+    for (let i = 0; i < length; i++) {
+      const item: unknown = list[i];
+      // An element of a batch is a record; a hole or a missing one is refused, not invented.
+      if (item === undefined || item === null) throw refuse(undefined);
+      copies[i] = bound(item);
+    }
+    args[binding.arg] = copies;
     return;
   }
   args[binding.arg] = bound(args[binding.arg]);
+}
+
+/** Refuses a call to `port`'s `member` while a guard's Phase 1 runs (it may call only `readMembers`). */
+function assertNotInGuardPhase(port: string, member: PropertyKey): void {
+  const frame = currentGuardPhase();
+  if (frame) {
+    throw Object.assign(
+      new Error(
+        `${port} ${String(member)}() called while guard "${frame.kitId}:${frame.stage}" on "${frame.point}" is being evaluated. Guard Phase 1 is read-only; only the port's readMembers may be called.`
+      ),
+      { code: 'PHASE1_WRITE_FORBIDDEN', port, member: String(member), ...frame }
+    );
+  }
 }
 
 function methodFacade(
@@ -210,15 +234,7 @@ function methodFacade(
         const checkedMethod = reads.has(key)
           ? method
           : (...args: unknown[]) => {
-              const frame = currentGuardPhase();
-              if (frame) {
-                throw Object.assign(
-                  new Error(
-                    `${port} ${String(key)}() called while guard "${frame.kitId}:${frame.stage}" on "${frame.point}" is being evaluated. Guard Phase 1 is read-only; only the port's readMembers may be called.`
-                  ),
-                  { code: 'PHASE1_WRITE_FORBIDDEN', port, member: String(key), ...frame }
-                );
-              }
+              assertNotInGuardPhase(port, key);
               return method(...args);
             };
         if (bindMember === undefined) {
@@ -238,17 +254,38 @@ function methodFacade(
 }
 
 /**
+ * What a facade hands on for a member that is not a method: a primitive, or a frozen copy of a list of
+ * strings (as `methodFacade` does). Anything else (the provider's config object, a map it keeps) would
+ * let a consumer change what every other kit shares, so it reads as `undefined`.
+ */
+function inertMemberValue(value: unknown): unknown {
+  if (value === null || ['string', 'number', 'boolean', 'bigint', 'undefined', 'symbol'].includes(typeof value)) {
+    return value;
+  }
+  if (Array.isArray(value) && value.every((v) => typeof v === 'string')) return Object.freeze([...value]);
+  return undefined;
+}
+
+/**
  * What a kit gets for another kit's port (review #1): a frozen object whose methods are the provider's,
  * bound to it, and whose other members read through to it. A consumer cannot replace a method (an
- * authorization check, say) on the object every other kit shares. Each call's first argument goes
- * through `latch` (review #4): a context the caller narrowed reaches the provider bound to that
- * narrowing, so the provider cannot widen it back.
+ * authorization check, say) on the object every other kit shares, nor reach a mutable object of the
+ * provider's through a member: those read through as `inertMemberValue` allows, checked on every read
+ * since a member may change. Each call's first argument goes through `latch` (review #4): a context the
+ * caller narrowed reaches the provider bound to that narrowing, so the provider cannot widen it back.
  */
 function kitPortFacade(
+  port: string,
   instance: unknown,
   latch: (arg: unknown) => unknown,
   /** contract review #20: the contract's `hostMembers`, which kits never get. */
-  hostOnly: ReadonlySet<PropertyKey> = new Set()
+  hostOnly: ReadonlySet<PropertyKey> = new Set(),
+  /**
+   * The contract's `readMembers`, when it lists them: while a guard's Phase 1 runs, only these may be
+   * called (review #5, as on driver ports). A contract without the list leaves every member callable;
+   * the provider's own store view still refuses its writes there.
+   */
+  reads?: ReadonlySet<PropertyKey>
 ): unknown {
   if (instance === null || typeof instance !== 'object') return instance;
   const facade: Record<PropertyKey, unknown> = {};
@@ -260,15 +297,19 @@ function kitPortFacade(
       const value: unknown = Reflect.get(instance, key, instance);
       if (typeof value === 'function') {
         const method = (value as (...args: unknown[]) => unknown).bind(instance);
+        const readOnlyChecked = reads !== undefined && !reads.has(key);
         Object.defineProperty(facade, key, {
-          value: (...args: unknown[]) => (args.length > 0 ? method(latch(args[0]), ...args.slice(1)) : method()),
+          value: (...args: unknown[]) => {
+            if (readOnlyChecked) assertNotInGuardPhase(port, key);
+            return args.length > 0 ? method(latch(args[0]), ...args.slice(1)) : method();
+          },
           enumerable: true,
           writable: false,
           configurable: false,
         });
       } else {
         Object.defineProperty(facade, key, {
-          get: () => Reflect.get(instance, key, instance),
+          get: () => inertMemberValue(Reflect.get(instance, key, instance)),
           enumerable: true,
           configurable: false,
         });
@@ -467,6 +508,11 @@ export interface KernelBootOptions {
    * still pending then are counted as dropped, so a stuck sink cannot keep the host from stopping.
    */
   spanFlushTimeoutMs?: number;
+  /**
+   * How many asynchronous span writes may be pending at once (default `DEFAULT_SPAN_MAX_IN_FLIGHT`,
+   * 10 000); spans that finish while that many are pending are dropped and counted in `droppedSpans`.
+   */
+  spanMaxInFlight?: number;
   /** How committed events reach listeners (default `manual`). */
   eventDelivery?: EventDeliveryMode;
   /**
@@ -568,7 +614,10 @@ export class Kernel {
   private readonly resilience: KitResilienceController;
   private readonly tracer: Tracer;
   private readonly issuedBindings = new WeakSet<ContextBinding>();
-  /** Ports bound to drivers (as opposed to provided by kits), and the facades kits get for them. */
+  /**
+   * Ports bound to drivers (as opposed to provided by kits), and the facades kits get for them: one
+   * per port and kit, since a facade checks contexts in the name of the kit it was made for.
+   */
   private readonly driverPorts = new Set<string>();
   private readonly driverFacades = new Map<string, object>();
   /** The frozen facades kits get for kit-provided ports (review #1). */
@@ -596,6 +645,16 @@ export class Kernel {
   private bootFailed = false;
   /** Hosts told when a tenant's event log may have grown (`watchEvents`). */
   private readonly eventWatchers = new Set<(tenantId: string) => void>();
+  /** Per tenant: the end of its latest `migrateTenant` run (settled, never rejecting), while one runs. */
+  private readonly tenantMigrations = new Map<string, Promise<void>>();
+  /**
+   * The clock, ids and sleep every context the kernel issues carries, and every checked copy gets
+   * back: the kernel's own, so no copy hands another kit a clock or ids of the caller's choosing.
+   */
+  private readonly contextNowMs = (): number => this.options.clock.nowMs();
+  private readonly contextNowIso = (): string => this.options.clock.nowIso();
+  private readonly contextNextId = (prefix?: string): string => this.options.ids.next(prefix);
+  private readonly contextSleep = (ms: number): Promise<void> => this.sleep(ms);
 
   constructor(private readonly options: KernelBootOptions) {
     const storeEntry = options.drivers.get('store');
@@ -646,9 +705,13 @@ export class Kernel {
 
     this.level = this.plan.level;
     this.deployment = describeDeployment(this.level, options);
+    if (options.spanMaxInFlight !== undefined && (!Number.isInteger(options.spanMaxInFlight) || options.spanMaxInFlight < 1)) {
+      throw new Error(`Kernel spanMaxInFlight must be a positive integer, got ${options.spanMaxInFlight}.`);
+    }
     this.tracer = new Tracer(resolveSpanSink(options), options.clock, options.ids, {
       detail: this.observe.spans,
       sessions: this.observe.sessions,
+      ...(options.spanMaxInFlight !== undefined ? { maxInFlight: options.spanMaxInFlight } : {}),
     });
     this.resilience = new KitResilienceController(options.clock, options.resilience);
     this.executor = new ExtensionExecutor(
@@ -823,7 +886,11 @@ export class Kernel {
     return narrowestCapture(this.observe.capture, this.observe.tenantCapture[tenantId], requested);
   }
 
-  /** Spans the span sink refused (threw or rejected); the work they measured was unaffected. */
+  /**
+   * Spans not recorded: the span sink refused them (threw or rejected), `stop()` gave up waiting for
+   * them, or they finished while `spanMaxInFlight` writes were pending. The work they measured was
+   * unaffected.
+   */
   get droppedSpans(): number {
     return this.tracer.droppedSpans;
   }
@@ -833,8 +900,47 @@ export class Kernel {
     return this.resilience.snapshot(kitId);
   }
 
-  /** Plans or applies sequential kit schema migrations for `tenantId` across all versioned kits. */
+  /**
+   * Plans or applies sequential kit schema migrations for `tenantId` across all versioned kits, as
+   * boot does for its `migrationTenants`. A host that serves tenants it learns of after boot (an OIDC
+   * tenant on its first request) calls it before the tenant's first work: an unstamped tenant counts
+   * as version 1, so data a kit already wrote for it at a newer version would be migrated again.
+   * Runs for one tenant wait for each other, so callers that onboard the same tenant at once run its
+   * migrations once (the others find nothing to apply) instead of taking each other's fence. Only
+   * on a booted kernel; `stop()` waits for runs in flight before it closes the store.
+   */
   async migrateTenant(
+    tenantId: string,
+    options?: { readonly dryRun?: boolean }
+  ): Promise<readonly KitMigrationPlanReport[]> {
+    if (this.stopping || this.stopped) {
+      throw Object.assign(new Error('This kernel is stopping or stopped; it migrates no more tenants.'), {
+        code: 'KERNEL_STOPPED',
+      });
+    }
+    if (!this.booted) {
+      throw Object.assign(new Error('Boot the kernel before migrating a tenant: boot registers the collections migrations use.'), {
+        code: 'KERNEL_NOT_BOOTED',
+      });
+    }
+    if (typeof tenantId !== 'string' || tenantId.trim().length === 0) {
+      throw new StoreError('TENANT_REQUIRED', 'A non-empty tenantId is required to migrate a tenant.');
+    }
+    const previous = this.tenantMigrations.get(tenantId) ?? Promise.resolve();
+    const run = previous.then(() => this.applyKitMigrations(tenantId, options));
+    const settled = run.then(
+      () => undefined,
+      () => undefined
+    );
+    this.tenantMigrations.set(tenantId, settled);
+    void settled.then(() => {
+      if (this.tenantMigrations.get(tenantId) === settled) this.tenantMigrations.delete(tenantId);
+    });
+    return run;
+  }
+
+  /** Runs (or with `dryRun`, plans) every versioned kit's migrations for `tenantId`, providers first. */
+  private async applyKitMigrations(
     tenantId: string,
     options?: { readonly dryRun?: boolean }
   ): Promise<readonly KitMigrationPlanReport[]> {
@@ -1074,10 +1180,10 @@ export class Kernel {
               sessionId: ev.sessionId,
               capture: ev.capture,
               level: this.level,
-              nowMs: () => this.options.clock.nowMs(),
-              nowIso: () => this.options.clock.nowIso(),
-              nextId: (prefix?: string) => this.options.ids.next(prefix),
-              sleep: (ms: number) => this.sleep(ms),
+              nowMs: this.contextNowMs,
+              nowIso: this.contextNowIso,
+              nextId: this.contextNextId,
+              sleep: this.contextSleep,
             });
             const specific = Object.hasOwn(listeners, ev.type) ? listeners[ev.type] : undefined;
             const wildcard = Object.hasOwn(listeners, '*') ? listeners['*'] : undefined;
@@ -1125,7 +1231,7 @@ export class Kernel {
     if (hasVersionedKits) {
       const migrationTenants = this.options.migrationTenants ?? ['default'];
       for (const tid of migrationTenants) {
-        await this.migrateTenant(tid);
+        await this.applyKitMigrations(tid);
       }
     }
 
@@ -1143,7 +1249,12 @@ export class Kernel {
       this.stopBusWatch = await this.bus.watch({
         onReport: (tenantId, report) => {
           if (this.stopping) return;
-          void this.publishDeadLetterEvents(report);
+          // The dead-letter notice is a commit: counted with the deliveries settleEvents() waits for,
+          // so a host reading the log after it sees the notice, and stop() never closes the store
+          // under it.
+          const notice = this.publishDeadLetterEvents(report);
+          this.activeDeliveries.add(notice);
+          void notice.then(() => this.activeDeliveries.delete(notice));
           const retryInMs = leftWorkBehind(report, false) ? this.scheduleRetry(tenantId) : this.clearRetry(tenantId);
           if (report.failed > 0 || report.roundLimitReached) {
             this.reportDeliveryIssue(retryInMs !== undefined ? { tenantId, report, retryInMs } : { tenantId, report });
@@ -1165,9 +1276,9 @@ export class Kernel {
   /**
    * Stops what the kernel itself runs, for stop() and for a boot that failed: automatic delivery first
    * (the bus watch and pending retries; what they would retry stays in the log for the next start),
-   * then, once deliveries in flight have ended (they run kit handlers), `kits` newest first, then the
-   * span writes. One failing step must not leave the rest running: every step runs, and the failures
-   * are returned.
+   * then, once deliveries and tenant migrations in flight have ended (they run kit handlers and kit
+   * migration steps), `kits` newest first, then the span writes. One failing step must not leave the
+   * rest running: every step runs, and the failures are returned.
    */
   private async stopRunningParts(kits: readonly KitInstance[]): Promise<unknown[]> {
     this.stopping = true;
@@ -1188,6 +1299,8 @@ export class Kernel {
       await attempt(() => stopWatch());
     }
     await attempt(() => this.settleEvents());
+    // A tenant migration still running finishes before the kits stop and the store closes under it.
+    await attempt(() => Promise.all([...this.tenantMigrations.values()]));
     for (const instance of [...kits].reverse()) {
       await attempt(() => instance.stop?.());
     }
@@ -1293,10 +1406,10 @@ export class Kernel {
       ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
       ...(input.capture !== undefined ? { capture: input.capture } : {}),
       level: this.level,
-      nowMs: () => this.options.clock.nowMs(),
-      nowIso: () => this.options.clock.nowIso(),
-      nextId: (prefix?: string) => this.options.ids.next(prefix),
-      sleep: (ms: number) => this.sleep(ms),
+      nowMs: this.contextNowMs,
+      nowIso: this.contextNowIso,
+      nextId: this.contextNextId,
+      sleep: this.contextSleep,
     });
   }
 
@@ -1333,6 +1446,10 @@ export class Kernel {
    * is refused unless this kernel issued its binding (`expected`, when given) and it keeps the
    * binding's tenant and actor (guards decide on `ctx.actorId`), and neither raises its capture above
    * the one it was issued with nor leaves the mode it was issued in (a copy may only narrow them).
+   * What only the kernel may say is put back from its own plan, clock and record, whatever the copy
+   * set: the level (policy rules match on `ctx.level`), the clock, ids and sleep (providers trust them
+   * for expiry and record ids), and the cause and depth (the scheduler carries `ctx.eventDepth` into
+   * the timers it fires). Run, task, trace, session and span stay the copy's: kits set those.
    */
   private checkedContext(ctx: RuntimeContext, kitId: string, expected?: ContextBinding): RuntimeContext {
     if (ctx === null || typeof ctx !== 'object') {
@@ -1394,9 +1511,17 @@ export class Kernel {
       });
       this.issuedBindings.add(activeBinding);
     }
-    const { sessionId, ...restSnapshot } = rawSnapshot;
+    const { sessionId, causationId: _causationId, eventDepth: _eventDepth, ...restSnapshot } = rawSnapshot;
     const snapshot: BoundContext = {
       ...restSnapshot,
+      level: this.level,
+      nowMs: this.contextNowMs,
+      nowIso: this.contextNowIso,
+      nextId: this.contextNextId,
+      sleep: this.contextSleep,
+      ...(activeBinding.causationId !== undefined ? { causationId: activeBinding.causationId } : {}),
+      // review #6: never shallower than the delivery being handled, as the events it commits.
+      eventDepth: Math.max(activeBinding.eventDepth, currentDeliveryDepth()),
       mode,
       capture: effectiveCapture,
       ...(this.keepsSession(sessionId, effectiveCapture) ? { sessionId } : {}),
@@ -1418,11 +1543,25 @@ export class Kernel {
 
   /**
    * A kernel-issued context handed to another kit's port, checked and with any narrowing of its mode
-   * or capture latched onto its binding (review #4). Anything else (a `@hostSetup` or
-   * `@platformScope` method's first argument) passes through untouched.
+   * or capture latched onto its binding (review #4). An object without a binding that names a tenant
+   * and a trace (the identity every `RuntimeContext` carries) is a context the kernel never issued,
+   * and is refused here rather than handed to the provider. Anything else (a `@hostSetup` or
+   * `@platformScope` method's first argument: a tool definition, a model request, run options that
+   * may name a tenant but never a trace) passes through untouched.
    */
   private latchedContext(arg: unknown, port: string): unknown {
-    if (arg === null || typeof arg !== 'object' || !(CONTEXT_BINDING in arg)) return arg;
+    if (arg === null || typeof arg !== 'object') return arg;
+    if (!(CONTEXT_BINDING in arg)) {
+      const claimed = arg as { readonly tenantId?: unknown; readonly traceId?: unknown };
+      if (typeof claimed.tenantId === 'string' && typeof claimed.traceId === 'string') {
+        throw new StoreError(
+          'CONTEXT_NOT_ISSUED',
+          `A caller of ${port} used a context this kernel did not issue. Pass on the context you were handed (or a copy of it).`,
+          { port }
+        );
+      }
+      return arg;
+    }
     return this.checkedContext(arg as unknown as RuntimeContext, `caller of ${port}`);
   }
 
@@ -1433,10 +1572,13 @@ export class Kernel {
     if (!this.driverPorts.has(port)) {
       let facade = this.kitFacades.get(port);
       if (facade === undefined) {
+        const contract = this.plan.portContracts.get(port);
         facade = kitPortFacade(
+          port,
           value,
           (arg) => this.latchedContext(arg, port),
-          new Set<PropertyKey>(this.plan.portContracts.get(port)?.hostMembers ?? [])
+          new Set<PropertyKey>(contract?.hostMembers ?? []),
+          contract?.readMembers !== undefined ? new Set<PropertyKey>(contract.readMembers) : undefined
         );
         this.kitFacades.set(port, facade);
       }
@@ -1444,9 +1586,10 @@ export class Kernel {
     }
     const contract = this.plan.portContracts.get(port);
     const binding = contract?.tenantBinding;
-    // A tenant-bound port's facade differs by whether the kit may use its platform members.
+    // A tenant-bound port's facade differs by whether the kit may use its platform members, and names
+    // the kit in the errors its context checks throw, so each kit gets its own.
     const platform = binding !== undefined && this.plan.contextIssuerGrants?.has(kitId) === true;
-    const facadeKey = binding === undefined ? port : `${port}\u0000${platform ? 'platform' : 'tenant'}`;
+    const facadeKey = binding === undefined ? port : `${port}\u0000${kitId}`;
     let facade = this.driverFacades.get(facadeKey);
     if (!facade) {
       // review #2, phase 3: a driver reaches kits only tenant-bound and context-first.

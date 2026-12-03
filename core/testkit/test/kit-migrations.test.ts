@@ -2,13 +2,27 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   bootKernel,
+  Kernel,
+  CODE_KIT_MIGRATION_FENCE_CONFLICT,
   CODE_KIT_MIGRATION_MISSING,
   CODE_KIT_SCHEMA_DOWNGRADE_FORBIDDEN,
+  KIT_SCHEMA_VERSIONS_COLLECTION,
+  KIT_SCHEMA_VERSIONS_SPEC,
+  runKitMigrationsForTenant,
   type BoundDriverEntry,
 } from '@neusym/kernel';
-import type { KitDefinition, PortContract, ProfileManifest, RuntimeContext } from '@neusym/sdk';
+import {
+  EMPTY_CONFIG_SCHEMA,
+  type KitDefinition,
+  type KitManifest,
+  type KitMigration,
+  type PortContract,
+  type ProfileManifest,
+  type RuntimeContext,
+  type TenantCommitRequest,
+} from '@neusym/sdk';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
-import memoryStoreDriver from '@neusym/driver-store-memory';
+import memoryStoreDriver, { createMemoryStore } from '@neusym/driver-store-memory';
 import { FakeClock, SeqIdGenerator } from '../src/index.js';
 
 const PROFILE: ProfileManifest = {
@@ -240,5 +254,241 @@ describe('Kit Data Schema Migrations & Multi-Version Contract Adapters', () => {
       }),
       (err: unknown) => (err as { code?: unknown }).code === CODE_KIT_MIGRATION_MISSING
     );
+  });
+});
+
+describe('runKitMigrationsForTenant: steps run under the migration fence', () => {
+  const ITEMS = 'catalog_items';
+
+  function setup() {
+    const clock = new FakeClock();
+    const ids = new SeqIdGenerator();
+    const store = createMemoryStore({ clock, ids });
+    store.registerCollections([KIT_SCHEMA_VERSIONS_SPEC, { name: ITEMS, indexes: [] }]);
+    const ctx = {
+      tenantId: 't1',
+      traceId: 'tr-mig',
+      mode: 'live',
+      level: 'review',
+      nowMs: () => clock.nowMs(),
+      nowIso: () => clock.nowIso(),
+      nextId: (prefix?: string) => ids.next(prefix),
+    } as RuntimeContext;
+    return { store, makeContext: () => ctx };
+  }
+
+  function catalog(dataSchemaVersion: number): KitManifest {
+    return {
+      id: 'catalog',
+      version: '0.1.0',
+      dataSchemaVersion,
+      needs: { minLevel: 'review' },
+      provides: [],
+      requires: [],
+      optional: [],
+      owns: [],
+      collections: [{ name: ITEMS, indexes: [] }],
+      runs: [],
+      contributes: [],
+      events: { publishes: [], listens: [] },
+      configSchema: EMPTY_CONFIG_SCHEMA,
+    };
+  }
+
+  const put = (id: string): TenantCommitRequest => ({ writes: [{ kind: 'put', collection: ITEMS, id, data: { id } }] });
+
+  it('a migrator that lost the fence to a newer one writes nothing more', async () => {
+    const { store, makeContext } = setup();
+    let wrote = false;
+    const migrations: KitMigration[] = [
+      {
+        fromVersion: 1,
+        toVersion: 2,
+        async migrate(kitStore) {
+          await kitStore.commit(put('before'));
+          // Another process starts the same migration and takes the fence.
+          await store.acquireFence('t1', '__kit_migration:catalog');
+          await kitStore.commit(put('after'));
+          wrote = true;
+        },
+      },
+    ];
+    await assert.rejects(
+      runKitMigrationsForTenant({ store, tenantId: 't1', manifest: catalog(2), migrations, makeContext }),
+      { code: 'FENCE_STALE' }
+    );
+    assert.equal(wrote, false);
+    assert.ok(await store.get('t1', ITEMS, 'before'));
+    assert.equal(await store.get('t1', ITEMS, 'after'), undefined);
+    assert.equal(await store.get('t1', KIT_SCHEMA_VERSIONS_COLLECTION, 'catalog'), undefined);
+  });
+
+  it('stamps the version after each step, so a chain that failed part-way resumes after the last step that finished', async () => {
+    const { store, makeContext } = setup();
+    const ran: string[] = [];
+    let failThird = true;
+    const migrations: KitMigration[] = [
+      {
+        fromVersion: 1,
+        toVersion: 2,
+        async migrate(kitStore) {
+          ran.push('1->2');
+          await kitStore.commit(put('v2'));
+        },
+      },
+      {
+        fromVersion: 2,
+        toVersion: 3,
+        async migrate(kitStore) {
+          ran.push('2->3');
+          if (failThird) throw new Error('2->3 failed');
+          await kitStore.commit(put('v3'));
+        },
+      },
+    ];
+    const run = () => runKitMigrationsForTenant({ store, tenantId: 't1', manifest: catalog(3), migrations, makeContext });
+    await assert.rejects(run(), /2->3 failed/);
+    const stamped = await store.get<{ version: number }>('t1', KIT_SCHEMA_VERSIONS_COLLECTION, 'catalog');
+    assert.equal(stamped?.data.version, 2, 'the step that finished is recorded');
+
+    failThird = false;
+    const report = await run();
+    assert.deepEqual(ran, ['1->2', '2->3', '2->3'], '1->2 never runs twice');
+    assert.deepEqual([report?.fromVersion, report?.steps.map((st) => st.toVersion), report?.applied], [2, [3], true]);
+    const done = await store.get<{ version: number }>('t1', KIT_SCHEMA_VERSIONS_COLLECTION, 'catalog');
+    assert.equal(done?.data.version, 3);
+    assert.equal((await run())?.applied, false, 'nothing left to do');
+  });
+
+  it('a migrator that lost the fence to one that finished reports nothing applied', async () => {
+    const { store, makeContext } = setup();
+    const migrations: KitMigration[] = [
+      {
+        fromVersion: 1,
+        toVersion: 2,
+        async migrate(kitStore) {
+          // Another process takes the fence and finishes the migration first.
+          const epoch = await store.acquireFence('t1', '__kit_migration:catalog');
+          await store.commit({
+            tenantId: 't1',
+            fence: { scope: '__kit_migration:catalog', epoch },
+            writes: [{ kind: 'put', collection: KIT_SCHEMA_VERSIONS_COLLECTION, id: 'catalog', data: { kitId: 'catalog', version: 2 } }],
+          });
+          await kitStore.commit(put('late'));
+        },
+      },
+    ];
+    const report = await runKitMigrationsForTenant({ store, tenantId: 't1', manifest: catalog(2), migrations, makeContext });
+    assert.deepEqual([report?.applied, report?.steps.length], [false, 0]);
+    assert.equal(await store.get('t1', ITEMS, 'late'), undefined);
+  });
+
+  it('refuses a step commit that names a fence of its own, which would replace the migration fence', async () => {
+    const { store, makeContext } = setup();
+    const migrations: KitMigration[] = [
+      {
+        fromVersion: 1,
+        toVersion: 2,
+        async migrate(kitStore) {
+          const epoch = await kitStore.acquireFence('mine');
+          await kitStore.commit({ ...put('x'), fence: { scope: 'mine', epoch } });
+        },
+      },
+    ];
+    await assert.rejects(
+      runKitMigrationsForTenant({ store, tenantId: 't1', manifest: catalog(2), migrations, makeContext }),
+      { code: CODE_KIT_MIGRATION_FENCE_CONFLICT }
+    );
+    assert.equal(await store.get('t1', ITEMS, 'x'), undefined);
+  });
+});
+
+describe('kernel.migrateTenant: bringing a tenant the boot did not migrate up to date', () => {
+  async function bootCatalog(migrate: KitMigration['migrate']) {
+    const clock = new FakeClock();
+    const ids = new SeqIdGenerator();
+    const store = createMemoryStore({ clock, ids });
+    const bus = await inprocBusDriver.create(
+      { clock, ids, secrets: {}, requireDriver: () => store as never, getDriver: () => store as never },
+      {}
+    );
+    const kit: KitDefinition = {
+      manifest: {
+        id: 'catalog',
+        version: '0.2.0',
+        dataSchemaVersion: 2,
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [{ name: 'catalog_items', indexes: [] }],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      migrations: [{ fromVersion: 1, toVersion: 2, migrate }],
+      create: () => ({}),
+    };
+    const kernel = new Kernel({
+      level: 'review',
+      profile: PROFILE,
+      kits: [kit],
+      drivers: new Map<string, BoundDriverEntry>([
+        ['store', { manifest: memoryStoreDriver.manifest, instance: store }],
+        ['bus', { manifest: inprocBusDriver.manifest, instance: bus }],
+      ]),
+      clock,
+      ids,
+      levelRules: [],
+      migrationTenants: [],
+    });
+    return { kernel, store };
+  }
+
+  it('runs once for callers that ask at the same time, and is refused before boot and once stopping', async () => {
+    let runs = 0;
+    const { kernel, store } = await bootCatalog(async (kitStore) => {
+      runs++;
+      await new Promise((resolve) => setImmediate(resolve));
+      await kitStore.commit({ writes: [{ kind: 'put', collection: 'catalog_items', id: `run-${runs}`, data: {} }] });
+    });
+    await assert.rejects(kernel.migrateTenant('t-new'), { code: 'KERNEL_NOT_BOOTED' });
+    await kernel.boot();
+    try {
+      // Two requests of a tenant the host just met, each onboarding it.
+      const [first, second] = await Promise.all([kernel.migrateTenant('t-new'), kernel.migrateTenant('t-new')]);
+      assert.equal(runs, 1);
+      assert.deepEqual([first[0]?.applied, second[0]?.applied], [true, false]);
+      const stamped = await store.get<{ version: number }>('t-new', KIT_SCHEMA_VERSIONS_COLLECTION, 'catalog');
+      assert.equal(stamped?.data.version, 2);
+      await assert.rejects(kernel.migrateTenant(' '), { code: 'TENANT_REQUIRED' });
+    } finally {
+      await kernel.stop();
+    }
+    await assert.rejects(kernel.migrateTenant('t-other'), { code: 'KERNEL_STOPPED' });
+  });
+
+  it('stop() waits for a migration in flight before it closes the store', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const { kernel, store } = await bootCatalog(async (kitStore) => {
+      await gate;
+      await kitStore.commit({ writes: [{ kind: 'put', collection: 'catalog_items', id: 'late', data: {} }] });
+    });
+    await kernel.boot();
+    const migration = kernel.migrateTenant('t-slow');
+    let stopped = false;
+    const stopping = kernel.stop().then(() => {
+      stopped = true;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(stopped, false, 'the store stays open while the migration runs');
+    release();
+    assert.equal((await migration)[0]?.applied, true);
+    await stopping;
+    assert.equal(stopped, true);
+    assert.ok(await store.get('t-slow', 'catalog_items', 'late'));
   });
 });
