@@ -1573,6 +1573,17 @@ export interface SecretRefreshSettings {
 export interface LoadedDrivers {
   readonly drivers: ReadonlyMap<string, BoundDriverEntry>;
   readonly orderedPorts: readonly string[];
+  /**
+   * Stops keeping the drivers' vault secrets alive, and waits for a refresh in progress; the drivers
+   * stay open. For a host whose kernel closes the drivers (`kernel.stop()` with these drivers): call
+   * this first, then `kernel.stop()`, and not `stop()`, which would close them a second time.
+   */
+  stopSecretRefresh(): Promise<void>;
+  /**
+   * Stops the secret refresher, then flushes and closes every driver in reverse dependency order:
+   * for a host that closes the drivers itself (boot failed, or no kernel owns them). Runs once; a
+   * second call waits for the first and closes nothing again.
+   */
   stop(): Promise<void>;
 }
 
@@ -1744,30 +1755,38 @@ export async function instantiateDriversFromProfile(
         })
       : undefined;
 
+  let refresherStopped: Promise<void> | undefined;
+  const stopSecretRefresh = (): Promise<void> => (refresherStopped ??= refresher?.stop() ?? Promise.resolve());
+  // review #22: one driver failing to flush or close never keeps the others (the store, closed
+  // last) open; every failure is reported together once all drivers were asked to stop.
+  const stopDrivers = async (): Promise<void> => {
+    await stopSecretRefresh();
+    const errors: unknown[] = [];
+    for (const portName of [...orderedPorts].reverse()) {
+      const inst = bound.get(portName)?.instance as DriverInstance | undefined;
+      try {
+        await inst?.flush?.();
+      } catch (err) {
+        errors.push(err);
+      }
+      try {
+        await inst?.close?.();
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, `${errors.length} drivers failed to stop.`);
+  };
+  let stopped: Promise<void> | undefined;
+
   return {
     drivers: bound,
     orderedPorts,
-    // review #22: one driver failing to flush or close never keeps the others (the store, closed
-    // last) open; every failure is reported together once all drivers were asked to stop.
-    async stop() {
-      await refresher?.stop();
-      const errors: unknown[] = [];
-      for (const portName of [...orderedPorts].reverse()) {
-        const inst = bound.get(portName)?.instance as DriverInstance | undefined;
-        try {
-          await inst?.flush?.();
-        } catch (err) {
-          errors.push(err);
-        }
-        try {
-          await inst?.close?.();
-        } catch (err) {
-          errors.push(err);
-        }
-      }
-      if (errors.length === 1) throw errors[0];
-      if (errors.length > 1) throw new AggregateError(errors, `${errors.length} drivers failed to stop.`);
-    },
+    stopSecretRefresh,
+    // A second close is not safe for every driver (SQLite throws, a spooling notifier rewrites its
+    // spool empty), so the drivers are stopped once however often this is called.
+    stop: () => (stopped ??= stopDrivers()),
   };
 }
 
