@@ -22,6 +22,7 @@ export const CODE_MCP_PROTOCOL_ERROR = 'MCP_PROTOCOL_ERROR' as const;
 export const CODE_MCP_RESPONSE_TOO_LARGE = 'MCP_RESPONSE_TOO_LARGE' as const;
 export const CODE_MCP_INSECURE_URL = 'MCP_INSECURE_URL' as const;
 export const CODE_MCP_SECRET_MISSING = 'MCP_SECRET_MISSING' as const;
+export const CODE_MCP_ABORTED = 'MCP_ABORTED' as const;
 
 const MAX_LIST_PAGES = 50;
 const DEFAULT_MAX_STREAM_MS = 600_000;
@@ -265,6 +266,27 @@ function answersRequest(msg: Record<string, unknown>, id: number): boolean {
   return msg.id === null && isPlainObject(msg.error);
 }
 
+/** `promise`, or MCP_ABORTED as soon as `signal` aborts (the promise itself keeps running). */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined, serverName: string): Promise<T> {
+  if (!signal) return promise;
+  const aborted = () => codedError(CODE_MCP_ABORTED, `MCP HTTP request to "${serverName}" was aborted.`);
+  if (signal.aborted) return Promise.reject(aborted());
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    const onAbort = () => rejectPromise(aborted());
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolvePromise(value);
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        rejectPromise(err);
+      }
+    );
+  });
+}
+
 function parseSseJsonRpc(body: string, expectedId: number, serverName: string): JsonRpcResponse {
   const blocks = body.replace(/\r\n/g, '\n').split('\n\n');
   for (const block of blocks) {
@@ -390,6 +412,8 @@ export function createHttpMcpTransportDriver(
           CODE_MCP_TIMEOUT,
           `MCP HTTP server "${serverName}" event stream ran past maxStreamMs (${maxStreamMs}ms).`
         );
+      case 'caller':
+        return codedError(CODE_MCP_ABORTED, `MCP HTTP request to "${serverName}" was aborted.`);
       default:
         break;
     }
@@ -563,9 +587,13 @@ export function createHttpMcpTransportDriver(
       sessions.set(key, session);
     }
     if (!session.initialized) {
-      if (!session.initPromise) {
+      let started = session.initPromise;
+      if (!started) {
+        // Every caller waits on this one start, so it carries no caller's signal: one caller
+        // aborting must not fail it for the others. The request timeout bounds it, and each
+        // caller stops waiting on its own signal below.
         const currentSession = session;
-        currentSession.initPromise = (async () => {
+        const init = (async () => {
           const timeoutMs = spec.requestTimeoutMs ?? 30_000;
           await rpcCall(
             serverName,
@@ -578,8 +606,7 @@ export function createHttpMcpTransportDriver(
               capabilities: {},
               clientInfo: { name: clientName, version: clientVersion },
             },
-            timeoutMs,
-            signal
+            timeoutMs
           );
           await notify(
             serverName,
@@ -587,20 +614,21 @@ export function createHttpMcpTransportDriver(
             url,
             currentSession,
             { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
-            timeoutMs,
-            signal
+            timeoutMs
           );
           currentSession.initialized = true;
         })();
+        currentSession.initPromise = init;
+        started = init;
+        // A failed start leaves the session to be started again by the next call.
+        init.catch(() => {
+          if (currentSession.initPromise !== init) return;
+          currentSession.initPromise = undefined;
+          currentSession.initialized = false;
+          currentSession.sessionId = undefined;
+        });
       }
-      try {
-        await session.initPromise;
-      } catch (err) {
-        session.initPromise = undefined;
-        session.initialized = false;
-        session.sessionId = undefined;
-        throw err;
-      }
+      await untilAborted(started, signal, serverName);
     }
     return { spec, url, session };
   };
