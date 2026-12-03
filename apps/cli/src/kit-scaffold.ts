@@ -10,7 +10,7 @@ import {
   type KitSection,
   type WorkspaceConfig,
 } from '@neusym/sdk';
-import { parseTrustedPublicKeys } from '@neusym/loader';
+import { isLibPackageName, parseTrustedPublicKeys } from '@neusym/loader';
 
 export interface RegistryKitEntry {
   readonly name: string;
@@ -350,9 +350,13 @@ export function verifyKitDirectory(kitDir: string): {
   const defaultErrs = validateConfigSchemaDefaults(manifest.configSchema, 'kit.json#configSchema');
   errors.push(...defaultErrs);
 
+  // What a kit may import (scripts/boundaries/rules.json, kits/*/*): the SDK, contract packages, and
+  // lib packages (`@neusym/lib-*`, shared code the loader checks with the kit before it loads).
   for (const dep of Object.keys(pkg.dependencies ?? {})) {
-    if (dep !== '@neusym/sdk' && !dep.startsWith('@neusym/contract-')) {
-      errors.push(`Forbidden direct dependency "${dep}" in kit package.json`);
+    if (dep !== '@neusym/sdk' && !dep.startsWith('@neusym/contract-') && !isLibPackageName(dep)) {
+      errors.push(
+        `Forbidden direct dependency "${dep}" in kit package.json (a kit depends only on @neusym/sdk, @neusym/contract-* and @neusym/lib-* packages)`
+      );
     }
   }
 
