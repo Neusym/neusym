@@ -811,18 +811,19 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     const slowFailure = new Promise<void>((resolve) => (failSlow = resolve));
     let slowBound!: () => void;
     const slowStarted = new Promise<void>((resolve) => (slowBound = resolve));
-    const realTasks = ws.kernel.requirePort<TasksPort>(TASKS_PORT);
-    const tasks = new Proxy(realTasks, {
+    // POST /tasks admits through intake@1 when it is loaded, as here: its admission is what fails.
+    const realIntake = ws.kernel.requirePort<IntakePort>(INTAKE_PORT);
+    const intake = new Proxy(realIntake, {
       get(target, prop, receiver) {
         const value = Reflect.get(target, prop, receiver) as unknown;
-        if (prop !== 'createTask') return typeof value === 'function' ? value.bind(target) : value;
-        return async (ctx: Parameters<TasksPort['createTask']>[0], input: Parameters<TasksPort['createTask']>[1]) => {
-          if (input.prompt === 'slow-fail') {
+        if (prop !== 'admit') return typeof value === 'function' ? value.bind(target) : value;
+        return async (ctx: Parameters<IntakePort['admit']>[0], trigger: Parameters<IntakePort['admit']>[1]) => {
+          if (trigger.prompt === 'slow-fail') {
             slowBound();
             await slowFailure;
             throw new Error('task store unavailable');
           }
-          return target.createTask(ctx, input);
+          return target.admit(ctx, trigger);
         };
       },
     });
@@ -830,7 +831,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       get(target, prop, receiver) {
         const value = Reflect.get(target, prop, receiver) as unknown;
         if (prop === 'getPort' || prop === 'requirePort') {
-          return (port: string) => (port === TASKS_PORT ? tasks : (value as (p: string) => unknown).call(target, port));
+          return (port: string) => (port === INTAKE_PORT ? intake : (value as (p: string) => unknown).call(target, port));
         }
         return typeof value === 'function' ? value.bind(target) : value;
       },
