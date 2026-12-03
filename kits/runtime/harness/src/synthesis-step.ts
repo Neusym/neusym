@@ -1,4 +1,4 @@
-import { HALT_LEASE_LOST, HALT_MAX_STEPS_EXCEEDED } from '@neusym/contract-executor';
+import { HALT_LEASE_LOST } from '@neusym/contract-executor';
 import { stripJsonCodeFence, type ModelRequest, type ModelResponse } from '@neusym/contract-model';
 import { CODE_MODEL_ROUTE_REQUIREMENTS_UNMET } from '@neusym/contract-model-router';
 import { TERMINAL_TASK_STATUSES, type RunCheckpoint, type TaskRecord } from '@neusym/contract-tasks';
