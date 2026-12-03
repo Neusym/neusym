@@ -20,10 +20,20 @@
  * - Tabs in indentation
  * - Anchors/aliases (`&`, `*`) and custom tags (`!`)
  * - Duplicate keys within one mapping and prototype-polluting keys (`__proto__`, `constructor`, `prototype`)
- * - Nesting deeper than `MAX_YAML_DEPTH`
+ * - Nesting deeper than `MAX_YAML_DEPTH`, and more than `maxNodes` values (default `MAX_YAML_NODES`)
  */
 
 const MAX_YAML_DEPTH = 64;
+/**
+ * The most values (scalars, sequence items, mapping entries) one document may hold. No config comes
+ * near it; a file that does is refused before building it all.
+ */
+export const MAX_YAML_NODES = 1_000_000;
+
+export interface ParseYamlOptions {
+  /** A lower cap on the values the document may hold (default `MAX_YAML_NODES`). */
+  readonly maxNodes?: number;
+}
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
 interface SourceLine {
@@ -273,7 +283,9 @@ class FlowParser {
     private readonly src: string,
     private readonly fileLabel: string | undefined,
     private readonly lineNo: number,
-    private readonly baseDepth: number
+    private readonly baseDepth: number,
+    /** Counts one value of the document (and refuses past the cap). */
+    private readonly countNode: (lineNo: number) => void
   ) {}
 
   parse(depth: number): unknown {
@@ -301,6 +313,7 @@ class FlowParser {
     if (this.baseDepth + depth > MAX_YAML_DEPTH) {
       throw yamlError(this.fileLabel, this.lineNo, `YAML nesting exceeds maximum depth (${MAX_YAML_DEPTH}).`);
     }
+    this.countNode(this.lineNo);
     this.skipWs();
     const ch = this.src[this.pos];
     if (ch === '[') return this.parseArray(depth + 1);
@@ -469,7 +482,14 @@ function foldLines(lines: readonly string[]): string {
  * Parses a YAML 1.2 data-subset string into plain JavaScript values (objects, arrays, strings,
  * numbers, booleans, null). Throws with line numbers on malformed or unsupported YAML.
  */
-export function parseYaml(source: string, fileLabel?: string): unknown {
+export function parseYaml(source: string, fileLabel?: string, options: ParseYamlOptions = {}): unknown {
+  const maxNodes = options.maxNodes ?? MAX_YAML_NODES;
+  let nodes = 0;
+  const countNode = (lineNo: number): void => {
+    if (++nodes > maxNodes) {
+      throw yamlError(fileLabel, lineNo, `the document holds more than ${maxNodes} values.`);
+    }
+  };
   const normalized = source.replace(/\r\n?/g, '\n');
   const rawLines = normalized.split('\n');
   const lines: SourceLine[] = [];
@@ -579,7 +599,7 @@ export function parseYaml(source: string, fileLabel?: string): unknown {
       if (scanner.balance !== 0) {
         throw yamlError(fileLabel, lineNo, 'unterminated flow collection.');
       }
-      return new FlowParser(combined, fileLabel, lineNo, depth).parse(0);
+      return new FlowParser(combined, fileLabel, lineNo, depth, countNode).parse(0);
     }
     return parseScalar(valText, fileLabel, lineNo);
   };
@@ -619,6 +639,7 @@ export function parseYaml(source: string, fileLabel?: string): unknown {
       }
       if (!isSequenceLine(line.text)) break;
       idx++;
+      countNode(line.lineNo);
       const rest = line.text === '-' ? '' : line.text.slice(2).trimStart();
       if (rest.length === 0) {
         skipIgnorable();
@@ -706,6 +727,7 @@ export function parseYaml(source: string, fileLabel?: string): unknown {
         throw yamlError(fileLabel, line.lineNo, `expected "key: value" mapping entry, got "${line.text}".`);
       }
       idx++;
+      countNode(line.lineNo);
       const key = parseKeyToken(line.text.slice(0, colon), fileLabel, line.lineNo);
       if (Object.hasOwn(out, key)) {
         throw yamlError(fileLabel, line.lineNo, `duplicate mapping key "${key}".`);

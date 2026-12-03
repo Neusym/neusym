@@ -12,6 +12,7 @@ import {
   loadPackManifest,
   loadWorkspaceConfig,
   loadWorkspacePackManifests,
+  MAX_YAML_NODES,
   parseMarkdownFrontmatter,
   parseYaml,
   planWorkspacePacks,
@@ -138,6 +139,15 @@ strings: [yes, no, on, off, 1_000, 0x, 0o8, Truely, nullable, 1.2.3, '0755', "Tr
     const started = Date.now();
     assert.equal(((parseYaml(long) as { key: unknown[] }).key).length, 50_000);
     assert.ok(Date.now() - started < 2_000, `took ${Date.now() - started} ms`);
+  });
+
+  it('refuses a document with more values than the cap, in block and flow style alike', () => {
+    const items = (n: number) => Array.from({ length: n }, (_, i) => `- v${i}`).join('\n');
+    assert.equal((parseYaml(items(100), 'ok.yaml', { maxNodes: 100 }) as unknown[]).length, 100);
+    assert.throws(() => parseYaml(items(101), 'big.yaml', { maxNodes: 100 }), /big\.yaml:101: the document holds more than 100 values/);
+    assert.throws(() => parseYaml(`a: [${'1, '.repeat(100)}1]`, undefined, { maxNodes: 100 }), /more than 100 values/);
+    assert.throws(() => parseYaml(Array.from({ length: 101 }, (_, i) => `k${i}: 1`).join('\n'), undefined, { maxNodes: 100 }), /more than 100 values/);
+    assert.equal(MAX_YAML_NODES, 1_000_000);
   });
 
   it('reads one document: a second document or content after "..." is refused', () => {

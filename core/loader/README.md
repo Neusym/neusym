@@ -4,7 +4,7 @@ The host-side package, profile, YAML, Domain Pack, and supply-chain verification
 
 ## Capabilities
 
-- **Zero-Dependency YAML 1.2 & Config Files (`yaml.ts`):** Parses `workspace.yaml` / `workspace.json`, `pack.yaml` / `pack.json`, and declarative domain YAML files with zero external dependencies (`readConfigFile`, `locateWorkspaceConfigFile`, `loadWorkspaceConfig`).
+- **Zero-Dependency YAML 1.2 & Config Files (`yaml.ts`):** Parses `workspace.yaml` / `workspace.json`, `pack.yaml` / `pack.json`, and declarative domain YAML files with zero external dependencies (`readConfigFile`, `locateWorkspaceConfigFile`, `loadWorkspaceConfig`). A document is limited to 64 levels of nesting and `MAX_YAML_NODES` (1,000,000) values (`parseYaml(source, label, { maxNodes })` for a lower cap).
 - **Declarative Domain Packs (`domain-packs.ts`):** Resolves local and npm-installed Domain Packs (`packs: ["./packs/.../pack.yaml", "@org/pack@1.0.0"]`), merges declarative `ontologyFiles`, `ruleFiles`, `skillFiles`, and `triggerFiles` into validated `kitConfigs`, resolves tenant `seeds` (agent definitions, defect definitions, policy rules, versioned skills, rule tables, model routes and constraint sets, reversibility policies, budget scopes, standing seals, grants, actor scopes) for the host to apply, and validates pack `minLevel` and `needsPorts` (`planWorkspacePacks`).
 - **Package Spec & Version Checking:** `parsePackageSpec`, `versionSatisfies`, and `assertSpecVersion` enforce requested `@version` ranges against manifests before any module import, refusing manifest-only scaffolds lacking a runnable `"."` entry point.
 - **Supply-Chain Digest Hardening & Digest Locks:**
