@@ -24,6 +24,9 @@ export const CODE_MCP_INSECURE_URL = 'MCP_INSECURE_URL' as const;
 export const CODE_MCP_SECRET_MISSING = 'MCP_SECRET_MISSING' as const;
 
 const MAX_LIST_PAGES = 50;
+const DEFAULT_MAX_STREAM_MS = 600_000;
+/** The most close() waits for one server to answer its session DELETE. */
+const CLOSE_TIMEOUT_MS = 5_000;
 const MAX_REDIRECTS = 5;
 /** Redirects after which the same request (method, headers, body) is sent to the new location. */
 const RESEND_REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 307, 308]);
@@ -39,6 +42,11 @@ export interface HttpMcpServerConfig {
   readonly requestTimeoutMs?: number;
   readonly maxResponseBytes?: number;
   readonly protocolVersion?: string;
+  /**
+   * The longest an SSE response may stream (default 600 000 ms). While it streams, the call's
+   * timeout applies to the gaps between chunks instead of to the whole call.
+   */
+  readonly maxStreamMs?: number;
 }
 
 export interface HttpMcpTransportOptions {
@@ -88,7 +96,68 @@ function validateServerUrl(serverName: string, spec: HttpMcpServerConfig): URL {
   );
 }
 
-async function readBoundedText(response: Response, maxBytes: number, serverName: string): Promise<string> {
+/**
+ * One request's time limit. It runs from before the request is sent until its body has been read,
+ * not only until the headers arrive. For a streamed (SSE) body, `streaming()` turns it into an idle
+ * limit: each chunk restarts it, and `maxStreamMs` caps the whole stream. The caller's signal
+ * aborts it at any point.
+ */
+interface RequestDeadline {
+  readonly signal: AbortSignal;
+  /** Why the request was stopped, once it was. */
+  readonly stoppedBy: () => 'timeout' | 'idle' | 'max-stream' | 'caller' | undefined;
+  streaming(idleMs: number, maxStreamMs: number): void;
+  /** A chunk arrived: restarts the idle limit while streaming. */
+  touch(): void;
+  done(): void;
+}
+
+function startDeadline(timeoutMs: number, external?: AbortSignal): RequestDeadline {
+  const controller = new AbortController();
+  let stoppedBy: 'timeout' | 'idle' | 'max-stream' | 'caller' | undefined;
+  let idle = false;
+  const stop = (why: 'timeout' | 'idle' | 'max-stream' | 'caller'): void => {
+    if (stoppedBy !== undefined) return;
+    stoppedBy = why;
+    controller.abort();
+  };
+  let timer = setTimeout(() => stop('timeout'), timeoutMs);
+  timer.unref();
+  let maxTimer: ReturnType<typeof setTimeout> | undefined;
+  const onExternalAbort = (): void => stop('caller');
+  if (external) {
+    if (external.aborted) stop('caller');
+    else external.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    stoppedBy: () => stoppedBy,
+    streaming(idleMs, maxStreamMs) {
+      if (stoppedBy !== undefined || idle) return;
+      idle = true;
+      clearTimeout(timer);
+      timer = setTimeout(() => stop('idle'), idleMs);
+      timer.unref();
+      maxTimer = setTimeout(() => stop('max-stream'), Math.max(idleMs, maxStreamMs));
+      maxTimer.unref();
+    },
+    touch() {
+      if (idle && stoppedBy === undefined) timer.refresh();
+    },
+    done() {
+      clearTimeout(timer);
+      clearTimeout(maxTimer);
+      external?.removeEventListener('abort', onExternalAbort);
+    },
+  };
+}
+
+async function readBoundedText(
+  response: Response,
+  maxBytes: number,
+  serverName: string,
+  onChunk?: () => void
+): Promise<string> {
   const contentLength = response.headers.get('content-length');
   if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
     try {
@@ -121,6 +190,7 @@ async function readBoundedText(response: Response, maxBytes: number, serverName:
       const { done, value } = await reader.read();
       if (done) break;
       if (!value) continue;
+      onChunk?.();
       total += value.byteLength;
       if (total > maxBytes) {
         await reader.cancel();
@@ -292,60 +362,83 @@ export function createHttpMcpTransportDriver(
     return headers;
   };
 
+  /** The error a request stopped by its deadline (or failing on its own) ends with. */
+  const requestError = (
+    serverName: string,
+    deadline: RequestDeadline,
+    timeoutMs: number,
+    maxStreamMs: number,
+    err: unknown
+  ): Error => {
+    switch (deadline.stoppedBy()) {
+      case 'timeout':
+        return codedError(CODE_MCP_TIMEOUT, `MCP HTTP server "${serverName}" timed out after ${timeoutMs}ms.`);
+      case 'idle':
+        return codedError(
+          CODE_MCP_TIMEOUT,
+          `MCP HTTP server "${serverName}" sent nothing on its event stream for ${timeoutMs}ms.`
+        );
+      case 'max-stream':
+        return codedError(
+          CODE_MCP_TIMEOUT,
+          `MCP HTTP server "${serverName}" event stream ran past maxStreamMs (${maxStreamMs}ms).`
+        );
+      default:
+        break;
+    }
+    // This driver's own errors (a refused redirect, a missing secret, an oversized body) keep their code.
+    const code = (err as { code?: unknown })?.code;
+    if (err instanceof Error && typeof code === 'string' && code.startsWith('MCP_')) return err;
+    const msg = err instanceof Error ? err.message : String(err);
+    return codedError(CODE_MCP_HTTP_ERROR, `MCP HTTP request to "${serverName}" failed: ${msg}`);
+  };
+
+  /** Sends one request under `deadline`, which the caller ends (`done()`) after reading the body. */
   const sendRaw = async (
     serverName: string,
     spec: HttpMcpServerConfig,
     url: URL,
     session: HttpSessionState,
     body: Record<string, unknown>,
-    timeoutMs: number,
-    externalSignal?: AbortSignal,
+    deadline: RequestDeadline,
     extraHeaders?: Readonly<Record<string, string>>
   ): Promise<Response> => {
-    const controller = new AbortController();
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      controller.abort();
-    }, timeoutMs);
-    timer.unref();
-
-    const onExternalAbort = () => controller.abort();
-    if (externalSignal) {
-      if (externalSignal.aborted) {
-        clearTimeout(timer);
-        controller.abort();
-      } else {
-        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-      }
-    }
-
     const headers = buildHeaders(serverName, spec, session.sessionId, extraHeaders);
+    const response = await fetchSameOriginRedirects(fetchFn, serverName, url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: deadline.signal,
+    });
+    const returnedSessionId = response.headers.get('mcp-session-id');
+    if (returnedSessionId && returnedSessionId.trim().length > 0) {
+      session.sessionId = returnedSessionId.trim();
+    }
+    return response;
+  };
+
+  /** Sends a notification and drops whatever body comes back. */
+  const notify = async (
+    serverName: string,
+    spec: HttpMcpServerConfig,
+    url: URL,
+    session: HttpSessionState,
+    body: Record<string, unknown>,
+    timeoutMs: number,
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const deadline = startDeadline(timeoutMs, signal);
     try {
-      const response = await fetchSameOriginRedirects(fetchFn, serverName, url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
-      const returnedSessionId = response.headers.get('mcp-session-id');
-      if (returnedSessionId && returnedSessionId.trim().length > 0) {
-        session.sessionId = returnedSessionId.trim();
+      const res = await sendRaw(serverName, spec, url, session, body, deadline);
+      try {
+        await res.body?.cancel();
+      } catch {
+        // ignore
       }
-      return response;
     } catch (err) {
-      if (timedOut) {
-        throw codedError(
-          CODE_MCP_TIMEOUT,
-          `MCP HTTP server "${serverName}" timed out after ${timeoutMs}ms.`
-        );
-      }
-      if ((err as { code?: unknown })?.code === CODE_MCP_HTTP_ERROR) throw err;
-      const msg = err instanceof Error ? err.message : String(err);
-      throw codedError(CODE_MCP_HTTP_ERROR, `MCP HTTP request to "${serverName}" failed: ${msg}`);
+      throw requestError(serverName, deadline, timeoutMs, spec.maxStreamMs ?? DEFAULT_MAX_STREAM_MS, err);
     } finally {
-      clearTimeout(timer);
-      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+      deadline.done();
     }
   };
 
@@ -361,28 +454,42 @@ export function createHttpMcpTransportDriver(
     extraHeaders?: Readonly<Record<string, string>>
   ): Promise<{ status: number; result?: unknown; expiredSession?: boolean }> => {
     const id = nextRpcId++;
-    const response = await sendRaw(
-      serverName,
-      spec,
-      url,
-      session,
-      { jsonrpc: '2.0', id, method, params },
-      timeoutMs,
-      signal,
-      extraHeaders
-    );
+    const maxStreamMs = spec.maxStreamMs ?? DEFAULT_MAX_STREAM_MS;
+    const deadline = startDeadline(timeoutMs, signal);
+    let response: Response;
+    let text: string;
+    try {
+      response = await sendRaw(
+        serverName,
+        spec,
+        url,
+        session,
+        { jsonrpc: '2.0', id, method, params },
+        deadline,
+        extraHeaders
+      );
 
-    if (response.status === 404 && session.sessionId) {
-      try {
-        await response.body?.cancel();
-      } catch {
-        // ignore
+      if (response.status === 404 && session.sessionId) {
+        try {
+          await response.body?.cancel();
+        } catch {
+          // ignore
+        }
+        return { status: 404, expiredSession: true };
       }
-      return { status: 404, expiredSession: true };
-    }
 
-    const maxBytes = spec.maxResponseBytes ?? 4 * 1024 * 1024;
-    const text = await readBoundedText(response, maxBytes, serverName);
+      // A JSON body is read under the call's timeout. An event stream may carry progress for a
+      // long call: the timeout then limits the silence between chunks, and maxStreamMs the stream.
+      if ((response.headers.get('content-type') ?? '').toLowerCase().includes('text/event-stream')) {
+        deadline.streaming(timeoutMs, maxStreamMs);
+      }
+      const maxBytes = spec.maxResponseBytes ?? 4 * 1024 * 1024;
+      text = await readBoundedText(response, maxBytes, serverName, () => deadline.touch());
+    } catch (err) {
+      throw requestError(serverName, deadline, timeoutMs, maxStreamMs, err);
+    } finally {
+      deadline.done();
+    }
 
     if (!response.ok) {
       throw codedError(
@@ -461,7 +568,7 @@ export function createHttpMcpTransportDriver(
             timeoutMs,
             signal
           );
-          const notifyRes = await sendRaw(
+          await notify(
             serverName,
             spec,
             url,
@@ -470,11 +577,6 @@ export function createHttpMcpTransportDriver(
             timeoutMs,
             signal
           );
-          try {
-            await notifyRes.body?.cancel();
-          } catch {
-            // ignore
-          }
           currentSession.initialized = true;
         })();
       }
@@ -608,14 +710,19 @@ export function createHttpMcpTransportDriver(
           if (!serverName || !Object.hasOwn(servers, serverName)) return;
           const spec = servers[serverName]!;
           const url = validatedUrls.get(serverName)!;
+          // A server that does not answer must not hold close() up.
+          const deadline = startDeadline(Math.min(spec.requestTimeoutMs ?? 30_000, CLOSE_TIMEOUT_MS));
           try {
             const res = await fetchSameOriginRedirects(fetchFn, serverName, url, {
               method: 'DELETE',
               headers: buildHeaders(serverName, spec, session.sessionId),
+              signal: deadline.signal,
             });
             await res.body?.cancel();
           } catch {
             // Best-effort session teardown
+          } finally {
+            deadline.done();
           }
         })
       );
