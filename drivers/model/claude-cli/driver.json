@@ -31,6 +31,12 @@
         "default": 600000,
         "description": "One call is stopped after this long."
       },
+      "maxOutputBytes": {
+        "type": "integer",
+        "minimum": 1024,
+        "default": 16777216,
+        "description": "A call that prints more than this (the JSON result, with the answer in it) is stopped."
+      },
       "effort": {
         "type": "string",
         "enum": ["low", "medium", "high", "xhigh", "max"],

@@ -23,6 +23,7 @@ Model driver that answers through a locally installed, logged-in `claude` CLI in
 | `command` | `string` | `claude` | No | The CLI to run: a name on `PATH` or a path. |
 | `defaultModel` | `string` | `claude-opus-5-5` | No | Passed to `--model`. Use a full model id: budgets price calls from the model catalog, and an alias such as `opus` has no price there. |
 | `timeoutMs` | `integer` | `600000` | No | One call is stopped after this long *(min: 1000)*. |
+| `maxOutputBytes` | `integer` | `16777216` | No | A call that prints more than this (the JSON result, with the answer in it) is stopped *(min: 1024)*. |
 | `effort` | `string` | — | No | `low`, `medium`, `high`, `xhigh` or `max`, passed to `--effort`. Without it, the request's `reasoningEffort` is used, else the CLI's default. |
 | `maxBudgetUsdPerCall` | `number` | — | No | Passed to `--max-budget-usd` for each call *(min: 0)*. |
 | `useApiKey` | `boolean` | `false` | No | When false, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are removed from the CLI's environment, so it uses its login. |

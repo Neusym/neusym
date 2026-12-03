@@ -18,6 +18,7 @@ const FAKE = join(scratch, 'fake-claude.mjs');
 writeFileSync(
   FAKE,
   `#!${process.execPath}
+import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 let input = '';
 process.stdin.on('data', (d) => (input += d));
@@ -34,6 +35,14 @@ process.stdin.on('end', () => {
   else if (mode === 'result-only') console.log(JSON.stringify({ ...base, result: '\`\`\`json\\n{"kind":"answer","text":"from result"}\\n\`\`\`' }));
   else if (mode === 'error') console.log(JSON.stringify({ ...base, subtype: 'error_during_execution', is_error: true, api_error_status: 429, result: 'Usage limit reached.' }));
   else if (mode === 'hang') setTimeout(() => {}, 60000);
+  else if (mode === 'flood') process.stdout.write('x'.repeat(200 * 1024), () => process.exit(0));
+  else if (mode === 'spawn-and-hang' || mode === 'ignore-term') {
+    // Like a CLI running a helper process: both must stop when the call is stopped.
+    if (mode === 'ignore-term') process.on('SIGTERM', () => {});
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    writeFileSync(process.env.FAKE_RECORD + '.pids', JSON.stringify([process.pid, child.pid]));
+    setInterval(() => {}, 1000);
+  }
   else { process.stderr.write('boom'); process.exit(3); }
 });
 `
@@ -53,16 +62,35 @@ function ctx(): RuntimeContext {
   };
 }
 
-function model(mode: string, extra: Record<string, string> = {}, timeoutMs?: number) {
+function model(mode: string, extra: Record<string, string> = {}, timeoutMs?: number, maxOutputBytes?: number) {
   const record = join(scratch, `${mode}-${Math.random().toString(36).slice(2)}.json`);
   const m = createClaudeCliModel({
     command: FAKE,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(maxOutputBytes !== undefined ? { maxOutputBytes } : {}),
     baseEnv: { PATH: process.env.PATH, HOME: process.env.HOME, FAKE_MODE: mode, FAKE_RECORD: record, ...extra },
     passEnv: ['FAKE_*'],
   });
   const seen = () => JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; input: string; cwd: string; env: Record<string, string>; system: string };
-  return { m, seen };
+  const pids = async (): Promise<number[]> => {
+    for (let i = 0; i < 100 && !existsSync(`${record}.pids`); i++) await new Promise((r) => setTimeout(r, 20));
+    return JSON.parse(readFileSync(`${record}.pids`, 'utf8')) as number[];
+  };
+  return { m, seen, pids };
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function allDead(pids: readonly number[], withinMs: number): Promise<boolean> {
+  for (let waited = 0; waited < withinMs && pids.some(isAlive); waited += 50) await new Promise((r) => setTimeout(r, 50));
+  return !pids.some(isAlive);
 }
 
 const tools = [{ name: 'read_item', description: 'Reads an item.', inputSchema: { type: 'object', properties: { id: { type: 'string' } } } }];
@@ -207,5 +235,36 @@ describe('@neusym/driver-model-claude-cli', () => {
   it('writes the conversation with one heading per turn', () => {
     const t = transcript({ messages: [{ role: 'system', content: 's' }, { role: 'user', content: 'u' }, { role: 'assistant', content: 'a' }] });
     assert.equal(t, '### Person\nu\n\n### You\na\n\nReply now through the structured output.');
+  });
+
+  it('stops a call that prints more than maxOutputBytes', async () => {
+    await assert.rejects(
+      model('flood', {}, undefined, 65_536).m.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx()),
+      /printed more than 65536 bytes/
+    );
+  });
+
+  it('stops the CLI and the processes it started on time-out, with SIGKILL when it ignores SIGTERM', { skip: process.platform === 'win32' }, async () => {
+    for (const mode of ['spawn-and-hang', 'ignore-term']) {
+      const { m, pids } = model(mode, {}, 1000);
+      const call = m.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx());
+      const started = await pids();
+      await assert.rejects(call, /did not answer within 1000ms/);
+      const dead = await allDead(started, 4_000);
+      for (const pid of started) if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+      assert.ok(dead, `${mode}: a process outlived the stopped call`);
+    }
+  });
+
+  it('close() stops calls still running and waits for their CLI to exit', { skip: process.platform === 'win32' }, async () => {
+    const { m, pids } = model('ignore-term', {}, 60_000);
+    const call = m.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx());
+    const started = await pids();
+    const rejected = assert.rejects(call, /model driver is closing/);
+    await m.close();
+    await rejected;
+    const dead = !started.some(isAlive);
+    for (const pid of started) if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+    assert.ok(dead, 'a CLI process outlived close()');
   });
 });

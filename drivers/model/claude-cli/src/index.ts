@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,6 +32,8 @@ export interface ClaudeCliModelOptions {
   /** Model id for `--model` (default `claude-opus-5-5`). */
   readonly defaultModel?: string;
   readonly timeoutMs?: number;
+  /** The most a call may print before it is stopped (default 16 MiB): the JSON result, with the answer in it. */
+  readonly maxOutputBytes?: number;
   readonly effort?: Effort;
   readonly maxBudgetUsdPerCall?: number;
   /** Keep `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` in the CLI's environment (default false). */
@@ -69,6 +71,13 @@ interface ActionReply {
 
 const DEFAULT_MODEL = 'claude-opus-5-5';
 const DEFAULT_TIMEOUT_MS = 600_000;
+const DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+/** Of stderr only the start is kept, for the error message of a failed call. */
+const MAX_STDERR_BYTES = 64 * 1024;
+/** How long a stopped CLI gets to exit on SIGTERM before SIGKILL. */
+const KILL_GRACE_MS = 2_000;
+/** POSIX: the CLI starts its own process group, so stopping it also stops what it started. */
+const GROUP_KILL = process.platform !== 'win32';
 const EFFORT_OF_REASONING: Readonly<Record<string, Effort>> = { low: 'low', medium: 'medium', high: 'high' };
 
 /**
@@ -276,6 +285,8 @@ export class ClaudeCliModel implements ModelDriver {
   private readonly o: ClaudeCliModelOptions;
   private workDir: string | undefined;
   private calls = 0;
+  /** Calls whose CLI is running: close() stops each one and waits for it to exit. */
+  private readonly active = new Set<{ readonly cancel: (err: Error) => void; readonly exited: Promise<void> }>();
 
   constructor(options: ClaudeCliModelOptions = {}) {
     this.o = options;
@@ -313,8 +324,36 @@ export class ClaudeCliModel implements ModelDriver {
     ];
   }
 
+  /**
+   * Stops a CLI: SIGTERM, then SIGKILL after KILL_GRACE_MS unless every process holding its output
+   * is gone by then. On POSIX both go to its process group, so the processes it started stop too.
+   */
+  private stop(child: ChildProcess, isClosed: () => boolean): void {
+    const send = (sig: NodeJS.Signals): void => {
+      if (GROUP_KILL && child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, sig);
+          return;
+        } catch {
+          // the group is gone; fall back to the process itself
+        }
+      }
+      try {
+        child.kill(sig);
+      } catch {
+        // already exited
+      }
+    };
+    send('SIGTERM');
+    const force = setTimeout(() => {
+      if (!isClosed()) send('SIGKILL');
+    }, KILL_GRACE_MS);
+    force.unref();
+  }
+
   private run(args: readonly string[], input: string, signal?: AbortSignal): Promise<string> {
     const timeoutMs = this.o.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const maxOutputBytes = Math.max(1024, this.o.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES);
     return new Promise((resolvePromise, reject) => {
       if (signal?.aborted) {
         reject(new Error('The model call was aborted.'));
@@ -324,10 +363,25 @@ export class ClaudeCliModel implements ModelDriver {
         cwd: this.dir(),
         env: cliEnv(this.o.baseEnv ?? process.env, this.o.useApiKey === true, this.o.passEnv ?? []),
         stdio: ['pipe', 'pipe', 'pipe'],
+        detached: GROUP_KILL,
       });
       const out: Buffer[] = [];
       const err: Buffer[] = [];
+      let outBytes = 0;
+      let errBytes = 0;
       let settled = false;
+      let closed = false;
+      let markExited!: () => void;
+      const entry = {
+        cancel: (e: Error) => {
+          this.stop(child, () => closed);
+          finish(() => reject(e));
+        },
+        exited: new Promise<void>((r) => {
+          markExited = r;
+        }),
+      };
+      this.active.add(entry);
       const finish = (fn: () => void) => {
         if (settled) return;
         settled = true;
@@ -336,18 +390,36 @@ export class ClaudeCliModel implements ModelDriver {
         fn();
       };
       const timer = setTimeout(() => {
-        child.kill('SIGTERM');
-        finish(() => reject(new Error(`The claude CLI did not answer within ${timeoutMs}ms.`)));
+        entry.cancel(new Error(`The claude CLI did not answer within ${timeoutMs}ms.`));
       }, timeoutMs);
       const onAbort = () => {
-        child.kill('SIGTERM');
-        finish(() => reject(new Error('The model call was aborted.')));
+        entry.cancel(new Error('The model call was aborted.'));
       };
       signal?.addEventListener('abort', onAbort, { once: true });
-      child.stdout.on('data', (d: Buffer) => out.push(d));
-      child.stderr.on('data', (d: Buffer) => err.push(d));
-      child.on('error', (e) => finish(() => reject(new Error(`Could not start the claude CLI ("${this.o.command ?? 'claude'}"): ${e.message}`))));
+      child.stdout.on('data', (d: Buffer) => {
+        outBytes += d.length;
+        if (outBytes > maxOutputBytes) {
+          entry.cancel(new Error(`The claude CLI printed more than ${maxOutputBytes} bytes; the call was stopped.`));
+          return;
+        }
+        out.push(d);
+      });
+      child.stderr.on('data', (d: Buffer) => {
+        if (errBytes >= MAX_STDERR_BYTES) return;
+        const kept = d.subarray(0, MAX_STDERR_BYTES - errBytes);
+        err.push(kept);
+        errBytes += kept.length;
+      });
+      child.on('error', (e) => {
+        closed = true;
+        this.active.delete(entry);
+        markExited();
+        finish(() => reject(new Error(`Could not start the claude CLI ("${this.o.command ?? 'claude'}"): ${e.message}`)));
+      });
       child.on('close', (code) => {
+        closed = true;
+        this.active.delete(entry);
+        markExited();
         const stdout = Buffer.concat(out).toString('utf8');
         if (code !== 0 && stdout.trim().length === 0) {
           const stderr = Buffer.concat(err).toString('utf8').trim();
@@ -431,7 +503,14 @@ export class ClaudeCliModel implements ModelDriver {
     return buildModelDescriptor(modelId ?? this.model, undefined, 'anthropic');
   }
 
+  /** Stops every CLI still running (its call fails), waits for them to exit, then removes the work folder. */
   async close(): Promise<void> {
+    const running = [...this.active];
+    for (const entry of running) entry.cancel(new Error('The claude CLI call was stopped: the model driver is closing.'));
+    await Promise.race([
+      Promise.all(running.map((entry) => entry.exited)),
+      new Promise<void>((r) => setTimeout(r, KILL_GRACE_MS + 1_000).unref()),
+    ]);
     if (this.workDir !== undefined) rmSync(this.workDir, { recursive: true, force: true });
     this.workDir = undefined;
   }
@@ -449,6 +528,7 @@ export const claudeCliModelDriver: DriverDefinition<ClaudeCliModel> = {
       command: config.command as string,
       defaultModel: config.defaultModel as string,
       timeoutMs: config.timeoutMs as number,
+      ...(typeof config.maxOutputBytes === 'number' ? { maxOutputBytes: config.maxOutputBytes } : {}),
       useApiKey: config.useApiKey === true,
       ...(Array.isArray(config.passEnv) ? { passEnv: (config.passEnv as unknown[]).filter((v): v is string => typeof v === 'string') } : {}),
       ...(typeof config.effort === 'string' ? { effort: config.effort as Effort } : {}),
