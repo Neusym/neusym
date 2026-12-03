@@ -147,11 +147,10 @@ export interface RuntimeHandles {
    *   reads that caller after the call returned.
    * - A kit that hands the port object it got to another kit lends its identity with it: calls
    *   through that object read as the kit the kernel made it for, as with any capability passed on.
-   *
-   * Optional because a host that runs a kit in a worker isolate does not provide it yet: there the
-   * method is absent, and the caller is unknown.
+   * - A kit run in a worker isolate reads the same answers: the host reads the id from the kernel
+   *   when the call reaches it and sends it with the call, so nothing the isolate sends names a caller.
    */
-  callerKitId?(): string | undefined;
+  callerKitId(): string | undefined;
   /** Runs 2-phase guard voting for an extension point declared in this kit's `runs`. */
   runGuards<TInput>(point: string, ctx: RuntimeContext, input: TInput, options?: RunGuardsOptions): Promise<GuardTallyResult>;
   /** Runs intercept middleware chain for an extension point declared in this kit's `runs`. */

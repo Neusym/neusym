@@ -282,6 +282,14 @@ const pendingW2h = new Map<
  */
 const callScope = new AsyncLocalStorage<string>();
 
+/**
+ * The kit whose call to one of this kit's ports is being handled, across awaits (`handles.callerKitId`).
+ * Only a port call from the host enters it, with the id the host read from the kernel's frame for that
+ * call. It is private to this module, and kit code cannot load `node:async_hooks`, so the kit cannot
+ * enter it with an id of its choosing.
+ */
+const portCaller = new AsyncLocalStorage<string>();
+
 function callHost(op: string, payload: Record<string, unknown>): Promise<unknown> {
   const rpcId = nextW2hId++;
   const scopeToken = callScope.getStore();
@@ -374,6 +382,69 @@ function passedContext(ctx: RuntimeContext): { readonly callToken: string; reado
   return { callToken, ctxFields };
 }
 
+/**
+ * Functions the kit passed to the ports it calls, by id. A function cannot be copied to the host, so
+ * it crosses as `null` and a reference to its place in the arguments (`withCallbacks`), and the host
+ * gives the provider a stand-in that calls it back here (`kind: 'callback'`). An entry is dropped
+ * when the host no longer holds that stand-in (`h2w_release`).
+ */
+const callbacks = new Map<number, (...args: unknown[]) => unknown>();
+let nextCallbackId = 1;
+
+/** How many levels of plain objects or arrays inside an argument a function is looked for (the host checks the same). */
+const MAX_CALLBACK_DEPTH = 8;
+
+interface CallbackRef {
+  /** The argument's index, then the keys down to the function. */
+  readonly path: readonly (string | number)[];
+  readonly id: number;
+}
+
+/**
+ * `value` as it crosses to the host: each function in it (the value itself, or one inside a plain
+ * object or an array, up to `MAX_CALLBACK_DEPTH` levels down) kept in `callbacks` under a fresh id
+ * and replaced by `null`, with its place added to `refs`. What holds a function is copied; the kit's
+ * own objects are left as they are. Anything else (a class instance, a function further down) is
+ * left to the structured clone, which refuses a function.
+ */
+function stripFunctions(
+  value: unknown,
+  path: readonly (string | number)[],
+  refs: CallbackRef[],
+  onPath: Set<object>,
+  depth: number
+): unknown {
+  if (typeof value === 'function') {
+    const id = nextCallbackId++;
+    callbacks.set(id, value as (...args: unknown[]) => unknown);
+    refs.push({ path, id });
+    return null;
+  }
+  if (value === null || typeof value !== 'object' || onPath.has(value) || depth >= MAX_CALLBACK_DEPTH) return value;
+  const array = Array.isArray(value);
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (!array && proto !== Object.prototype && proto !== null) return value;
+  onPath.add(value);
+  let copy: Record<string, unknown> | unknown[] | undefined;
+  for (const key of Object.keys(value)) {
+    const item: unknown = (value as Record<string, unknown>)[key];
+    const crossed = stripFunctions(item, [...path, array ? Number(key) : key], refs, onPath, depth + 1);
+    if (crossed !== item) {
+      copy ??= array ? [...(value as unknown[])] : { ...(value as Record<string, unknown>) };
+      (copy as Record<string, unknown>)[key] = crossed;
+    }
+  }
+  onPath.delete(value);
+  return copy ?? value;
+}
+
+/** A port call's arguments as they cross to the host, with a reference to each function in them. */
+function withCallbacks(args: readonly unknown[]): { readonly args: unknown[]; readonly callbacks?: readonly CallbackRef[] } {
+  const refs: CallbackRef[] = [];
+  const crossed = args.map((arg, index) => stripFunctions(arg, [index], refs, new Set(), 0));
+  return refs.length > 0 ? { args: crossed, callbacks: refs } : { args: [...args] };
+}
+
 function createPortProxy(portSpec: string): unknown {
   return new Proxy(Object.create(null) as Record<string, unknown>, {
     get(_target, prop) {
@@ -387,14 +458,14 @@ function createPortProxy(portSpec: string): unknown {
             member: prop,
             ...passedContext(firstArg as unknown as RuntimeContext),
             hasCtxFirst: true,
-            args: restArgs,
+            ...withCallbacks(restArgs),
           });
         }
         return callHost('port.call', {
           port: portSpec,
           member: prop,
           hasCtxFirst: false,
-          args: [firstArg, ...restArgs],
+          ...withCallbacks([firstArg, ...restArgs]),
         });
       };
     },
@@ -471,6 +542,7 @@ async function bootstrapWorkerKit(): Promise<{
       }
       return createPortProxy(portSpec) as T;
     },
+    callerKitId: () => portCaller.getStore(),
     runGuards: async () => {
       throw new Error('Worker isolate kits cannot run host guard points directly.');
     },
@@ -558,9 +630,17 @@ port.on('message', async (msg: Record<string, unknown>) => {
     return;
   }
 
+  if (msg.dir === 'h2w_release') {
+    callbacks.delete(msg.callbackId as number);
+    return;
+  }
+
   if (msg.dir !== 'h2w') return;
   const rpcId = msg.rpcId as number;
-  const callToken = (msg.ctxMeta as SerializedCtxMeta | undefined)?.callToken;
+  // The token of the call: the one its context carries, or, for a call that hands the kit no context
+  // (a function it passed, called back without one), the one that names the call's frame only.
+  const callToken =
+    (msg.ctxMeta as SerializedCtxMeta | undefined)?.callToken ?? (typeof msg.scopeToken === 'string' ? msg.scopeToken : undefined);
   if (callToken !== undefined) {
     await callScope.run(callToken, () => handleHostCall(msg, rpcId));
   } else {
@@ -587,7 +667,10 @@ async function handleHostCall(msg: Record<string, unknown>, rpcId: number): Prom
         throw new Error(`Unknown isolated port method "${String(msg.port)}.${String(msg.member)}".`);
       }
       const ctx = hydrateWorkerContext(msg.ctxMeta as SerializedCtxMeta);
-      result = await fn.call(portImpl, ctx, ...(msg.args as unknown[]));
+      const call = () => fn.call(portImpl, ctx, ...(msg.args as unknown[]));
+      // The host sends the caller only when the kernel named one (a kit's facade); a host's own call
+      // to the port carries none, and the kit reads `undefined`.
+      result = await (typeof msg.callerKitId === 'string' ? portCaller.run(msg.callerKitId, call) : portCaller.exit(call));
     } else if (kind === 'guard') {
       const fn = kitInstance?.guards?.[msg.stage as string];
       if (typeof fn !== 'function') throw new Error(`Unknown isolated guard "${String(msg.stage)}".`);
@@ -621,6 +704,22 @@ async function handleHostCall(msg: Record<string, unknown>, rpcId: number): Prom
         await fn(msg.event as StoredEvent, ctx);
       }
       result = true;
+    } else if (kind === 'callback') {
+      // A provider calling a function this kit passed to its port.
+      const fn = callbacks.get(msg.callbackId as number);
+      if (typeof fn !== 'function') {
+        throw new Error(`Isolated kit "${init.manifest.id}" holds no function ${String(msg.callbackId)}: it was released.`);
+      }
+      const args = msg.args as unknown[];
+      const ctxMeta = msg.ctxMeta as SerializedCtxMeta | undefined;
+      const holder = typeof msg.ctxAt === 'number' ? args[msg.ctxAt] : undefined;
+      if (ctxMeta !== undefined && holder !== null && typeof holder === 'object') {
+        // The context was an argument's `ctx` (a tool's `env.ctx`): it goes back in its place, issued.
+        (holder as Record<string, unknown>).ctx = hydrateWorkerContext(ctxMeta);
+        result = await fn(...args);
+      } else {
+        result = await (ctxMeta !== undefined ? fn(hydrateWorkerContext(ctxMeta), ...args) : fn(...args));
+      }
     }
     port.postMessage({ dir: 'h2w_reply', rpcId, ok: true, result });
   } catch (err) {

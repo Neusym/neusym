@@ -4,6 +4,7 @@ import {
   CODE_JOB_HANDLE_RELEASED,
   CODE_JOB_INPUT_INVALID,
   CODE_JOB_KIND_INVALID,
+  CODE_JOB_KIND_NOT_OWNED,
   CODE_JOB_KIND_TAKEN,
   CODE_JOB_REGISTRATION_CLOSED,
   CODE_JOB_TOKEN_INVALID,
@@ -491,37 +492,97 @@ describe('@neusym/kit-worker-pool jobs@1 (work kits defer out of their event han
   });
 
   it('a kind is registered once, by a kit that starts with the workspace; the port has no other way in', async () => {
-    const first = newState();
-    const squatter = newState();
-    await assert.rejects(
-      boot([jobKit('probe', 'probe/work', async () => {}, first), jobKit('squatter', 'probe/work', async () => {}, squatter)]),
-      hasCode(CODE_JOB_KIND_TAKEN)
-    );
+    const twice: KitDefinition = {
+      ...jobKit('probe', 'probe/work', async () => {}, newState()),
+      // Registers its own kind a second time.
+      create: (handles) => ({
+        start() {
+          const jobs = handles.requirePort<JobsPort>(JOBS_PORT);
+          jobs.registerRunner('probe/work', async () => {});
+          jobs.registerRunner('probe/work', async () => {});
+        },
+      }),
+    };
+    await assert.rejects(boot([twice]), hasCode(CODE_JOB_KIND_TAKEN));
     const bad = newState();
     await assert.rejects(boot([jobKit('probe', 'Probe Work', async () => {}, bad)]), hasCode(CODE_JOB_KIND_INVALID));
 
     const state = newState();
-    const { h, workers } = await boot([jobKit('probe', 'probe/work', async () => {}, state)]);
+    const { h, workers, queue } = await boot([jobKit('probe', 'probe/work', async () => {}, state)]);
     try {
       const jobs = state.handles!.requirePort<JobsPort>(JOBS_PORT);
       const ctx = h.kernel.createContext({ tenantId: 't1' });
-      // Deferring takes the token registerRunner returned, the object itself: a look-alike, a copy
-      // or anything else defers nothing, and cannot release a kind either.
+      // The token only names the kind: the provider knows the kit calling, so a copy of it names the
+      // kind as well (a kit in a worker isolate only ever holds a copy)...
+      await jobs.defer(ctx, { ...state.token! }, { key: 'from-a-copy', payload: {} });
+      assert.equal((await queue.listJobs(jobQueueFor('probe/work'))).length, 1);
+      // ...and what names no kind registered here defers nothing, and releases nothing.
       const invalid = hasCode(CODE_JOB_TOKEN_INVALID);
-      for (const fake of [{ kind: 'probe/work' }, { ...state.token! }, 'probe/work', undefined]) {
+      for (const fake of [{ kind: 'probe/nothing' }, { kind: 42 }, 'probe/work', undefined]) {
         await assert.rejects(async () => jobs.defer(ctx, fake as JobToken, { key: 'k', payload: {} }), invalid);
         assert.throws(() => jobs.release(fake as JobToken), invalid);
       }
+      // The host registers what it likes, but not a kind a kit holds.
+      assert.throws(() => h.kernel.requirePort<JobsPort>(JOBS_PORT).registerRunner('probe/work', async () => {}), hasCode(CODE_JOB_KIND_TAKEN));
       // Before any work runs, another kind may still be wired (the boot is the host's setup)...
       jobs.release(jobs.registerRunner('probe/other', async () => {}));
       // ...after, never: a kit cannot register at a time of its choosing.
       await workers.runPending();
       assert.throws(() => jobs.registerRunner('probe/late', async () => {}), hasCode(CODE_JOB_REGISTRATION_CLOSED));
 
-      // A released token defers nothing.
+      // A released kind defers nothing.
       jobs.release(state.token!);
       jobs.release(state.token!);
       await assert.rejects(defer(state, ctx, { key: 'k', payload: {} }), hasCode(CODE_JOB_HANDLE_RELEASED));
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a kind belongs to the kit that registered it: no other kit, nor the host, registers, defers into or releases it', async () => {
+    const notOwned = hasCode(CODE_JOB_KIND_NOT_OWNED);
+    // A kit registering under another kit's id is refused, whether or not that kit registered the kind.
+    for (const stolen of ['probe/work', 'probe/stolen']) {
+      await assert.rejects(
+        boot([jobKit('probe', 'probe/work', async () => {}, newState()), jobKit('squatter', stolen, async () => {}, newState())]),
+        notOwned,
+        stolen
+      );
+    }
+
+    let runs = 0;
+    const owner = newState();
+    const other = newState();
+    const { h, workers, queue } = await boot([
+      jobKit('probe', 'probe/work', async () => void runs++, owner),
+      // Registers nothing; it holds a jobs@1 facade of its own.
+      jobKit('squatter', undefined, async () => {}, other),
+    ]);
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const squatterJobs = other.handles!.requirePort<JobsPort>(JOBS_PORT);
+      const host = h.kernel.requirePort<JobsPort>(JOBS_PORT);
+      // The owner's own token, handed on, or a look-alike, defers nothing into the owner's kind and
+      // releases nothing: the provider reads the caller from the kernel, not from the token.
+      for (const token of [owner.token!, { kind: 'probe/work' }]) {
+        await assert.rejects(async () => squatterJobs.defer(ctx, token, { key: 'k', payload: { forged: true } }), notOwned);
+        assert.throws(() => squatterJobs.release(token), notOwned);
+        await assert.rejects(async () => host.defer(ctx, token, { key: 'k', payload: { forged: true } }), notOwned);
+        assert.throws(() => host.release(token), notOwned);
+      }
+      assert.equal((await queue.listJobs(jobQueueFor('probe/work'))).length, 0);
+
+      // The host owns what it registers, and a kit cannot defer into that either.
+      const hostToken = host.registerRunner('ops/sweep', async () => {});
+      await assert.rejects(async () => squatterJobs.defer(ctx, hostToken, { key: 'k', payload: {} }), notOwned);
+      assert.throws(() => squatterJobs.release(hostToken), notOwned);
+      await host.defer(ctx, hostToken, { key: 'k', payload: {} });
+      assert.equal((await queue.listJobs(jobQueueFor('ops/sweep'))).length, 1);
+
+      // The owner still defers into its kind, and its runner is the one that runs.
+      await defer(owner, ctx, { key: 'k', payload: {} });
+      await workers.runPending();
+      assert.equal(runs, 1);
     } finally {
       await h.stop();
     }

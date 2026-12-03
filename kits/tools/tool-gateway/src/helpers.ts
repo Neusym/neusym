@@ -52,8 +52,9 @@ export function deepFreeze<T>(value: T): T {
 /**
  * Copies everything but `execute` into a frozen descriptor. Validation reads this copy, so neither
  * a caller holding a descriptor nor the registrant mutating its original object can change it.
+ * `registeredBy` is the kit the kernel named as registering it, never a field of the definition.
  */
-export function describeTool(tool: ToolDefinition): ToolDescriptor {
+export function describeTool(tool: ToolDefinition, registeredBy?: string): ToolDescriptor {
   const descriptor: ToolDescriptor = {
     name: tool.name,
     description: tool.description,
@@ -70,6 +71,7 @@ export function describeTool(tool: ToolDefinition): ToolDescriptor {
     ...(tool.targetStateKeyFields !== undefined ? { targetStateKeyFields: [...tool.targetStateKeyFields] } : {}),
     ...(typeof tool.readTargetState === 'function' ? { bindsTargetState: true } : {}),
     ...(typeof tool.probeOperation === 'function' ? { supportsProbe: true } : {}),
+    ...(registeredBy !== undefined ? { registeredBy } : {}),
   };
   return deepFreeze(descriptor);
 }

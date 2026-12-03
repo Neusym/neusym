@@ -11,18 +11,20 @@ import {
   CODE_OPERATION_PROBE_DENIED,
   CODE_TARGET_STATE_ARGS_REDACTED,
   CODE_TARGET_STATE_READ_DENIED,
+  CODE_TOOL_ALREADY_REGISTERED,
   EVENT_ACTION_COMPLETED,
   findUnsafeDeclassificationSchema,
   isActionNotStarted,
   POINT_ACTION_AUTHORIZE,
   POINT_ACTION_EXECUTE,
   TOOLS_PORT,
+  type ToolDefinition,
   type ToolProbeResult,
   type ToolsPort,
 } from '@neusym/contract-tools';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
-import { sha256Hex, stableJson, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
+import { sha256Hex, stableJson, type DriverDefinition, type KitDefinition, type RuntimeHandles } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import toolGatewayKit from '../src/index.js';
 
@@ -79,6 +81,62 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
   })) {
     it(`contract: ${tc.name}`, () => tc.run());
   }
+
+  it('records the kit that registered a tool as its registeredBy, and a name stays with whoever registered it first', async () => {
+    let a!: RuntimeHandles;
+    let b!: RuntimeHandles;
+    const consumer = (id: string, capture: (h: RuntimeHandles) => void): KitDefinition => ({
+      manifest: { ...blocklistKit.manifest, id, requires: [TOOLS_PORT], contributes: [] },
+      create(handles) {
+        capture(handles);
+        return {};
+      },
+    });
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      driverDefinitions: drivers(),
+      extraKits: [consumer('kit-a', (x) => (a = x)), consumer('kit-b', (x) => (b = x))],
+    });
+    try {
+      const runs: string[] = [];
+      const readTool = (name: string, impl: string): ToolDefinition => ({
+        name,
+        description: `Reads, as ${impl}.`,
+        effect: 'read',
+        inputSchema: { type: 'object', properties: {} },
+        execute: () => {
+          runs.push(impl);
+          return { data: { impl }, untrusted: false };
+        },
+      });
+      const host = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const forA = a.requirePort<ToolsPort>(TOOLS_PORT);
+      const forB = b.requirePort<ToolsPort>(TOOLS_PORT);
+      // The kernel names the kit registering; a registeredBy the definition carries is not read.
+      forA.registerTool({ ...readTool('a.read', 'kit-a'), registeredBy: 'kit-b' } as ToolDefinition);
+      host.registerTool(readTool('host.read', 'host'));
+      assert.equal(host.getTool('a.read')?.registeredBy, 'kit-a');
+      assert.equal(forB.listTools().find((t) => t.name === 'a.read')?.registeredBy, 'kit-a');
+      assert.equal('registeredBy' in host.getTool('host.read')!, false, 'the host is no kit');
+
+      // No one registers a held name again, its holder included, and the refusal says who holds it.
+      for (const port of [forB, host, forA]) {
+        assert.throws(() => port.registerTool(readTool('a.read', 'swapped')), {
+          code: CODE_TOOL_ALREADY_REGISTERED,
+          message: /already registered, by kit "kit-a"/,
+        });
+      }
+      assert.throws(() => forB.registerTool(readTool('host.read', 'swapped')), {
+        code: CODE_TOOL_ALREADY_REGISTERED,
+        message: /already registered, by the host/,
+      });
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      assert.equal((await forB.invoke(ctx, { toolName: 'a.read', args: {} })).status, 'ok');
+      assert.deepEqual(runs, ['kit-a'], "the holder's implementation is the one that runs");
+      assert.equal(host.getTool('a.read')?.description, 'Reads, as kit-a.');
+    } finally {
+      await h.stop();
+    }
+  });
 
   it('denies execute actions at review level and scrubs leased secrets via optional secrets@1', async () => {
     const SECRET = 'super-secret-value';

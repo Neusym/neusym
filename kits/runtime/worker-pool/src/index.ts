@@ -82,7 +82,7 @@ export const workerPoolKit: KitDefinition = {
       jobRetryAfterMs,
       jobMaxRetryAfterMs,
       jobKinds: new Map(),
-      jobTokens: new WeakMap(),
+      jobRegistrations: new Map(),
       jobRegistrationClosed: false,
       stopped: false,
     };

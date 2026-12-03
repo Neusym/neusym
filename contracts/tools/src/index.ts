@@ -111,6 +111,11 @@ export const CODE_TARGET_STATE_ARGS_REDACTED = 'TARGET_STATE_ARGS_REDACTED' as c
 export const CODE_OPERATION_PROBE_DENIED = 'OPERATION_PROBE_DENIED' as const;
 /** An `execute`/`commit` call that lacks one of its tool's `opKeyFields`, so it has no business key. */
 export const CODE_OP_KEY_FIELD_MISSING = 'OP_KEY_FIELD_MISSING' as const;
+/**
+ * `ToolsPort.registerTool` with a name already registered in this process, whoever registered it
+ * (the kit holding it included). The message names who holds it.
+ */
+export const CODE_TOOL_ALREADY_REGISTERED = 'TOOL_ALREADY_REGISTERED' as const;
 /** Prefix of the operation keys the gateway makes up for a write that has neither an `opKey` nor `opKeyFields`. */
 export const AUTO_OP_KEY_PREFIX = 'auto:' as const;
 
@@ -503,6 +508,12 @@ export type ToolDescriptor = Readonly<Omit<ToolDefinition, 'execute' | 'readTarg
   readonly bindsTargetState?: boolean;
   /** True when the tool implements `probeOperation` for autonomous `UNKNOWN` reconciliation. */
   readonly supportsProbe?: boolean;
+  /**
+   * The kit that registered the tool, whose code runs when it is invoked, as the kernel named it to
+   * the provider (`handles.callerKitId()`); absent when the host registered it. Never taken from the
+   * definition.
+   */
+  readonly registeredBy?: string;
 };
 
 export interface ToolInvocationRequest {
@@ -596,7 +607,10 @@ export interface ActionCompletedPayload {
 
 export interface ToolsPort {
   /**
-   * Throws on a malformed definition (unknown `effect`, bad schema) and on a name already registered.
+   * Throws on a malformed definition (unknown `effect`, bad schema) and on a name already registered
+   * (`TOOL_ALREADY_REGISTERED`, naming who holds it): a name is held for the process by whoever
+   * registered it first, kit or host, and no one registers it again, its holder included. Records the
+   * kit registering the tool, as the kernel names it, as the descriptor's `registeredBy`.
    *
    * @hostSetup Tools are platform-wide: the host registers them while it wires the workspace.
    */

@@ -2,6 +2,7 @@ import {
   CODE_JOB_HANDLE_RELEASED,
   CODE_JOB_INPUT_INVALID,
   CODE_JOB_KIND_INVALID,
+  CODE_JOB_KIND_NOT_OWNED,
   CODE_JOB_KIND_TAKEN,
   CODE_JOB_REGISTRATION_CLOSED,
   CODE_JOB_TOKEN_INVALID,
@@ -159,7 +160,7 @@ const deferJob = async (
   input: DeferJobInput
 ): Promise<DeferJobResult> => {
   if (entry.released || rt.stopped) {
-    throw codedError(CODE_JOB_HANDLE_RELEASED, `The job token of "${entry.kind}" was released; it defers nothing.`);
+    throw codedError(CODE_JOB_HANDLE_RELEASED, `Job kind "${entry.kind}" was released; it defers nothing.`);
   }
   const key: unknown = input?.key;
   if (typeof key !== 'string' || key.length === 0 || key.length > MAX_JOB_KEY_CHARS) {
@@ -269,23 +270,40 @@ const deferJob = async (
   throw codedError('JOB_DEFER_CONFLICT', `Deferring a job of "${entry.kind}" kept meeting other writes; the caller retries.`);
 };
 
-/** The registration a token stands for: only the token object `registerRunner` returned is one. */
-const entryOf = (rt: WorkerPoolRuntime, token: unknown): RegisteredJobKind => {
-  const entry = token !== null && typeof token === 'object' ? rt.jobTokens.get(token) : undefined;
+/** Who a registration belongs to, for messages: the kit, or the host. */
+const ownerName = (owner: string | undefined): string => (owner === undefined ? 'the host' : `kit "${owner}"`);
+
+/**
+ * The registration a token names, for the kit calling (`caller`, from the kernel): the kind's latest
+ * registration in this process, which must be the caller's own. The host (no caller) owns what it
+ * registered, and nothing a kit did. Whether it was released is `deferJob`'s to say.
+ */
+const ownedEntryOf = (rt: WorkerPoolRuntime, token: unknown, caller: string | undefined): RegisteredJobKind => {
+  const kind: unknown = token !== null && typeof token === 'object' ? (token as { kind?: unknown }).kind : undefined;
+  const entry = typeof kind === 'string' ? rt.jobRegistrations.get(kind) : undefined;
   if (entry === undefined) {
-    throw codedError(CODE_JOB_TOKEN_INVALID, 'Jobs are deferred with the token registerRunner returned, and only with it.');
+    throw codedError(CODE_JOB_TOKEN_INVALID, 'Jobs are deferred with the token registerRunner returned for a kind registered in this process.');
+  }
+  if (entry.owner !== caller) {
+    throw codedError(
+      CODE_JOB_KIND_NOT_OWNED,
+      `Job kind "${entry.kind}" belongs to ${ownerName(entry.owner)}; ${ownerName(caller)} cannot defer into it or release it.`
+    );
   }
   return entry;
 };
 
 /**
  * `jobs@1`. Kits reach it through the kernel's facade of this port, which checks and pins the context
- * `defer` takes first (cause, event depth, clock and ids come from the kernel's record of it) and
- * passes the token through as is, so the token object stays the capability `registerRunner` handed out.
+ * `defer` takes first (cause, event depth, clock and ids come from the kernel's record of it) and names
+ * the kit calling (`handles.callerKitId()`): a kind belongs to the kit that registered it, and the
+ * token only names the kind, so a kit in a worker isolate, which holds a copy of it, defers as well.
  */
 export function createJobsPort(rt: WorkerPoolRuntime): JobsPort {
   return {
     registerRunner<T>(kind: string, runner: JobRunner<T>): JobToken<T> {
+      // Read when the call starts: the kit the kernel names, or none for the host's own call.
+      const caller = rt.handles.callerKitId();
       if (rt.jobRegistrationClosed || rt.stopped) {
         throw codedError(
           CODE_JOB_REGISTRATION_CLOSED,
@@ -298,24 +316,34 @@ export function createJobsPort(rt: WorkerPoolRuntime): JobsPort {
       if (typeof runner !== 'function') {
         throw codedError(CODE_JOB_KIND_INVALID, `Job kind "${kind}" needs a runner function.`);
       }
+      // A kit registers under its own id only: the kind's prefix names the kit whose jobs they are.
+      if (caller !== undefined && kind.slice(0, kind.indexOf('/')) !== caller) {
+        throw codedError(CODE_JOB_KIND_NOT_OWNED, `Kit "${caller}" registers job kinds under its own id ("${caller}/<name>"), not "${kind}".`);
+      }
       const queue = jobQueueFor(kind);
       if (rt.jobKinds.has(queue)) {
         // Another registration would take over the kind's jobs, and with them their origins' actors.
         throw codedError(CODE_JOB_KIND_TAKEN, `Job kind "${kind}" is already registered.`);
       }
-      const entry: RegisteredJobKind = { kind, queue, runner: runner as JobRunner<unknown>, released: false };
+      const entry: RegisteredJobKind = {
+        kind,
+        queue,
+        runner: runner as JobRunner<unknown>,
+        ...(caller !== undefined ? { owner: caller } : {}),
+        released: false,
+      };
       rt.jobKinds.set(queue, entry);
-      const token: JobToken<T> = Object.freeze({ kind });
-      rt.jobTokens.set(token, entry);
-      return token;
+      rt.jobRegistrations.set(kind, entry);
+      return Object.freeze({ kind });
     },
 
     defer<T>(ctx: RuntimeContext, token: JobToken<T>, input: DeferJobInput<T>): Promise<DeferJobResult> {
-      return deferJob(rt, entryOf(rt, token), ctx, input);
+      // The caller is read before anything is awaited, while the kernel's frame for this call is current.
+      return deferJob(rt, ownedEntryOf(rt, token, rt.handles.callerKitId()), ctx, input);
     },
 
     release(token: JobToken): void {
-      const entry = entryOf(rt, token);
+      const entry = ownedEntryOf(rt, token, rt.handles.callerKitId());
       if (entry.released) return;
       entry.released = true;
       if (rt.jobKinds.get(entry.queue) === entry) rt.jobKinds.delete(entry.queue);
@@ -323,7 +351,7 @@ export function createJobsPort(rt: WorkerPoolRuntime): JobsPort {
   };
 }
 
-/** Releases every token and closes registration, for the kit's `stop()`. */
+/** Releases every kind and closes registration, for the kit's `stop()`. */
 export const stopJobs = (rt: WorkerPoolRuntime): void => {
   rt.stopped = true;
   rt.jobRegistrationClosed = true;
