@@ -50,6 +50,11 @@ export interface KitCatalog {
   byId(id: string): KitInfo | undefined;
   /** The kit a workspace `kits` entry names (`@neusym/kit-x`, `@neusym/kit-x@0.1.0`), if installed. */
   bySpec(spec: string): KitInfo | undefined;
+  /**
+   * The version of package `name` installed where the catalog looked (any package, not only a
+   * kit: `@neusym/cli`, a driver), the nearest copy first; `undefined` when none is.
+   */
+  versionOf(name: string): string | undefined;
 }
 
 function readJson(path: string): Record<string, unknown> {
@@ -217,10 +222,30 @@ export function loadKitCatalog(workspaceDir: string, fallbackRoots: readonly str
       ids.add(info.id);
     }
   }
-  return catalogOf([...byPackage.values()]);
+  const versions = new Map<string, string | undefined>();
+  const installedVersion = (name: string): string | undefined => {
+    if (!versions.has(name)) {
+      let found: string | undefined;
+      for (const nodeModules of folders) {
+        const path = join(nodeModules, name, 'package.json');
+        if (!existsSync(path)) continue;
+        try {
+          const v = readJson(path).version;
+          found = typeof v === 'string' ? v : undefined;
+        } catch {
+          found = undefined;
+        }
+        break;
+      }
+      versions.set(name, found);
+    }
+    return versions.get(name);
+  };
+  return catalogOf([...byPackage.values()], installedVersion);
 }
 
-export function catalogOf(list: readonly KitInfo[]): KitCatalog {
+/** A catalog of `list`; `installedVersion` answers `versionOf` for packages that are not one of its kits. */
+export function catalogOf(list: readonly KitInfo[], installedVersion: (name: string) => string | undefined = () => undefined): KitCatalog {
   const kits = [...list].sort((a, b) => SECTIONS.indexOf(a.section) - SECTIONS.indexOf(b.section) || a.id.localeCompare(b.id));
   const ids = new Map(kits.map((k) => [k.id, k]));
   const pkgs = new Map(kits.map((k) => [k.packageName, k]));
@@ -228,6 +253,7 @@ export function catalogOf(list: readonly KitInfo[]): KitCatalog {
     kits,
     byId: (id) => ids.get(id),
     bySpec: (spec) => pkgs.get(packageOfSpec(spec)),
+    versionOf: (name) => pkgs.get(name)?.version ?? installedVersion(name),
   };
 }
 
