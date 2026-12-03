@@ -30,7 +30,11 @@ try {
   // Packages with external npm deps (pg, @ai-sdk/*) are installed in a second step that may use the
   // npm cache or the network; each is then digest-verified and imported like the rest. Map every
   // @neusym/* package via overrides so npm resolves internal deps strictly from local tarballs.
-  const externalDepPackages = new Set(['@neusym/driver-model-ai-sdk', '@neusym/driver-store-postgres']);
+  // Which packages those are is read from the tarballs, through their @neusym dependencies: a
+  // package that depends on one of them (the builder depends on model-ai-sdk) needs the network too,
+  // and a fixed list missed it, so the offline step failed on a machine without those packages cached.
+  const externalDepPackages = packagesReachingOutside(manifest.packages);
+  console.log(`Installed in the second step (dependencies outside @neusym): ${[...externalDepPackages].sort().join(', ') || 'none'}`);
   const dependencies = {};
   const overrides = {};
   for (const entry of manifest.packages) {
@@ -460,7 +464,7 @@ const consumerWsDir = ${JSON.stringify(consumerWsDir)};
 const legalYamlWsDir = ${JSON.stringify(legalYamlWsDir)};
 const workRoot = ${JSON.stringify(workDir)};
 const mergedLockPath = ${JSON.stringify(mergedLockPath)};
-const externalDrivers = ${JSON.stringify(externalInstalled)};
+const externalDrivers = ${JSON.stringify(externalInstalled.filter((name) => name.startsWith('@neusym/driver-')))};
 const lock = readPackageDigestLock(${JSON.stringify(digestsPath)});
 const verifyPackage = createDigestLockVerifier(lock);
 const verifiedContracts = new Set();
@@ -644,4 +648,32 @@ for (const name of externalDrivers) {
   }
 } finally {
   rmSync(workDir, { recursive: true, force: true });
+}
+
+/**
+ * The names of the packages in `entries` whose dependencies (with optional and peer ones), followed through the
+ * other packages here, reach a package that is not here: one from the registry, which the offline step cannot
+ * install. Read from each tarball's own package.json.
+ */
+function packagesReachingOutside(entries) {
+  const deps = new Map();
+  for (const entry of entries) {
+    const pkg = JSON.parse(
+      execFileSync('tar', ['-xOzf', join(tarballsDir, entry.filename), 'package/package.json'], { encoding: 'utf8' })
+    );
+    deps.set(entry.name, Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies, ...pkg.peerDependencies }));
+  }
+  const memo = new Map();
+  const reachesOutside = (name, onPath) => {
+    if (!deps.has(name)) return true;
+    if (memo.has(name)) return memo.get(name);
+    // A cycle back to a package being checked adds nothing: its other dependencies decide.
+    if (onPath.has(name)) return false;
+    onPath.add(name);
+    const result = deps.get(name).some((dep) => reachesOutside(dep, onPath));
+    onPath.delete(name);
+    memo.set(name, result);
+    return result;
+  };
+  return new Set(entries.map((entry) => entry.name).filter((name) => reachesOutside(name, new Set())));
 }
