@@ -143,6 +143,7 @@ import { QUEUE_PORT, type QueueDriver } from '@neusym/contract-queue';
 import {
   isTaskStatus,
   isTerminalTaskStatus,
+  TASK_CREATE_REFUSAL_CODES,
   TASKS_PORT,
   WORKER_ROLE_RE,
   type ListTasksFilter,
@@ -183,12 +184,14 @@ import {
   principalHasPermission,
 } from './route-policy.js';
 import {
+  admitOrCreateTask,
   collectWaitingSnapshot,
   createTrustedProducerTokens,
   isRetentionTarget,
   pruneRetention,
   RETENTION_TARGETS,
   RetentionTargetUnavailableError,
+  TaskAdmissionRejectedError,
   type RetentionTarget,
 } from '@neusym/operator';
 import { createClientAddressResolver } from './client-address.js';
@@ -367,9 +370,9 @@ export interface OperatorServerOptions {
   /** Session-owner bindings remembered per tenant before the least recently used goes (default 10_000). */
   readonly maxTrackedSessionsPerTenant?: number;
   /**
-   * Producer tokens the server holds for `POST /events/ingest` callers' own sources (one per tenant
-   * and actor) before the least recently used goes; that caller's next ingest gets a new one
-   * (default 10_000).
+   * Producer tokens the server holds for its callers' own intake sources (one per tenant and actor,
+   * used by `POST /events/ingest` and `POST /tasks`) before the least recently used goes; that
+   * caller's next request gets a new one (default 10_000).
    */
   readonly maxApiProducerTokens?: number;
   /** HTTP server headersTimeout in ms (default: 15_000). */
@@ -809,9 +812,10 @@ function parseBoundedIntParam(
 const API_SOURCE_PREFIX = 'api:';
 
 /**
- * The producer an authenticated `POST /events/ingest` caller ingests as by default: one per tenant
- * and actor, so two tenants' actors of one name never share a producer or its token. The tenant is
- * escaped (`:` among others), so no other tenant and actor pair names the same source.
+ * The producer an authenticated `POST /events/ingest` caller ingests as by default, and every
+ * `POST /tasks` caller's tasks are admitted as: one per tenant and actor, so two tenants' actors of
+ * one name never share a producer or its token. The tenant is escaped (`:` among others), so no
+ * other tenant and actor pair names the same source.
  */
 function apiSourceOf(principal: { readonly tenantId: string; readonly actorId: string }): string {
   return `${API_SOURCE_PREFIX}${encodeURIComponent(principal.tenantId)}:${principal.actorId}`;
@@ -1192,8 +1196,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   // claim, mapped with `roleMap`; local-token's `defaultRoles`).
   const validRoles = new Set<ServerRole>(['platform_admin', 'operator', 'approver', 'client']);
   /**
-   * Per-process producer tokens registered lazily for authenticated `POST /events/ingest` API actors,
-   * by source (`apiSourceOf`: one per tenant and actor), least recently used first. Each is
+   * Per-process producer tokens registered lazily for authenticated API actors (`POST /events/ingest`,
+   * `POST /tasks`), by source (`apiSourceOf`: one per tenant and actor), least recently used first. Each is
    * registered again on every `intake@1` instance that does not hold it yet: a reload boots a new
    * kernel whose intake knows none of them, and a source whose token was dropped gets a new one.
    * Tokens come from the CSPRNG; `@neusym/operator` keeps the registrations.
@@ -2025,19 +2029,32 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const sessionId = session.sessionId;
         const ctx = makeContext(principal, req, { sessionId });
 
+        // Through intake@1 when it is bound (its producer check, admission guards and context
+        // stamping apply, as to every other task source), as the caller's own `api:` producer;
+        // through tasks@1 otherwise.
         let created: Awaited<ReturnType<TasksPort['createTask']>>;
         try {
-          created = await tasks.createTask(ctx, {
-            prompt: body.prompt,
-            ...(typeof body.goalId === 'string' ? { goalId: body.goalId } : {}),
-            ...(scopeId !== undefined ? { scopeId } : {}),
-            ...(workerRole !== undefined ? { workerRole } : {}),
-            ...(agentDefId !== undefined ? { agentDefId } : {}),
-            ...(procedureInput !== undefined ? { procedureInput } : {}),
-            ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
-          });
+          ({ task: created } = await admitOrCreateTask(
+            kernel,
+            ctx,
+            {
+              prompt: body.prompt,
+              ...(typeof body.goalId === 'string' ? { goalId: body.goalId } : {}),
+              ...(scopeId !== undefined ? { scopeId } : {}),
+              ...(workerRole !== undefined ? { workerRole } : {}),
+              ...(agentDefId !== undefined ? { agentDefId } : {}),
+              ...(procedureInput !== undefined ? { procedureInput } : {}),
+              ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
+            },
+            { producer: apiProducers.producer(apiSourceOf(principal)), ids }
+          ));
         } catch (err) {
           session.release();
+          // A refused task input keeps tasks@1's code and status (mapDomainError); any other refusal
+          // is intake's (a guard, its rate limit, UNTRUSTED_SCOPE_ID), a 403 as on POST /events/ingest.
+          if (err instanceof TaskAdmissionRejectedError && !TASK_CREATE_REFUSAL_CODES.includes(err.code)) {
+            throw new HttpError(403, err.code, err.reason ?? 'Intake did not admit the task.');
+          }
           throw err;
         }
         session.confirm();
