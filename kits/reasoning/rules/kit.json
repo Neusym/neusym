@@ -91,6 +91,10 @@
     "properties": {
       "tables": {
         "type": "array",
+        "x-domainSection": {
+          "section": "rules",
+          "label": "declarative rule table"
+        },
         "default": [],
         "items": {
           "type": "object",
