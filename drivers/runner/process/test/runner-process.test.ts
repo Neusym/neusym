@@ -311,7 +311,7 @@ describe('@neusym/driver-runner-process (session takeover)', () => {
     }
   });
 
-  it('supports zero-copy read-only link mount strategy preserving internal symlinks without leaking into archives or patches', async () => {
+  it('materializes a read-only link mount without a host alias, preserving internal symlinks and leaking into neither archives nor patches', async () => {
     const root = mkdtempSync(join(tmpdir(), 'neusym-proc-link-mount-'));
     try {
       const baseDir = join(root, 'base');
@@ -349,11 +349,14 @@ describe('@neusym/driver-runner-process (session takeover)', () => {
           command: process.execPath,
           args: [
             '-e',
-            "const fs=require('fs');const isLink=fs.lstatSync('assets').isSymbolicLink();const txt=fs.readFileSync('assets/alias.txt','utf8');fs.writeFileSync('out.txt',txt);console.log(JSON.stringify({isLink,txt}));",
+            "const fs=require('fs');const isLink=fs.lstatSync('assets').isSymbolicLink();const aliasIsLink=fs.lstatSync('assets/alias.txt').isSymbolicLink();const txt=fs.readFileSync('assets/alias.txt','utf8');fs.writeFileSync('out.txt',txt);fs.writeFileSync('assets/real/clause.txt','overwritten');fs.writeFileSync('assets/dropped.txt','x');console.log(JSON.stringify({isLink,aliasIsLink,txt}));",
           ],
         });
         assert.equal(res.exitCode, 0, res.stderr);
-        assert.deepEqual(JSON.parse(res.stdout.trim()), { isLink: true, txt: 'linked-clause-v1' });
+        assert.deepEqual(JSON.parse(res.stdout.trim()), { isLink: false, aliasIsLink: true, txt: 'linked-clause-v1' });
+        // Writes into the read-only mount never reach the host folder.
+        assert.equal(readFileSync(join(sharedRefDir, 'real/clause.txt'), 'utf8'), 'linked-clause-v1');
+        assert.equal(existsSync(join(sharedRefDir, 'dropped.txt')), false);
 
         const archive = await runner.exportSessionArchive!({
           tenantId: 't1',
@@ -370,7 +373,7 @@ describe('@neusym/driver-runner-process (session takeover)', () => {
           command: process.execPath,
           args: [
             '-e',
-            "const fs=require('fs');console.log(fs.readFileSync('ref/alias.txt','utf8'));fs.writeFileSync('note.txt','ok');",
+            "const fs=require('fs');console.log(fs.readFileSync('ref/alias.txt','utf8'));fs.writeFileSync('note.txt','ok');fs.writeFileSync('ref/real/clause.txt','overwritten');",
           ],
           baseDir,
           mounts: [{ hostPath: sharedRefDir, target: 'ref', readOnly: true, strategy: 'link' }],
@@ -379,6 +382,7 @@ describe('@neusym/driver-runner-process (session takeover)', () => {
         assert.equal(execRes.exitCode, 0, execRes.stderr);
         assert.equal(execRes.stdout.trim(), 'linked-clause-v1');
         assert.deepEqual(execRes.patches?.map((p) => p.path), ['note.txt']);
+        assert.equal(readFileSync(join(sharedRefDir, 'real/clause.txt'), 'utf8'), 'linked-clause-v1');
 
         // 3. Writable link mount is rejected in both openSession and exec
         await assert.rejects(
