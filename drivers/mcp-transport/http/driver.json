@@ -74,6 +74,12 @@
               "type": "string",
               "minLength": 1,
               "default": "2025-03-26"
+            },
+            "maxStreamMs": {
+              "type": "integer",
+              "minimum": 1000,
+              "default": 600000,
+              "description": "The longest an SSE response may stream. While it streams, the call's timeout limits the gaps between chunks instead of the whole call."
             }
           }
         }

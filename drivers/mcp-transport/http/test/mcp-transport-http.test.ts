@@ -12,8 +12,53 @@ import {
   CODE_MCP_INSECURE_URL,
   CODE_MCP_RESPONSE_TOO_LARGE,
   CODE_MCP_SECRET_MISSING,
+  CODE_MCP_TIMEOUT,
   createHttpMcpTransportDriver,
 } from '../src/index.js';
+
+/**
+ * A minimal MCP server: initialize and notifications are answered, and every tools/call goes to
+ * `onCall` with the JSON-RPC id to answer under.
+ */
+async function startScriptedMcp(
+  onCall: (name: string, id: unknown, res: ServerResponse) => void,
+  onDelete?: (res: ServerResponse) => void
+): Promise<RawServer> {
+  return startRawServer((req, res) => {
+    if (req.method === 'DELETE') {
+      if (onDelete) onDelete(res);
+      else {
+        res.writeHead(204);
+        res.end();
+      }
+      return;
+    }
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      const msg = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id?: unknown; method?: string; params?: { name?: string } };
+      if (msg.method === 'initialize') {
+        res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'ses-1' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }));
+        return;
+      }
+      if (msg.id === undefined) {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      onCall(String(msg.params?.name ?? msg.method), msg.id, res);
+    });
+  });
+}
+
+/** Rejects when `promise` has not settled after `ms`, so a hang fails the test instead of stalling it. */
+function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`still pending after ${ms}ms`)), ms).unref()),
+  ]);
+}
 
 interface RawServer {
   readonly url: string;
@@ -375,6 +420,87 @@ describe('@neusym/driver-mcp-transport-http (mcp-transport@1 contract & Streamab
       await front.close();
       await elsewhere.close();
       await target.close();
+    }
+  });
+
+  it('times a call out while its body is still coming, limits SSE gaps rather than SSE length, and caps a stream at maxStreamMs', async () => {
+    const timers: ReturnType<typeof setInterval>[] = [];
+    const sse = (id: unknown, res: ServerResponse, progressEveryMs: number, progressCount: number, thenAnswer: boolean): void => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      let sent = 0;
+      const timer = setInterval(() => {
+        if (sent < progressCount) {
+          sent++;
+          res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/progress', params: { progress: sent } })}\n\n`);
+          return;
+        }
+        clearInterval(timer);
+        if (thenAnswer) {
+          res.end(`data: ${JSON.stringify({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: 'done' }] } })}\n\n`);
+        }
+      }, progressEveryMs);
+      timers.push(timer);
+    };
+    const srv = await startScriptedMcp((name, id, res) => {
+      if (name === 'json.stall') {
+        // Headers and half a body, then nothing.
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.write('{"jsonrpc":"2.0",');
+        return;
+      }
+      if (name === 'sse.long') return sse(id, res, 100, 6, true); // 600 ms in all, never 250 ms silent
+      if (name === 'sse.stall') return sse(id, res, 50, 1, false); // one progress event, then silence
+      if (name === 'sse.forever') return sse(id, res, 50, Number.MAX_SAFE_INTEGER, false);
+      res.writeHead(500);
+      res.end();
+    });
+    const transport = createHttpMcpTransportDriver({
+      servers: { s: { url: srv.url, allowInsecureHttp: true, maxStreamMs: 1_000 } },
+    });
+    const call = (name: string, timeoutMs: number, signal?: AbortSignal) =>
+      transport.callTool({ tenantId: 't1', server: 's', name, args: {}, timeoutMs, ...(signal ? { signal } : {}) });
+    const isTimeout = (pattern: RegExp) => (err: unknown) =>
+      (err as { code?: unknown })?.code === CODE_MCP_TIMEOUT && pattern.test((err as Error).message);
+    try {
+      await assert.rejects(within(call('json.stall', 200), 3_000), isTimeout(/timed out after 200ms/));
+
+      const long = await within(call('sse.long', 250), 3_000);
+      assert.deepEqual(long.content, [{ type: 'text', text: 'done' }]);
+
+      await assert.rejects(within(call('sse.stall', 250), 3_000), isTimeout(/sent nothing on its event stream for 250ms/));
+      await assert.rejects(within(call('sse.forever', 250), 4_000), isTimeout(/ran past maxStreamMs \(1000ms\)/));
+
+      // The caller's signal still stops the call once the headers are in.
+      const caller = new AbortController();
+      const aborted = call('sse.forever', 5_000, caller.signal);
+      setTimeout(() => caller.abort(), 150);
+      await assert.rejects(within(aborted, 3_000), (err: unknown) => (err as { code?: unknown })?.code === CODE_MCP_HTTP_ERROR);
+    } finally {
+      for (const timer of timers) clearInterval(timer);
+      await srv.close();
+    }
+  });
+
+  it('does not let a server that never answers its session DELETE hold close() up', async () => {
+    const srv = await startScriptedMcp(
+      (_name, id, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [] } }));
+      },
+      () => {
+        // never answers
+      }
+    );
+    try {
+      const transport = createHttpMcpTransportDriver({
+        servers: { s: { url: srv.url, allowInsecureHttp: true, requestTimeoutMs: 200 } },
+      });
+      await transport.listTools({ tenantId: 't1', server: 's' });
+      const started = Date.now();
+      await within(transport.close(), 3_000);
+      assert.ok(Date.now() - started < 2_000);
+    } finally {
+      await srv.close();
     }
   });
 });
