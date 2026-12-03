@@ -2,7 +2,7 @@ import { ARTIFACTS_CONTRACT } from '@neusym/contract-artifacts';
 import { BUDGET_CONTRACT } from '@neusym/contract-budget';
 import { CONSTRAINTS_CONTRACT } from '@neusym/contract-constraints';
 import { DIAGNOSTICS_CONTRACT, DIAGNOSTICS_EVENTS } from '@neusym/contract-diagnostics';
-import { EVALS_CONTRACT, EVALS_EVENTS, EVALS_PORT, type EvalScorerResult } from '@neusym/contract-evals';
+import { EVALS_CONTRACT, EVALS_EVENTS, EVALS_PORT } from '@neusym/contract-evals';
 import { EXECUTOR_POINTS } from '@neusym/contract-executor';
 import { MODEL_CONTRACT } from '@neusym/contract-model';
 import { MODEL_ROUTER_CONTRACT } from '@neusym/contract-model-router';
@@ -34,7 +34,7 @@ import {
   runDeterministicTurnChecks,
   type TurnCheckInput,
 } from './turn-checks.js';
-import type { EvalsRuntime } from './types.js';
+import type { EvalsRuntime, JudgeCacheEntry } from './types.js';
 
 export type { ScoreOutcomeContext } from './scoring.js';
 export { EVALS_KIT } from './constants.js';
@@ -99,7 +99,11 @@ export const evalsKit: KitDefinition = {
       throw new Error(`evals verifyRole "${verifyRole}" must match ${WORKER_ROLE_RE}.`);
     }
     const trialDeadlineMs = (config.trialDeadlineMs as number | undefined) ?? 3_600_000;
-    const judgeCache = new Map<string, { atMs: number; answerHash: string; result: EvalScorerResult }>();
+    /**
+     * Judge verdicts for `judgeCooldownMs`, in this process only: the cooldown saves judge calls, and
+     * a process that has not seen a verdict judges again (each run's call and cost caps still hold).
+     */
+    const judgeCache = new Map<string, JudgeCacheEntry>();
     /** Serializes per-run recording appends in-process so parallel tool batches never drop or race entries. */
     const recordingQueues = new Map<string, Promise<void>>();
 

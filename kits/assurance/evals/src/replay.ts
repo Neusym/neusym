@@ -3,6 +3,7 @@ import { MODEL_PORT, type ModelDriver } from '@neusym/contract-model';
 import { isTerminalTaskStatus, TASKS_PORT, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
 import { stableHash, type RuntimeContext } from '@neusym/sdk';
 import { BINDINGS } from './constants.js';
+import { rememberJudgeVerdict } from './helpers.js';
 import { redact, redactOutcome } from './recording.js';
 import { evaluateAnswerScorer } from './scorers.js';
 import { outcomeOf, scoreOutcome } from './scoring.js';
@@ -122,7 +123,7 @@ export const replay = async (
             state.judgeCostUsed += scorerResult.judgeCostUsd ?? 0;
             state.maxJudgeCallCostSeen = Math.max(state.maxJudgeCallCostSeen, scorerResult.judgeCostUsd ?? 0);
             if (judgeCooldownMs > 0) {
-              judgeCache.set(cacheKey, { atMs: shadow.nowMs(), answerHash, result: scorerResult });
+              rememberJudgeVerdict(judgeCache, cacheKey, { atMs: shadow.nowMs(), answerHash, result: scorerResult }, judgeCooldownMs);
             }
           }
         }
