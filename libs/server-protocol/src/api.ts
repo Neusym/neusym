@@ -117,6 +117,10 @@ export interface TaskTreeView {
   readonly truncated: boolean;
 }
 
+/**
+ * One `data:` frame of `GET /events/stream`. The payload holds only the fields the server lets
+ * through for the event's type, and only their string, number and boolean values.
+ */
 export interface StreamEvent {
   readonly seq: number;
   readonly id?: string;
@@ -126,5 +130,89 @@ export interface StreamEvent {
   readonly taskId?: string;
   readonly runId?: string;
   readonly actorId?: string;
+  readonly sessionId?: string;
   readonly payload?: Readonly<Record<string, string | number | boolean>>;
+}
+
+/** The body of every refused request: `{ "error": "<CODE>", "message": "..." }`. */
+export interface ErrorBody {
+  readonly error: string;
+  readonly message: string;
+}
+
+/** `GET /tasks`. */
+export interface TaskListResponse {
+  readonly tasks: readonly TaskRow[];
+}
+
+/** `POST /tasks` (201). `sessionId` is set when the task opened a session. */
+export interface TaskCreatedResponse {
+  readonly task: TaskRow;
+  readonly sessionId?: string;
+}
+
+/** `POST /tasks/:id/run` and `POST /tasks/:id/cancel`. */
+export interface TaskResponse {
+  readonly task: TaskRow;
+}
+
+/** `GET /approvals`. */
+export interface ApprovalListResponse {
+  readonly approvals: readonly ApprovalRow[];
+}
+
+/**
+ * `GET /approvals/:id/target-state`. `expectedHash` is `null` for an approval bound to no state;
+ * `targetState` is `null` when the tool reads no state for the call.
+ */
+export interface TargetStateResponse {
+  readonly approvalId: string;
+  readonly toolName: string;
+  readonly expectedHash: string | null;
+  readonly targetState: TargetStateView | null;
+}
+
+/** `GET /operations`. */
+export interface OperationListResponse {
+  readonly operations: readonly OperationRow[];
+}
+
+/** `GET /releases`. */
+export interface ReleaseListResponse {
+  readonly releases: readonly ReleaseRow[];
+}
+
+/** `GET /budget/kill-switch` and `POST /budget/kill-switch`. */
+export interface KillSwitchResponse {
+  readonly tenantId: string;
+  readonly enabled: boolean;
+  readonly reason?: string;
+}
+
+/** `GET /audit/verify`. */
+export interface AuditVerifyResponse {
+  readonly auditChainVerified: boolean;
+  readonly verification: {
+    readonly valid: boolean;
+    readonly count: number;
+    readonly brokenAtSeq?: number;
+    readonly reason?: string;
+  };
+}
+
+/** `GET /budget/scopes/:scopeId` (404 `BUDGET_SCOPE_NOT_FOUND` when the scope has no ledger). */
+export interface LedgerResponse {
+  readonly ledger: LedgerView;
+}
+
+/** `GET /agent-defs`: every definition, and the one a new task runs (`null` when none is active). */
+export interface AgentDefListResponse {
+  readonly agentDefs: readonly AgentDefRow[];
+  readonly active: AgentDefRow | null;
+}
+
+/** `POST /agent-defs` (201). */
+export interface AgentDefCreatedResponse {
+  readonly agentDef: AgentDefRow;
+  readonly active?: AgentDefRow;
 }

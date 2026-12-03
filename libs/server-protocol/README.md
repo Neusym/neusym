@@ -15,7 +15,9 @@ The shapes of the `neusym-server` HTTP API that the server and its clients share
 | `LedgerView` | `GET /budget/scopes/:scopeId` |
 | `StreamEvent` | each `data:` frame of `GET /events/stream` |
 
-Each type names the fields a client reads, under the names the server sends them; the server sends more (a task row is the whole task record). The terminal UI (`@neusym/tui`) types its client with them, so it depends on no server code for them.
+Each type names the fields a client reads, under the names the server sends them; the server sends more (a task row is the whole task record). The bodies around them have their own types (`TaskListResponse`, `TaskCreatedResponse`, `TaskResponse`, `ApprovalListResponse`, `TargetStateResponse`, `OperationListResponse`, `ReleaseListResponse`, `KillSwitchResponse`, `AuditVerifyResponse`, `LedgerResponse`, `AgentDefListResponse`, `AgentDefCreatedResponse`), and a refused request answers an `ErrorBody` (`{ "error": "<CODE>", "message": "..." }`). The terminal UI (`@neusym/tui`) types its client with them, so it depends on no server code for them.
+
+`test/api.test.ts` keeps the types honest: it compiles only while each row and view is a subset of the contract record the server sends (`TaskRecord`, `ApprovalRecord`, `WorkspaceSnapshot`, ...), with no top-level field the record lacks. The contracts are dev dependencies, for that test only.
 
 ## Rules
 
