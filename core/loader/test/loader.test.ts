@@ -17,18 +17,22 @@ import {
   instantiateDriversFromProfile,
   loadConnectorDefinition,
   loadDriverDefinition,
+  loadDriversFromProfile,
   loadKitDefinition,
   loadKitManifestByPackage,
   loadProfileBySpec,
   loadWorkspaceContracts,
   loadWorkspacePackConnectors,
+  loadWorkspacePackManifests,
   mergeProfileBinding,
   parsePackageSpec,
   planWorkspacePacks,
   selectNeededDriverPorts,
   versionSatisfies,
+  workspacePackPorts,
 } from '../src/index.js';
 import type { DriverDefinition } from '@neusym/sdk';
+import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
@@ -184,6 +188,74 @@ describe('package specs and versions (loader)', () => {
     assert.ok(!select().some((p) => p.startsWith('telemetry')), 'no observe block and no kit need: not loaded');
     assert.ok(select({ spans: 'stages' }).some((p) => p.startsWith('telemetry')));
     assert.ok(!select({ spans: 'off' }).some((p) => p.startsWith('telemetry')), 'spans off: no telemetry driver');
+  });
+
+  it("loads the driver ports a workspace's packs and their connectors ask for, as it does for kits", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-pack-ports-'));
+    try {
+      mkdirSync(join(dir, 'packs', 'archive', 'conn'), { recursive: true });
+      writeFileSync(
+        join(dir, 'packs', 'archive', 'pack.json'),
+        JSON.stringify({ id: 'archive', version: '1.0.0', needsPorts: ['tools@1', 'model@1'], connectors: { store: './conn/index.mjs' }, line: [] })
+      );
+      writeFileSync(
+        join(dir, 'packs', 'archive', 'conn', 'manifest.json'),
+        JSON.stringify({
+          id: 'archive-store',
+          version: '1.0.0',
+          requires: ['blobs@1'],
+          optional: ['search-index@1'],
+          network: false,
+          configSchema: { type: 'object', additionalProperties: false, properties: {} },
+        })
+      );
+      writeFileSync(join(dir, 'packs', 'archive', 'conn', 'index.mjs'), 'export default {};\n');
+      const packs = loadWorkspacePackManifests(dir, ['./packs/archive/pack.json']);
+      const packPorts = workspacePackPorts(dir, packs);
+      assert.deepEqual([...packPorts].sort(), ['blobs@1', 'model@1', 'search-index@1', 'tools@1']);
+
+      const select = (ports?: readonly string[]) =>
+        [
+          ...selectNeededDriverPorts({
+            profile: {
+              id: 'p',
+              bindings: {
+                store: { driver: 'store' },
+                bus: { driver: 'bus' },
+                blobs: { driver: 'blobs' },
+                model: { driver: 'model' },
+                'search-index': { driver: 'search-index' },
+              },
+            } as never,
+            level: 'review',
+            levelPolicy: { review: { ports: [] }, draft: { ports: [] }, execute: { ports: [] }, commit: { ports: [] } } as never,
+            kits: [],
+            getDriverManifest: (port) => ({ id: port, port: `${port}@1`, requires: [], capabilities: [] }) as never,
+            ...(ports !== undefined ? { packPorts: ports } : {}),
+          }).keys(),
+        ].sort();
+      assert.deepEqual(select(), ['bus', 'store'], 'no kit asks for them');
+      assert.deepEqual(select(packPorts), ['blobs', 'bus', 'model', 'search-index', 'store']);
+
+      // A host that hands the loader its packs gets those drivers booted.
+      const loaded = await loadDriversFromProfile({
+        profile: loadProfileBySpec('test', repoRoot),
+        level: 'review',
+        levelPolicy: PLATFORM_LEVEL_POLICY,
+        kits: [],
+        packs,
+        fromDir: repoRoot,
+        clock,
+        ids,
+      });
+      try {
+        assert.ok(loaded.drivers.has('blobs'), 'the connector\'s blobs@1 driver is loaded');
+      } finally {
+        await loaded.stop();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('validates pack connectors and connectorConfigs at plan and boot, and resolves nested runner paths', async () => {

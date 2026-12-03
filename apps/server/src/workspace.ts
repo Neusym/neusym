@@ -150,6 +150,7 @@ export async function openServerWorkspace(
     fromDir: wsDir,
     fallbackDirs,
     extraPorts: ['identity'],
+    packs: packManifests,
     ...(ws.bindingOverrides ? { bindingOverrides: ws.bindingOverrides } : {}),
     ...(ws.observe ? { observe: ws.observe } : {}),
     ...(packageVerifier ? { verifyPackage: packageVerifier, verifiedContracts } : {}),
