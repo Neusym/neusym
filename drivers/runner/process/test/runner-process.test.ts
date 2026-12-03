@@ -221,6 +221,31 @@ describe('@neusym/driver-runner-process (runner@1 contract)', () => {
   });
 });
 
+describe('@neusym/driver-runner-process (close)', () => {
+  it('close() stops a running one-shot exec and the processes it started', async () => {
+    const runner = createProcessRunnerDriver({ testOnly: true });
+    const started = Date.now();
+    // The command starts a grandchild in its process group, then waits.
+    const running = runner.exec({
+      command: process.execPath,
+      args: [
+        '-e',
+        "require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},30000)'],{stdio:'inherit'});setTimeout(()=>{},30000)",
+      ],
+      timeoutMs: 60_000,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await runner.close?.();
+    const res = await Promise.race([
+      running,
+      new Promise<'still running'>((resolve) => setTimeout(() => resolve('still running'), 10_000).unref()),
+    ]);
+    assert.notEqual(res, 'still running', 'close() left the one-shot command running');
+    assert.equal((res as { timedOut: boolean }).timedOut, false);
+    assert.ok(Date.now() - started < 10_000);
+  });
+});
+
 describe('@neusym/driver-runner-process (streamed output)', () => {
   it('passes a character split across two output chunks to onStdout whole', async () => {
     const root = mkdtempSync(join(tmpdir(), 'neusym-proc-utf8-'));
