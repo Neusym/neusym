@@ -459,6 +459,70 @@ describe('@neusym/driver-runner-docker (hardened offline container flags & patch
     assert.equal(existsSync(envPath), false, 'the env file is gone once the command ended');
   });
 
+  it('close() stops every command the driver has running and returns once their containers are removed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-fake-docker-close-'));
+    const binDir = join(root, 'bin');
+    const baseDir = join(root, 'base');
+    const log = join(root, 'docker.log');
+    mkdirSync(binDir);
+    mkdirSync(baseDir);
+    writeFileSync(log, '', 'utf8');
+    const savedPath = process.env.PATH;
+    // `run` hangs until killed; `rm -f <name>` takes a moment, then logs the removal.
+    writeFileSync(
+      join(binDir, 'docker'),
+      [
+        '#!/bin/sh',
+        `printf '%s\\n' "$1 $3" >> "${log}"`,
+        'case "$1" in',
+        `  info) echo '{}'; exit 0 ;;`,
+        '  ps) exit 0 ;;',
+        `  rm) sleep 0.3; printf 'removed %s\\n' "$3" >> "${log}"; exit 0 ;;`,
+        'esac',
+        'exec sleep 30',
+        '',
+      ].join('\n'),
+      { mode: 0o755 }
+    );
+    try {
+      process.env.PATH = `${binDir}:${savedPath ?? ''}`;
+      const runner = createDockerRunnerDriver({ sessionRootDir: join(root, 'sessions'), allowedMountRoots: [root] });
+      const h1 = await runner.openSession!({ tenantId: 't1', sessionKey: 'one', claimEpoch: 1, baseDir });
+      const h2 = await runner.openSession!({ tenantId: 't1', sessionKey: 'two', claimEpoch: 1, baseDir });
+      const oneShot = runner.exec({ command: 'node', timeoutMs: 60_000 });
+      const sessionCommand = runner.execInSession!({
+        tenantId: 't1',
+        sessionId: h1.sessionId,
+        claimEpoch: 1,
+        command: 'node',
+        timeoutMs: 60_000,
+      });
+      const proc = await runner.spawnInSession!({
+        tenantId: 't1',
+        sessionId: h2.sessionId,
+        claimEpoch: 1,
+        command: 'node',
+        timeoutMs: 60_000,
+      });
+      const runsStarted = () => readFileSync(log, 'utf8').split('\n').filter((l) => l.startsWith('run ')).length;
+      for (let i = 0; i < 200 && runsStarted() < 3; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(runsStarted(), 3);
+
+      await runner.close!();
+      const removed = readFileSync(log, 'utf8')
+        .split('\n')
+        .filter((l) => l.startsWith('removed '))
+        .map((l) => l.slice('removed '.length).replace(/-\d+-[0-9a-f]{8}$/, ''));
+      assert.deepEqual(removed.sort(), [`neusym-run-${process.pid}`, `neusym-ses-${process.pid}`, `neusym-ses-${process.pid}`]);
+      assert.equal((await oneShot).exitCode, null);
+      assert.equal((await sessionCommand).exitCode, null);
+      assert.equal((await proc.done).timedOut, false);
+    } finally {
+      process.env.PATH = savedPath;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('removes the env file of a session process that never starts', async () => {
     const root = mkdtempSync(join(tmpdir(), 'neusym-env-leak-'));
     const envTmp = join(root, 'tmp');
