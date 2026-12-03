@@ -4,7 +4,17 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writ
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { scaffoldKitPackage, verifyKitDirectory } from '../src/index.js';
+import { createPrivateKey, sign as cryptoSign } from 'node:crypto';
+import { computePackageDigest, generateEd25519SigningKeyPair } from '@neusym/loader';
+import {
+  canonicalKitRegistryPayload,
+  runCli,
+  scaffoldKitPackage,
+  verifyKitDirectory,
+  verifyKitRegistrySignature,
+  type RegistryKitEntry,
+  type SignedKitRegistryIndex,
+} from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) as T;
@@ -112,5 +122,100 @@ describe('neusym kit init (scaffold)', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  describe('neusym kit add', () => {
+    /** A built kit package installed in `wsDir`, its kit id not guessable from its name. */
+    const installKit = (wsDir: string, name: string, kitId: string, version = '1.2.0'): string => {
+      const dir = join(wsDir, 'node_modules', ...name.split('/'));
+      mkdirSync(join(dir, 'dist'), { recursive: true });
+      writeFileSync(join(dir, 'kit.json'), JSON.stringify({ id: kitId, version }));
+      writeFileSync(
+        join(dir, 'package.json'),
+        JSON.stringify({ name, version, type: 'module', exports: { '.': './dist/index.js', './kit.json': './kit.json' } })
+      );
+      writeFileSync(join(dir, 'dist', 'index.js'), 'export default {};\n');
+      return dir;
+    };
+    const signedRegistry = (entries: RegistryKitEntry[], keyId?: string) => {
+      const kp = generateEd25519SigningKeyPair('reg-test');
+      const unsigned = { format: 'neusym-kit-registry-v1' as const, entries };
+      const valueBase64 = cryptoSign(null, Buffer.from(canonicalKitRegistryPayload(unsigned), 'utf8'), createPrivateKey(kp.privateKeyPem)).toString(
+        'base64'
+      );
+      return {
+        index: { ...unsigned, signature: { keyId: keyId ?? kp.keyId, algorithm: 'ed25519' as const, valueBase64 } },
+        env: { NEUSYM_TRUSTED_PUBKEYS: JSON.stringify({ [kp.keyId]: kp.publicKeyPem }) },
+      };
+    };
+    const entry = (name: string, version: string, digestSha256: string): RegistryKitEntry => ({
+      name,
+      version,
+      section: 'runtime',
+      description: 'metrics',
+      provides: [],
+      minLevel: 'review',
+      digestSha256,
+    });
+
+    it('keys isolation by the id in kit.json, checks the installed digest against the signed index, and lists a package once', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'neusym-kit-add-'));
+      try {
+        const wsDir = join(root, 'ws');
+        const kitDir = installKit(wsDir, '@acme/neusym-metrics', 'metrics');
+        writeFileSync(join(wsDir, 'workspace.json'), JSON.stringify({ level: 'review', profile: 'test', kits: ['@acme/neusym-metrics@1.0.0'] }));
+        const digest = computePackageDigest(kitDir, join(kitDir, 'dist', 'index.js'));
+        const { index, env } = signedRegistry([entry('@acme/neusym-metrics', '1.2.0', digest)]);
+        const regFile = join(root, 'registry-index.json');
+        writeFileSync(regFile, JSON.stringify(index));
+        const add = (...args: string[]) => runCli(['kit', 'add', ...args], undefined, { env });
+        const wsNow = () => readJson<{ kits: string[]; isolation?: Record<string, string> }>(join(wsDir, 'workspace.json'));
+
+        // A version the index does not list is refused, not swapped for the listed one.
+        await assert.rejects(add('@acme/neusym-metrics@2.0.0', wsDir, '--registry', regFile), (err: unknown) => {
+          assert.equal((err as { code?: unknown }).code, 'KIT_NOT_IN_REGISTRY');
+          return true;
+        });
+
+        const added = await add('@acme/neusym-metrics', wsDir, '--registry', regFile, '--isolate');
+        assert.equal(added.exitCode, 0);
+        assert.deepEqual(
+          (({ added: a, kitId, isolated, digestVerified }) => ({ a, kitId, isolated, digestVerified }))(
+            JSON.parse(added.stdout) as Record<string, unknown>
+          ),
+          { a: '@acme/neusym-metrics@1.2.0', kitId: 'metrics', isolated: true, digestVerified: true }
+        );
+        // The listed version replaced the one the workspace had; isolation is keyed by kit.json's id.
+        assert.deepEqual(wsNow(), { level: 'review', profile: 'test', kits: ['@acme/neusym-metrics@1.2.0'], isolation: { metrics: 'worker' } });
+
+        // Installed files that are not the ones the registry signed are refused, and nothing is written.
+        writeFileSync(join(kitDir, 'dist', 'index.js'), 'export default { changed: true };\n');
+        const before = readFileSync(join(wsDir, 'workspace.json'), 'utf8');
+        await assert.rejects(add('@acme/neusym-metrics', wsDir, '--registry', regFile), (err: unknown) => {
+          assert.equal((err as { code?: unknown }).code, 'KIT_DIGEST_MISMATCH');
+          return true;
+        });
+        assert.equal(readFileSync(join(wsDir, 'workspace.json'), 'utf8'), before);
+
+        // --isolate needs the kit's own id: a package that is not installed is refused.
+        await assert.rejects(add('@acme/not-installed', wsDir, '--isolate'), (err: unknown) => {
+          assert.equal((err as { code?: unknown }).code, 'KIT_NOT_INSTALLED');
+          return true;
+        });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('takes no inherited property for a trusted key', async () => {
+      for (const keyId of ['constructor', '__proto__', 'toString']) {
+        const { index, env } = signedRegistry([entry('@acme/x', '1.0.0', 'a'.repeat(64))], keyId);
+        await assert.rejects(
+          verifyKitRegistrySignature(index as SignedKitRegistryIndex, JSON.parse(env.NEUSYM_TRUSTED_PUBKEYS) as Record<string, string>),
+          (err: unknown) => (err as { code?: unknown }).code === 'REGISTRY_SIGNATURE_INVALID' && /untrusted keyId/.test((err as Error).message),
+          keyId
+        );
+      }
+    });
   });
 });
