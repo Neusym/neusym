@@ -1,7 +1,31 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { StoreError } from '@neusym/sdk';
 import type { CompositionPlan, RuntimeContext, TenantBinding } from '@neusym/sdk';
 import type { ContextIssuer } from './context-binding.js';
 import { currentGuardPhase } from './guard-phase.js';
+
+/** A call to a kit's port being handled: the kit whose port was called, and the kit that called it. */
+interface PortCallFrame {
+  readonly provider: string;
+  readonly caller: string;
+}
+
+/**
+ * The kit-port call being handled on this async chain. Only a kit port facade enters it, around the
+ * provider's method, naming the consumer the facade was made for. It is module-private: neither a kit
+ * nor a host can enter it with a caller of its choosing.
+ */
+const portCall = new AsyncLocalStorage<PortCallFrame>();
+
+/**
+ * `handles.callerKitId` of kit `providerKitId`: the kit whose call to one of its ports is being
+ * handled on this async chain. A frame for a call to another kit's port answers `undefined`, so a
+ * third kit's callback that a provider runs while handling a call does not read that call's caller.
+ */
+export function currentPortCaller(providerKitId: string): string | undefined {
+  const frame = portCall.getStore();
+  return frame !== undefined && frame.provider === providerKitId ? frame.caller : undefined;
+}
 
 /** Host-managed driver lifecycle methods: never exposed on kit facades. */
 const DRIVER_LIFECYCLE_METHODS: ReadonlySet<PropertyKey> = new Set(['close', 'flush', 'start', 'stop']);
@@ -136,15 +160,18 @@ function inertMemberValue(value: unknown): unknown {
 /**
  * What a kit gets for another kit's port (review #1): a frozen object whose methods are the provider's,
  * bound to it, and whose other members read through to it. A consumer cannot replace a method (an
- * authorization check, say) on the object every other kit shares, nor reach a mutable object of the
- * provider's through a member: those read through as `inertMemberValue` allows, checked on every read
- * since a member may change. Each call's first argument goes through `latch` (review #4): a context the
- * caller narrowed reaches the provider bound to that narrowing, so the provider cannot widen it back.
+ * authorization check, say) on its facade or on the provider every kit shares, nor reach a mutable
+ * object of the provider's through a member: those read through as `inertMemberValue` allows, checked
+ * on every read since a member may change. Each call's first argument goes through `latch` (review #4):
+ * a context the caller narrowed reaches the provider bound to that narrowing, so the provider cannot
+ * widen it back. The provider's method then runs in the `call` frame, which names the consumer the
+ * facade was made for to the provider (`handles.callerKitId`).
  */
 function kitPortFacade(
   port: string,
   instance: unknown,
   latch: (arg: unknown) => unknown,
+  call: PortCallFrame,
   /** contract review #20: the contract's `hostMembers`, which kits never get. */
   hostOnly: ReadonlySet<PropertyKey> = new Set(),
   /**
@@ -168,7 +195,11 @@ function kitPortFacade(
         Object.defineProperty(facade, key, {
           value: (...args: unknown[]) => {
             if (readOnlyChecked) assertNotInGuardPhase(port, key);
-            return args.length > 0 ? method(latch(args[0]), ...args.slice(1)) : method();
+            if (args.length === 0) return portCall.run(call, () => method());
+            // The latch runs outside the frame: it is the kernel's check, not the provider's work.
+            const first = latch(args[0]);
+            const rest = args.slice(1);
+            return portCall.run(call, () => method(first, ...rest));
           },
           enumerable: true,
           writable: false,
@@ -198,8 +229,13 @@ export class PortRegistry {
    */
   private readonly driverPorts = new Set<string>();
   private readonly driverFacades = new Map<string, object>();
-  /** The frozen facades kits get for kit-provided ports (review #1). */
+  /**
+   * The frozen facades kits get for kit-provided ports (review #1): one per port and consumer kit,
+   * since each names its consumer to the provider (`handles.callerKitId`).
+   */
   private readonly kitFacades = new Map<string, unknown>();
+  /** The kit that provides each kit-provided port. */
+  private readonly providers = new Map<string, string>();
 
   constructor(
     private readonly plan: CompositionPlan,
@@ -212,9 +248,10 @@ export class PortRegistry {
     this.driverPorts.add(port);
   }
 
-  /** Registers a port a kit provides. */
-  provide(port: string, value: unknown): void {
+  /** Registers a port kit `providerKitId` provides. */
+  provide(port: string, value: unknown, providerKitId: string): void {
     this.ports.set(port, value);
+    this.providers.set(port, providerKitId);
   }
 
   /** The port itself (a driver or a kit's port object), for the host. */
@@ -235,17 +272,21 @@ export class PortRegistry {
     const value = this.ports.get(port);
     if (value === undefined) return undefined;
     if (!this.driverPorts.has(port)) {
-      let facade = this.kitFacades.get(port);
+      const kitKey = `${port}\u0000${kitId}`;
+      let facade = this.kitFacades.get(kitKey);
       if (facade === undefined) {
         const contract = this.plan.portContracts.get(port);
+        // Every port that is not a driver's was registered with its provider (`provide`).
+        const provider = this.providers.get(port) as string;
         facade = kitPortFacade(
           port,
           value,
           (arg) => this.contexts.latchedContext(arg, port),
+          { provider, caller: kitId },
           new Set<PropertyKey>(contract?.hostMembers ?? []),
           contract?.readMembers !== undefined ? new Set<PropertyKey>(contract.readMembers) : undefined
         );
-        this.kitFacades.set(port, facade);
+        this.kitFacades.set(kitKey, facade);
       }
       return facade as T;
     }
