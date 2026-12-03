@@ -26,6 +26,8 @@ export const CODE_EVAL_AGENT_DEF_MISMATCH = 'EVAL_AGENT_DEF_MISMATCH' as const;
 export const CODE_ROLLBACK_TARGET_INELIGIBLE = 'ROLLBACK_TARGET_INELIGIBLE' as const;
 /** Error code thrown when promoting a high-risk canary target before human approval settles. */
 export const CODE_CANARY_APPROVAL_REQUIRED = 'CANARY_APPROVAL_REQUIRED' as const;
+/** A release request refused for its own input (an `abortCanary` with a blank reason). */
+export const CODE_INVALID_RELEASE = 'INVALID_RELEASE' as const;
 /** `abortCanary` for a name that has no release in canary. */
 export const CODE_CANARY_NOT_ACTIVE = 'CANARY_NOT_ACTIVE' as const;
 /**
