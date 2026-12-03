@@ -25,6 +25,7 @@ Local Bearer token verifier and HMAC webhook signature + replay guard.
 | `defaultRoles` | `string[]` | `["operator","approver","client"]` | No | — |
 | `defaultWebhookSource` | `string` | `"default"` | No | *(minLength: 1)* |
 | `webhookReplayWindowMs` | `integer` | `300000` | No | *(min: 1000)* |
+| `secretGraceSeconds` | `integer` | `300` | No | After the token or webhookSecret secret is rotated, the value it replaced is still accepted for this long. 0 refuses it at once, as after a leak. *(min: 0, max: 86400)* |
 
 ## Profile / Override Binding
 
