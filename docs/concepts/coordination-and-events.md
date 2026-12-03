@@ -30,6 +30,8 @@ The bus (port `bus@1`) delivers the log to every kit that listens: `bus-inproc` 
 
 `neusym events <dir> --failures` lists failed deliveries, and `--redeliver` tries the set-aside events again.
 
+A handler only records what changed. A kit whose reaction calls a model or another slow service hands that part to a job (port `jobs@1`, provided by `worker-pool`), as `memory-consolidation` and `search-vector` do. The workers that run queued tasks run these jobs after delivery, as the actor whose change started them: `neusym run`, `neusym work`, the server's worker loop, and the event flush at the end of a CLI command. A failing call fails the job, which is retried later; it never holds the event.
+
 The kernel stamps each event with its actor, its cause, and its depth: the number of event hops from the work that started the chain. Kits cannot set these. A commit deeper than the kernel's `maxEventDepth` (default 8) fails with `EVENT_DEPTH_EXCEEDED`, so events that keep causing each other stop.
 
 ## How work starts
