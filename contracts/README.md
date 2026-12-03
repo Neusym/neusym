@@ -3,7 +3,7 @@
 Every built extension point and event is owned by its contract package.
 
 <!-- BEGIN:AUTO:CONTRACTS_CATALOG -->
-> **Inventory:** **65** contract packages (all `Apache-2.0`): **15** driver port contracts, **47** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`.
+> **Inventory:** **66** contract packages (all `Apache-2.0`): **15** driver port contracts, **48** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`.
 
 | Contract | Port | Kind | Rules | Owned Points | Owned Events | Suite |
 |---|---|---|---|---|---|---|
@@ -34,6 +34,7 @@ Every built extension point and event is owned by its contract package.
 | [`identity`](./identity/README.md) | `identity@1` | `driver` | — | — | — | Yes |
 | [`ingestion`](./ingestion/README.md) | `ingestion@1` | `kit` | — | — | `source.changed` | Yes |
 | [`intake`](./intake/README.md) | `intake@1` | `kit` | — | `trigger.admit` | `intake.accepted`, `intake.rejected`, `external.event.received` | Yes |
+| [`jobs`](./jobs/README.md) | `jobs@1` | `kit` | — | — | — | No |
 | [`levels`](./levels/README.md) | — | `levels` | `Z5`, `Z6`, `Z7`, `Z8` | — | — | No |
 | [`lineage`](./lineage/README.md) | `lineage@1` | `kit` | — | — | `derived.invalidated` | Yes |
 | [`mcp-transport`](./mcp-transport/README.md) | `mcp-transport@1` | `driver` | — | — | `mcp.schema_drift` | Yes |

@@ -17,7 +17,7 @@ Section folders organize the repository only—kits are always loaded by npm pac
 | `runtime` | [`resilience`](./runtime/resilience/README.md) | Built | Apache-2.0 | `review` | — |
 | `runtime` | [`sandbox`](./runtime/sandbox/README.md) | Built | Apache-2.0 | `draft` | — |
 | `runtime` | [`scheduler`](./runtime/scheduler/README.md) | Built | Apache-2.0 | `review` | `scheduler@1`, `timers@1` |
-| `runtime` | [`worker-pool`](./runtime/worker-pool/README.md) | Built | Apache-2.0 | `review` | `workers@1` |
+| `runtime` | [`worker-pool`](./runtime/worker-pool/README.md) | Built | Apache-2.0 | `review` | `workers@1`, `jobs@1` |
 | `runtime` | [`working-state`](./runtime/working-state/README.md) | Built | Apache-2.0 | `review` | `working-state@1` |
 | `tasks` | [`goals`](./tasks/goals/README.md) | Built | Apache-2.0 | `draft` | `goals@1` |
 | `tasks` | [`intake`](./tasks/intake/README.md) | Built | Apache-2.0 | `review` | `intake@1` |

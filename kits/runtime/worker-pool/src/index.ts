@@ -1,3 +1,4 @@
+import { JOBS_CONTRACT, JOBS_PORT } from '@neusym/contract-jobs';
 import {
   QUEUE_CONTRACT,
   QUEUE_PORT,
@@ -10,6 +11,7 @@ import { TASK_QUEUE, taskQueueForRole, WORKERS_CONTRACT, WORKERS_PORT } from '@n
 import type { KitDefinition } from '@neusym/sdk';
 import { DEFAULT_PRIORITY_BY_URGENCY, WORKER_POOL_KIT } from './constants.js';
 import { createWorkerPoolEvents } from './events.js';
+import { createJobsPort, stopJobs } from './kit-jobs.js';
 import { createWorkersPort } from './port.js';
 import type { WorkerPoolRuntime } from './types.js';
 
@@ -18,7 +20,7 @@ export { RETRIES_EXHAUSTED, WORKER_POOL_KIT } from './constants.js';
 export const workerPoolKit: KitDefinition = {
   manifest: WORKER_POOL_KIT,
   contracts: {
-    ports: [WORKERS_CONTRACT, TASKS_CONTRACT, QUEUE_CONTRACT, SECRETS_CONTRACT],
+    ports: [WORKERS_CONTRACT, JOBS_CONTRACT, TASKS_CONTRACT, QUEUE_CONTRACT, SECRETS_CONTRACT],
     events: TASKS_EVENTS,
   },
   create(handles, config) {
@@ -37,6 +39,9 @@ export const workerPoolKit: KitDefinition = {
     const maxAttempts = config.maxAttempts as number;
     const retryAfterMs = config.retryAfterMs as number;
     const maxRetryAfterMs = Math.max(retryAfterMs, config.maxRetryAfterMs as number);
+    const jobMaxAttempts = config.jobMaxAttempts as number;
+    const jobRetryAfterMs = config.jobRetryAfterMs as number;
+    const jobMaxRetryAfterMs = Math.max(jobRetryAfterMs, config.jobMaxRetryAfterMs as number);
     const allowedRoles = [...new Set((config.allowedRoles as readonly string[] | undefined) ?? [])];
     const serveDefault = (config.serveDefaultQueue as boolean | undefined) ?? allowedRoles.length === 0;
     const servedQueues: readonly string[] = [
@@ -73,12 +78,23 @@ export const workerPoolKit: KitDefinition = {
       issueContext,
       queue,
       settledDeadJobs,
+      jobMaxAttempts,
+      jobRetryAfterMs,
+      jobMaxRetryAfterMs,
+      jobKinds: new Map(),
+      jobTokens: new WeakMap(),
+      jobRegistrationClosed: false,
+      stopped: false,
     };
     const workers = createWorkersPort(rt);
 
     return {
-      ports: { [WORKERS_PORT]: workers },
+      ports: { [WORKERS_PORT]: workers, [JOBS_PORT]: createJobsPort(rt) },
       events: createWorkerPoolEvents(rt),
+      stop() {
+        // Every token stops deferring; jobs already queued stay for the next start.
+        stopJobs(rt);
+      },
     };
   },
 };

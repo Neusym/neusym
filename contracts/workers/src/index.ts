@@ -115,6 +115,12 @@ export interface RunPendingOptions {
    * `limit` jobs and returns when the slowest one ends, so a task requeued mid-batch waits for it.
    */
   readonly refill?: boolean;
+  /**
+   * Run only queued tasks, or only deferred kit jobs (`jobs@1`); both by default. A host that delivers
+   * events between commands (the CLI's final flush) runs `jobs` there, never tasks. `role` leases a
+   * task queue, so it cannot be combined with `jobs`.
+   */
+  readonly only?: 'tasks' | 'jobs';
 }
 
 /**
@@ -136,10 +142,40 @@ export interface WorkOutcome {
   readonly error?: string;
 }
 
+/**
+ * How one run of a deferred kit job (`jobs@1`) ended:
+ * - `done`: the runner returned and the job is done;
+ * - `retry`: the runner threw, and the job is leased again after its backoff;
+ * - `skipped`: not run, and done: the `jobs@1` provider holds no record of it (it was put on the
+ *   queue some other way), so there is nothing it could ever run with;
+ * - `gave_up`: the job is dead and stays listed as a dead job of its kind's queue (`jobs:<kind>`):
+ *   its runner threw on its last attempt, or it died without a worker answering (one that crashed on
+ *   its last attempt), which the next call that runs jobs reports once;
+ * - `requeued`: not run, given back without counting an attempt: the other job of its key was
+ *   running, its defer was still recording it, or this process no longer has the kind's runner;
+ * - `lease_lost`: another worker took the job over (this one was too slow), so this one stopped.
+ */
+export type JobOutcomeKind = 'done' | 'retry' | 'gave_up' | 'requeued' | 'skipped' | 'lease_lost';
+
+export interface JobOutcome {
+  readonly tenantId: string;
+  /** The job's kind (`<kit id>/<name>`). */
+  readonly kind: string;
+  /** The key the kit deferred it under: an id or digest, never content. */
+  readonly key: string;
+  readonly jobId: string;
+  readonly attempt: number;
+  readonly outcome: JobOutcomeKind;
+  /** Why the runner failed, redacted through `secrets@1` when it is bound. */
+  readonly error?: string;
+}
+
 export interface WorkReport {
-  /** Jobs leased by this call. */
+  /** Jobs leased by this call: tasks and deferred kit jobs. */
   readonly leased: number;
   readonly outcomes: readonly WorkOutcome[];
+  /** How each deferred kit job this call leased ended (absent when it leased none). */
+  readonly jobOutcomes?: readonly JobOutcome[];
 }
 
 export interface DrainWorkersOptions {
@@ -157,7 +193,9 @@ export interface WorkersPort {
    * Leases up to `limit` queued tasks and runs them concurrently, each through `tasks@1` `runTask`
    * under a context the kernel issues from the task's origin (trace, cause, depth) for the task's
    * own actor. Returns once they all ended; with `refill`, keeps leasing into free slots until the
-   * queue has nothing ready (`leased` then counts every job taken).
+   * queue has nothing ready (`leased` then counts every job taken). Deferred kit jobs (`jobs@1`)
+   * are leased from their kinds' queues in the same turns and run with their kinds' runners, under
+   * contexts issued from their origins (see `only`).
    *
    * @platformScope Acts for no single caller: every job runs under a context issued for its own
    * tenant and its task's actor.
