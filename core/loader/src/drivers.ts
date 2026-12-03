@@ -20,6 +20,7 @@ import {
   type WorkspaceLevel,
 } from '@neusym/sdk';
 import { assertCarriedContractsMatch, verifyContractDependencies } from './contracts.js';
+import { verifyLibDependencies } from './libs.js';
 import { workspacePackPorts, type LoadedWorkspacePackManifest } from './packs.js';
 import {
   assertSpecVersion,
@@ -60,7 +61,9 @@ export async function loadDriverDefinition(
   const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Driver');
   const pkgDir = dirname(manifestPath);
   if (options.verifyPackage) {
-    await verifyContractDependencies(pkgDir, options.verifyPackage, options.verifiedContracts ?? new Set());
+    const verified = options.verifiedContracts ?? new Set<string>();
+    await verifyContractDependencies(pkgDir, options.verifyPackage, verified);
+    await verifyLibDependencies(pkgDir, options.verifyPackage, verified);
     await runPackageVerification(options.verifyPackage, {
       kind: 'driver',
       packageName: parsePackageSpec(spec).name,

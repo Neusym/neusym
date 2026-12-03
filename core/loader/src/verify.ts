@@ -15,7 +15,7 @@ export const CODE_PACKAGE_NOT_IN_LOCK = 'PACKAGE_NOT_IN_LOCK' as const;
 export const CODE_PACKAGE_DIGEST_MISMATCH = 'PACKAGE_DIGEST_MISMATCH' as const;
 
 export interface PackageVerificationInput {
-  readonly kind: 'kit' | 'driver' | 'connector' | 'contract' | 'pack';
+  readonly kind: 'kit' | 'driver' | 'connector' | 'contract' | 'lib' | 'pack';
   readonly packageName: string;
   readonly version: string;
   /** Deterministic `sha256:<64 hex>` digest computed from package files BEFORE dynamic `import()`. */
@@ -54,7 +54,8 @@ export interface LoadPackageOptions {
   readonly verifyPackage?: VerifyPackageFn;
   /**
    * Shared set of verified `contract.json` paths so each contract is verified once per boot. A path
-   * joins it only after its check passed; loaders sharing the set wait on a check in progress.
+   * joins it only after its check passed; loaders sharing the set wait on a check in progress. The
+   * lib packages the kits, drivers and connectors depend on are recorded in it too (`lib:<folder>`).
    */
   readonly verifiedContracts?: Set<string>;
   /** Explicit execution isolation mode for a kit (`'inproc'` default or `'worker'` thread isolate). */
@@ -140,6 +141,36 @@ export function computePackageDigest(packageDir: string, entryPath: string): str
   files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   const lines = files.map((f) => `${f.rel}\u0000${sha256Hex(readFileSync(f.full).toString('base64'))}`);
   return `sha256:${sha256Hex(lines.join('\n'))}`;
+}
+
+/**
+ * The checks started under each shared verified set, by key. Kits load in parallel over one set: a
+ * second loader must wait for a check already running (and fail with it), never take the key as
+ * verified while the check is still pending or after it failed.
+ */
+const sharedChecks = new WeakMap<Set<string>, Map<string, Promise<void>>>();
+
+/**
+ * Runs `check` for `key` once per shared verified set `seen` (a boot's): only a check that passed
+ * adds `key` to `seen`; a failed one stays recorded, so every later loader of the boot is refused the
+ * same way. Not exported from the package.
+ */
+export async function verifyOncePerSet(seen: Set<string>, key: string, check: () => Promise<void>): Promise<void> {
+  if (seen.has(key)) return;
+  let checks = sharedChecks.get(seen);
+  if (!checks) {
+    checks = new Map();
+    sharedChecks.set(seen, checks);
+  }
+  let running = checks.get(key);
+  if (!running) {
+    running = (async () => {
+      await check();
+      seen.add(key);
+    })();
+    checks.set(key, running);
+  }
+  await running;
 }
 
 /** Refuses the package unless `verifyPackage` allows it (not exported from the package, like `assertManifestParity`). */

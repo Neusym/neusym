@@ -10,6 +10,7 @@ import {
 } from '@neusym/sdk';
 import { resolveWorkspaceDomain } from './domain-packs.js';
 import { mergeProfileBinding, selectNeededDriverPorts } from './drivers.js';
+import { libDependencies } from './libs.js';
 import {
   loadWorkspacePackManifests,
   locateConnectorManifestPath,
@@ -239,7 +240,8 @@ export interface ComputeWorkspaceDigestLockOptions {
 
 /**
  * Computes the deterministic `PackageDigestLock` covering every kit, selected driver, contract
- * dependency, and pack connector of a workspace, without importing any code.
+ * dependency, pack connector, and lib package those depend on (transitively) of a workspace, without
+ * importing any code.
  */
 export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOptions): PackageDigestLock {
   const wsDir = resolve(options.workspaceDir);
@@ -278,6 +280,14 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     }
   };
 
+  // The lib packages a kit, driver or connector depends on, transitively: the same walk that checks
+  // them before a package loads (`verifyLibDependencies`).
+  const recordLibDeps = (pkgDir: string): void => {
+    for (const lib of libDependencies(pkgDir)) {
+      entries.set(`${lib.name}@${lib.version}`, computePackageDigest(lib.dir, lib.entryPath));
+    }
+  };
+
   const kitManifests: KitManifest[] = [];
   for (const spec of ws.kits) {
     const manifestPath = resolvePackagePath(spec, 'kit.json', wsDir, fallbackDirs);
@@ -287,6 +297,7 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     const pkgDir = dirname(manifestPath);
     entries.set(`${parsePackageSpec(spec).name}@${manifest.version}`, computePackageDigest(pkgDir, entry));
     recordContractDeps(pkgDir);
+    recordLibDeps(pkgDir);
     kitManifests.push(manifest);
   }
 
@@ -313,6 +324,7 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     const pkgDir = dirname(manifestPath);
     entries.set(`${parsePackageSpec(merged.driver).name}@${manifest.version}`, computePackageDigest(pkgDir, entry));
     recordContractDeps(pkgDir);
+    recordLibDeps(pkgDir);
   }
 
   for (const loadedPack of loadedPacks) {
@@ -330,6 +342,7 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
       if (!located.isPath) assertSpecVersion(spec, manifest.version, 'Connector');
       const pkgName = located.isPath ? manifest.id : parsePackageSpec(spec).name;
       entries.set(`${pkgName}@${manifest.version}`, computePackageDigest(dirname(located.manifestPath), located.entry));
+      recordLibDeps(dirname(located.manifestPath));
     }
   }
 

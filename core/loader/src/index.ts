@@ -1,6 +1,7 @@
 // The package's exports, from the modules that hold them: package resolution (resolve), checks before
 // import (verify), contract packages (contracts), packs and connectors (packs), kits (kits), drivers
-// (drivers), the digest lock (lockfile), declarative domain assets (domain-packs) and the rest.
+// (drivers), lib packages (libs), the digest lock (lockfile), declarative domain assets (domain-packs)
+// and the rest.
 
 export {
   loadWorkspaceContracts,
@@ -42,6 +43,12 @@ export {
 export {
   loadKitDefinition,
 } from './kits.js';
+export {
+  isLibPackageName,
+  libDependencies,
+  verifyLibDependencies,
+  type LibPackage,
+} from './libs.js';
 export {
   CODE_DOMAIN_FILE_DIGEST_MISMATCH,
   CODE_DOMAIN_FILE_NOT_IN_LOCK,

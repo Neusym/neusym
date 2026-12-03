@@ -15,6 +15,7 @@ import {
   CODE_PACKAGE_CONTRACT_MISMATCH,
   computePackageDigest,
   runPackageVerification,
+  verifyOncePerSet,
   type LoadPackageOptions,
   type VerifyPackageFn,
 } from './verify.js';
@@ -37,13 +38,6 @@ interface ContractJsonFile {
   events?: readonly EventContract[];
 }
 
-/**
- * The contract checks started under each shared verified set, keyed by `contract.json` path. Kits
- * load in parallel over one set: a second loader must wait for a check already running (and fail
- * with it), never take the path as verified while the check is still pending or after it failed.
- */
-const contractChecks = new WeakMap<Set<string>, Map<string, Promise<void>>>();
-
 async function verifyContractPackage(
   depName: string,
   fromPkgDir: string,
@@ -57,39 +51,28 @@ async function verifyContractPackage(
     return undefined;
   }
   const contractDir = dirname(contractPath);
-  if (verifyPackage && !seen.has(contractPath)) {
-    let checks = contractChecks.get(seen);
-    if (!checks) {
-      checks = new Map();
-      contractChecks.set(seen, checks);
-    }
-    let check = checks.get(contractPath);
-    if (!check) {
-      check = (async () => {
-        const pkgPath = join(contractDir, 'package.json');
-        const pkg = existsSync(pkgPath)
-          ? readJsonFile<{ name?: string; version?: string }>(pkgPath)
-          : {};
-        let entryPath: string;
-        try {
-          entryPath = resolvePackageEntry(depName, fromPkgDir, [], 'Contract');
-        } catch {
-          entryPath = contractPath;
-        }
-        await runPackageVerification(verifyPackage, {
-          kind: 'contract',
-          packageName: pkg.name ?? depName,
-          version: pkg.version ?? '0.0.0',
-          digest: computePackageDigest(contractDir, entryPath),
-          entryPath,
-        });
-        // Only a check that passed marks the contract verified. A failed one stays in `checks`, so
-        // every later loader of this boot is refused the same way.
-        seen.add(contractPath);
-      })();
-      checks.set(contractPath, check);
-    }
-    await check;
+  if (verifyPackage) {
+    // Once per boot: loaders sharing `seen` wait on a check in progress, and a failed check refuses
+    // every later loader of the boot the same way.
+    await verifyOncePerSet(seen, contractPath, async () => {
+      const pkgPath = join(contractDir, 'package.json');
+      const pkg = existsSync(pkgPath)
+        ? readJsonFile<{ name?: string; version?: string }>(pkgPath)
+        : {};
+      let entryPath: string;
+      try {
+        entryPath = resolvePackageEntry(depName, fromPkgDir, [], 'Contract');
+      } catch {
+        entryPath = contractPath;
+      }
+      await runPackageVerification(verifyPackage, {
+        kind: 'contract',
+        packageName: pkg.name ?? depName,
+        version: pkg.version ?? '0.0.0',
+        digest: computePackageDigest(contractDir, entryPath),
+        entryPath,
+      });
+    });
   }
   return { contractPath, contractDir };
 }

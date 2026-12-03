@@ -11,6 +11,7 @@ import {
   type WorkspaceLevel,
 } from '@neusym/sdk';
 import { readConfigFile } from './domain-packs.js';
+import { verifyLibDependencies } from './libs.js';
 import {
   assertSpecVersion,
   isInsideDir,
@@ -190,6 +191,7 @@ export async function loadConnectorDefinition<TItem = unknown>(
   const jsonManifest = readJsonFile<ConnectorManifest>(located.manifestPath);
   if (!located.isPath) assertSpecVersion(spec, jsonManifest.version, 'Connector');
   if (options.verifyPackage) {
+    await verifyLibDependencies(dirname(located.manifestPath), options.verifyPackage, options.verifiedContracts ?? new Set());
     await runPackageVerification(options.verifyPackage, {
       kind: 'connector',
       packageName: located.isPath ? jsonManifest.id : parsePackageSpec(spec).name,

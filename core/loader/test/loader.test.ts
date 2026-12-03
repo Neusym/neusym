@@ -13,6 +13,7 @@ import {
   CODE_PACKAGE_SYMLINK_FORBIDDEN,
   composePackageVerifiers,
   computePackageDigest,
+  computeWorkspaceDigestLock,
   createDigestLockVerifier,
   instantiateDriversFromProfile,
   loadConnectorDefinition,
@@ -24,12 +25,14 @@ import {
   loadWorkspaceContracts,
   loadWorkspacePackConnectors,
   loadWorkspacePackManifests,
+  libDependencies,
   mergeProfileBinding,
   parsePackageSpec,
   planWorkspacePacks,
   selectNeededDriverPorts,
   versionSatisfies,
   workspacePackPorts,
+  type PackageVerificationInput,
 } from '../src/index.js';
 import type { DriverDefinition } from '@neusym/sdk';
 import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
@@ -1091,6 +1094,118 @@ export default {
         `export default { manifest: ${JSON.stringify(driverManifest)}, contract: ${JSON.stringify({ ...port, description: 'Changed.' })}, create: () => ({}) };\n`
       );
       await assert.rejects(loadDriverDefinition('@acme/driver-ledger@1.0.0', dir), mismatch);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies the lib packages a kit or connector depends on, transitively, and pins them in the workspace lock', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-libs-'));
+    try {
+      const writePackage = (name: string, files: Record<string, string>, pkg: Record<string, unknown> = {}): string => {
+        const pkgDir = join(dir, 'node_modules', ...name.split('/'));
+        mkdirSync(pkgDir, { recursive: true });
+        writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name, version: '1.0.0', type: 'module', ...pkg }));
+        for (const [file, text] of Object.entries(files)) writeFileSync(join(pkgDir, file), text);
+        return pkgDir;
+      };
+      // lib-alpha depends on lib-beta; lib-beta is also a dependency of the connector.
+      const betaDir = writePackage('@neusym/lib-beta', { 'index.mjs': 'export const beta = 2;\n' }, { exports: { '.': './index.mjs' } });
+      writePackage('@neusym/lib-alpha', { 'index.mjs': "export { beta } from '@neusym/lib-beta';\n" }, {
+        exports: { '.': './index.mjs' },
+        dependencies: { '@neusym/lib-beta': '^1.0.0' },
+      });
+      const kitManifest = {
+        id: 'uses-lib',
+        version: '1.0.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      };
+      const kitMarker = join(dir, 'kit-ran.marker');
+      writePackage(
+        '@acme/kit-uses-lib',
+        {
+          'kit.json': JSON.stringify(kitManifest),
+          'index.mjs': `import { writeFileSync } from 'node:fs'; import { beta } from '@neusym/lib-alpha'; import m from './kit.json' with { type: 'json' }; writeFileSync(${JSON.stringify(kitMarker)}, String(beta)); export default { manifest: m, create: () => ({}) };\n`,
+        },
+        { exports: { '.': './index.mjs', './kit.json': './kit.json' }, dependencies: { '@neusym/lib-alpha': '^1.0.0', 'left-pad': '^1.0.0' } }
+      );
+      const connectorManifest = { id: 'uses-lib', version: '1.0.0', requires: [], optional: [], network: false, configSchema: { type: 'object', additionalProperties: false, properties: {} } };
+      writePackage(
+        '@acme/connector-uses-lib',
+        {
+          'manifest.json': JSON.stringify(connectorManifest),
+          'index.mjs': `import { beta } from '@neusym/lib-beta'; import m from './manifest.json' with { type: 'json' }; export default { manifest: m, create: () => [beta] };\n`,
+        },
+        { exports: { '.': './index.mjs', './manifest.json': './manifest.json' }, dependencies: { '@neusym/lib-beta': '^1.0.0' } }
+      );
+
+      // The walk: alpha, then the beta alpha depends on; each package once; not a dependency that is no lib.
+      const kitDir = join(dir, 'node_modules', '@acme', 'kit-uses-lib');
+      assert.deepEqual(libDependencies(kitDir).map((lib) => `${lib.name}@${lib.version}`), ['@neusym/lib-alpha@1.0.0', '@neusym/lib-beta@1.0.0']);
+
+      // Checked before the kit's code runs, as kind "lib" (the kit itself is refused here, so its code
+      // has not run yet: a module runs once per process).
+      const checked: PackageVerificationInput[] = [];
+      await assert.rejects(
+        loadKitDefinition('@acme/kit-uses-lib', dir, [], {
+          verifyPackage: (pkg) => (checked.push(pkg), pkg.kind === 'kit' ? { allowed: false, code: 'NOT_YET' } : { allowed: true }),
+        }),
+        (err: unknown) => (err as { code?: unknown }).code === 'NOT_YET'
+      );
+      assert.deepEqual(
+        checked.map((pkg) => `${pkg.kind}:${pkg.packageName}`),
+        ['lib:@neusym/lib-alpha', 'lib:@neusym/lib-beta', 'kit:@acme/kit-uses-lib']
+      );
+      const fullLock = { packages: Object.fromEntries(checked.map((pkg) => [`${pkg.packageName}@${pkg.version}`, pkg.digest])) };
+
+      // A lock without a lib the kit brings refuses the kit before its code runs.
+      const lockWithout = createDigestLockVerifier({
+        packages: Object.fromEntries(Object.entries(fullLock.packages).filter(([key]) => !key.startsWith('@neusym/lib-beta@'))),
+      });
+      await assert.rejects(
+        loadKitDefinition('@acme/kit-uses-lib', dir, [], { verifyPackage: lockWithout }),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_PACKAGE_NOT_IN_LOCK
+      );
+      assert.equal(existsSync(kitMarker), false, 'kit code must not run when a lib it imports is not in the lock');
+
+      // The connector's libs are checked too.
+      const connectorChecked: string[] = [];
+      await loadConnectorDefinition('@acme/connector-uses-lib', dir, [], {
+        verifyPackage: (pkg) => (connectorChecked.push(`${pkg.kind}:${pkg.packageName}`), { allowed: true }),
+      });
+      assert.deepEqual(connectorChecked, ['lib:@neusym/lib-beta', 'connector:@acme/connector-uses-lib']);
+
+      // The workspace lock pins the same libs, from the kit and from the pack's connector.
+      mkdirSync(join(dir, 'packs', 'p'), { recursive: true });
+      writeFileSync(join(dir, 'packs', 'p', 'pack.json'), JSON.stringify({ id: 'p', version: '1.0.0', needsPorts: [], connectors: { c: '@acme/connector-uses-lib' }, line: [] }));
+      writeFileSync(join(dir, 'workspace.json'), JSON.stringify({ level: 'review', profile: 'test', kits: ['@acme/kit-uses-lib'], packs: ['./packs/p/pack.json'] }));
+      const lock = computeWorkspaceDigestLock({ workspaceDir: dir, levelPolicy: PLATFORM_LEVEL_POLICY, fallbackDirs: [repoRoot] });
+      assert.equal(lock.packages['@neusym/lib-alpha@1.0.0'], fullLock.packages['@neusym/lib-alpha@1.0.0']);
+      assert.equal(lock.packages['@neusym/lib-beta@1.0.0'], fullLock.packages['@neusym/lib-beta@1.0.0']);
+      assert.ok(lock.packages['@acme/connector-uses-lib@1.0.0']);
+
+      // A lib changed after the lock was made refuses the kit before its code runs.
+      const betaSource = 'export const beta = 2;\n';
+      writeFileSync(join(betaDir, 'index.mjs'), 'export const beta = 3;\n');
+      await assert.rejects(
+        loadKitDefinition('@acme/kit-uses-lib', dir, [], { verifyPackage: createDigestLockVerifier(lock) }),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_PACKAGE_DIGEST_MISMATCH && /lib-beta/.test(String((err as Error).message))
+      );
+      assert.equal(existsSync(kitMarker), false);
+
+      // The lib as locked: the kit loads, and its code runs with it.
+      writeFileSync(join(betaDir, 'index.mjs'), betaSource);
+      await loadKitDefinition('@acme/kit-uses-lib', dir, [], { verifyPackage: createDigestLockVerifier(lock) });
+      assert.equal(existsSync(kitMarker), true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
