@@ -6,7 +6,7 @@ import {
   verify as cryptoVerify,
 } from 'node:crypto';
 import { sha256Hex, stableJson } from '@neusym/sdk';
-import type { PackageDigestLock } from './index.js';
+import type { PackageDigestLock } from './lockfile.js';
 
 export const CODE_LOCK_SIGNATURE_INVALID = 'SIGNATURE_INVALID' as const;
 export const CODE_PACKAGE_UNTRUSTED = 'PACKAGE_UNTRUSTED' as const;
