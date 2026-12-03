@@ -135,11 +135,23 @@ function callHost(op: string, payload: Record<string, unknown>): Promise<unknown
   });
 }
 
-const TOKEN_SYM: unique symbol = Symbol('neusym.worker.callToken');
-type WorkerBoundCtx = RuntimeContext & { readonly [TOKEN_SYM]: string };
+/**
+ * A context the host issued for a call carries an opaque, empty handle under this symbol, so a copy of
+ * it (`{ ...ctx, runId }`) still names its call. The call token the handle stands for is kept in a
+ * WeakMap only this module holds (read through methods taken before kit code loads), never on the
+ * context: a kit cannot read a token off a context or make up a handle. What a token allows is
+ * decided on the host, which accepts it only from this isolate and only while its call is in flight.
+ */
+const ISSUED: unique symbol = Symbol('neusym.worker.issued');
+type WorkerBoundCtx = RuntimeContext & { readonly [ISSUED]: object };
+const tokensByHandle = new WeakMap<object, string>();
+const weakMapGet = Function.prototype.call.bind(WeakMap.prototype.get) as (map: WeakMap<object, string>, key: object) => string | undefined;
+const weakMapSet = Function.prototype.call.bind(WeakMap.prototype.set) as (map: WeakMap<object, string>, key: object, value: string) => void;
 
 function hydrateWorkerContext(meta: SerializedCtxMeta): WorkerBoundCtx {
   let localSeq = 0;
+  const handle = Object.freeze(Object.create(null) as object);
+  weakMapSet(tokensByHandle, handle, meta.callToken);
   return {
     tenantId: meta.tenantId,
     traceId: meta.traceId,
@@ -154,12 +166,19 @@ function hydrateWorkerContext(meta: SerializedCtxMeta): WorkerBoundCtx {
     nowIso: () => meta.nowIsoVal,
     nextId: (prefix = 'wk') => `${prefix}_${meta.traceId}_${++localSeq}`,
     sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)),
-    [TOKEN_SYM]: meta.callToken,
+    [ISSUED]: handle,
   };
 }
 
+/** The call token of a context the host issued (or a copy of one); `undefined` for anything else. */
+function issuedToken(ctx: unknown): string | undefined {
+  if (ctx === null || typeof ctx !== 'object') return undefined;
+  const handle = (ctx as Partial<WorkerBoundCtx>)[ISSUED];
+  return handle !== null && typeof handle === 'object' ? weakMapGet(tokensByHandle, handle) : undefined;
+}
+
 function tokenOf(ctx: RuntimeContext): string {
-  const tok = (ctx as Partial<WorkerBoundCtx> | null | undefined)?.[TOKEN_SYM];
+  const tok = issuedToken(ctx);
   if (!tok) {
     throw Object.assign(new Error('Worker kit passed an unissued context.'), { code: 'CONTEXT_NOT_ISSUED' });
   }
@@ -171,12 +190,13 @@ function createPortProxy(portSpec: string): unknown {
     get(_target, prop) {
       if (typeof prop !== 'string' || prop === 'then') return undefined;
       return async (firstArg: unknown, ...restArgs: unknown[]) => {
-        const maybeToken = (firstArg as Partial<WorkerBoundCtx> | null | undefined)?.[TOKEN_SYM];
-        if (typeof maybeToken === 'string') {
+        // A first argument that claims to be an issued context must be one; anything else is passed
+        // on as it is (the host's port facade still refuses a made-up context).
+        if (firstArg !== null && typeof firstArg === 'object' && ISSUED in firstArg) {
           return callHost('port.call', {
             port: portSpec,
             member: prop,
-            callToken: maybeToken,
+            callToken: tokenOf(firstArg as unknown as RuntimeContext),
             hasCtxFirst: true,
             args: restArgs,
           });

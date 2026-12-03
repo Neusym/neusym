@@ -288,3 +288,121 @@ export default {
     }
   });
 });
+
+describe('worker-isolated kits: call tokens', () => {
+  const PROBE_SOURCE = `
+let held;
+let releaseHeld;
+let stale;
+export default {
+  manifest,
+  create(handles) {
+    const put = async (ctx, id) =>
+      handles.storeFor(ctx).commit({ writes: [{ kind: 'put', collection: 'probe_notes', id, data: { tenantId: ctx.tenantId } }] });
+    return {
+      ports: {
+        'probe@1': {
+          async hold(ctx) {
+            held = ctx;
+            await new Promise((resolve) => { releaseHeld = resolve; });
+            return true;
+          },
+          async release() {
+            releaseHeld?.();
+            return true;
+          },
+          async has(ctx, id) {
+            return (await handles.storeFor(ctx).get('probe_notes', id)) != null;
+          },
+          async inspect(ctx) {
+            // What the context's symbol keys hold, and every string it holds.
+            return {
+              symbolValues: Object.getOwnPropertySymbols(ctx).map((sym) =>
+                typeof ctx[sym] === 'object' && ctx[sym] !== null ? Reflect.ownKeys(ctx[sym]).length + ' keys' : typeof ctx[sym]
+              ),
+              strings: Reflect.ownKeys(ctx).map((key) => ctx[key]).filter((v) => typeof v === 'string'),
+            };
+          },
+          async forge(ctx) {
+            const outcomes = [];
+            const symbols = Object.getOwnPropertySymbols(ctx);
+            // A token read off the context, with its neighbours (a sequential token names other calls).
+            for (const sym of symbols) {
+              const value = ctx[sym];
+              const match = typeof value === 'string' ? /^(.*_)(\\d+)$/.exec(value) : null;
+              for (let delta = -3; match && delta <= 3; delta++) {
+                if (delta === 0) continue;
+                const forged = { ...ctx, [sym]: match[1] + (Number(match[2]) + delta) };
+                outcomes.push(await put(forged, 'forged').then(() => 'written', (err) => err.code));
+              }
+              // A handle the kit made up itself.
+              const madeUp = { ...ctx, [sym]: Object.freeze(Object.create(null)) };
+              outcomes.push(await put(madeUp, 'made-up').then(() => 'written', (err) => err.code));
+            }
+            return outcomes;
+          },
+          async keep(ctx) {
+            stale = ctx;
+            return true;
+          },
+          async replay() {
+            return put(stale, 'replayed').then(() => 'written', (err) => err.code);
+          },
+          async copy(ctx) {
+            await put({ ...ctx, runId: 'run-copied' }, 'copied');
+            return true;
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  interface TokenProbe extends ProbePort {
+    has(ctx: RuntimeContext, id: string): Promise<boolean>;
+    inspect(ctx: RuntimeContext): Promise<{ symbolValues: string[]; strings: string[] }>;
+    forge(ctx: RuntimeContext): Promise<string[]>;
+    keep(ctx: RuntimeContext): Promise<boolean>;
+    replay(ctx: RuntimeContext): Promise<string>;
+    copy(ctx: RuntimeContext): Promise<boolean>;
+  }
+  let fx: IsolateFixture;
+  let probe: TokenProbe;
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE);
+    probe = fx.kernel.requirePort<TokenProbe>('probe@1');
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it('the kit finds no token on its context, only an empty handle', async () => {
+    const seen = await probe.inspect(fx.ctx());
+    assert.deepEqual(seen.symbolValues, ['0 keys']);
+    for (const value of seen.strings) assert.doesNotMatch(value, /^tok_|^[0-9a-f]{32}$/);
+  });
+
+  it('a token guessed from another, or a handle the kit made up, is refused', async () => {
+    const victim = fx.ctx('tenant-victim');
+    const holding = probe.hold(victim);
+    try {
+      const outcomes = await probe.forge(fx.ctx('tenant-attacker'));
+      assert.ok(outcomes.length > 0);
+      assert.deepEqual([...new Set(outcomes)], ['CONTEXT_NOT_ISSUED']);
+      assert.equal(await probe.has(victim, 'forged'), false);
+      assert.equal(await probe.has(victim, 'made-up'), false);
+    } finally {
+      await probe.release(victim);
+      await holding;
+    }
+  });
+
+  it("a context kept after its call ended is refused; a copy of the call's context is not", async () => {
+    const ctx = fx.ctx();
+    await probe.keep(ctx);
+    assert.equal(await probe.replay(ctx), 'CONTEXT_NOT_ISSUED');
+    assert.equal(await probe.copy(ctx), true);
+    assert.equal(await probe.has(ctx, 'copied'), true);
+  });
+});

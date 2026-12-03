@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { Worker, type ResourceLimits } from 'node:worker_threads';
 import {
   currentDeliveryDepth,
@@ -105,7 +106,6 @@ export function createWorkerIsolatedKitDefinition(
       });
 
       let nextRpcId = 1;
-      let nextCallSeq = 1;
       let terminated = false;
 
       const activeCalls = new Map<string, ActiveCallFrame>();
@@ -253,7 +253,8 @@ export function createWorkerIsolatedKitDefinition(
           );
         }
         const rpcId = nextRpcId++;
-        const callToken = frame ? `tok_${manifest.id}_${nextCallSeq++}` : undefined;
+        // Unguessable, so a token stands only for the call it was issued for.
+        const callToken = frame ? randomBytes(16).toString('hex') : undefined;
         if (callToken && frame) {
           // What the call goes out inside of, re-entered for each of its calls back (see ActiveCallFrame).
           const guard = currentGuardPhase();
