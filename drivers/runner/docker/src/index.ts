@@ -1064,6 +1064,10 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
           // ignore broken pipe
         });
 
+        // Killing the CLI child does not stop the container: until `docker rm -f` has finished, it
+        // can still write into the session's work tree. `done`, and with it the session's busy lock,
+        // waits for the removal, bounded like a one-shot run's (review #35).
+        let containerGone: Promise<void> = Promise.resolve();
         const forceStopContainer = (): void => {
           if (killRequested) return;
           killRequested = true;
@@ -1072,8 +1076,20 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
           } catch {
             // ignore
           }
-          const rmChild = spawn('docker', ['rm', '-f', containerName], { shell: false, stdio: 'ignore' });
-          rmChild.on('error', () => {});
+          containerGone = new Promise<void>((gone) => {
+            const bound = setTimeout(gone, CONTAINER_REMOVAL_WAIT_MS);
+            const finish = (): void => {
+              clearTimeout(bound);
+              gone();
+            };
+            try {
+              const rmChild = spawn('docker', ['rm', '-f', containerName], { shell: false, stdio: 'ignore' });
+              rmChild.once('error', finish);
+              rmChild.once('close', finish);
+            } catch {
+              finish();
+            }
+          });
         };
 
         const timer = setTimeout(() => {
@@ -1103,15 +1119,17 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
             cleanup();
             emitStdout(stdoutDecoder.decode());
             emitStderr(stderrDecoder.decode());
-            resolvePromise({
-              exitCode: aborted ? null : code,
-              stdout: Buffer.concat(outChunks).toString('utf8'),
-              stderr: Buffer.concat(errChunks).toString('utf8'),
-              stdoutTruncated,
-              stderrTruncated,
-              timedOut: timedOut && !aborted,
-              durationMs: Math.max(0, Date.now() - startedMs),
-            });
+            void containerGone.then(() =>
+              resolvePromise({
+                exitCode: aborted ? null : code,
+                stdout: Buffer.concat(outChunks).toString('utf8'),
+                stderr: Buffer.concat(errChunks).toString('utf8'),
+                stdoutTruncated,
+                stderrTruncated,
+                timedOut: timedOut && !aborted,
+                durationMs: Math.max(0, Date.now() - startedMs),
+              })
+            );
           });
         });
 
