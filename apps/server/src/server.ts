@@ -6,19 +6,10 @@ import { A2A_PORT, type A2aPort } from '@neusym/contract-a2a';
 import type { A2aMessage } from '@neusym/contract-a2a-transport';
 import {
   APPROVALS_PORT,
-  type ApprovalStatus,
   type ApprovalsPort,
-  type DecideApprovalInput,
 } from '@neusym/contract-approvals';
 import { ARTIFACTS_PORT, type ArtifactKind, type ArtifactsPort } from '@neusym/contract-artifacts';
 import { BLACKBOARD_PORT, type BlackboardPort } from '@neusym/contract-blackboard';
-import {
-  BUDGET_PORT,
-  type BudgetLimits,
-  type BudgetPort,
-  type ModelUsageRecord,
-  type ReserveAttemptInput,
-} from '@neusym/contract-budget';
 import {
   CONSTRAINTS_PORT,
   type ConstraintEntry,
@@ -58,11 +49,6 @@ import {
 } from '@neusym/contract-event-router';
 import { EXECUTOR_PORT, type ExecutorPort } from '@neusym/contract-executor';
 import {
-  GRANTS_PORT,
-  type GrantStatus,
-  type GrantsPort,
-} from '@neusym/contract-grants';
-import {
   CODE_WEBHOOK_REPLAY_RECORD_FULL,
   createWebhookReplayRecord,
   IDENTITY_PORT,
@@ -80,18 +66,6 @@ import {
   OPERATIONS_PORT,
   type OperationsPort,
 } from '@neusym/contract-operations';
-import {
-  REVERSIBILITY_PORT,
-  type ReversibilityPort,
-  type ReversibilityRule,
-  type UndoTier,
-} from '@neusym/contract-reversibility';
-import {
-  REVIEW_PORT,
-  type ReviewPort,
-  type ReviewStatus,
-  type ReviewSubjectKind,
-} from '@neusym/contract-review';
 import {
   WORKING_STATE_PORT,
   type WorkingStatePort,
@@ -111,7 +85,6 @@ import {
   type StartCanaryInput,
 } from '@neusym/contract-releases';
 import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@neusym/contract-rules';
-import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { SKILLS_PORT, type SkillScriptSpec, type SkillsPort } from '@neusym/contract-skills';
 import { QUEUE_PORT, type QueueDriver } from '@neusym/contract-queue';
@@ -121,7 +94,7 @@ import {
   type TaskRecord,
   type TasksPort,
 } from '@neusym/contract-tasks';
-import { TOOLS_PORT, type TargetStateReading, type ToolsPort } from '@neusym/contract-tools';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import {
   TASK_QUEUE,
   taskQueueForRole,
@@ -130,7 +103,6 @@ import type { Kernel, KernelReadiness } from '@neusym/kernel';
 import {
   isValidSessionId,
   readEventPath,
-  type ActionEffectKind,
   type CaptureLevel,
   type RuntimeContext,
   type StoredEvent,
@@ -175,6 +147,7 @@ import type {
 import { API_SOURCE_PREFIX, apiSourceOf, type RouteHandlers, type RouteScope } from './routes/scope.js';
 import { createAdminRoutes } from './routes/admin.js';
 import { createTaskRoutes } from './routes/tasks.js';
+import { createGovernanceRoutes } from './routes/governance.js';
 import { createClientAddressResolver } from './client-address.js';
 import { PROMETHEUS_CONTENT_TYPE, ServerMetrics } from './metrics.js';
 import { createMemoryRateLimiter, type RateLimitDecision, type ServerRateLimiter } from './rate-limit.js';
@@ -247,7 +220,6 @@ const DEFAULT_EVENT_STREAM_DRAIN_TIMEOUT_MS = 30_000;
 const EVENT_CURSOR_RE = /^\d{1,15}$/;
 const EVAL_SUITE_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const VALID_ARTIFACT_KINDS: ReadonlySet<ArtifactKind> = new Set(['draft', 'evidence', 'report', 'data']);
-const VALID_ACTION_EFFECTS: ReadonlySet<ActionEffectKind> = new Set(['read', 'draft', 'execute', 'commit']);
 const VALID_TARGET_KINDS: ReadonlySet<EvalTargetRef['kind']> = new Set([
   'agent_def',
   'skill',
@@ -385,34 +357,6 @@ function projectStreamEvent(ev: StoredEvent): Record<string, unknown> {
  * caller to make the version live instead.
  */
 const RELEASE_PROMOTE_HINT = 'POST /releases/:id/promote';
-
-/**
- * The budget port's reserve refusals, a closed set (each a 409 a relay proxy acts on: wait, stop, or
- * fix its pricing). A code a newer provider adds is reported generically rather than echoed.
- */
-function reserveRefusal(code: string, reason: string): HttpError {
-  switch (code) {
-    case 'BUDGET_COST_EXCEEDED':
-    case 'BUDGET_COST_UNPRICED':
-    case 'BUDGET_SCOPE_NOT_FOUND':
-    case 'BUDGET_TOKENS_EXCEEDED':
-    case 'BUDGET_VELOCITY_EXCEEDED':
-    case 'FENCE_STALE':
-    case 'FENCE_UNVERIFIABLE':
-    case 'KILL_SWITCH_ACTIVE':
-    case 'TOKENS_RESERVED':
-      return new HttpError(409, code, reason);
-    default:
-      return new HttpError(409, 'BUDGET_RESERVATION_REFUSED', reason);
-  }
-}
-
-/** Whether `attemptId` still holds a reservation on `scopeId`; a scope without a ledger is a 404. */
-async function heldAttempt(budget: BudgetPort, ctx: RuntimeContext, scopeId: string, attemptId: string): Promise<boolean> {
-  const ledger = await budget.getScopeBudget(ctx, scopeId);
-  if (!ledger) throw new HttpError(404, 'BUDGET_SCOPE_NOT_FOUND', `Budget scope "${scopeId}" was not found.`);
-  return ledger.attemptReservations !== undefined && Object.hasOwn(ledger.attemptReservations, attemptId);
-}
 
 /**
  * Creates the operator HTTP server for a booted Neusym `Kernel`.
@@ -1309,6 +1253,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   };
   /** Each route's handler, by route id, from the route modules. */
   const routeHandlers: RouteHandlers = {
+    ...createGovernanceRoutes(routeScope),
     ...createTaskRoutes(routeScope),
     ...createAdminRoutes(routeScope),
   };
@@ -1406,106 +1351,6 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     const handler = routeHandlers[routeId];
     if (handler !== undefined) return handler({ principal, req, res, parsedUrl, params, method });
     switch (routeId) {
-      case 'approvals.list': {
-        const approvals = kernel.getPort<ApprovalsPort>(APPROVALS_PORT);
-        if (!approvals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${APPROVALS_PORT}" is not loaded.`);
-        const ctx = makeContext(principal, req);
-        const status = parsedUrl.searchParams.get('status') as ApprovalStatus | null;
-        const goalId = parsedUrl.searchParams.get('goalId');
-        const taskId = parsedUrl.searchParams.get('taskId');
-        const list = await approvals.listApprovals(ctx, {
-          ...(status ? { status } : {}),
-          ...(goalId ? { goalId } : {}),
-          ...(taskId ? { taskId } : {}),
-        });
-        sendJson(res, 200, { approvals: list });
-        return;
-      }
-
-      case 'approvals.get': {
-        const approvals = kernel.getPort<ApprovalsPort>(APPROVALS_PORT);
-        if (!approvals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${APPROVALS_PORT}" is not loaded.`);
-        const ctx = makeContext(principal, req);
-        const approval = await approvals.getApproval(ctx, params.id!);
-        if (!approval) throw new HttpError(404, 'APPROVAL_NOT_FOUND', `Approval "${params.id}" was not found.`);
-        let targetState:
-          | { readonly state: unknown; readonly hash: string; readonly changed: boolean }
-          | undefined;
-        let targetStateUnavailable = false;
-        if (approval.status === 'pending' && approval.targetStateHash !== undefined) {
-          const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
-          if (tools?.readTargetState) {
-            try {
-              const reading: TargetStateReading | undefined = await tools.readTargetState(
-                ctx,
-                approval.toolName,
-                { ...approval.args }
-              );
-              if (reading) {
-                targetState = {
-                  state: reading.state,
-                  hash: reading.hash,
-                  changed: reading.hash !== approval.targetStateHash,
-                };
-              }
-            } catch {
-              targetStateUnavailable = true;
-            }
-          }
-        }
-        sendJson(res, 200, {
-          approval,
-          ...(targetState !== undefined ? { targetState } : {}),
-          ...(targetStateUnavailable ? { targetStateUnavailable: true } : {}),
-        });
-        return;
-      }
-
-      case 'approvals.target_state': {
-        const approvals = kernel.getPort<ApprovalsPort>(APPROVALS_PORT);
-        if (!approvals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${APPROVALS_PORT}" is not loaded.`);
-        const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
-        if (!tools?.readTargetState) {
-          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TOOLS_PORT}" with readTargetState is not loaded.`);
-        }
-        const ctx = makeContext(principal, req);
-        const approval = await approvals.getApproval(ctx, params.id!);
-        if (!approval) throw new HttpError(404, 'APPROVAL_NOT_FOUND', `Approval "${params.id}" was not found.`);
-        const reading = await tools.readTargetState(ctx, approval.toolName, { ...approval.args });
-        sendJson(res, 200, {
-          approvalId: approval.id,
-          toolName: approval.toolName,
-          expectedHash: approval.targetStateHash ?? null,
-          targetState: reading
-            ? {
-                state: reading.state,
-                hash: reading.hash,
-                changed: approval.targetStateHash !== undefined ? reading.hash !== approval.targetStateHash : false,
-              }
-            : null,
-        });
-        return;
-      }
-
-      case 'approvals.decide': {
-        const approvals = kernel.getPort<ApprovalsPort>(APPROVALS_PORT);
-        if (!approvals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${APPROVALS_PORT}" is not loaded.`);
-        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
-        const ctx = makeContext(principal, req);
-        const shownHash = typeof body.currentTargetStateHash === 'string' ? body.currentTargetStateHash : undefined;
-        const currentTargetStateHash =
-          body.decision === 'approved' ? await liveTargetStateHash(ctx, params.id!, shownHash) : shownHash;
-        const input: DecideApprovalInput = {
-          decision: body.decision as 'approved' | 'rejected',
-          ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
-          ...(currentTargetStateHash !== undefined ? { currentTargetStateHash } : {}),
-        };
-        const approval = await approvals.decideApproval(ctx, params.id!, input);
-        await kernel.settleEvents();
-        sendJson(res, 200, { approval });
-        return;
-      }
-
       case 'events.stream': {
         if (closing) {
           throw new HttpError(503, 'SERVER_OVERLOADED', 'Server is shutting down.');
@@ -2774,440 +2619,6 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         return;
       }
 
-      // budget@1
-      case 'budget.kill_switch.get': {
-        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
-        if (!budget) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" is not loaded.`);
-        const enabled = await budget.isKillSwitchEnabled(makeContext(principal, req));
-        sendJson(res, 200, { tenantId: principal.tenantId, enabled });
-        return;
-      }
-
-      case 'budget.kill_switch.set': {
-        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
-        if (!budget) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" is not loaded.`);
-        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
-        if (typeof body.enabled !== 'boolean') {
-          throw new HttpError(400, 'INVALID_KILL_SWITCH', 'Field "enabled" must be a boolean.');
-        }
-        const reason = typeof body.reason === 'string' ? body.reason : undefined;
-        await budget.setKillSwitch(makeContext(principal, req), body.enabled, reason);
-        await kernel.settleEvents();
-        sendJson(res, 200, {
-          tenantId: principal.tenantId,
-          enabled: body.enabled,
-          ...(reason !== undefined ? { reason } : {}),
-        });
-        return;
-      }
-
-      case 'budget.scope.get': {
-        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
-        if (!budget) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" is not loaded.`);
-        const ledger = await budget.getScopeBudget(makeContext(principal, req), params.scopeId!);
-        if (!ledger) {
-          throw new HttpError(
-            404,
-            'BUDGET_SCOPE_NOT_FOUND',
-            `Budget scope "${params.scopeId}" was not found.`
-          );
-        }
-        sendJson(res, 200, { ledger });
-        return;
-      }
-
-      case 'budget.scope.set': {
-        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
-        if (!budget) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" is not loaded.`);
-        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
-        const source =
-          body.limits !== undefined && body.limits !== null && typeof body.limits === 'object' && !Array.isArray(body.limits)
-            ? (body.limits as Record<string, unknown>)
-            : body;
-        // setScopeBudget replaces every limit, so an empty or misspelled body would leave the scope
-        // unlimited: refuse unknown keys and require at least one limit.
-        const knownLimitKeys = new Set(['maxSteps', 'maxActions', 'maxTokens', 'maxCostUsd', 'maxDurationMs']);
-        const unknownKeys = Object.keys(source).filter((k) => !knownLimitKeys.has(k) && !(source === body && k === 'limits'));
-        if (unknownKeys.length > 0) {
-          throw new HttpError(400, 'INVALID_BUDGET', `Unknown budget field(s): ${unknownKeys.join(', ')}.`);
-        }
-        const limits: BudgetLimits = {};
-        for (const key of ['maxSteps', 'maxActions', 'maxTokens'] as const) {
-          if (source[key] !== undefined) {
-            if (typeof source[key] !== 'number' || !Number.isInteger(source[key]) || (source[key] as number) < 0) {
-              throw new HttpError(400, 'INVALID_BUDGET', `Budget "${key}" must be a non-negative integer.`);
-            }
-            limits[key] = source[key] as number;
-          }
-        }
-        if (source.maxDurationMs !== undefined) {
-          if (typeof source.maxDurationMs !== 'number' || !Number.isInteger(source.maxDurationMs) || source.maxDurationMs < 1) {
-            throw new HttpError(400, 'INVALID_BUDGET', 'Budget "maxDurationMs" must be a positive integer.');
-          }
-          limits.maxDurationMs = source.maxDurationMs;
-        }
-        if (source.maxCostUsd !== undefined) {
-          if (typeof source.maxCostUsd !== 'number' || !Number.isFinite(source.maxCostUsd) || source.maxCostUsd < 0) {
-            throw new HttpError(400, 'INVALID_BUDGET', 'Budget "maxCostUsd" must be a non-negative finite number.');
-          }
-          limits.maxCostUsd = source.maxCostUsd;
-        }
-        if (Object.keys(limits).length === 0) {
-          throw new HttpError(
-            400,
-            'INVALID_BUDGET',
-            'A scope budget needs at least one of maxSteps, maxActions, maxTokens, maxCostUsd or maxDurationMs.'
-          );
-        }
-        const ledger = await budget.setScopeBudget(makeContext(principal, req), params.scopeId!, limits);
-        await kernel.settleEvents();
-        sendJson(res, 200, { ledger });
-        return;
-      }
-
-      case 'budget.attempts.reserve': {
-        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
-        if (!budget?.reserveAttempt) {
-          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" does not support reserveAttempt.`);
-        }
-        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
-        if (typeof body.scopeId !== 'string' || body.scopeId.trim().length === 0) {
-          throw new HttpError(400, 'INVALID_BUDGET', 'Field "scopeId" must be a non-empty string.');
-        }
-        if (typeof body.attemptId !== 'string' || body.attemptId.trim().length === 0) {
-          throw new HttpError(400, 'INVALID_BUDGET', 'Field "attemptId" must be a non-empty string.');
-        }
-        if (typeof body.maxTokens !== 'number' || !Number.isInteger(body.maxTokens) || body.maxTokens < 1) {
-          throw new HttpError(400, 'INVALID_BUDGET', 'Field "maxTokens" must be a positive integer.');
-        }
-        if (body.maxCostUsd !== undefined && (typeof body.maxCostUsd !== 'number' || !Number.isFinite(body.maxCostUsd) || body.maxCostUsd < 0)) {
-          throw new HttpError(400, 'INVALID_BUDGET', 'Field "maxCostUsd" must be a non-negative finite number.');
-        }
-        if (body.claimEpoch !== undefined && (typeof body.claimEpoch !== 'number' || !Number.isInteger(body.claimEpoch) || body.claimEpoch < 0)) {
-          throw new HttpError(400, 'INVALID_BUDGET', 'Field "claimEpoch" must be a non-negative integer.');
-        }
-        if (body.claimEpoch !== undefined && (typeof body.runId !== 'string' || body.runId.trim().length === 0)) {
-          throw new HttpError(400, 'INVALID_BUDGET', 'Field "runId" is required when "claimEpoch" is provided.');
-        }
-        if (body.ttlMs !== undefined && (typeof body.ttlMs !== 'number' || !Number.isInteger(body.ttlMs) || body.ttlMs < 1)) {
-          throw new HttpError(400, 'INVALID_BUDGET', 'Field "ttlMs" must be a positive integer.');
-        }
-        const input: ReserveAttemptInput = {
-          scopeId: body.scopeId.trim(),
-          attemptId: body.attemptId.trim(),
-          ...(typeof body.runId === 'string' && body.runId.trim().length > 0 ? { runId: body.runId.trim() } : {}),
-          ...(typeof body.claimEpoch === 'number' ? { claimEpoch: body.claimEpoch } : {}),
-          maxTokens: body.maxTokens,
-          ...(typeof body.maxCostUsd === 'number' ? { maxCostUsd: body.maxCostUsd } : {}),
-          ...(typeof body.modelId === 'string' && body.modelId.trim().length > 0 ? { modelId: body.modelId.trim() } : {}),
-          ...(typeof body.ttlMs === 'number' ? { ttlMs: body.ttlMs } : {}),
-        };
-        const result = await budget.reserveAttempt(makeContext(principal, req), input);
-        await kernel.settleEvents();
-        if (result.ok) {
-          sendJson(res, 200, result);
-        } else {
-          const refusal = reserveRefusal(result.code, result.reason);
-          sendJson(res, refusal.status, { ...result, error: refusal.code, message: refusal.message });
-        }
-        return;
-      }
-
-      case 'budget.attempts.settle': {
-        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
-        if (!budget?.settleAttempt) {
-          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" does not support settleAttempt.`);
-        }
-        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
-        if (typeof body.scopeId !== 'string' || body.scopeId.trim().length === 0) {
-          throw new HttpError(400, 'INVALID_BUDGET', 'Field "scopeId" must be a non-empty string.');
-        }
-        const uSrc =
-          body.usage !== undefined && body.usage !== null && typeof body.usage === 'object' && !Array.isArray(body.usage)
-            ? (body.usage as Record<string, unknown>)
-            : body;
-        if (
-          typeof uSrc.inputTokens !== 'number' ||
-          !Number.isFinite(uSrc.inputTokens) ||
-          uSrc.inputTokens < 0 ||
-          typeof uSrc.outputTokens !== 'number' ||
-          !Number.isFinite(uSrc.outputTokens) ||
-          uSrc.outputTokens < 0 ||
-          typeof uSrc.costUsd !== 'number' ||
-          !Number.isFinite(uSrc.costUsd) ||
-          uSrc.costUsd < 0
-        ) {
-          throw new HttpError(
-            400,
-            'INVALID_BUDGET',
-            'Fields "inputTokens", "outputTokens", and "costUsd" must be non-negative finite numbers.'
-          );
-        }
-        const usage: ModelUsageRecord = {
-          inputTokens: uSrc.inputTokens,
-          outputTokens: uSrc.outputTokens,
-          costUsd: uSrc.costUsd,
-        };
-        const ledger = await budget.settleAttempt(
-          makeContext(principal, req),
-          body.scopeId.trim(),
-          params.attemptId!,
-          usage
-        );
-        await kernel.settleEvents();
-        sendJson(res, 200, { ledger: ledger ?? null });
-        return;
-      }
-
-      case 'budget.attempts.uncertain': {
-        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
-        if (!budget?.markAttemptUncertain) {
-          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" does not support markAttemptUncertain.`);
-        }
-        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
-        if (typeof body.scopeId !== 'string' || body.scopeId.trim().length === 0) {
-          throw new HttpError(400, 'INVALID_BUDGET', 'Field "scopeId" must be a non-empty string.');
-        }
-        if (typeof body.reason !== 'string' || body.reason.trim().length === 0) {
-          throw new HttpError(400, 'INVALID_BUDGET', 'Field "reason" must be a non-empty string.');
-        }
-        const scopeId = body.scopeId.trim();
-        const held = await heldAttempt(budget, makeContext(principal, req), scopeId, params.attemptId!);
-        if (!held) {
-          throw new HttpError(404, 'ATTEMPT_NOT_FOUND', `Attempt "${params.attemptId}" holds no reservation on scope "${scopeId}".`);
-        }
-        await budget.markAttemptUncertain(
-          makeContext(principal, req),
-          scopeId,
-          params.attemptId!,
-          body.reason.trim()
-        );
-        await kernel.settleEvents();
-        sendJson(res, 200, { scopeId, attemptId: params.attemptId!, state: 'uncertain' });
-        return;
-      }
-
-      case 'budget.attempts.release': {
-        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
-        if (!budget?.releaseAttempt) {
-          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" does not support releaseAttempt.`);
-        }
-        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
-        if (typeof body.scopeId !== 'string' || body.scopeId.trim().length === 0) {
-          throw new HttpError(400, 'INVALID_BUDGET', 'Field "scopeId" must be a non-empty string.');
-        }
-        const scopeId = body.scopeId.trim();
-        // Idempotent for a relay that retries: an attempt holding nothing (already settled or released)
-        // answers released: false; only an unknown scope is a 404.
-        const held = await heldAttempt(budget, makeContext(principal, req), scopeId, params.attemptId!);
-        if (held) await budget.releaseAttempt(makeContext(principal, req), scopeId, params.attemptId!);
-        await kernel.settleEvents();
-        sendJson(res, 200, { scopeId, attemptId: params.attemptId!, released: held });
-        return;
-      }
-
-      // grants@1
-      case 'grants.list': {
-        const grants = kernel.getPort<GrantsPort>(GRANTS_PORT);
-        if (!grants) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${GRANTS_PORT}" is not loaded.`);
-        const goalId = parsedUrl.searchParams.get('goalId')?.trim() || undefined;
-        const statusRaw = parsedUrl.searchParams.get('status');
-        if (statusRaw !== null && statusRaw !== 'active' && statusRaw !== 'revoked') {
-          throw new HttpError(400, 'INVALID_URL', `Invalid grant status "${statusRaw}".`);
-        }
-        const includeSeals = parsedUrl.searchParams.get('includeSeals') === 'true';
-        const ctx = makeContext(principal, req);
-        const list = await grants.listGrants(ctx, {
-          ...(goalId !== undefined ? { goalId } : {}),
-          ...(statusRaw !== null ? { status: statusRaw as GrantStatus } : {}),
-        });
-        const standingSeals = includeSeals && grants.listStandingSeals ? await grants.listStandingSeals(ctx) : undefined;
-        sendJson(res, 200, {
-          grants: list,
-          ...(standingSeals !== undefined ? { standingSeals } : {}),
-        });
-        return;
-      }
-
-      case 'grants.issue': {
-        const grants = kernel.getPort<GrantsPort>(GRANTS_PORT);
-        if (!grants) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${GRANTS_PORT}" is not loaded.`);
-        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
-        if (
-          !Array.isArray(body.tools) ||
-          body.tools.length === 0 ||
-          body.tools.some((t) => typeof t !== 'string' || t.trim().length === 0)
-        ) {
-          throw new HttpError(400, 'INVALID_GRANT', 'Field "tools" must be a non-empty array of strings.');
-        }
-        let effects: ActionEffectKind[] | undefined;
-        if (body.effects !== undefined) {
-          if (
-            !Array.isArray(body.effects) ||
-            body.effects.length === 0 ||
-            body.effects.some((e) => typeof e !== 'string' || !VALID_ACTION_EFFECTS.has(e as ActionEffectKind))
-          ) {
-            throw new HttpError(400, 'INVALID_GRANT', 'Field "effects" must be a non-empty array of valid action effects.');
-          }
-          effects = [...new Set(body.effects as ActionEffectKind[])];
-        }
-        for (const intKey of ['goalRevision', 'maxUses'] as const) {
-          if (body[intKey] !== undefined && (typeof body[intKey] !== 'number' || !Number.isInteger(body[intKey]) || (body[intKey] as number) < 1)) {
-            throw new HttpError(400, 'INVALID_GRANT', `Field "${intKey}" must be a positive integer.`);
-          }
-        }
-        if (body.expiresAtMs !== undefined && (typeof body.expiresAtMs !== 'number' || !Number.isFinite(body.expiresAtMs))) {
-          throw new HttpError(400, 'INVALID_GRANT', 'Field "expiresAtMs" must be a finite number.');
-        }
-        const grant = await grants.issueGrant(makeContext(principal, req), {
-          ...(typeof body.id === 'string' && body.id.trim().length > 0 ? { id: body.id.trim() } : {}),
-          ...(typeof body.policyVersion === 'string' && body.policyVersion.trim().length > 0
-            ? { policyVersion: body.policyVersion.trim() }
-            : {}),
-          ...(typeof body.actorId === 'string' && body.actorId.trim().length > 0 ? { actorId: body.actorId.trim() } : {}),
-          ...(typeof body.goalId === 'string' && body.goalId.trim().length > 0 ? { goalId: body.goalId.trim() } : {}),
-          ...(typeof body.goalRevision === 'number' ? { goalRevision: body.goalRevision } : {}),
-          ...(typeof body.paramsHash === 'string' && body.paramsHash.trim().length > 0
-            ? { paramsHash: body.paramsHash.trim() }
-            : {}),
-          ...(typeof body.opKey === 'string' && body.opKey.trim().length > 0 ? { opKey: body.opKey.trim() } : {}),
-          ...(typeof body.taskId === 'string' && body.taskId.trim().length > 0 ? { taskId: body.taskId.trim() } : {}),
-          tools: (body.tools as string[]).map((t) => t.trim()),
-          ...(effects !== undefined ? { effects } : {}),
-          ...(typeof body.maxUses === 'number' ? { maxUses: body.maxUses } : {}),
-          ...(typeof body.expiresAtMs === 'number' ? { expiresAtMs: body.expiresAtMs } : {}),
-        });
-        await kernel.settleEvents();
-        sendJson(res, 201, { grant });
-        return;
-      }
-
-      case 'grants.revoke': {
-        const grants = kernel.getPort<GrantsPort>(GRANTS_PORT);
-        if (!grants) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${GRANTS_PORT}" is not loaded.`);
-        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
-        const ctx = makeContext(principal, req);
-        const existing = await grants.getGrant(ctx, params.id!);
-        if (!existing) {
-          throw new HttpError(404, 'GRANT_NOT_FOUND', `Grant "${params.id}" was not found.`);
-        }
-        const reason = typeof body.reason === 'string' && body.reason.trim().length > 0 ? body.reason.trim() : undefined;
-        const grant = await grants.revokeGrant(ctx, params.id!, reason);
-        await kernel.settleEvents();
-        sendJson(res, 200, { grant });
-        return;
-      }
-
-      case 'grants.standing_seals.issue': {
-        const grants = kernel.getPort<GrantsPort>(GRANTS_PORT);
-        if (!grants) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${GRANTS_PORT}" is not loaded.`);
-        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
-        if (typeof body.workKind !== 'string' || body.workKind.trim().length === 0) {
-          throw new HttpError(400, 'INVALID_STANDING_SEAL', 'Field "workKind" must be a non-empty string.');
-        }
-        if (
-          !Array.isArray(body.tools) ||
-          body.tools.length === 0 ||
-          body.tools.some((t) => typeof t !== 'string' || t.trim().length === 0)
-        ) {
-          throw new HttpError(400, 'INVALID_STANDING_SEAL', 'Field "tools" must be a non-empty array of strings.');
-        }
-        let effects: ActionEffectKind[] | undefined;
-        if (body.effects !== undefined) {
-          if (
-            !Array.isArray(body.effects) ||
-            body.effects.length === 0 ||
-            body.effects.some((e) => typeof e !== 'string' || !VALID_ACTION_EFFECTS.has(e as ActionEffectKind))
-          ) {
-            throw new HttpError(
-              400,
-              'INVALID_STANDING_SEAL',
-              'Field "effects" must be a non-empty array of valid action effects.'
-            );
-          }
-          effects = [...new Set(body.effects as ActionEffectKind[])];
-        }
-        const standingSeal = await grants.issueStandingSeal(makeContext(principal, req), {
-          ...(typeof body.id === 'string' && body.id.trim().length > 0 ? { id: body.id.trim() } : {}),
-          workKind: body.workKind.trim(),
-          ...(typeof body.policyVersion === 'string' && body.policyVersion.trim().length > 0
-            ? { policyVersion: body.policyVersion.trim() }
-            : {}),
-          tools: (body.tools as string[]).map((t) => t.trim()),
-          ...(effects !== undefined ? { effects } : {}),
-        });
-        await kernel.settleEvents();
-        sendJson(res, 201, { standingSeal });
-        return;
-      }
-
-      case 'grants.standing_seals.revoke': {
-        const grants = kernel.getPort<GrantsPort>(GRANTS_PORT);
-        if (!grants) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${GRANTS_PORT}" is not loaded.`);
-        const ctx = makeContext(principal, req);
-        if (grants.getStandingSeal) {
-          const existing = await grants.getStandingSeal(ctx, params.id!);
-          if (!existing) {
-            throw new HttpError(404, 'STANDING_SEAL_NOT_FOUND', `Standing seal "${params.id}" was not found.`);
-          }
-        }
-        const standingSeal = await grants.revokeStandingSeal(ctx, params.id!);
-        await kernel.settleEvents();
-        sendJson(res, 200, { standingSeal });
-        return;
-      }
-
-      // scopes@1
-      case 'scopes.list': {
-        const scopes = kernel.getPort<ScopesPort>(SCOPES_PORT);
-        if (!scopes) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${SCOPES_PORT}" is not loaded.`);
-        const actorId = parsedUrl.searchParams.get('actorId')?.trim() || undefined;
-        if (!actorId) {
-          throw new HttpError(400, 'INVALID_URL', 'GET /scopes requires query parameter "actorId".');
-        }
-        const list = await scopes.listActorScopes(makeContext(principal, req), actorId);
-        sendJson(res, 200, { scopes: list });
-        return;
-      }
-
-      case 'scopes.grant': {
-        const scopes = kernel.getPort<ScopesPort>(SCOPES_PORT);
-        if (!scopes) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${SCOPES_PORT}" is not loaded.`);
-        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
-        if (typeof body.actorId !== 'string' || body.actorId.trim().length === 0) {
-          throw new HttpError(400, 'INVALID_SCOPE', 'Field "actorId" must be a non-empty string.');
-        }
-        let allowedProducers: string[] | undefined;
-        if (body.allowedProducers !== undefined) {
-          if (
-            !Array.isArray(body.allowedProducers) ||
-            body.allowedProducers.some((p) => typeof p !== 'string' || p.trim().length === 0)
-          ) {
-            throw new HttpError(400, 'INVALID_SCOPE', 'Field "allowedProducers" must be an array of non-empty strings.');
-          }
-          allowedProducers = (body.allowedProducers as string[]).map((p) => p.trim());
-        }
-        const id = typeof body.id === 'string' && body.id.trim().length > 0 ? body.id.trim() : ids.next('scope');
-        const scope = await scopes.grantScope(makeContext(principal, req), {
-          id,
-          tenantId: principal.tenantId,
-          actorId: body.actorId.trim(),
-          ...(allowedProducers !== undefined ? { allowedProducers } : {}),
-        });
-        await kernel.settleEvents();
-        sendJson(res, 201, { scope });
-        return;
-      }
-
-      case 'scopes.revoke': {
-        const scopes = kernel.getPort<ScopesPort>(SCOPES_PORT);
-        if (!scopes) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${SCOPES_PORT}" is not loaded.`);
-        await scopes.revokeScope(makeContext(principal, req), params.id!);
-        await kernel.settleEvents();
-        sendJson(res, 200, { scopeId: params.id!, revoked: true });
-        return;
-      }
-
       // versioned targets (executor@1, skills@1, rules@1, model-router@1)
       case 'agent_defs.list': {
         const executor = kernel.getPort<ExecutorPort>(EXECUTOR_PORT);
@@ -3507,124 +2918,6 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         }
         await kernel.settleEvents();
         sendJson(res, 200, { ledger });
-        return;
-      }
-
-      case 'reviews.list': {
-        const review = kernel.getPort<ReviewPort>(REVIEW_PORT);
-        if (!review) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${REVIEW_PORT}" is not loaded.`);
-        const statusRaw = parsedUrl.searchParams.get('status')?.trim() || undefined;
-        const subjectId = parsedUrl.searchParams.get('subjectId')?.trim() || undefined;
-        if (
-          statusRaw !== undefined &&
-          statusRaw !== 'pending' &&
-          statusRaw !== 'approved' &&
-          statusRaw !== 'rejected' &&
-          statusRaw !== 'disagreed'
-        ) {
-          throw new HttpError(400, 'INVALID_REVIEW', `Invalid review status "${statusRaw}".`);
-        }
-        const reviews = await review.listReviews(makeContext(principal, req), {
-          ...(statusRaw !== undefined ? { status: statusRaw as ReviewStatus } : {}),
-          ...(subjectId !== undefined ? { subjectId } : {}),
-        });
-        sendJson(res, 200, { reviews });
-        return;
-      }
-
-      case 'reviews.request': {
-        const review = kernel.getPort<ReviewPort>(REVIEW_PORT);
-        if (!review) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${REVIEW_PORT}" is not loaded.`);
-        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
-        if (body.subjectKind !== 'task' && body.subjectKind !== 'action' && body.subjectKind !== 'artifact') {
-          throw new HttpError(400, 'INVALID_REVIEW', 'Field "subjectKind" must be task, action, or artifact.');
-        }
-        if (typeof body.subjectId !== 'string' || body.subjectId.trim().length === 0) {
-          throw new HttpError(400, 'INVALID_REVIEW', 'Field "subjectId" must be a non-empty string.');
-        }
-        const created = await review.requestReview(makeContext(principal, req), {
-          subjectKind: body.subjectKind as ReviewSubjectKind,
-          subjectId: body.subjectId.trim(),
-          ...(Array.isArray(body.artifactIds) ? { artifactIds: body.artifactIds as readonly string[] } : {}),
-          ...(Array.isArray(body.evidenceArtifactIds)
-            ? { evidenceArtifactIds: body.evidenceArtifactIds as readonly string[] }
-            : {}),
-          ...(typeof body.argsHash === 'string' ? { argsHash: body.argsHash } : {}),
-          ...(typeof body.parentTaskId === 'string' ? { parentTaskId: body.parentTaskId } : {}),
-          ...(typeof body.goalId === 'string' ? { goalId: body.goalId } : {}),
-          ...(typeof body.instructions === 'string' ? { instructions: body.instructions } : {}),
-          ...(typeof body.reviewerCount === 'number' ? { reviewerCount: body.reviewerCount } : {}),
-          ...(typeof body.arbiterId === 'string' ? { arbiterId: body.arbiterId } : {}),
-        });
-        await kernel.settleEvents();
-        sendJson(res, 201, { review: created });
-        return;
-      }
-
-      case 'reviews.get': {
-        const review = kernel.getPort<ReviewPort>(REVIEW_PORT);
-        if (!review) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${REVIEW_PORT}" is not loaded.`);
-        const found = await review.getReview(makeContext(principal, req), params.id!);
-        if (!found) throw new HttpError(404, 'REVIEW_NOT_FOUND', `Review "${params.id}" was not found.`);
-        sendJson(res, 200, { review: found });
-        return;
-      }
-
-      case 'reviews.resolve': {
-        const review = kernel.getPort<ReviewPort>(REVIEW_PORT);
-        if (!review) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${REVIEW_PORT}" is not loaded.`);
-        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
-        if (body.decision !== 'approved' && body.decision !== 'rejected') {
-          throw new HttpError(400, 'INVALID_REVIEW', 'Field "decision" must be "approved" or "rejected".');
-        }
-        const resolved = await review.resolveDisagreement(makeContext(principal, req), params.id!, {
-          decision: body.decision,
-          ...(typeof body.note === 'string' ? { note: body.note } : {}),
-        });
-        await kernel.settleEvents();
-        sendJson(res, 200, { review: resolved });
-        return;
-      }
-
-      case 'reversibility.policies.list': {
-        const rev = kernel.getPort<ReversibilityPort>(REVERSIBILITY_PORT);
-        if (!rev) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${REVERSIBILITY_PORT}" is not loaded.`);
-        const activeOnly = parsedUrl.searchParams.get('activeOnly') === 'true';
-        const policies = await rev.listPolicies(makeContext(principal, req), activeOnly ? { activeOnly: true } : {});
-        sendJson(res, 200, { policies });
-        return;
-      }
-
-      case 'reversibility.policies.upsert': {
-        const rev = kernel.getPort<ReversibilityPort>(REVERSIBILITY_PORT);
-        if (!rev) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${REVERSIBILITY_PORT}" is not loaded.`);
-        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
-        if (typeof body.name !== 'string' || body.name.trim().length === 0) {
-          throw new HttpError(400, 'INVALID_REVERSIBILITY_POLICY', 'Field "name" must be a non-empty string.');
-        }
-        if (!Array.isArray(body.rules)) {
-          throw new HttpError(400, 'INVALID_REVERSIBILITY_POLICY', 'Field "rules" must be an array.');
-        }
-        const policy = await rev.upsertPolicy(makeContext(principal, req), {
-          name: body.name.trim(),
-          ...(typeof body.active === 'boolean' ? { active: body.active } : {}),
-          ...(body.defaultTierByEffect !== undefined
-            ? { defaultTierByEffect: body.defaultTierByEffect as Readonly<Partial<Record<ActionEffectKind, UndoTier>>> }
-            : {}),
-          rules: body.rules as readonly ReversibilityRule[],
-          ...(body.labelTierMap !== undefined
-            ? { labelTierMap: body.labelTierMap as Readonly<Record<string, UndoTier>> }
-            : {}),
-          ...(typeof body.unknownLabelTier === 'string' ? { unknownLabelTier: body.unknownLabelTier as UndoTier } : {}),
-          ...(Array.isArray(body.requireTrustedEvidenceTiers)
-            ? { requireTrustedEvidenceTiers: body.requireTrustedEvidenceTiers as readonly UndoTier[] }
-            : {}),
-          ...(Array.isArray(body.requiredTraceToolsForCleanup)
-            ? { requiredTraceToolsForCleanup: body.requiredTraceToolsForCleanup as readonly string[] }
-            : {}),
-        });
-        await kernel.settleEvents();
-        sendJson(res, 201, { policy });
         return;
       }
 
