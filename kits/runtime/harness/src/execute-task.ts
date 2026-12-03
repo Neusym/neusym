@@ -3,7 +3,6 @@ import {
   BUDGET_PORT,
   budgetScopeFor,
   HALT_TOKENS_RESERVED,
-  modelCallAllowance,
   type BudgetPort,
 } from '@neusym/contract-budget';
 import {
@@ -27,7 +26,6 @@ import {
 import {
   CODE_MODEL_ROUTE_REQUIREMENTS_UNMET,
   MODEL_ROUTER_PORT,
-  type ModelRouteDecision,
   type ModelRouterPort,
 } from '@neusym/contract-model-router';
 import { RELEASES_PORT, type ReleasesPort } from '@neusym/contract-releases';
@@ -65,6 +63,14 @@ import {
   readState,
   signalKeyOf,
 } from './state.js';
+import {
+  calibrateInputEstimate,
+  pricingForStep,
+  remainingTokenAllowance,
+  resolveContextTokenBudget,
+  selectStepRoute,
+  unmetReason,
+} from './step-model.js';
 import { buildSynthesisMessages } from './synthesis.js';
 import { answerCalls } from './tool-calls.js';
 import { compactMessagesForBudget } from './trim.js';
@@ -220,66 +226,8 @@ export const executeTask = async (
     inputSchema: t.inputSchema as unknown as Record<string, unknown>,
   }));
 
-  // §7 #13: what the run's model costs per token lets a budget reserve each call's cost. When
-  // `model-router@1` is bound with multiple fallback candidates, reserve at the worst-case rate
-  // across the candidate chain so failover to a pricier fallback never overshoots `maxCostUsd`.
-  // A driver that answers `pricing` but knows no price for a model would report its calls at $0,
-  // so a cost cap could never stop them: such a step is `unpriced`, and a budget with maxCostUsd
-  // refuses it. A driver without `pricing` cannot say, and its steps are not marked.
+  // What the run's model costs per token when no `model-router@1` is bound (see `pricingForStep`).
   loop.defaultModelPrices = !modelRouter && model.pricing ? await model.pricing(ctx, pinnedAgentDef?.model) : undefined;
-  const pricingForStep = async (stepCtx: RuntimeContext, route?: ModelRouteDecision): Promise<StepPricing> => {
-    if (!model.pricing) return { unpriced: false };
-    if (!modelRouter) {
-      return loop.defaultModelPrices !== undefined ? { prices: loop.defaultModelPrices, unpriced: false } : { unpriced: true };
-    }
-    const candidates = route && route.candidates.length > 0 ? route.candidates : [pinnedAgentDef?.model];
-    let maxInput: number | undefined;
-    let maxOutput: number | undefined;
-    let unpriced = false;
-    for (const candidate of candidates) {
-      const p = await model.pricing(stepCtx, candidate);
-      // A fallback without a price could spend without bound once the chain fails over to it.
-      if (!p) {
-        unpriced = true;
-        continue;
-      }
-      maxInput = maxInput === undefined ? p.inputUsdPerToken : Math.max(maxInput, p.inputUsdPerToken);
-      maxOutput = maxOutput === undefined ? p.outputUsdPerToken : Math.max(maxOutput, p.outputUsdPerToken);
-    }
-    return maxInput !== undefined && maxOutput !== undefined
-      ? { prices: { inputUsdPerToken: maxInput, outputUsdPerToken: maxOutput }, unpriced }
-      : { unpriced: true };
-  };
-  const unmetReason = (route: ModelRouteDecision): string =>
-    `No model on route "${route.routeId}" meets this call's requirements (${(route.unmetRequirements ?? []).join(', ')}).`;
-  const selectStepRoute = async (
-    stepCtx: RuntimeContext,
-    opts: { synthesis?: boolean; requireTools: boolean; requireJsonSchema: boolean; estimatedInputTokens?: number }
-  ): Promise<ModelRouteDecision | undefined> => {
-    if (!modelRouter) return undefined;
-    return modelRouter.selectRoute(stepCtx, {
-      ...(pinnedAgentDef?.model !== undefined ? { requestedModel: pinnedAgentDef.model } : {}),
-      step: loop.step,
-      ...(opts.synthesis ? { synthesis: true } : {}),
-      requireTools: opts.requireTools,
-      requireJsonSchema: opts.requireJsonSchema,
-      ...(opts.estimatedInputTokens !== undefined ? { estimatedInputTokens: opts.estimatedInputTokens } : {}),
-    });
-  };
-  const calibrateInputEstimate = (rawEstimate: number, response: ModelResponse): void => {
-    // A driver that reports no input tokens says nothing about the estimate.
-    if (response.usage.inputTokens > 0) loop.inputUnderestimate = Math.max(0, response.usage.inputTokens - rawEstimate);
-  };
-
-  /**
-   * Output tokens this step's model call may ask for: the output part of what the step guard
-   * reserved for it, else what the scope has neither used nor reserved for other runs' calls.
-   */
-  const remainingTokenAllowance = async (stepCtx: RuntimeContext): Promise<number | undefined> => {
-    const ledger = budget ? await budget.getScopeBudget(stepCtx, budgetScopeId) : undefined;
-    return ledger ? modelCallAllowance(ledger, run.id, loop.step) : undefined;
-  };
-
   const persistUsageCheckpointBestEffort = async (saveCtx: RuntimeContext): Promise<void> => {
     if (loop.totalModelCalls === 0) return;
     try {
@@ -383,26 +331,12 @@ export const executeTask = async (
     });
   };
 
-  const resolveContextTokenBudget = async (stepCtx: RuntimeContext): Promise<number | undefined> => {
-    let derived: number | undefined;
-    if (model.describeModel) {
-      const desc = await model.describeModel(stepCtx, pinnedAgentDef?.model);
-      if (desc?.contextWindow !== undefined && desc.contextWindow > 0) {
-        derived = Math.floor(desc.contextWindow * 0.75);
-      }
-    }
-    if (configuredMaxContextTokens > 0) {
-      return derived !== undefined ? Math.min(configuredMaxContextTokens, derived) : configuredMaxContextTokens;
-    }
-    return derived;
-  };
-
   const runStep = async (span: ActiveSpan): Promise<TaskRecord | undefined> => {
     const stepCtx = span.ctx;
     const fail = (haltCode: string, haltReason: string): Promise<TaskRecord> => failStep(span, haltCode, haltReason);
 
     // 1. Run `harness.step` guards, telling them what the step's model call will read (§7 #13)
-    const maxContextTokens = await resolveContextTokenBudget(stepCtx);
+    const maxContextTokens = await resolveContextTokenBudget(loop, stepCtx);
     let compacted = compactMessagesForBudget(loop.messages, {
       maxSeenToolChars,
       ...(maxContextTokens !== undefined ? { maxContextTokens } : {}),
@@ -482,19 +416,19 @@ export const executeTask = async (
     };
     const rawEstimate = await resolveInputTokenEstimate(model, stepCtx, request);
     const estimatedInputTokens = rawEstimate + loop.inputUnderestimate;
-    const stepRoute = await selectStepRoute(stepCtx, {
+    const stepRoute = await selectStepRoute(loop, stepCtx, {
       requireTools: toolSpecs.length > 0,
       requireJsonSchema: task.outputSchema !== undefined,
       estimatedInputTokens,
     });
     // A route whose candidates all miss the call's needs is not an unconfigured route: never fall back.
     if (stepRoute?.unmetRequirements?.length) return fail(CODE_MODEL_ROUTE_REQUIREMENTS_UNMET, unmetReason(stepRoute));
-    const stepPrices = await pricingForStep(stepCtx, stepRoute);
+    const stepPrices = await pricingForStep(loop, stepCtx, stepRoute);
     const refused = await checkStep(span, estimatedInputTokens, stepPrices);
     if (refused) return refused;
 
     // 2. Ask the proposal-only model driver for the next proposal (recorded in `callModel`)
-    const maxTokens = await remainingTokenAllowance(stepCtx);
+    const maxTokens = await remainingTokenAllowance(loop, stepCtx);
     let response: ModelResponse;
     try {
       response = await callModel(
@@ -522,7 +456,7 @@ export const executeTask = async (
       }
       throw err;
     }
-    calibrateInputEstimate(rawEstimate, response);
+    calibrateInputEstimate(loop, rawEstimate, response);
 
     // 3. A turn cut off by the token limit is incomplete: neither its tool calls nor its text are used.
     if (response.finishReason === 'length') {
@@ -663,7 +597,7 @@ export const executeTask = async (
       STEP_SPAN,
       async (span): Promise<TaskRecord | undefined> => {
         const stepCtx = span.ctx;
-        const maxContextTokens = await resolveContextTokenBudget(stepCtx);
+        const maxContextTokens = await resolveContextTokenBudget(loop, stepCtx);
         const hydratedSynth = await hydrateMessagesForModel(
           loop,
           stepCtx,
@@ -680,7 +614,7 @@ export const executeTask = async (
           ...(task.outputSchema ? { responseSchema: task.outputSchema as Record<string, unknown> } : {}),
         };
         const synthEstimate = estimateInputTokens(request) + loop.inputUnderestimate;
-        const synthRoute = await selectStepRoute(stepCtx, {
+        const synthRoute = await selectStepRoute(loop, stepCtx, {
           synthesis: true,
           requireTools: false,
           requireJsonSchema: task.outputSchema !== undefined,
@@ -689,11 +623,11 @@ export const executeTask = async (
         if (synthRoute?.unmetRequirements?.length) {
           return failStep(span, CODE_MODEL_ROUTE_REQUIREMENTS_UNMET, unmetReason(synthRoute));
         }
-        const synthPrices = await pricingForStep(stepCtx, synthRoute);
+        const synthPrices = await pricingForStep(loop, stepCtx, synthRoute);
         // review #48: the synthesis step is a step: token contention requeues it like any other.
         const refused = await checkStep(span, synthEstimate, synthPrices);
         if (refused) return refused;
-        const maxTokens = await remainingTokenAllowance(stepCtx);
+        const maxTokens = await remainingTokenAllowance(loop, stepCtx);
         let response: ModelResponse;
         try {
           response = await callModel(
