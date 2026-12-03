@@ -137,7 +137,8 @@ function isolatePackageRoots(entryPath: string, kitId: string): readonly string[
  *   the kit's own package and the packages it depends on,
  * - an empty `process.env`, disabled `fetch`/`WebSocket` globals, and no `process.kill`/`abort`/`chdir`/`exit`/
  *   `report`/`loadEnvFile`/bindings,
- * - V8 heap `resourceLimits`, and
+ * - V8 heap `resourceLimits`, and a per-call timeout that stops the worker (a call that never yields
+ *   would hold it for good),
  * - host-side `RuntimeContext` & Phase-1 read-only guard store enforcement (never trusting worker-echoed tenant/actor IDs).
  */
 export function createWorkerIsolatedKitDefinition(
@@ -186,9 +187,20 @@ export function createWorkerIsolatedKitDefinition(
         pendingH2w.clear();
       };
 
+      /**
+       * The isolate is gone (it crashed or exited) or is being stopped (a call ran past its timeout):
+       * every call waiting on it fails now, later calls fail at once (`callWorker`), and the tokens
+       * of the calls it had in flight are void, so nothing the worker still sends is acted on.
+       */
+      const endIsolate = (err: Error): void => {
+        terminated = true;
+        failAllPending(err);
+        activeCalls.clear();
+      };
+
       worker.on('error', (err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
-        failAllPending(
+        endIsolate(
           Object.assign(new Error(`Isolated worker kit "${manifest.id}" crashed: ${msg}`), {
             code: CODE_ISOLATE_CRASHED,
           })
@@ -196,8 +208,9 @@ export function createWorkerIsolatedKitDefinition(
       });
 
       worker.on('exit', (code) => {
-        if (!terminated && code !== 0) {
-          failAllPending(
+        // Any exit the host did not ask for is a crash, code 0 included: the worker answers no more.
+        if (!terminated) {
+          endIsolate(
             Object.assign(new Error(`Isolated worker kit "${manifest.id}" exited unexpectedly with code ${code}.`), {
               code: CODE_ISOLATE_CRASHED,
             })
@@ -223,7 +236,8 @@ export function createWorkerIsolatedKitDefinition(
           return;
         }
 
-        if (msg.dir !== 'w2h') return;
+        // Nothing a stopped isolate still had queued is acted on.
+        if (msg.dir !== 'w2h' || terminated) return;
         const rpcId = msg.rpcId as number;
         try {
           const op = msg.op as string;
@@ -293,8 +307,9 @@ export function createWorkerIsolatedKitDefinition(
             throw new Error(`Isolated kit "${manifest.id}" asked for unknown host operation "${op}".`);
           }
 
-          worker.postMessage({ dir: 'w2h_reply', rpcId, ok: true, result });
+          if (!terminated) worker.postMessage({ dir: 'w2h_reply', rpcId, ok: true, result });
         } catch (err) {
+          if (terminated) return;
           const message = err instanceof Error ? err.message : String(err);
           const code = (err as { code?: unknown } | null)?.code;
           worker.postMessage({
@@ -354,6 +369,16 @@ export function createWorkerIsolatedKitDefinition(
                       { code: CODE_ISOLATE_TIMEOUT }
                     )
                   );
+                  // A call still running may be a loop that never yields, which would hold the worker
+                  // (and a CPU) for good and leave every later call to time out behind it: the isolate
+                  // is stopped, and the kit fails at once from now on.
+                  endIsolate(
+                    Object.assign(
+                      new Error(`Isolated kit "${manifest.id}" was stopped after a call ran past ${callTimeoutMs}ms.`),
+                      { code: CODE_ISOLATE_CRASHED }
+                    )
+                  );
+                  void worker.terminate().catch(() => undefined);
                 }, callTimeoutMs)
               : undefined;
 
