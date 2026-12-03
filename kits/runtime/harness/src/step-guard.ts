@@ -6,7 +6,8 @@ import {
   type HarnessStepInput,
 } from '@neusym/contract-executor';
 import type { TaskRecord } from '@neusym/contract-tasks';
-import { StoreError, type ActiveSpan, type RuntimeContext } from '@neusym/sdk';
+import { isFenceStale } from '@neusym/lib-kit-helpers';
+import type { ActiveSpan, RuntimeContext } from '@neusym/sdk';
 import { HALT_REQUEUE_LIMIT_EXCEEDED } from './constants.js';
 import { snapshot, type RunLoop } from './run-loop.js';
 import type { StepPricing } from './types.js';
@@ -18,7 +19,7 @@ export const persistUsageCheckpointBestEffort = async (loop: RunLoop, saveCtx: R
   try {
     await tasks.saveCheckpoint(saveCtx, run.id, snapshot(loop));
   } catch (err) {
-    if (err instanceof StoreError && err.code === 'FENCE_STALE') throw err;
+    if (isFenceStale(err)) throw err;
   }
 };
 
