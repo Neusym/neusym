@@ -11,14 +11,12 @@ import type {
   ContextItem,
   ContractBundle,
   DeliveryFailureRecord,
-  DriverInstance,
   EventTenantScan,
   DriverManifest,
   GuardTallyResult,
   IdGenerator,
   InterceptNext,
   KitDefinition,
-  KitInstance,
   PortContract,
   ProfileManifest,
   PruneEventsOptions,
@@ -26,7 +24,6 @@ import type {
   ReadEventsOptions,
   RunGuardsOptions,
   RuntimeContext,
-  RuntimeHandles,
   SpanSink,
   StoredEvent,
   StoreSlot,
@@ -50,18 +47,15 @@ import {
   type EventDeliveryMode,
 } from './delivery.js';
 import { ExtensionExecutor } from './executor.js';
-import { createKitHandles, registerKit, type KitWiring } from './kit-wiring.js';
 import { PortRegistry } from './facades.js';
-import {
-  KIT_SCHEMA_VERSIONS_SPEC,
-  runKitMigrationsForTenant,
-  type KitMigrationPlanReport,
-} from './migrations.js';
+import { byText, KernelLifecycle, type KernelReadiness } from './lifecycle.js';
+import type { KitMigrationPlanReport } from './migrations.js';
 import { planWorkspace } from './planner.js';
 import { KitResilienceController, type KitCircuitSnapshot } from './resilience.js';
 import { Tracer } from './tracer.js';
 
 export type { CreateContextInput } from './context-binding.js';
+export type { DriverReadiness, KernelReadiness } from './lifecycle.js';
 export {
   DEFAULT_DELIVERY_RETRY,
   DEFAULT_MAX_EVENT_DEPTH,
@@ -89,55 +83,6 @@ function resolveSpanSink(options: KernelBootOptions): SpanSink | undefined {
 
 /** A read of one tenant's event log (`readEvents` options without the tenant). */
 export type EventQuery = Omit<ReadEventsOptions, 'tenantId'>;
-
-/**
- * Orders kits so that a kit is created after the kits providing its required ports.
- * Stable for kits without such a dependency; a cycle keeps the given order (those kits
- * must resolve each other lazily).
- */
-function orderKitsByRequiredPorts(kits: readonly KitDefinition[]): KitDefinition[] {
-  const byId = new Map(kits.map((k) => [k.manifest.id, k]));
-  const providerOf = new Map<string, string>();
-  for (const k of kits) {
-    for (const port of k.manifest.provides) providerOf.set(port, k.manifest.id);
-  }
-
-  const ordered: KitDefinition[] = [];
-  const state = new Map<string, 'visiting' | 'done'>();
-  const visit = (kit: KitDefinition): void => {
-    const id = kit.manifest.id;
-    if (state.has(id)) return;
-    state.set(id, 'visiting');
-    for (const port of kit.manifest.requires) {
-      const providerId = providerOf.get(port);
-      const provider = providerId && providerId !== id ? byId.get(providerId) : undefined;
-      if (provider) visit(provider);
-    }
-    state.set(id, 'done');
-    ordered.push(kit);
-  };
-  for (const k of kits) visit(k);
-  return ordered;
-}
-
-/** One bound driver's answer to a readiness check. */
-export interface DriverReadiness {
-  /** The port name the driver is bound to (`store`, `vault`, `identity`, ...). */
-  readonly port: string;
-  readonly driverId: string;
-  readonly ready: boolean;
-  /** Why not, when not ready: the driver's error code (or `NOT_READY`) and message. */
-  readonly code?: string;
-  readonly message?: string;
-}
-
-export interface KernelReadiness {
-  /** Booted, not stopping, and every driver that can tell says it can serve. */
-  readonly ready: boolean;
-  readonly drivers: readonly DriverReadiness[];
-}
-
-const DEFAULT_READINESS_TIMEOUT_MS = 2_000;
 
 export interface BoundDriverEntry {
   readonly manifest: DriverManifest;
@@ -230,8 +175,6 @@ function collectContracts(options: KernelBootOptions): MergedContracts {
   return mergeContractBundles(sources);
 }
 
-const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-
 /** The workspace's level and its kits and drivers by version, sorted and frozen. */
 function describeDeployment(level: WorkspaceLevel, options: KernelBootOptions): DeploymentInfo {
   const kits = options.kits
@@ -259,8 +202,6 @@ export class Kernel {
   readonly deployment: DeploymentInfo;
   private readonly store: StoreSlot;
   private readonly bus: BusSlot;
-  private readonly driverStopOrder: readonly string[];
-  private readonly kitInstances = new Map<string, KitInstance>();
   private readonly executor: ExtensionExecutor;
   private readonly resilience: KitResilienceController;
   private readonly tracer: Tracer;
@@ -270,16 +211,10 @@ export class Kernel {
   private readonly contexts: ContextIssuer;
   /** Automatic delivery, dead letters, and the hosts watching the event log. */
   private readonly delivery: EventDelivery;
+  /** Boot, stop, tenant migrations and readiness. */
+  private readonly lifecycle: KernelLifecycle;
   /** The workspace's observation settings, defaults applied. */
   readonly observe: Readonly<Required<ObserveSettings>>;
-  private stopping = false;
-  private booted = false;
-  /** Set once stop() ran: drivers are closed and registrations stay behind, so this kernel never boots again (review #10). */
-  private stopped = false;
-  /** Set when boot() failed: what it started was stopped, but its registrations stay, so it never boots again. */
-  private bootFailed = false;
-  /** Per tenant: the end of its latest `migrateTenant` run (settled, never rejecting), while one runs. */
-  private readonly tenantMigrations = new Map<string, Promise<void>>();
 
   constructor(private readonly options: KernelBootOptions) {
     const storeEntry = options.drivers.get('store');
@@ -298,7 +233,10 @@ export class Kernel {
     this.bus = busEntry.instance as BusSlot;
     // Every commit the kernel or a kit makes goes through delivery's view of the store: it refuses
     // events past the depth limit, and (with automatic delivery) wakes the bus for the committing tenant.
-    this.delivery = new EventDelivery(options, storeEntry.instance as StoreSlot, this.bus, maxEventDepth, () => this.stopping);
+    // It reads whether the kernel is stopping from the lifecycle made last below, and only once boot began.
+    this.delivery = new EventDelivery(options, storeEntry.instance as StoreSlot, this.bus, maxEventDepth, () =>
+      this.lifecycle.isStopping()
+    );
     this.store = this.delivery.store;
 
     const driverManifests = new Map<string, DriverManifest>();
@@ -306,7 +244,7 @@ export class Kernel {
       driverManifests.set(portName, entry.manifest);
     }
 
-    this.driverStopOrder = options.driverOrder
+    const driverStopOrder = options.driverOrder
       ? [...options.driverOrder].reverse()
       : [...orderDriversByDependencies(driverManifests)].reverse();
 
@@ -354,6 +292,23 @@ export class Kernel {
       },
       this.resilience
     );
+    this.lifecycle = new KernelLifecycle(
+      {
+        options,
+        plan: this.plan,
+        level: this.level,
+        deployment: this.deployment,
+        store: this.store,
+        bus: this.bus,
+        ports: this.ports,
+        contexts: this.contexts,
+        executor: this.executor,
+        resilience: this.resilience,
+        tracer: this.tracer,
+        delivery: this.delivery,
+      },
+      driverStopOrder
+    );
   }
 
   /**
@@ -379,55 +334,11 @@ export class Kernel {
    * migrations once (the others find nothing to apply) instead of taking each other's fence. Only
    * on a booted kernel; `stop()` waits for runs in flight before it closes the store.
    */
-  async migrateTenant(
+  migrateTenant(
     tenantId: string,
     options?: { readonly dryRun?: boolean }
   ): Promise<readonly KitMigrationPlanReport[]> {
-    if (this.stopping || this.stopped) {
-      throw Object.assign(new Error('This kernel is stopping or stopped; it migrates no more tenants.'), {
-        code: 'KERNEL_STOPPED',
-      });
-    }
-    if (!this.booted) {
-      throw Object.assign(new Error('Boot the kernel before migrating a tenant: boot registers the collections migrations use.'), {
-        code: 'KERNEL_NOT_BOOTED',
-      });
-    }
-    if (typeof tenantId !== 'string' || tenantId.trim().length === 0) {
-      throw new StoreError('TENANT_REQUIRED', 'A non-empty tenantId is required to migrate a tenant.');
-    }
-    const previous = this.tenantMigrations.get(tenantId) ?? Promise.resolve();
-    const run = previous.then(() => this.applyKitMigrations(tenantId, options));
-    const settled = run.then(
-      () => undefined,
-      () => undefined
-    );
-    this.tenantMigrations.set(tenantId, settled);
-    void settled.then(() => {
-      if (this.tenantMigrations.get(tenantId) === settled) this.tenantMigrations.delete(tenantId);
-    });
-    return run;
-  }
-
-  /** Runs (or with `dryRun`, plans) every versioned kit's migrations for `tenantId`, providers first. */
-  private async applyKitMigrations(
-    tenantId: string,
-    options?: { readonly dryRun?: boolean }
-  ): Promise<readonly KitMigrationPlanReport[]> {
-    const reports: KitMigrationPlanReport[] = [];
-    for (const def of orderKitsByRequiredPorts(this.options.kits)) {
-      if (def.manifest.dataSchemaVersion === undefined) continue;
-      const report = await runKitMigrationsForTenant({
-        store: this.store,
-        tenantId,
-        manifest: def.manifest,
-        migrations: def.migrations ?? [],
-        makeContext: (tid) => this.createContext({ tenantId: tid, actorId: 'kernel:migrator' }),
-        dryRun: options?.dryRun === true,
-      });
-      if (report) reports.push(report);
-    }
-    return reports;
+    return this.lifecycle.migrateTenant(tenantId, options);
   }
 
   /**
@@ -436,155 +347,12 @@ export class Kernel {
    * error is thrown. The drivers stay open either way; on failure the host that opened them closes them.
    */
   async boot(): Promise<this> {
-    if (this.booted) return this;
-    if (this.stopped) {
-      throw Object.assign(
-        new Error('This kernel was stopped and cannot boot again: its drivers are closed. Boot a new kernel.'),
-        { code: 'KERNEL_STOPPED' }
-      );
-    }
-    if (this.bootFailed) {
-      throw Object.assign(
-        new Error('This kernel failed to boot and was rolled back; its kits stay registered. Boot a new kernel.'),
-        { code: 'KERNEL_BOOT_FAILED' }
-      );
-    }
-    this.stopping = false;
-    const started: KitInstance[] = [];
-    try {
-      await this.bootSteps(started);
-    } catch (err) {
-      this.bootFailed = true;
-      const rollbackErrors = await this.stopRunningParts(started);
-      // stop() must not stop these kits a second time; the drivers are still the host's to close.
-      this.kitInstances.clear();
-      if (rollbackErrors.length > 0 && err instanceof Error && Object.isExtensible(err)) {
-        Object.defineProperty(err, 'rollbackErrors', { value: rollbackErrors, enumerable: false });
-      }
-      throw err;
-    }
-    this.booted = true;
+    await this.lifecycle.boot();
     return this;
   }
 
-  private async bootSteps(started: KitInstance[]): Promise<void> {
-    // 1. Register declared collections on store (plus internal schema ledger when versioned kits exist)
-    const colSpecs = [...this.plan.collections.values()].map((entry) => entry.spec);
-    const hasVersionedKits = this.options.kits.some((k) => k.manifest.dataSchemaVersion !== undefined);
-    if (hasVersionedKits) {
-      colSpecs.push(KIT_SCHEMA_VERSIONS_SPEC);
-    }
-    if (colSpecs.length > 0) {
-      this.store.registerCollections(colSpecs);
-    }
-
-    // 2. Expose bound driver ports
-    for (const [, entry] of this.options.drivers) {
-      this.ports.bindDriver(entry.manifest.port, entry.instance);
-    }
-
-    // 3. Instantiate kits with least-privilege RuntimeHandles, providers before consumers
-    const wiring: KitWiring = {
-      options: this.options,
-      plan: this.plan,
-      level: this.level,
-      deployment: this.deployment,
-      store: this.store,
-      bus: this.bus,
-      ports: this.ports,
-      contexts: this.contexts,
-      executor: this.executor,
-      resilience: this.resilience,
-      tracer: this.tracer,
-    };
-    for (const def of orderKitsByRequiredPorts(this.options.kits)) {
-      const handles = createKitHandles(def, wiring);
-
-      // Validated config with manifest schema defaults already applied (Rule 11)
-      const resolvedConfig = this.plan.resolvedKitConfigs.get(def.manifest.id) ?? {};
-      const instance = await def.create(handles, resolvedConfig);
-      this.kitInstances.set(def.manifest.id, instance);
-
-      registerKit(def, instance, wiring);
-    }
-
-    // 4. Register the subscriptions with the store (fixing `latest` start positions) before any kit
-    //    can commit, then let commits wake the bus
-    await this.bus.start?.();
-    this.delivery.setStarted(true);
-
-    // 4b. Run fenced kit data schema migrations BEFORE any kit start() executes
-    if (hasVersionedKits) {
-      const migrationTenants = this.options.migrationTenants ?? ['default'];
-      for (const tid of migrationTenants) {
-        await this.applyKitMigrations(tid);
-      }
-    }
-
-    // 5. Start kits. A kit counts as started before its start() returns: one that fails part-way is
-    //    stopped too, so what it set up before failing does not outlive the boot.
-    for (const instance of this.kitInstances.values()) {
-      started.push(instance);
-      await instance.start?.();
-    }
-
-    // 6. Start multi-process bus watcher (e.g. Postgres LISTEN/NOTIFY + leased fallback sweep) when
-    //    automatic delivery is enabled, so events committed in peer processes or left behind before
-    //    boot are delivered automatically without manual drain calls.
-    await this.delivery.watchBus();
-  }
-
-  /**
-   * Stops what the kernel itself runs, for stop() and for a boot that failed: automatic delivery first
-   * (the bus watch and pending retries; what they would retry stays in the log for the next start),
-   * then, once deliveries and tenant migrations in flight have ended (they run kit handlers and kit
-   * migration steps), `kits` newest first, then the span writes. One failing step must not leave the
-   * rest running: every step runs, and the failures are returned.
-   */
-  private async stopRunningParts(kits: readonly KitInstance[]): Promise<unknown[]> {
-    this.stopping = true;
-    this.delivery.cancelRetries();
-    const errors: unknown[] = [];
-    const attempt = async (step: () => unknown): Promise<void> => {
-      try {
-        await step();
-      } catch (err) {
-        errors.push(err);
-      }
-    };
-    const stopWatch = this.delivery.takeBusWatch();
-    if (stopWatch) await attempt(() => stopWatch());
-    await attempt(() => this.settleEvents());
-    // A tenant migration still running finishes before the kits stop and the store closes under it.
-    await attempt(() => Promise.all([...this.tenantMigrations.values()]));
-    for (const instance of [...kits].reverse()) {
-      await attempt(() => instance.stop?.());
-    }
-    // Wait for any in-flight async SpanSink.recordSpan writes before flushing/closing telemetry.
-    await attempt(() => this.tracer.flush(this.options.spanFlushTimeoutMs));
-    this.delivery.setStarted(false);
-    return errors;
-  }
-
-  async stop(): Promise<void> {
-    const errors = await this.stopRunningParts([...this.kitInstances.values()]);
-    const attempt = async (step: () => unknown): Promise<void> => {
-      try {
-        await step();
-      } catch (err) {
-        errors.push(err);
-      }
-    };
-    // Rule 9: Flush and close ALL bound drivers in reverse dependency order (the store closes last)
-    for (const portName of this.driverStopOrder) {
-      const inst = this.options.drivers.get(portName)?.instance as DriverInstance | undefined;
-      await attempt(() => inst?.flush?.());
-      await attempt(() => inst?.close?.());
-    }
-    this.booted = false;
-    this.stopped = true;
-    if (errors.length === 1) throw errors[0];
-    if (errors.length > 1) throw new AggregateError(errors, `Kernel stop: ${errors.length} kits or drivers failed to stop.`);
+  stop(): Promise<void> {
+    return this.lifecycle.stop();
   }
 
   /**
@@ -592,39 +360,8 @@ export class Kernel {
    * given `timeoutMs` (default 2 s) before it counts as not ready. For hosts' readiness probes: a
    * kernel not booted, or stopping, is not ready whatever its drivers say.
    */
-  async checkReadiness(options: { readonly timeoutMs?: number } = {}): Promise<KernelReadiness> {
-    const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS);
-    const checks = [...this.options.drivers].map(async ([port, entry]): Promise<DriverReadiness> => {
-      const driverId = entry.manifest.id;
-      const check = (entry.instance as DriverInstance | null | undefined)?.checkReady;
-      if (typeof check !== 'function') return { port, driverId, ready: true };
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          Promise.resolve().then(() => check.call(entry.instance)),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(
-              () => reject(Object.assign(new Error(`No answer within ${timeoutMs} ms.`), { code: 'READINESS_TIMEOUT' })),
-              timeoutMs
-            );
-          }),
-        ]);
-        return { port, driverId, ready: true };
-      } catch (err) {
-        const code = (err as { code?: unknown } | null)?.code;
-        return {
-          port,
-          driverId,
-          ready: false,
-          code: typeof code === 'string' && code.length > 0 ? code : 'NOT_READY',
-          message: err instanceof Error ? err.message : String(err),
-        };
-      } finally {
-        if (timer !== undefined) clearTimeout(timer);
-      }
-    });
-    const drivers = (await Promise.all(checks)).sort((a, b) => byText(a.port, b.port));
-    return { ready: this.booted && !this.stopping && drivers.every((d) => d.ready), drivers };
+  checkReadiness(options: { readonly timeoutMs?: number } = {}): Promise<KernelReadiness> {
+    return this.lifecycle.checkReadiness(options);
   }
 
   /**
