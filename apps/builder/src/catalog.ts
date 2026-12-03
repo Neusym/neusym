@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
+import { resolvePackagePath } from '@neusym/loader';
 import type { AuthorityLevel, LevelPolicy, RequiredPhaseSocket } from '@neusym/sdk';
 
 /** The kit sections, in the order the board and the written workspace file list them. */
@@ -109,6 +110,8 @@ function readKit(pkgDir: string): KitInfo | undefined {
   const kit = readJson(kitPath);
   const pkg = readJson(pkgPath);
   if (typeof kit.id !== 'string' || typeof pkg.name !== 'string' || typeof pkg.version !== 'string') return undefined;
+  // A kit.json of some other tool is no kit manifest: a kit's manifest names its version, needs and ports.
+  if (typeof kit.version !== 'string' || typeof kit.needs !== 'object' || kit.needs === null || !Array.isArray(kit.provides)) return undefined;
   const needs = (kit.needs ?? {}) as { minLevel?: string };
   const requests = (kit.requests ?? {}) as Record<string, unknown>;
   const props = ((kit.configSchema as { properties?: Record<string, Record<string, unknown>> } | undefined)?.properties) ?? {};
@@ -141,34 +144,77 @@ function readKit(pkgDir: string): KitInfo | undefined {
   };
 }
 
-/** Every `node_modules/@neusym` folder Node would search from `dir`: `dir` and each folder above it. */
-function scopeDirsFrom(dir: string): string[] {
+/** Every `node_modules` folder Node would search from `dir`: `dir`'s, then each one above (none inside a node_modules). */
+function nodeModulesFrom(dir: string): string[] {
   const out: string[] = [];
   let cur = resolve(dir);
   for (;;) {
-    out.push(join(cur, 'node_modules', '@neusym'));
+    if (basename(cur) !== 'node_modules') out.push(join(cur, 'node_modules'));
     const up = dirname(cur);
     if (up === cur) return out;
     cur = up;
   }
 }
 
+/** The package folders directly in a `node_modules` folder, by name: `<name>` and `@<scope>/<name>`. */
+function packagesIn(nodeModules: string): { readonly name: string; readonly dir: string }[] {
+  const out: { name: string; dir: string }[] = [];
+  for (const entry of readdirSync(nodeModules).sort()) {
+    if (entry.startsWith('.')) continue;
+    if (!entry.startsWith('@')) {
+      out.push({ name: entry, dir: join(nodeModules, entry) });
+      continue;
+    }
+    const scope = join(nodeModules, entry);
+    let subs: string[];
+    try {
+      subs = readdirSync(scope).sort();
+    } catch {
+      continue; // a file or a dangling link where a scope folder would be
+    }
+    for (const sub of subs) if (!sub.startsWith('.')) out.push({ name: `${entry}/${sub}`, dir: join(scope, sub) });
+  }
+  return out;
+}
+
+/**
+ * Whether the loader finds this folder's kit.json for `name` from where the folder is installed:
+ * the package exports `./kit.json` (or has no `exports`), is installed under its own name, and no
+ * nearer copy shadows it. This is the test the loader applies, so the board offers only kits that
+ * a workspace listing `name` can plan.
+ */
+function loaderFindsKit(name: string, pkgDir: string, nodeModules: string): boolean {
+  try {
+    return realpathSync(resolvePackagePath(name, 'kit.json', dirname(nodeModules))) === realpathSync(join(pkgDir, 'kit.json'));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The kits installed where a workspace in `workspaceDir` resolves packages from (its `node_modules`
- * folders, then those Node searches from each fallback root, as the loader does). A catalog is
- * discovery, so it lists folders; planning and booting still resolve each kit by package name.
+ * folders, then those Node searches from each fallback root, as the loader does). A kit is any
+ * package, in any scope or none, whose kit.json the loader resolves by the package's name; the
+ * nearest copy of a package, and the first package with a kit id, win. A catalog is discovery, so
+ * it lists folders; planning and booting still resolve each kit by package name.
  */
 export function loadKitCatalog(workspaceDir: string, fallbackRoots: readonly string[] = []): KitCatalog {
   const byPackage = new Map<string, KitInfo>();
-  const scopes = [...new Set([workspaceDir, ...fallbackRoots].flatMap(scopeDirsFrom))];
-  for (const scope of scopes) {
-    if (!existsSync(scope)) continue;
-    for (const entry of readdirSync(scope).sort()) {
-      if (!entry.startsWith('kit-')) continue;
-      const name = `@neusym/${entry}`;
-      if (byPackage.has(name)) continue;
-      const info = readKit(join(scope, entry));
-      if (info) byPackage.set(name, info);
+  const ids = new Set<string>();
+  const folders = [...new Set([workspaceDir, ...fallbackRoots].flatMap(nodeModulesFrom))];
+  for (const nodeModules of folders) {
+    if (!existsSync(nodeModules)) continue;
+    for (const { name, dir } of packagesIn(nodeModules)) {
+      if (byPackage.has(name) || !existsSync(join(dir, 'kit.json'))) continue;
+      let info: KitInfo | undefined;
+      try {
+        info = readKit(dir);
+      } catch {
+        continue; // unreadable JSON: not a kit the loader could load either
+      }
+      if (!info || info.packageName !== name || ids.has(info.id) || !loaderFindsKit(name, dir, nodeModules)) continue;
+      byPackage.set(name, info);
+      ids.add(info.id);
     }
   }
   return catalogOf([...byPackage.values()]);

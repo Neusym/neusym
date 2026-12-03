@@ -22,7 +22,10 @@ describe('kit catalog', () => {
     const kitDirs = readdirSync(kitsRoot)
       .filter((section) => statSync(join(kitsRoot, section)).isDirectory())
       .flatMap((section) => readdirSync(join(kitsRoot, section)).filter((id) => existsSync(join(kitsRoot, section, id, 'kit.json'))));
-    assert.equal(catalog.kits.length, kitDirs.length);
+    assert.equal(catalog.kits.filter((k) => kitDirs.includes(k.id)).length, kitDirs.length);
+    // Any other package that exports a kit.json is a kit too: here, the demo product's example kit.
+    const example = catalog.kits.filter((k) => !kitDirs.includes(k.id));
+    assert.deepEqual(example.map((k) => [k.packageName, k.section]), [['@neusym/example-status-report', 'other']]);
     const harness = catalog.byId('harness')!;
     assert.equal(harness.section, 'runtime');
     assert.equal(harness.edition, 'oss');
