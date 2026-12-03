@@ -861,8 +861,10 @@ export function computeLocalDomainFileDigests(
 }
 
 /**
- * Collects every local declarative domain file (external domain assets, local pack manifests that
- * declare `domain`, and the workspace config file when `workspace.domain` is set).
+ * Collects every local declarative domain file: external domain assets, local pack manifests that
+ * declare `domain`, and the workspace config file itself, always. The config says which kits load,
+ * at what level, with which grants, driver overrides and isolation; a lock that pins the packages
+ * but not the file that chooses among them would let that file change unnoticed.
  */
 export function collectWorkspaceDomainLockFiles(
   workspaceDir: string,
@@ -871,8 +873,9 @@ export function collectWorkspaceDomainLockFiles(
   resolvedFiles: readonly string[]
 ): readonly string[] {
   const out = new Set<string>(resolvedFiles);
-  if (workspace.domain) {
-    out.add(locateWorkspaceConfigFile(workspaceDir));
+  const configFile = locateWorkspaceConfigFile(workspaceDir);
+  if (workspace.domain || existsSync(configFile)) {
+    out.add(configFile);
   }
   for (const pack of packs) {
     if (pack.isPath && pack.manifest.domain) {
@@ -884,14 +887,29 @@ export function collectWorkspaceDomainLockFiles(
 
 /**
  * Verifies local declarative domain files against `lock.domainFiles` when present on the lock.
- * Locks without `domainFiles` (such as the platform-only `release/digests.json`) skip this check.
+ * Unsigned locks without `domainFiles` (such as the platform-only `release/digests.json`) skip this
+ * check. A signed lock vouches for one workspace, so it must pin its domain files: a signed lock
+ * without `domainFiles` is refused (`DOMAIN_FILE_NOT_IN_LOCK`) when the workspace has any (its config
+ * file, at least). `neusym lock` always writes them.
  */
 export function verifyWorkspaceDomainLock(
   lock: PackageDigestLock,
   workspaceDir: string,
   files: readonly string[]
 ): void {
-  if (!lock.domainFiles) return;
+  if (!lock.domainFiles) {
+    if (lock.signature === undefined) return;
+    const unpinned = Object.keys(computeLocalDomainFileDigests(workspaceDir, files));
+    if (unpinned.length > 0) {
+      throw Object.assign(
+        new Error(
+          `The signed workspace digest lock pins no domain files, but the workspace has ${unpinned.map((f) => `"${f}"`).join(', ')}. Sign a lock made by \`neusym lock\` for this workspace.`
+        ),
+        { code: CODE_DOMAIN_FILE_NOT_IN_LOCK, path: unpinned[0] }
+      );
+    }
+    return;
+  }
   const actual = computeLocalDomainFileDigests(workspaceDir, files);
   for (const [relPath, digest] of Object.entries(actual)) {
     const expected = Object.hasOwn(lock.domainFiles, relPath) ? lock.domainFiles[relPath] : undefined;
