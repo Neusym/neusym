@@ -362,6 +362,38 @@ describe('@neusym/driver-runner-docker (hardened offline container flags & patch
     }
   });
 
+  it('a killed session process reports done, and frees its session, only after its container is removed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-fake-docker-ses-'));
+    const binDir = join(root, 'bin');
+    const baseDir = join(root, 'base');
+    const marker = join(root, 'removed');
+    mkdirSync(binDir);
+    mkdirSync(baseDir);
+    const savedPath = process.env.PATH;
+    // `info` answers at once (rootful), `ps` lists nothing, `run` hangs until killed, and `rm -f`
+    // takes a moment before it records that the container is gone.
+    writeFileSync(
+      join(binDir, 'docker'),
+      `#!/bin/sh\ncase "$1" in\n  info) echo '{}'; exit 0 ;;\n  ps) exit 0 ;;\n  rm) sleep 0.4; touch "${marker}"; exit 0 ;;\nesac\nexec sleep 30\n`,
+      { mode: 0o755 }
+    );
+    try {
+      process.env.PATH = `${binDir}:${savedPath ?? ''}`;
+      const runner = createDockerRunnerDriver({ sessionRootDir: join(root, 'sessions'), allowedMountRoots: [root] });
+      const h = await runner.openSession!({ tenantId: 't1', sessionKey: 'k', claimEpoch: 1, baseDir });
+      const call = { tenantId: 't1', sessionId: h.sessionId, claimEpoch: 1 };
+      const proc = await runner.spawnInSession!({ ...call, command: 'node' });
+      proc.kill();
+      const res = await proc.done;
+      assert.equal(res.exitCode, null);
+      assert.equal(existsSync(marker), true, 'done came before the container was removed');
+      await runner.closeSession!(call);
+    } finally {
+      process.env.PATH = savedPath;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('review #36: an oversized file is reported as truncated without being read', async () => {
     const runner = createDockerRunnerDriver({
       maxPatchFileBytes: 16,
