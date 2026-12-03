@@ -1,6 +1,6 @@
 {
   "mode": "allow-list",
-  "description": "Every package layer may import ONLY what is explicitly listed in allowImports (static import/export, import(), require() and process.getBuiltinModule() alike). Code under src/ stays inside src/, reaching outside it only for the package's own .json manifests. Network access (fetch, WebSocket, EventSource, XMLHttpRequest, network modules) requires an explicit manifest declaration. \"dynamicImport\": false forbids every runtime module load (import(), require, createRequire, process.getBuiltinModule, process.binding) and code built at runtime (eval, new Function, Function(), Function.call/apply/bind, Reflect.construct/apply(Function, ...)). Checked on tokens by scripts/ci/source-scan.mjs.",
+  "description": "Every package layer may import ONLY what is explicitly listed in allowImports (static import/export, import(), require() and process.getBuiltinModule() alike). Code under src/ stays inside src/, reaching outside it only for the package's own .json manifests. Network access (fetch, WebSocket, EventSource, XMLHttpRequest, network modules) requires an explicit manifest declaration. \"dynamicImport\": false forbids every runtime module load (import(), require, createRequire, process.getBuiltinModule, process.binding) and code built at runtime (eval, new Function, Function(), Function.call/apply/bind, Reflect.construct/apply(Function, ...), and `.constructor` used for anything but reading its name or comparing it, since a function's constructor is Function). A layer with \"dynamicImport\": false or \"allowNonDeterminism\": false also may not change a shared built-in or its prototype, which every package in the process sees (Array.prototype.x = ..., JSON.parse = ..., Object.setPrototypeOf / defineProperty / defineProperties / assign and Reflect.set / defineProperty / setPrototypeOf / deleteProperty on one, also through an alias, __proto__ or Object.getPrototypeOf). Checked on tokens by scripts/ci/source-scan.mjs and scripts/ci/ast-security-scan.mjs.",
   "layers": {
     "core/sdk": {
       "allowImports": [
@@ -86,7 +86,8 @@
         "node:os"
       ],
       "allowNetwork": "from-manifest",
-      "allowNonDeterminism": true
+      "allowNonDeterminism": true,
+      "dynamicImport": false
     },
     "kits/*/*": {
       "allowImports": [

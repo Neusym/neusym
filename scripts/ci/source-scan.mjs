@@ -751,7 +751,7 @@ export function checkSourceFile({ code, fileRel, pkgRel, rule, pkgDeps, netAllow
     } else if (f.kind === 'raw-literal') {
       out.push(`${fileRel}:${f.line}: raw connection string literal "${f.what}" in kit code (import constant from @neusym/contract-* instead; Rule 3)`);
     } else if (f.kind === 'prototype-mutation') {
-      out.push(`${fileRel}:${f.line}: intrinsic prototype mutation (${f.what}) is forbidden in ${pkgRel}`);
+      out.push(`${fileRel}:${f.line}: mutation of a shared built-in or its prototype (${f.what}) is forbidden in ${pkgRel}`);
     }
   }
   return out;

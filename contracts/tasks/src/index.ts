@@ -902,9 +902,9 @@ export function buildTasksContractCases(
             () =>
               tasks.createTask(ctx, {
                 prompt: 'p',
-                outputSchema: { anyOf: [{ type: 'string' }, { type: 'number' }] },
+                outputSchema: { allOf: [{ type: 'string' }, { minLength: 1 }] },
               }),
-            /anyOf/
+            /allOf/
           );
 
           const task = await tasks.createTask(ctx, {

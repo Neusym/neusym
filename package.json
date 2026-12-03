@@ -28,14 +28,14 @@
   ],
   "scripts": {
     "build": "tsc -b",
-    "clean": "tsc -b --clean",
+    "clean": "tsc -b --clean && node scripts/release/build-outputs.mjs --clean",
     "check": "node scripts/ci/run-check.mjs",
     "check:domain-free": "node scripts/ci/domain-free.mjs",
     "check:docs": "node scripts/ci/sync-docs.mjs --check",
     "check:licensing": "node scripts/ci/check-licensing.mjs",
     "sync:docs": "node scripts/ci/sync-docs.mjs --write",
-    "pack:release": "npm run build && node scripts/release/pack-workspace.mjs",
-    "pack:oss": "npm run build && node scripts/release/pack-workspace.mjs --edition=oss",
+    "pack:release": "npm run clean && npm run build && node scripts/release/pack-workspace.mjs",
+    "pack:oss": "npm run clean && npm run build && node scripts/release/pack-workspace.mjs --edition=oss",
     "test": "npm run build && node scripts/ci/run-tests.mjs",
     "verify": "npm run check && npm test"
   },

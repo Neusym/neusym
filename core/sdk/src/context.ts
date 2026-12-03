@@ -44,8 +44,12 @@ export interface RuntimeContext {
   readonly spanId?: string;
   readonly parentSpanId?: string;
   /**
-   * Informational copy of the workspace level. The kernel never trusts this field:
-   * the level ceiling is enforced from the kernel's own composition plan.
+   * The workspace level. Every context the kernel checks (handed to another kit's port, the
+   * extension-point runners, an intercept's `next`, or a driver member that takes it) gets `level`,
+   * `nowMs`, `nowIso`, `nextId`, `sleep`, `causationId` and `eventDepth` back from the kernel's own
+   * plan, clock and record of the context, so a kit that changes them on a copy changes nothing.
+   * Kits read it as the workspace's level ceiling (policy-engine matches rule conditions on it); the
+   * kernel enforces that ceiling from its own composition plan.
    */
   readonly level: WorkspaceLevel;
   nowMs(): number;

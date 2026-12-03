@@ -116,13 +116,14 @@ Requires **Node.js `>= 22.14.0`**.
 git clone https://github.com/Neusym/neusym.git && cd neusym
 npm install             # Link all workspace packages
 npm run build           # Compile TypeScript project references (tsc -b)
+npm run clean           # Delete every build folder (dist/), stale outputs of deleted sources too
 npm test                # Build and run all node:test suites
 npm run check           # Static checks: schemas, boundaries, domain-free, licensing, generated docs
 npm run verify          # check + build + the full test suite
 npm run sync:docs       # Regenerate the generated tables, catalogs and counts
 npm run check:licensing # Verify the Apache-2.0 / Enterprise package split
-npm run pack:oss        # Pack the Apache-2.0 packages into release/oss/
-npm run pack:release    # Pack all publishable packages with git provenance and SHA-256 digests
+npm run pack:oss        # Rebuild from clean, pack the Apache-2.0 packages into release/oss/
+npm run pack:release    # Rebuild from clean, pack all publishable packages with git provenance and SHA-256 digests
 ```
 
 Plan, lock and run the demo environment, and run the coding benchmark offline:
