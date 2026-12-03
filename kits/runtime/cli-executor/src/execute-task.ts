@@ -14,7 +14,6 @@ import {
   HALT_BUDGET_STEPS_EXCEEDED,
   HALT_BUDGET_TOKENS_EXCEEDED,
   HALT_KILL_SWITCH_ACTIVE,
-  HALT_TOKENS_RESERVED,
   type BudgetPort,
 } from '@neusym/contract-budget';
 import {
@@ -29,11 +28,8 @@ import {
 import {
   EVENT_AGENT_TOOL_CALLED,
   EVENT_MODEL_CALLED,
-  GUARD_COMMIT_CONFLICT,
   HALT_LEASE_LOST,
-  POINT_HARNESS_STEP,
   type AgentToolCalledPayload,
-  type HarnessStepInput,
   type ModelCalledPayload,
 } from '@neusym/contract-executor';
 import {
@@ -102,6 +98,7 @@ import {
 } from './parsing.js';
 import { buildCliPrompt } from './prompt.js';
 import { pinRunManifest } from './run-manifest.js';
+import { checkStep } from './step-guard.js';
 import type {
   CliExecutorRuntime,
   SessionRefusal,
@@ -233,50 +230,8 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
   const fullPrompt = await buildCliPrompt(handles, ctx, task);
 
   // 4. Guards (`harness.step` with `skipReservation: true`)
-  const stepInput: HarnessStepInput = {
-    taskId: task.id,
-    goalId: task.goalId,
-    ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
-    step,
-    ...(run.claimEpoch !== undefined ? { claimEpoch: run.claimEpoch } : {}),
-    manifestId,
-    ...(pinnedAgentDef !== undefined
-      ? { agentDefId: pinnedAgentDef.id, agentDefVersion: pinnedAgentDef.version }
-      : {}),
-    ...(pinnedReleaseId !== undefined ? { releaseId: pinnedReleaseId } : {}),
-    skipReservation: true,
-  };
-  const stepGuard = await handles.runGuards(POINT_HARNESS_STEP, ctx, stepInput);
-  if (stepGuard.decision !== 'allow') {
-    const haltCode = stepGuard.code ?? 'STEP_DENIED';
-    if (haltCode === HALT_LEASE_LOST) {
-      throw Object.assign(new Error(stepGuard.reason ?? 'Run lease lost.'), { code: HALT_LEASE_LOST });
-    }
-    if (haltCode === HALT_TOKENS_RESERVED || haltCode === GUARD_COMMIT_CONFLICT) {
-      const requeues = (cliRun.tokenRequeues?.step === step ? cliRun.tokenRequeues.count : 0) + 1;
-      if (requeues > maxTokenRequeues) {
-        return tasks.transitionTask(ctx, task.id, 'halted', {
-          haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
-          haltReason: `Step ${step} was refused ${requeues} times in a row (limit ${maxTokenRequeues}): ${stepGuard.reason ?? haltCode}`,
-        });
-      }
-      cliRun.tokenRequeues = { step, count: requeues };
-      await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
-      return tasks.transitionTask(ctx, task.id, 'queued', {
-        haltCode,
-        haltReason: stepGuard.reason,
-        requeues,
-      });
-    }
-    return tasks.transitionTask(ctx, task.id, 'halted', {
-      haltCode,
-      haltReason: stepGuard.reason,
-    });
-  }
-  if (cliRun.tokenRequeues !== undefined) {
-    cliRun.tokenRequeues = undefined;
-    await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
-  }
+  const refused = await checkStep(cliRun);
+  if (refused) return refused;
 
   // 5. Open runner session (validate config & pre-applied archives before acquiring blackboard lease)
   if (!sessionSource || (sessionSource.workspace === undefined && sessionSource.baseDir === undefined)) {
