@@ -60,6 +60,13 @@ export interface HttpMcpTransportOptions {
 
 export interface HttpMcpTransportDriver extends McpTransportDriver {
   close(): Promise<void>;
+  /**
+   * Takes rotated secrets (the loader calls this when the vault hands out new values): every
+   * request from now on sends the new `authSecret` value, and a request already sent finishes
+   * with the one it went out with. A secret that is set now but missing or empty in `secrets`
+   * would make later requests unauthenticated, so it is refused and nothing changes.
+   */
+  updateSecrets(secrets: Readonly<Record<string, string>>): void;
 }
 
 interface HttpSessionState {
@@ -340,7 +347,7 @@ export function createHttpMcpTransportDriver(
   options: HttpMcpTransportOptions = {}
 ): HttpMcpTransportDriver {
   const servers = options.servers ?? {};
-  const secrets = options.secrets ?? {};
+  let secrets: Readonly<Record<string, string>> = options.secrets ?? {};
   const clientName = options.clientName ?? 'neusym';
   const clientVersion = options.clientVersion ?? '0.1.0';
   const fetchFn = options.fetchImpl ?? fetch;
@@ -767,6 +774,22 @@ export function createHttpMcpTransportDriver(
           }
         })
       );
+    },
+
+    updateSecrets(next: Readonly<Record<string, string>>): void {
+      // Everything is checked before anything changes, so a refused update leaves the old values.
+      for (const [serverName, spec] of Object.entries(servers)) {
+        if (!spec.authSecret) continue;
+        const current = Object.hasOwn(secrets, spec.authSecret) ? secrets[spec.authSecret] : undefined;
+        const value = Object.hasOwn(next, spec.authSecret) ? next[spec.authSecret] : undefined;
+        if (typeof current === 'string' && current.length > 0 && (typeof value !== 'string' || value.length === 0)) {
+          throw codedError(
+            CODE_MCP_SECRET_MISSING,
+            `MCP HTTP server "${serverName}" was given no "${spec.authSecret}" to rotate to; it keeps the current value.`
+          );
+        }
+      }
+      secrets = Object.freeze({ ...next });
     },
   };
 }
