@@ -397,6 +397,8 @@ export interface OneShotPlan {
   readonly patchIgnoreDirs?: ReadonlySet<string>;
   readonly timeoutMs: number;
   readonly maxOutputBytes: number;
+  /** The caller's signal: the driver stops the command when it aborts. */
+  readonly signal?: AbortSignal;
 }
 
 /** Checks a one-shot request and resolves what it runs on, without touching the disk but to read it. */
@@ -481,6 +483,7 @@ export function planOneShotRun(request: RunnerExecRequest, settings: OneShotSett
       : undefined;
   const env = request.env;
   const image = request.image;
+  const signal = request.signal;
 
   return {
     command,
@@ -498,14 +501,19 @@ export function planOneShotRun(request: RunnerExecRequest, settings: OneShotSett
     ...(patchIgnoreDirs !== undefined ? { patchIgnoreDirs } : {}),
     timeoutMs: commandTimeoutMs(request.timeoutMs, settings.maxTimeoutMs),
     maxOutputBytes: commandMaxOutputBytes(request.maxOutputBytes),
+    ...(signal !== undefined ? { signal } : {}),
   };
 }
 
 /** A one-shot run's work tree, ready for its command. */
 export interface OneShotWorkDir {
   readonly workDir: string;
-  /** The run's result: the command's outcome, how long the run took, and the patches it asked for. */
-  finish(outcome: CommandOutcome): RunnerExecResult;
+  /**
+   * The run's result: the command's outcome, how long the run took, and the patches it asked for.
+   * `stopped`: the command was stopped (its caller's signal, the driver's close()), so like a
+   * timed-out one its tree gives no patches.
+   */
+  finish(outcome: CommandOutcome, options?: { readonly stopped?: boolean }): RunnerExecResult;
   /** Removes the work tree. */
   dispose(): void;
 }
@@ -589,12 +597,12 @@ export function prepareOneShotWorkDir(
 
   return {
     workDir,
-    finish(outcome) {
-      // A timed-out run's tree is not trusted for patches: a container may have been stopped
-      // mid-write, or not at all if its removal failed, and descendants of a killed process may
-      // still be writing to it (review #35, #38).
+    finish(outcome, options) {
+      // A timed-out or stopped run's tree is not trusted for patches: a container may have been
+      // stopped mid-write, or not at all if its removal failed, and descendants of a killed process
+      // may still be writing to it (review #35, #38).
       const patchResult =
-        plan.patchIgnoreDirs !== undefined && !outcome.timedOut
+        plan.patchIgnoreDirs !== undefined && !outcome.timedOut && options?.stopped !== true
           ? collectPatchDiff({
               workDir,
               baselineHashes,

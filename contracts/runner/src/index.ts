@@ -83,6 +83,12 @@ export interface RunnerExecRequest {
   readonly image?: string;
   /** When true, diff workspace files after execution and return `patches`. */
   readonly extractPatch?: boolean;
+  /**
+   * Stops the run: the runner kills its command (process group, container or VM) and returns once
+   * it is gone, with a null exit code, `timedOut: false` and no `patches` (a tree stopped
+   * mid-write is not trusted). Already aborted, the command never starts.
+   */
+  readonly signal?: AbortSignal;
 }
 
 export interface RunnerFilePatch {
@@ -879,6 +885,49 @@ export function buildRunnerContractCases(
               }),
             /allowedMountRoots|mount root/i
           );
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: 'stops a run when its signal aborts, and never starts one whose signal already has',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          const command = {
+            command: fixture.nodeCommand ?? process.execPath,
+            ...(fixture.image !== undefined ? { image: fixture.image } : {}),
+          };
+          const aborted = new AbortController();
+          aborted.abort();
+          const notStarted = await fixture.runner.exec({
+            ...command,
+            args: ['-e', "require('fs').writeFileSync('ran.txt', 'x'); console.log('ran')"],
+            extractPatch: true,
+            signal: aborted.signal,
+          });
+          assert.equal(notStarted.exitCode, null);
+          assert.equal(notStarted.timedOut, false);
+          assert.equal(notStarted.stdout, '', 'the command ran although its signal was aborted');
+          assert.equal(notStarted.patches, undefined);
+
+          const stop = new AbortController();
+          const timer = setTimeout(() => stop.abort(), 300);
+          try {
+            const stopped = await fixture.runner.exec({
+              ...command,
+              args: ['-e', "require('fs').writeFileSync('partial.txt', 'x'); setTimeout(() => {}, 60000)"],
+              timeoutMs: 60_000,
+              extractPatch: true,
+              signal: stop.signal,
+            });
+            assert.equal(stopped.exitCode, null);
+            assert.equal(stopped.timedOut, false, 'the run ended by its timeout, not its signal');
+            assert.equal(stopped.patches, undefined, 'a stopped run reported patches');
+          } finally {
+            clearTimeout(timer);
+          }
         } finally {
           await fixture.cleanup?.();
         }
