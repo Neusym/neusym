@@ -2,7 +2,7 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { detectColorDepth, processTerminal } from '@neusym/tui';
+import { detectColorDepth, processTerminal } from '@neusym/lib-tui-primitives';
 import { BuilderAgent } from './agent.js';
 import { BuilderApp } from './app.js';
 import { folderLabel, loadKitCatalog } from './catalog.js';

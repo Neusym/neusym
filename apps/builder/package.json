@@ -23,7 +23,7 @@
     "@neusym/contract-tools": "^0.1.0",
     "@neusym/loader": "^0.1.0",
     "@neusym/sdk": "^0.1.0",
-    "@neusym/tui": "^0.1.0"
+    "@neusym/lib-tui-primitives": "^0.1.0"
   },
   "license": "Apache-2.0",
   "repository": {

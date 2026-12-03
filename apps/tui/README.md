@@ -70,6 +70,6 @@ The drawing pieces it shares with the environment builder (`@neusym/builder`) li
 ## Exports & Boundaries
 
 - License: `Apache-2.0`
-- Exports every module above for hosts that want the pieces (`view`, `update`, `NeusymClient`, `App`, ...), and re-exports `@neusym/lib-tui-primitives` (`Screen`, `renderDiff`, `parseKeys`, ...).
+- Exports every module above for hosts that want the pieces (`view`, `update`, `NeusymClient`, `App`, ...). The drawing pieces (`Screen`, `renderDiff`, `parseKeys`, ...) are imported from `@neusym/lib-tui-primitives`.
 - Imports only `@neusym/server` (in `main.ts`), the libs it declares (`@neusym/lib-tui-primitives`) and the Node built-ins `node:fs`, `node:path`, `node:url` and `node:crypto` (`scripts/boundaries/rules.json`, layer `apps/tui`). It reaches a workspace only through the server's HTTP API.
 - Tests: reducer, views at six terminal sizes, client, and an end-to-end test that runs the real app through a fake terminal against a real `@neusym/server` (approve, kill switch, start a task, create an environment, resize, quit). The key parser and screen tests are the lib's.

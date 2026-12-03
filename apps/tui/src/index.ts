@@ -1,4 +1,3 @@
-export * from '@neusym/lib-tui-primitives';
 export * from './client.js';
 export * from './model.js';
 export * from './update.js';
