@@ -170,6 +170,9 @@
       "path": "./contracts/workers"
     },
     {
+      "path": "./contracts/jobs"
+    },
+    {
       "path": "./contracts/scheduler"
     },
     {

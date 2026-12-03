@@ -7,6 +7,7 @@
   "references": [
     { "path": "../../../core/sdk" },
     { "path": "../../../core/testkit" },
+    { "path": "../../../contracts/jobs" },
     { "path": "../../../contracts/queue" },
     { "path": "../../../contracts/secrets" },
     { "path": "../../../contracts/tasks" },

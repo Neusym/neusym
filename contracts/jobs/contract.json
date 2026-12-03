@@ -1,0 +1,8 @@
+{
+  "port": "jobs@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": false,
+  "description": "Work a kit defers out of its event handlers: kept on queue@1 with at most two open jobs per key, and run by the host's workers (workers@1 runPending) under a context issued from the deferring context's origin.",
+  "capabilities": []
+}

@@ -1,6 +1,6 @@
 # @neusym/kit-worker-pool
 
-Durable queued-task runner (`workers@1`, requiring `contextIssuer` grant) serving default and per-role queues (`tasks:<role>`), enqueuing at the task's `priority` or its urgency-mapped priority (`priorityByUrgency`), leasing with optional cross-tenant fairness and per-tenant concurrency caps, maintaining heartbeats, re-routing role mismatches, preserving causal event origin across processes (wake origins are stored in `worker_wake_origins`), and supporting graceful `drain`.
+Durable queued-task runner (`workers@1`, requiring `contextIssuer` grant) serving default and per-role queues (`tasks:<role>`), enqueuing at the task's `priority` or its urgency-mapped priority (`priorityByUrgency`), leasing with optional cross-tenant fairness and per-tenant concurrency caps, maintaining heartbeats, re-routing role mismatches, preserving causal event origin across processes (wake origins are stored in `worker_wake_origins`), and supporting graceful `drain`. It also runs the jobs kits defer out of their event handlers (`jobs@1`).
 
 ## Manifest Overview
 
@@ -12,7 +12,7 @@ Durable queued-task runner (`workers@1`, requiring `contextIssuer` grant) servin
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `review` |
-| **Provides Ports** | `workers@1` |
+| **Provides Ports** | `workers@1`, `jobs@1` |
 | **Requires Ports** | `tasks@1`, `queue@1` |
 | **Optional Ports** | `secrets@1` |
 | **Required Capabilities** | `queue@1`: `lease`, `fencing` |
@@ -26,11 +26,12 @@ Durable queued-task runner (`workers@1`, requiring `contextIssuer` grant) servin
 
 ## Owned State & Collections
 
-- **Owns:** `worker_lease`, `worker_wake_origin`
+- **Owns:** `worker_lease`, `worker_wake_origin`, `worker_kit_job`
 
 | Collection | Indexes |
 |---|---|
 | `worker_wake_origins` | `by_task` (`taskId`) |
+| `worker_kit_jobs` | `by_kind` (`kind`) |
 
 ## Configuration (`configSchema`)
 
@@ -46,10 +47,25 @@ Durable queued-task runner (`workers@1`, requiring `contextIssuer` grant) servin
 | `maxRetryAfterMs` | `integer` | `300000` | No | Ceiling on the wait before a task requeued on a transient refusal (TOKENS_RESERVED) is leased again; the wait starts at retryAfterMs and doubles with each requeue in a row, with jitter. *(min: 0)* |
 | `allowedRoles` | `string[]` | `[]` | No | Worker roles whose per-role queues this pool leases. When empty, serves the default tasks queue only. |
 | `serveDefaultQueue` | `boolean` | — | No | Whether this pool leases unroled tasks from the default queue (defaults to true only when allowedRoles is empty). |
+| `jobMaxAttempts` | `integer` | `8` | No | Runs of a deferred kit job (jobs@1) that throw before the job is dead. *(min: 1, max: 50)* |
+| `jobRetryAfterMs` | `integer` | `5000` | No | Wait before a deferred kit job whose runner threw is run again; it doubles with each failed attempt, with jitter, up to jobMaxRetryAfterMs. *(min: 0)* |
+| `jobMaxRetryAfterMs` | `integer` | `600000` | No | Ceiling on the wait before a failed deferred kit job is run again. *(min: 0)* |
 
 ## Abandoned Jobs
 
 A worker that crashes or stalls past its lease on a job's last attempt leaves the job `dead` and its task `running` or `queued` with nothing left to run it. At the end of every `runPending` the pool sweeps each served queue's dead jobs (every tenant's): a task whose dead job was given back for a requeue gets a fresh job, any other unsettled task that nobody picked up since is failed with `RETRIES_EXHAUSTED`. Each dead job is looked into (one task read) once per process: the pool remembers, per queue, the dead jobs it settled, trimmed on each sweep to the jobs the queue still lists. One sweep looks into at most 200 dead jobs per queue, newest death first, so a backlog (all of them after a restart) is worked through over several calls without stalling one, and a fresh abandonment is handled first. The dead listing itself is read in full on every call, because `queue@1` has no filter to bound it.
+
+## Deferred Kit Jobs (`jobs@1`)
+
+An event handler takes milliseconds (ARCHITECTURE.md §1 invariant 6), so a kit whose reaction calls something slow registers a runner for a kind of job when it starts (`registerRunner('<kit id>/<name>', runner)`) and its handlers defer jobs through the handle that returns. Every `runPending` leases the registered kinds' queues (`jobs:<kind>`) in turn with the task queues; `only: "tasks"` or `only: "jobs"` runs one of the two.
+
+- **Ownership:** the handle is the only way to defer into its kind, and a kind is registered once (`JOB_KIND_TAKEN`). Registration closes when the pool first runs pending work or stops (`JOB_REGISTRATION_CLOSED`); a released handle, or any handle once the pool stopped, defers nothing (`JOB_HANDLE_RELEASED`).
+- **Origin:** a job's payload and origin are kept in `worker_kit_jobs` under its job id, where no other kit can write; the queue holds only its kind and key. The origin is read from the deferring context in the same copy the kernel checks when the job is enqueued (tenant, actor, capture and mode bound; a hand-made, re-tenanted, re-actored or widened context is refused). The runner's context is issued from it: same tenant, actor, trace, session and cause, the deferring context's event depth, and its capture and mode. A job put on a kind's queue some other way has no record and is never run.
+- **Keys:** a key has two slots, so at most two open jobs: a defer goes to the waiting one, or behind the running one, and a job never runs beside the other job of its key (it is given back, `requeued`, for a second). A change made while a job runs is picked up by the job behind it.
+- **Failures:** a runner that throws is retried after `jobRetryAfterMs`, doubling per attempt with jitter up to `jobMaxRetryAfterMs`; after `jobMaxAttempts` the job is dead, kept by the queue, and reported as `gave_up` in the call's `jobOutcomes`. A job that died with its worker on its last attempt is reported once by the next call that runs jobs.
+- **Bounds:** keys of 1 to 200 characters, payloads of at most 16 KiB of JSON. `defer` writes, so a guard's Phase 1 cannot call it.
+
+Processes that share one store must load the same kit set: a kind is trusted store-wide (see the `jobs@1` contract README).
 
 ## Workspace Wiring
 

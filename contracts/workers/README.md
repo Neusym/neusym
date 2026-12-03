@@ -1,6 +1,6 @@
 # @neusym/contract-workers
 
-Host-only: runs queued tasks for every tenant, each under a context the kernel issues for the task's own tenant, actor and event origin.
+Host-only: runs queued tasks and deferred kit jobs (jobs@1) for every tenant, each under a context the kernel issues for its own tenant, actor and event origin.
 
 ## Contract Overview
 

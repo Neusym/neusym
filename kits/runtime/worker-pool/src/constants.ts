@@ -38,3 +38,10 @@ export const MAX_BACKOFF_DOUBLINGS = 30;
  * meantime (a requeue whose backoff ran out) while other jobs still run.
  */
 export const REFILL_POLL_MS = 500;
+/** Durable per-tenant collection holding each deferred kit job's payload and origin, by job id. */
+export const WORKER_KIT_JOBS_COLLECTION = 'worker_kit_jobs' as const;
+/**
+ * How long a deferred kit job waits, given back without counting an attempt, while the other job of
+ * its key is running: it runs after that one, so it sees every change made while that one ran.
+ */
+export const JOB_BEHIND_RUNNING_DELAY_MS = 1000;
