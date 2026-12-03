@@ -24,6 +24,9 @@ export const CODE_MCP_INSECURE_URL = 'MCP_INSECURE_URL' as const;
 export const CODE_MCP_SECRET_MISSING = 'MCP_SECRET_MISSING' as const;
 
 const MAX_LIST_PAGES = 50;
+const MAX_REDIRECTS = 5;
+/** Redirects after which the same request (method, headers, body) is sent to the new location. */
+const RESEND_REDIRECT_STATUSES: ReadonlySet<number> = new Set([301, 302, 307, 308]);
 
 export interface HttpMcpServerConfig {
   readonly url: string;
@@ -139,6 +142,47 @@ async function readBoundedText(response: Response, maxBytes: number, serverName:
     offset += chunk.byteLength;
   }
   return new TextDecoder('utf-8').decode(merged);
+}
+
+/**
+ * Sends a request without letting fetch follow redirects on its own: fetch would send the auth
+ * header (a custom one such as `X-Api-Key` is not stripped) to any host, and over plain http.
+ * A redirect to the same origin as the configured URL (scheme, host and port) is followed, up to
+ * MAX_REDIRECTS, by sending the same request again; any other redirect fails with MCP_HTTP_ERROR.
+ */
+async function fetchSameOriginRedirects(
+  fetchFn: typeof fetch,
+  serverName: string,
+  url: URL,
+  init: RequestInit
+): Promise<Response> {
+  let target = url;
+  for (let hop = 0; ; hop++) {
+    const response = await fetchFn(target, { ...init, redirect: 'manual' });
+    const isRedirect = response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400);
+    if (!isRedirect) return response;
+    const location = response.headers.get('location');
+    try {
+      await response.body?.cancel();
+    } catch {
+      // ignore cancel errors
+    }
+    let next: URL | undefined;
+    try {
+      next = location ? new URL(location, target) : undefined;
+    } catch {
+      next = undefined;
+    }
+    if (next !== undefined && next.origin === url.origin && RESEND_REDIRECT_STATUSES.has(response.status) && hop < MAX_REDIRECTS) {
+      target = next;
+      continue;
+    }
+    const where = next !== undefined ? `${next.origin}${next.pathname}` : 'an unreadable location';
+    throw codedError(
+      CODE_MCP_HTTP_ERROR,
+      `MCP HTTP server "${serverName}" redirected (HTTP ${response.status}) to ${where}; only up to ${MAX_REDIRECTS} redirects (301, 302, 307, 308) to ${url.origin} are followed, so configure the URL it redirects to.`
+    );
+  }
 }
 
 function parseSseJsonRpc(body: string, expectedId: number, serverName: string): JsonRpcResponse {
@@ -278,7 +322,7 @@ export function createHttpMcpTransportDriver(
 
     const headers = buildHeaders(serverName, spec, session.sessionId, extraHeaders);
     try {
-      const response = await fetchFn(url, {
+      const response = await fetchSameOriginRedirects(fetchFn, serverName, url, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
@@ -296,6 +340,7 @@ export function createHttpMcpTransportDriver(
           `MCP HTTP server "${serverName}" timed out after ${timeoutMs}ms.`
         );
       }
+      if ((err as { code?: unknown })?.code === CODE_MCP_HTTP_ERROR) throw err;
       const msg = err instanceof Error ? err.message : String(err);
       throw codedError(CODE_MCP_HTTP_ERROR, `MCP HTTP request to "${serverName}" failed: ${msg}`);
     } finally {
@@ -564,7 +609,7 @@ export function createHttpMcpTransportDriver(
           const spec = servers[serverName]!;
           const url = validatedUrls.get(serverName)!;
           try {
-            const res = await fetchFn(url, {
+            const res = await fetchSameOriginRedirects(fetchFn, serverName, url, {
               method: 'DELETE',
               headers: buildHeaders(serverName, spec, session.sessionId),
             });

@@ -8,11 +8,35 @@ import {
   computeMcpSchemaSha256,
 } from '@neusym/contract-mcp-transport';
 import {
+  CODE_MCP_HTTP_ERROR,
   CODE_MCP_INSECURE_URL,
   CODE_MCP_RESPONSE_TOO_LARGE,
   CODE_MCP_SECRET_MISSING,
   createHttpMcpTransportDriver,
 } from '../src/index.js';
+
+interface RawServer {
+  readonly url: string;
+  readonly origin: string;
+  close(): Promise<void>;
+}
+
+/** A local HTTP server with a hand-written handler, for redirects, stalls and odd replies. */
+async function startRawServer(handler: (req: IncomingMessage, res: ServerResponse) => void): Promise<RawServer> {
+  const server = createServer(handler);
+  await new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', () => resolveListen()));
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  return {
+    url: `http://127.0.0.1:${port}/mcp`,
+    origin: `http://127.0.0.1:${port}`,
+    close: () =>
+      new Promise<void>((resolveClose) => {
+        server.closeAllConnections();
+        server.close(() => resolveClose());
+      }),
+  };
+}
 
 interface TestMcpHttpServer {
   readonly url: string;
@@ -291,6 +315,66 @@ describe('@neusym/driver-mcp-transport-http (mcp-transport@1 contract & Streamab
       await transport.close?.();
     } finally {
       await srv.close();
+    }
+  });
+
+  it('follows a same-origin redirect with the same request, and refuses one to another origin without sending the key there', async () => {
+    const target = await startFakeMcpHttpServer();
+    const elsewhereHits: string[] = [];
+    const elsewhere = await startRawServer((req, res) => {
+      elsewhereHits.push(String(req.headers['x-api-key'] ?? ''));
+      res.writeHead(500);
+      res.end();
+    });
+    // /mcp -> /mcp/ on the same server (as a framework adding a trailing slash does); /away -> elsewhere.
+    const front = await startRawServer((req, res) => {
+      if (req.url === '/mcp') {
+        res.writeHead(307, { Location: '/mcp/' });
+        res.end();
+        return;
+      }
+      if (req.url === '/away') {
+        res.writeHead(307, { Location: elsewhere.url });
+        res.end();
+        return;
+      }
+      // /mcp/: hand the request on to the fake MCP server.
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', async () => {
+        const upstream = await fetch(target.url, {
+          method: req.method ?? 'POST',
+          headers: { 'content-type': 'application/json', ...(req.headers['mcp-session-id'] ? { 'mcp-session-id': String(req.headers['mcp-session-id']) } : {}) },
+          ...(req.method === 'POST' ? { body: Buffer.concat(chunks).toString('utf8') } : {}),
+        });
+        const headers: Record<string, string> = { 'content-type': upstream.headers.get('content-type') ?? 'application/json' };
+        const sid = upstream.headers.get('mcp-session-id');
+        if (sid) headers['mcp-session-id'] = sid;
+        res.writeHead(upstream.status, headers);
+        res.end(Buffer.from(await upstream.arrayBuffer()));
+      });
+    });
+    try {
+      const transport = createHttpMcpTransportDriver({
+        secrets: { key: 'k-123' },
+        servers: {
+          slash: { url: front.url, allowInsecureHttp: true, authSecret: 'key', authHeader: 'X-Api-Key', authScheme: '' },
+          away: { url: `${front.origin}/away`, allowInsecureHttp: true, authSecret: 'key', authHeader: 'X-Api-Key', authScheme: '' },
+        },
+      });
+      const res = await transport.callTool({ tenantId: 't1', server: 'slash', name: 'billing.invoice', args: { invoiceId: 'INV-5' } });
+      assert.match((res.content[0] as { text: string }).text, /INV-5/);
+
+      await assert.rejects(
+        () => transport.listTools({ tenantId: 't1', server: 'away' }),
+        (err: unknown) => (err as { code?: unknown })?.code === CODE_MCP_HTTP_ERROR && /redirected \(HTTP 307\)/.test((err as Error).message)
+      );
+      assert.deepEqual(elsewhereHits, [], 'the auth key went to another origin');
+      await transport.close();
+    } finally {
+      await front.close();
+      await elsewhere.close();
+      await target.close();
     }
   });
 });
