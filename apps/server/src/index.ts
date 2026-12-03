@@ -6,7 +6,7 @@ import { IDENTITY_PORT, type IdentityDriver } from '@neusym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import { WORKER_ROLE_RE } from '@neusym/contract-tasks';
 import type { DeliveryIssue, Kernel } from '@neusym/kernel';
-import { KernelSupervisor, readConfigFile, type ResolvedDomainSeeds } from '@neusym/loader';
+import { KernelSupervisor, packageRoot, readConfigFile, type ResolvedDomainSeeds } from '@neusym/loader';
 import type { QueuePruneSettings } from '@neusym/operator';
 import {
   createOperatorServer,
@@ -15,12 +15,13 @@ import {
   type WebhookSourceConfig,
 } from './server.js';
 import { accessLogFrom, createServerLogger, serverLogFormatFrom } from './log.js';
-import { packageRoot } from './package-root.js';
 import { openServerWorkspace } from './workspace.js';
 
 export * from './workspace.js';
 export * from './server.js';
 export * from './route-policy.js';
+export * from './error-codes.js';
+export * from './event-stream-fields.js';
 export * from './metrics.js';
 export * from './client-address.js';
 export * from './rate-limit.js';

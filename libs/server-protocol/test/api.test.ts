@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import type { ApprovalRecord } from '@neusym/contract-approvals';
 import type { AuditChainVerification } from '@neusym/contract-audit';
 import type { BudgetLedger } from '@neusym/contract-budget';
-import type { AgentDefRecord } from '@neusym/contract-executor';
+import type { ActiveAgentDefPointer, AgentDefRecord } from '@neusym/contract-executor';
 import type { OperationRecord } from '@neusym/contract-operations';
 import type { ReleaseRecord } from '@neusym/contract-releases';
 import type { TaskRecord } from '@neusym/contract-tasks';
@@ -14,6 +14,7 @@ import type {
   WorkspaceTaskTreeNode,
 } from '@neusym/contract-workspace-ui';
 import type {
+  ActiveAgentDefView,
   ActivityRow,
   AgentDefRow,
   ApprovalRow,
@@ -39,6 +40,7 @@ const names: readonly true[] = [
   true satisfies NamesIn<OperationRow, OperationRecord>,
   true satisfies NamesIn<ReleaseRow, ReleaseRecord>,
   true satisfies NamesIn<AgentDefRow, AgentDefRecord>,
+  true satisfies NamesIn<ActiveAgentDefView, ActiveAgentDefPointer>,
   true satisfies NamesIn<LedgerView, BudgetLedger>,
   true satisfies NamesIn<SnapshotView, WorkspaceSnapshot>,
   true satisfies NamesIn<ActivityRow, WorkspaceTaskActivityRecord>,
@@ -52,6 +54,7 @@ const read = {
   operation: (r: OperationRecord): OperationRow => r,
   release: (r: ReleaseRecord): ReleaseRow => r,
   agentDef: (r: AgentDefRecord): AgentDefRow => r,
+  activeAgentDef: (r: ActiveAgentDefPointer): ActiveAgentDefView => r,
   ledger: (r: BudgetLedger): LedgerView => r,
   snapshot: (r: WorkspaceSnapshot): SnapshotView => r,
   activity: (r: WorkspaceTaskActivityRecord): ActivityRow => r,
@@ -71,7 +74,7 @@ describe('server-protocol', () => {
       usedCostUsd: 0,
     } as unknown as BudgetLedger;
     assert.equal(read.ledger(ledger).scopeId, 's1');
-    assert.equal(Object.keys(read).length, 11);
-    assert.equal(names.length, 11);
+    assert.equal(Object.keys(read).length, 12);
+    assert.equal(names.length, 12);
   });
 });

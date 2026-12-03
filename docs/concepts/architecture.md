@@ -14,7 +14,7 @@ Imports go one way: kits and drivers depend on contracts, libs and core, never t
 | kits | `kits/<category>/<id>/` | one rule or capability each | `@neusym/sdk` and the contracts and libs in its `package.json` |
 | drivers | `drivers/<port>/<id>/` | backends: in-memory, SQLite, files, Postgres (Enterprise) | `@neusym/sdk`, its contracts, its own dependencies (libs included); the network only if `driver.json` says `network: true` |
 | profiles | `profiles/`, `profiles-ee/` (Enterprise) | JSON that picks a driver for each port | no code |
-| apps | `apps/cli`, `apps/server`, `apps/tui` | the `neusym` CLI, the HTTP server, the terminal UI | core, contracts and libs, never kits or drivers |
+| apps | `apps/cli`, `apps/server`, `apps/tui`, `apps/builder`, `apps/neusym` | the `neusym` CLI, the HTTP server, the terminal UI, the environment builder (`neusym-build`), and the CLI under the unscoped `neusym` package name | core, contracts and libs, never kits or drivers; the TUI, the builder and `apps/neusym` also import the app they start (`@neusym/server`, `@neusym/cli`) |
 
 The kernel reads no files and opens no connections. The loader reads the workspace file and loads each kit and driver by package name, so a kit is plugged in by a line in `workspace.yaml`, not by an import. The profile binds only the drivers the kits need: the seven-kit environment from [Build an Environment](../guides/build-an-environment.md) plans to five (`store`, `bus`, `model`, `blobs`, `vault`).
 

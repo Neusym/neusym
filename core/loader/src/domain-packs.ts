@@ -5,7 +5,6 @@ import {
   DOMAIN_SECTION_ANNOTATION,
   domainSectionConsumers,
   mergeDomainSections,
-  TRANSITIONAL_DOMAIN_SECTION_CONSUMERS,
   type DomainSectionName,
   type DomainSectionSource,
 } from './domain-sections.js';
@@ -521,25 +520,19 @@ export interface ResolveWorkspaceDomainOptions {
   readonly workspace: WorkspaceConfig;
   readonly packs?: readonly { readonly manifest: PackManifest; readonly packDir: string }[];
   /**
-   * Loaded kit ids in the workspace; when provided, rejects domain sections whose target kit is not
-   * loaded. Transitional: with ids alone the sections go to the kits a fixed table names
-   * (`TRANSITIONAL_DOMAIN_SECTION_CONSUMERS`); pass `kits` instead.
-   */
-  readonly loadedKitIds?: ReadonlySet<string>;
-  /**
    * The loaded kits' manifests. Each domain section goes to the config keys the kits mark as taking it
    * (`"x-domainSection"` in their configSchema), so no kit is known here by id: a section no loaded
    * kit takes is refused, and each pack's or the workspace's values are checked against the taking
-   * key's schema before they are merged. When given, `loadedKitIds` is not read.
+   * key's schema before they are merged.
    */
-  readonly kits?: readonly Pick<KitManifest, 'id' | 'configSchema'>[];
+  readonly kits: readonly Pick<KitManifest, 'id' | 'configSchema'>[];
 }
 
 /**
  * Resolves all declarative `domain` sections across workspace packs and `workspace.domain`,
  * detects duplicate ids across sources, verifies the kits that take each section are loaded (no dead
  * domain config), and merges the resulting config entries deterministically into
- * `workspace.kitConfigs`, by the kits' own declarations when `kits` is given.
+ * `workspace.kitConfigs`, by the kits' own declarations.
  */
 export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): ResolvedWorkspaceDomain {
   const bundles: { readonly label: string; readonly bundle: ResolvedDomainBundle }[] = [];
@@ -737,34 +730,16 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
     }
   }
 
-  // Each section goes to the kits that take it. Given the loaded kits' manifests, those are the kits
-  // whose configSchema says so (`x-domainSection`), a section none of them takes is refused, and each
-  // source's values are checked against the taking config key's schema. Given only kit ids, or nothing,
-  // the transitional table stands in for the kits' declarations.
-  if (options.kits !== undefined) {
-    mergeDomainSections(sectionSources, domainSectionConsumers(options.kits), mergedConfigs, {
-      missing: (section) =>
-        new Error(
-          `Declarative domain.${section} is configured, but no kit this workspace loads takes it (a kit takes a domain section with "${DOMAIN_SECTION_ANNOTATION}" on one of its config keys).`
-        ),
-      checkSchemas: true,
-    });
-  } else {
-    const loaded = options.loadedKitIds;
-    mergeDomainSections(
-      sectionSources,
-      loaded ? TRANSITIONAL_DOMAIN_SECTION_CONSUMERS.filter((c) => loaded.has(c.kitId)) : TRANSITIONAL_DOMAIN_SECTION_CONSUMERS,
-      mergedConfigs,
-      loaded
-        ? {
-            missing: (section) =>
-              new Error(
-                `Declarative domain.${section} is configured, but this workspace does not load kit "${TRANSITIONAL_DOMAIN_SECTION_CONSUMERS.find((c) => c.section === section)!.kitId}".`
-              ),
-          }
-        : {}
-    );
-  }
+  // Each section goes to the kits that take it: the kits whose configSchema says so
+  // (`x-domainSection`). A section none of them takes is refused, and each source's values are checked
+  // against the taking config key's schema.
+  mergeDomainSections(sectionSources, domainSectionConsumers(options.kits), mergedConfigs, {
+    missing: (section) =>
+      new Error(
+        `Declarative domain.${section} is configured, but no kit this workspace loads takes it (a kit takes a domain section with "${DOMAIN_SECTION_ANNOTATION}" on one of its config keys).`
+      ),
+    checkSchemas: true,
+  });
 
   return {
     kitConfigs: mergedConfigs,

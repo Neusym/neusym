@@ -102,23 +102,6 @@ export function domainSectionConsumers(kits: readonly Pick<KitManifest, 'id' | '
   return out;
 }
 
-/**
- * TRANSITIONAL: the domain sections the five kits that take one declare in their kit.json
- * (`x-domainSection`), by kit id, for callers of `resolveWorkspaceDomain` that pass only the loaded
- * kits' ids (`loadedKitIds`) or no kits at all, as apps/server and apps/cli still do. A caller that
- * passes the loaded kits' manifests (`kits`; `openWorkspaceSession` does) never reads it. It goes
- * once the hosts pass manifests; until then a test keeps it equal to what those kits declare.
- */
-export const TRANSITIONAL_DOMAIN_SECTION_CONSUMERS: readonly DomainSectionConsumer[] = [
-  { kitId: 'ontology', configKey: 'terms', section: 'ontology', part: 'items', label: 'ontology term', idField: 'canonical', idIgnoresCase: true },
-  { kitId: 'ontology', configKey: 'strictEntityTypes', section: 'ontology', part: 'strictEntityTypes', label: 'domain.ontology entry', idField: 'id', idIgnoresCase: false },
-  { kitId: 'rules', configKey: 'tables', section: 'rules', part: 'items', label: 'declarative rule table', idField: 'id', idIgnoresCase: false },
-  { kitId: 'skills', configKey: 'packages', section: 'skills', part: 'items', label: 'skill package', idField: 'id', idIgnoresCase: false },
-  { kitId: 'skills', configKey: 'markdownPackages', section: 'skills', part: 'markdown', label: 'domain.skills entry', idField: 'id', idIgnoresCase: false },
-  { kitId: 'intake', configKey: 'triggers', section: 'triggers', part: 'items', label: 'intake trigger', idField: 'id', idIgnoresCase: false },
-  { kitId: 'event-router', configKey: 'routes', section: 'eventRoutes', part: 'items', label: 'event-router route', idField: 'id', idIgnoresCase: false },
-];
-
 /** What one source (a pack's or the workspace's `domain`) gives one section. */
 export interface DomainSectionSource {
   readonly label: string;

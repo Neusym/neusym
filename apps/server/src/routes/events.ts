@@ -20,7 +20,7 @@ import {
   SECURITY_HEADERS,
   sendJson,
 } from '../http.js';
-import { EVENT_STREAM_FIELDS } from '../route-policy.js';
+import { EVENT_STREAM_FIELDS } from '../event-stream-fields.js';
 import { apiSourceOf, type RouteHandler, type RouteHandlers, type RouteScope } from './scope.js';
 
 /** Events one read of a stream takes; a full page is followed by another read at once. */

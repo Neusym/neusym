@@ -21,9 +21,25 @@ function collectTests(dir, out = []) {
   return out;
 }
 
-const files = [];
-for (const sub of SCAN_ROOTS) collectTests(join(ROOT, sub), files);
-files.sort();
+/**
+ * Whether the compiled test `<pkg>/dist/test/<rel>.test.js` still has its source `<pkg>/test/<rel>.test.ts`.
+ * `tsc -b` never deletes outputs, so a test that was moved or deleted keeps its compiled copy in dist/
+ * until a clean build; running that copy would test code that is gone.
+ */
+function hasSource(compiled) {
+  const at = compiled.lastIndexOf('/dist/test/');
+  const stem = join(compiled.slice(0, at), 'test', compiled.slice(at + '/dist/test/'.length)).replace(/\.js$/, '');
+  return existsSync(`${stem}.ts`) || existsSync(`${stem}.tsx`) || existsSync(`${stem}.mts`);
+}
+
+const compiled = [];
+for (const sub of SCAN_ROOTS) collectTests(join(ROOT, sub), compiled);
+const files = compiled.filter(hasSource).sort();
+const orphaned = compiled.filter((f) => !hasSource(f)).sort();
+if (orphaned.length > 0) {
+  console.error(`Not running ${orphaned.length} compiled test(s) whose source is gone (a clean build removes them):`);
+  for (const f of orphaned) console.error(`  ${f.slice(ROOT.length)}`);
+}
 
 if (files.length === 0) {
   console.error('No compiled test files found under dist/test/. Run `npm run build` first.');

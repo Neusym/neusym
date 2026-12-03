@@ -10,6 +10,7 @@ import { SAGA_PORT, type SagaPort, type SagaStatus } from '@neusym/contract-saga
 import { WORKER_ROLE_RE } from '@neusym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
 import { readTaskQueueDepths, WORKERS_PORT, type WorkersPort } from '@neusym/contract-workers';
+import type { AuditVerifyResponse, OperationListResponse } from '@neusym/lib-server-protocol';
 import {
   collectWaitingSnapshot,
   isRetentionTarget,
@@ -82,7 +83,7 @@ export function createAdminRoutes(scope: RouteScope) {
         ...(status ? { status } : {}),
         ...(taskId ? { taskId } : {}),
       });
-      sendJson(res, 200, { operations: list });
+      sendJson(res, 200, { operations: list } satisfies OperationListResponse);
       return;
     },
 
@@ -132,7 +133,7 @@ export function createAdminRoutes(scope: RouteScope) {
         return { tenantId: principal.tenantId, seq: Number(match[1]), hash: match[2]! };
       });
       const verification = await audit.verifyChain(ctx, anchors.length > 0 ? { anchors } : undefined);
-      sendJson(res, 200, { verification, auditChainVerified: verification.valid });
+      sendJson(res, 200, { verification, auditChainVerified: verification.valid } satisfies AuditVerifyResponse);
       return;
     },
 

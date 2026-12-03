@@ -152,6 +152,7 @@
     },
     "apps/tui": {
       "allowImports": [
+        "@neusym/loader",
         "@neusym/server",
         "declared:@neusym/lib-*",
         "node:fs",
@@ -161,7 +162,7 @@
       ],
       "allowNetwork": "from-manifest",
       "allowNonDeterminism": true,
-      "description": "The terminal UI is a client of @neusym/server: it reaches a workspace only through the server's Bearer HTTP API. Its one import of the server is the launcher (main.ts), which opens a workspace and a loopback-only server for a one-process session; every other module imports nothing from neusym but the declared libs it uses (libs/*)."
+      "description": "The terminal UI is a client of @neusym/server: it reaches a workspace only through the server's Bearer HTTP API. Its one import of the server is the launcher (main.ts), which opens a workspace and a loopback-only server for a one-process session, and finds the package folder it resolves that workspace's packages from with @neusym/loader's packageRoot; every other module imports nothing from neusym but the declared libs it uses (libs/*)."
     },
     "apps/builder": {
       "allowImports": [
@@ -217,5 +218,16 @@
     "allowIndexImports": [
       "kits/knowledge/skills/src/skill-md.ts"
     ]
+  },
+  "sourceLayout": {
+    "description": "File-length ceiling for the packages under core/* and apps/* (scripts/ci/kit-layout.mjs checkFileLines, run-check GATE 4c): every src file stays within maxFileLines, or its entry in allowFileLines, which caps it in turn. An allowance names a file still over maxFileLines. apps/server/src/route-policy.ts holds the server's closed route table, which the server matches first-to-last and a reviewer reads as one list of every route's authentication, roles and permission; it is long because the server has many routes, not because it mixes concerns, so it keeps one file under a cap that a new route raises in review.",
+    "packages": [
+      "core/*",
+      "apps/*"
+    ],
+    "maxFileLines": 1000,
+    "allowFileLines": {
+      "apps/server/src/route-policy.ts": 1450
+    }
   }
 }

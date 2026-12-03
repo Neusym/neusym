@@ -142,6 +142,8 @@ describe('@neusym/operator admitOrCreateTask', () => {
         assert.ok(err instanceof TaskAdmissionRejectedError);
         assert.equal(err.code, 'UNKNOWN_PRODUCER');
         assert.equal(err.status, 'rejected_guard');
+        assert.doesNotMatch(err.message, /\.\.$/, 'a reason ending in a period is not doubled');
+        assert.match(err.message, /\.$/);
         return true;
       });
 

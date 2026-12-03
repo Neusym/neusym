@@ -19,6 +19,7 @@
     "@neusym/kernel": "^0.1.0",
     "@neusym/loader": "^0.1.0",
     "@neusym/operator": "^0.1.0",
+    "@neusym/lib-server-protocol": "^0.1.0",
     "@neusym/profiles": "^0.1.0",
     "@neusym/contract-levels": "^0.1.0",
     "@neusym/contract-a2a": "^0.1.0",

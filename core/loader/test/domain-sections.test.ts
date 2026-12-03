@@ -1,31 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import type { KitManifest, WorkspaceConfig } from '@neusym/sdk';
 import { resolveWorkspaceDomain } from '../src/index.js';
-import { domainSectionConsumers, TRANSITIONAL_DOMAIN_SECTION_CONSUMERS } from '../src/domain-sections.js';
-
-const repoRoot = resolve(import.meta.dirname, '../../../..');
-
-/** Every kit manifest in the repository (kits/<section>/<kit>/kit.json). */
-function repoKitManifests(): KitManifest[] {
-  const kitsDir = join(repoRoot, 'kits');
-  const out: KitManifest[] = [];
-  for (const section of readdirSync(kitsDir, { withFileTypes: true })) {
-    if (!section.isDirectory()) continue;
-    for (const kit of readdirSync(join(kitsDir, section.name), { withFileTypes: true })) {
-      if (!kit.isDirectory()) continue;
-      try {
-        out.push(JSON.parse(readFileSync(join(kitsDir, section.name, kit.name, 'kit.json'), 'utf8')) as KitManifest);
-      } catch {
-        // a folder without a kit.json
-      }
-    }
-  }
-  return out;
-}
+import { domainSectionConsumers, type DomainSectionConsumer } from '../src/domain-sections.js';
+import { repoKitManifests } from './repo-kits.js';
 
 function kitManifest(id: string, properties: Record<string, unknown>): KitManifest {
   return {
@@ -54,28 +35,40 @@ function withPack(domain: Record<string, unknown>, files: Record<string, string>
   const workspace: WorkspaceConfig = { level: 'review', profile: 'test', kits: [] };
   return {
     dir,
-    resolve: (options: { kits?: readonly KitManifest[]; loadedKitIds?: ReadonlySet<string>; workspace?: Partial<WorkspaceConfig> } = {}) =>
+    resolve: (options: { kits: readonly KitManifest[]; workspace?: Partial<WorkspaceConfig> }) =>
       resolveWorkspaceDomain({
         workspaceDir: dir,
         workspace: { ...workspace, ...options.workspace },
         packs: [{ manifest: manifest as never, packDir }],
-        ...(options.kits !== undefined ? { kits: options.kits } : {}),
-        ...(options.loadedKitIds !== undefined ? { loadedKitIds: options.loadedKitIds } : {}),
+        kits: options.kits,
       }),
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   };
 }
 
 describe('declarative domain sections go to the kits whose configSchema takes them', () => {
-  it("the transitional table is what the repository's kits declare, no more and no less", () => {
-    // Enterprise kits are not in the open-source tree: there the table is held to the kits it has.
+  it("the repository's kits take the five sections, each by its own config key", () => {
+    // What a workspace loading these kits gets: a kit.json that drops its annotation would leave a
+    // pack's section with no taker, refused at boot.
+    const expected: Omit<DomainSectionConsumer, 'schema'>[] = [
+      { kitId: 'ontology', configKey: 'terms', section: 'ontology', part: 'items', label: 'ontology term', idField: 'canonical', idIgnoresCase: true },
+      { kitId: 'ontology', configKey: 'strictEntityTypes', section: 'ontology', part: 'strictEntityTypes', label: 'domain.ontology entry', idField: 'id', idIgnoresCase: false },
+      { kitId: 'rules', configKey: 'tables', section: 'rules', part: 'items', label: 'declarative rule table', idField: 'id', idIgnoresCase: false },
+      { kitId: 'skills', configKey: 'packages', section: 'skills', part: 'items', label: 'skill package', idField: 'id', idIgnoresCase: false },
+      { kitId: 'skills', configKey: 'markdownPackages', section: 'skills', part: 'markdown', label: 'domain.skills entry', idField: 'id', idIgnoresCase: false },
+      { kitId: 'intake', configKey: 'triggers', section: 'triggers', part: 'items', label: 'intake trigger', idField: 'id', idIgnoresCase: false },
+      { kitId: 'event-router', configKey: 'routes', section: 'eventRoutes', part: 'items', label: 'event-router route', idField: 'id', idIgnoresCase: false },
+    ];
     const manifests = repoKitManifests();
-    const present = new Set(manifests.map((m) => m.id));
     const declared = domainSectionConsumers(manifests).map(({ schema: _schema, ...rest }) => rest);
+    // The open-source export leaves the Enterprise kits out (event-router among them): each kit the
+    // tree has must still declare its sections.
+    const present = expected.filter((c) => manifests.some((k) => k.id === c.kitId));
+    assert.ok(present.some((c) => c.kitId === 'rules'), 'the rules kit is in every edition');
     const sortKey = (c: { kitId: string; configKey: string }) => `${c.kitId}/${c.configKey}`;
     assert.deepEqual(
       [...declared].sort((a, b) => sortKey(a).localeCompare(sortKey(b))),
-      TRANSITIONAL_DOMAIN_SECTION_CONSUMERS.filter((c) => present.has(c.kitId)).sort((a, b) => sortKey(a).localeCompare(sortKey(b)))
+      [...present].sort((a, b) => sortKey(a).localeCompare(sortKey(b)))
     );
   });
 
@@ -111,8 +104,7 @@ describe('declarative domain sections go to the kits whose configSchema takes th
     const pack = withPack({ triggers: [{ id: 't1' }] });
     try {
       assert.throws(() => pack.resolve({ kits: [kitManifest('other', {})] }), /domain\.triggers is configured, but no kit this workspace loads takes it/);
-      // Without manifests, the transitional table names the kit.
-      assert.throws(() => pack.resolve({ loadedKitIds: new Set(['other']) }), /does not load kit "intake"/);
+      assert.throws(() => pack.resolve({ kits: [] }), /domain\.triggers is configured, but no kit this workspace loads takes it/);
     } finally {
       pack.cleanup();
     }
@@ -123,8 +115,6 @@ describe('declarative domain sections go to the kits whose configSchema takes th
     const pack = withPack({ ruleFiles: ['./controls.json'] }, { 'controls.json': JSON.stringify({ tables: [{ id: 'bad', rules: 'not-a-list' }] }) });
     try {
       assert.throws(() => pack.resolve({ kits: [rules] }), /domain\.rules in pack "p" does not fit kit "rules": kitConfigs\.rules\.tables\[0\]/);
-      // The transitional path leaves the shape to the kernel at boot, as before.
-      assert.equal((pack.resolve({ loadedKitIds: new Set(['rules']) }).kitConfigs.rules?.tables as unknown[]).length, 1);
     } finally {
       pack.cleanup();
     }
