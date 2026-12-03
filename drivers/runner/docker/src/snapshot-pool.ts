@@ -127,10 +127,43 @@ function cloneTreeWithStrategy(srcRoot: string, destRoot: string, strategy: Runn
   walk(srcRoot, destRoot);
 }
 
+/** An evicted entry is renamed to `<prefix><pid>-<random>` in the pool, then deleted. */
+const EVICTING_PREFIX = '.evicting-';
+
+/**
+ * Removes a pool entry without ever pulling files out from under a clone in another process: the
+ * entry is renamed away in one step and only then deleted. A clone running from it meanwhile
+ * either finished before the rename, from the whole tree, or fails with ENOENT on its next file
+ * (and starts over from the base folder); deleting in place could instead let it copy a tree with
+ * files already missing and no error.
+ */
+function removePoolEntry(poolDir: string, name: string): void {
+  const away = join(poolDir, `${EVICTING_PREFIX}${process.pid}-${randomBytes(6).toString('hex')}`);
+  try {
+    renameSync(join(poolDir, name), away);
+  } catch {
+    return; // evicted by another process first
+  }
+  try {
+    rmSync(away, { recursive: true, force: true });
+  } catch {
+    // another process's sweep is deleting it too; whatever is left goes in a later sweep
+  }
+}
+
 function evictLruEntries(poolDir: string, keepKey: string, maxEntries: number): void {
   if (!existsSync(poolDir)) return;
   const entries: Array<{ readonly name: string; readonly mtimeMs: number }> = [];
   for (const name of readdirSync(poolDir)) {
+    if (name.startsWith(EVICTING_PREFIX)) {
+      // Left by an eviction that stopped between its rename and its delete.
+      try {
+        rmSync(join(poolDir, name), { recursive: true, force: true });
+      } catch {
+        // being deleted by its evictor right now
+      }
+      continue;
+    }
     if (name === keepKey || name.startsWith('.tmp-')) continue;
     const entryDir = join(poolDir, name);
     try {
@@ -146,7 +179,7 @@ function evictLruEntries(poolDir: string, keepKey: string, maxEntries: number): 
   entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
   const toDrop = entries.length - limit;
   for (let i = 0; i < toDrop; i++) {
-    rmSync(join(poolDir, entries[i]!.name), { recursive: true, force: true });
+    removePoolEntry(poolDir, entries[i]!.name);
   }
 }
 
@@ -180,60 +213,80 @@ export function materializeFromSnapshotPool(
   let entries: readonly RunnerTreeEntry[];
   let digestSha256: string;
 
-  if (existsSync(treeDir) && existsSync(entriesPath) && existsSync(digestPath)) {
-    poolHit = true;
-    entries = JSON.parse(readFileSync(entriesPath, 'utf8')) as RunnerTreeEntry[];
-    digestSha256 = readFileSync(digestPath, 'utf8').trim();
-    try {
-      const now = new Date();
-      utimesSync(digestPath, now, now);
-    } catch {
-      // best-effort LRU touch
-    }
-  } else {
-    const tmpDir = join(options.poolDir, `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
-    const tmpTree = join(tmpDir, 'tree');
-    mkdirSync(tmpTree, { recursive: true });
-    try {
-      entries = snapshotTree(baseDir, tmpTree, {
-        excludeDirs: options.excludeDirs,
-        excludePatterns: options.excludePatterns,
-        ...(options.relativeMountTargets !== undefined ? { relativeMountTargets: options.relativeMountTargets } : {}),
-        ...(options.maxFiles !== undefined ? { maxFiles: options.maxFiles } : {}),
-      });
-      digestSha256 = computeTreeDigest(entries);
-      writeFileSync(join(tmpDir, 'base-entries.json'), JSON.stringify(entries), 'utf8');
-      writeFileSync(join(tmpDir, 'digest.txt'), `${digestSha256}\n`, 'utf8');
-      try {
-        renameSync(tmpDir, entryDir);
-      } catch {
-        // Another concurrent caller populated `entryDir` first; drop our temp dir and reuse theirs.
-        rmSync(tmpDir, { recursive: true, force: true });
-        if (!existsSync(treeDir)) {
-          // Retry once if previous winner was evicted
-          mkdirSync(dirname(entryDir), { recursive: true });
-          const fallbackEntries = snapshotTree(baseDir, destDir, {
-            excludeDirs: options.excludeDirs,
-            excludePatterns: options.excludePatterns,
-            ...(options.relativeMountTargets !== undefined ? { relativeMountTargets: options.relativeMountTargets } : {}),
-            ...(options.maxFiles !== undefined ? { maxFiles: options.maxFiles } : {}),
-          });
-          return {
-            cacheKey,
-            poolHit: false,
-            entries: fallbackEntries,
-            digestSha256: computeTreeDigest(fallbackEntries),
-          };
-        }
-        poolHit = true;
-      }
-    } catch (err) {
-      rmSync(tmpDir, { recursive: true, force: true });
-      throw err;
-    }
-    evictLruEntries(options.poolDir, cacheKey, options.maxEntries);
-  }
+  /** Copies the base folder itself into an emptied `destDir`, bypassing the pool. */
+  const snapshotWithoutPool = (): {
+    readonly cacheKey: string;
+    readonly poolHit: boolean;
+    readonly entries: readonly RunnerTreeEntry[];
+    readonly digestSha256: string;
+  } => {
+    rmSync(destDir, { recursive: true, force: true });
+    mkdirSync(destDir, { recursive: true });
+    const fallbackEntries = snapshotTree(baseDir, destDir, {
+      excludeDirs: options.excludeDirs,
+      excludePatterns: options.excludePatterns,
+      ...(options.relativeMountTargets !== undefined ? { relativeMountTargets: options.relativeMountTargets } : {}),
+      ...(options.maxFiles !== undefined ? { maxFiles: options.maxFiles } : {}),
+    });
+    return {
+      cacheKey,
+      poolHit: false,
+      entries: fallbackEntries,
+      digestSha256: computeTreeDigest(fallbackEntries),
+    };
+  };
 
-  cloneTreeWithStrategy(treeDir, destDir, options.strategy);
+  try {
+    if (existsSync(treeDir) && existsSync(entriesPath) && existsSync(digestPath)) {
+      poolHit = true;
+      entries = JSON.parse(readFileSync(entriesPath, 'utf8')) as RunnerTreeEntry[];
+      digestSha256 = readFileSync(digestPath, 'utf8').trim();
+      try {
+        const now = new Date();
+        utimesSync(digestPath, now, now);
+      } catch {
+        // best-effort LRU touch
+      }
+    } else {
+      const tmpDir = join(options.poolDir, `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
+      const tmpTree = join(tmpDir, 'tree');
+      mkdirSync(tmpTree, { recursive: true });
+      try {
+        entries = snapshotTree(baseDir, tmpTree, {
+          excludeDirs: options.excludeDirs,
+          excludePatterns: options.excludePatterns,
+          ...(options.relativeMountTargets !== undefined ? { relativeMountTargets: options.relativeMountTargets } : {}),
+          ...(options.maxFiles !== undefined ? { maxFiles: options.maxFiles } : {}),
+        });
+        digestSha256 = computeTreeDigest(entries);
+        writeFileSync(join(tmpDir, 'base-entries.json'), JSON.stringify(entries), 'utf8');
+        writeFileSync(join(tmpDir, 'digest.txt'), `${digestSha256}\n`, 'utf8');
+        try {
+          renameSync(tmpDir, entryDir);
+        } catch {
+          // Another concurrent caller populated `entryDir` first; drop our temp dir and reuse theirs.
+          rmSync(tmpDir, { recursive: true, force: true });
+          if (!existsSync(treeDir)) {
+            // Retry once if previous winner was evicted
+            mkdirSync(dirname(entryDir), { recursive: true });
+            return snapshotWithoutPool();
+          }
+          poolHit = true;
+        }
+      } catch (err) {
+        rmSync(tmpDir, { recursive: true, force: true });
+        throw err;
+      }
+      evictLruEntries(options.poolDir, cacheKey, options.maxEntries);
+    }
+
+    cloneTreeWithStrategy(treeDir, destDir, options.strategy);
+  } catch (err) {
+    // Another process evicted the entry while it was read or cloned (an eviction renames the entry
+    // away first, so this shows up as ENOENT, never as a tree with files missing): start over from
+    // the base folder. A base folder that is itself gone fails again, from snapshotTree.
+    if ((err as { code?: unknown } | null)?.code !== 'ENOENT') throw err;
+    return snapshotWithoutPool();
+  }
   return { cacheKey, poolHit, entries, digestSha256 };
 }
