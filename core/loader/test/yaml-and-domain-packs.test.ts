@@ -106,6 +106,21 @@ strings: [yes, no, on, off, 1_000, 0x, 0o8, Truely, nullable, 1.2.3, '0755', "Tr
     assert.throws(() => parseYaml('big: 1e999'), /cannot be held exactly/);
   });
 
+  it('reads a compact sequence item whose content starts further right than the next column', () => {
+    assert.deepEqual(parseYaml('items:\n  -   name: a\n      kind: x\n  -   name: b\n'), {
+      items: [{ name: 'a', kind: 'x' }, { name: 'b' }],
+    });
+    assert.deepEqual(parseYaml('-  a: 1\n   b: 2\n'), [{ a: 1, b: 2 }]);
+    assert.deepEqual(parseYaml('-   - x\n    - y\n- - z\n'), [['x', 'y'], ['z']]);
+    // Keys that do not line up with the first one are still refused.
+    assert.throws(() => parseYaml('-   a: 1\n  b: 2\n'), /line 2/);
+    // A long run of nested compact items reads in linear time.
+    const nested = Array.from({ length: 50_000 }, (_, i) => `- - x${i}`).join('\n');
+    const started = Date.now();
+    assert.equal((parseYaml(nested) as unknown[]).length, 50_000);
+    assert.ok(Date.now() - started < 2_000, `took ${Date.now() - started} ms`);
+  });
+
   it('reads one document: a second document or content after "..." is refused', () => {
     assert.deepEqual(parseYaml('---\na: 1\n...\n'), { a: 1 });
     assert.deepEqual(parseYaml('# head\n---\na: 1\n...\n# tail\n'), { a: 1 });

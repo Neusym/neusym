@@ -636,10 +636,13 @@ export function parseYaml(source: string, fileLabel?: string): unknown {
         items.push(readBlockScalar(rest, seqIndent, line.lineNo));
         continue;
       }
+      // Where the item's content starts: `- a: 1` at seqIndent + 2, `-   a: 1` further right. A compact
+      // mapping's next keys, or a nested compact sequence's next items, line up with it.
+      const contentIndent = seqIndent + (line.text.length - rest.length);
       // Compact sequence item: `- key: value` possibly followed by more mapping entries at indent >= itemIndent
       const colon = findMappingColon(rest);
       if (colon >= 0 && !rest.startsWith('{') && !rest.startsWith('[')) {
-        const itemIndent = seqIndent + 2;
+        const itemIndent = contentIndent;
         const obj: Record<string, unknown> = {};
         const key = parseKeyToken(rest.slice(0, colon), fileLabel, line.lineNo);
         const valText = rest.slice(colon + 1).trim();
@@ -649,15 +652,17 @@ export function parseYaml(source: string, fileLabel?: string): unknown {
         continue;
       }
       if (isSequenceLine(rest)) {
-        // Nested compact sequence `- - item`
-        const nestedIndent = seqIndent + 2;
+        // Nested compact sequence `- - item`: the rest of the line is read again as the first item of
+        // a sequence at its own column, in the slot of the line just taken (not inserted after it,
+        // which shifted every later line and made a long run of such items quadratic).
+        const nestedIndent = contentIndent;
         const synthetic: SourceLine = {
           lineNo: line.lineNo,
           raw: ' '.repeat(nestedIndent) + rest,
           indent: nestedIndent,
           text: rest,
         };
-        lines.splice(idx, 0, synthetic);
+        lines[--idx] = synthetic;
         items.push(parseSequence(nestedIndent, depth + 1));
         continue;
       }
