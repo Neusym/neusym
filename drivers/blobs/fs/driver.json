@@ -18,6 +18,7 @@
     "properties": {
       "rootDir": {
         "type": "string",
+        "x-resolvePath": true,
         "minLength": 1
       },
       "legacyTenantId": {
