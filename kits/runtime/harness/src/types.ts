@@ -1,4 +1,4 @@
-import type { AgentDefRecord, ExecutorStreamEvent, RunManifestRecord } from '@neusym/contract-executor';
+import type { ExecutorStreamEvent, RunManifestRecord } from '@neusym/contract-executor';
 import type { ModelMessage, ModelPrices } from '@neusym/contract-model';
 import type { ToolInvocationResult } from '@neusym/contract-tools';
 import type { RuntimeHandles } from '@neusym/sdk';
@@ -15,25 +15,6 @@ export interface StepPricing {
  * Runs with the same `manifestId` ran the same setup, so outcomes can be compared and grouped by it.
  */
 export type RunManifest = RunManifestRecord;
-
-export interface StoredAgentDefHead {
-  readonly kind: 'head';
-  readonly latestVersion: number;
-}
-
-export interface StoredAgentDefDoc extends AgentDefRecord {
-  readonly kind: 'def';
-}
-
-export interface StoredActiveAgentDefPointer {
-  readonly kind: 'active';
-  readonly pointerName: string;
-  readonly agentDefId: string;
-  readonly version: number;
-  readonly releaseId?: string;
-  readonly activatedAt: string;
-  readonly activatedBy?: string;
-}
 
 /** One tool call of a model turn, as the model proposed it. */
 export interface TurnCall {

@@ -1,5 +1,5 @@
 import { isValidSha256 } from '@neusym/contract-blobs';
-import { CONTEXT_KIND_ATTACHMENT, type ActiveAgentDefPointer, type AgentDefRecord } from '@neusym/contract-executor';
+import { CONTEXT_KIND_ATTACHMENT } from '@neusym/contract-executor';
 import { modelErrorCodeOf } from '@neusym/contract-model';
 import {
   TASK_PROMPT_CONTEXT_KIND,
@@ -10,36 +10,11 @@ import {
 } from '@neusym/contract-tasks';
 import type { ContextItem } from '@neusym/sdk';
 import { STATE_FORMAT } from './constants.js';
-import type {
-  HarnessState,
-  ParsedBlobAttachment,
-  PendingTurn,
-  StoredActiveAgentDefPointer,
-  StoredAgentDefDoc,
-} from './types.js';
-
-export const activeDocIdFor = (name: string): string => `__active__:${name}`;
-export const headDocIdFor = (name: string): string => `__head__:${name}`;
+import type { HarnessState, ParsedBlobAttachment, PendingTurn } from './types.js';
 
 /** A context item that claims to be the task prompt, which only the harness itself adds. */
 export const posesAsPrompt = (item: ContextItem): boolean =>
   item.kind === TASK_PROMPT_CONTEXT_KIND || (typeof item.id === 'string' && item.id.startsWith(TASK_PROMPT_ITEM_ID_PREFIX));
-
-export function toAgentDefRecord(doc: StoredAgentDefDoc): AgentDefRecord {
-  const { kind: _kind, ...record } = doc;
-  return record;
-}
-
-export function toActivePointer(doc: StoredActiveAgentDefPointer): ActiveAgentDefPointer {
-  return {
-    name: doc.pointerName,
-    agentDefId: doc.agentDefId,
-    version: doc.version,
-    ...(doc.releaseId !== undefined ? { releaseId: doc.releaseId } : {}),
-    activatedAt: doc.activatedAt,
-    ...(doc.activatedBy !== undefined ? { activatedBy: doc.activatedBy } : {}),
-  };
-}
 
 export const isPendingTurn = (value: unknown): value is PendingTurn => {
   const turn = value as Partial<PendingTurn> | null;

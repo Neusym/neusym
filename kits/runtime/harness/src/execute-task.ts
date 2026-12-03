@@ -58,6 +58,7 @@ import {
   type ToolObservation,
 } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolInvocationResult, type ToolsPort } from '@neusym/contract-tools';
+import { getRunManifest, pinAgentDefForRun } from '@neusym/lib-kit-helpers';
 import {
   isEffectAllowedAtLevel,
   stableJson,
@@ -67,7 +68,6 @@ import {
   type ContextItem,
   type RuntimeContext,
 } from '@neusym/sdk';
-import { getActiveAgentDef, getAgentDef, getRunManifest, pinRunManifest } from './agent-defs.js';
 import {
   HALT_REQUEUE_LIMIT_EXCEEDED,
   HARNESS_KIT,
@@ -77,6 +77,7 @@ import {
   STEP_SPAN,
 } from './constants.js';
 import { estimateInputTokens, resolveInputTokenEstimate } from './estimate.js';
+import { pinRunManifest } from './run-manifest.js';
 import {
   countTrailing,
   errorField,
@@ -118,66 +119,18 @@ export const executeTask = async (
 
   // Pin the run to its existing manifest (v5-09: an in-flight run keeps its starting agentDef
   // and release across later release promotions), else resolve from task.agentDefId or active.
-  const existingManifest = await getRunManifest(rt, ctx, run.id);
-  let pinnedAgentDef: AgentDefRecord | undefined;
-  let pinnedReleaseId: string | undefined;
-  if (existingManifest) {
-    pinnedReleaseId = existingManifest.releaseId;
-    if (existingManifest.agentDefId !== undefined) {
-      pinnedAgentDef = await getAgentDef(rt, ctx, existingManifest.agentDefId);
-      if (!pinnedAgentDef) {
-        return tasks.transitionTask(ctx, task.id, 'failed', {
-          haltCode: 'AGENT_DEF_NOT_FOUND',
-          haltReason: `Agent definition "${existingManifest.agentDefId}" pinned on run "${run.id}" was not found.`,
-        });
-      }
-    }
-  } else if (task.agentDefId !== undefined) {
-    pinnedAgentDef = await getAgentDef(rt, ctx, task.agentDefId);
-    if (!pinnedAgentDef) {
-      return tasks.transitionTask(ctx, task.id, 'failed', {
-        haltCode: 'AGENT_DEF_NOT_FOUND',
-        haltReason: `Agent definition "${task.agentDefId}" requested by task "${task.id}" was not found.`,
-      });
-    }
-    if ((ctx.mode ?? 'live') === 'live') {
-      const activeNamed = await getActiveAgentDef(rt, ctx, pinnedAgentDef.name);
-      if (activeNamed?.agentDefId === pinnedAgentDef.id) {
-        pinnedReleaseId = activeNamed.releaseId;
-      }
-    }
-  } else {
-    const defaultActive = await getActiveAgentDef(rt, ctx);
-    const releasesPort =
-      (ctx.mode ?? 'live') === 'live' && task.evalTrial === undefined
-        ? handles.getPort<ReleasesPort>(RELEASES_PORT)
-        : undefined;
-    const routed =
-      defaultActive && releasesPort?.resolveActiveTargetForTask
-        ? await releasesPort.resolveActiveTargetForTask(ctx, defaultActive.name, task.id)
-        : undefined;
-    if (routed && routed.target.kind === 'agent_def') {
-      pinnedAgentDef = await getAgentDef(rt, ctx, routed.target.id);
-      if (!pinnedAgentDef) {
-        return tasks.transitionTask(ctx, task.id, 'failed', {
-          haltCode: 'AGENT_DEF_NOT_FOUND',
-          haltReason: `Canary/active agent definition "${routed.target.id}" was not found.`,
-        });
-      }
-      pinnedReleaseId = routed.releaseId;
-    } else if (defaultActive) {
-      pinnedAgentDef = await getAgentDef(rt, ctx, defaultActive.agentDefId);
-      if (!pinnedAgentDef) {
-        return tasks.transitionTask(ctx, task.id, 'failed', {
-          haltCode: 'AGENT_DEF_NOT_FOUND',
-          haltReason: `Active agent definition "${defaultActive.agentDefId}" was not found.`,
-        });
-      }
-      if ((ctx.mode ?? 'live') === 'live') {
-        pinnedReleaseId = defaultActive.releaseId;
-      }
-    }
+  const existingManifest = await getRunManifest(handles.storeFor(ctx), run.id);
+  const pin = await pinAgentDefForRun(handles.storeFor(ctx), ctx, {
+    task,
+    runId: run.id,
+    ...(existingManifest !== undefined ? { pinned: existingManifest } : {}),
+    releases: handles.getPort<ReleasesPort>(RELEASES_PORT),
+  });
+  if (!pin.ok) {
+    return tasks.transitionTask(ctx, task.id, 'failed', { haltCode: 'AGENT_DEF_NOT_FOUND', haltReason: pin.reason });
   }
+  const pinnedAgentDef: AgentDefRecord | undefined = pin.agentDef;
+  const pinnedReleaseId: string | undefined = pin.releaseId;
 
   const effectiveMaxSteps = pinnedAgentDef?.maxSteps ?? maxSteps;
   let step = run.checkpoint.step;
