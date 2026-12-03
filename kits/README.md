@@ -38,7 +38,7 @@ Section folders organize the repository only—kits are always loaded by npm pac
 | `safety` | [`completion-gate`](./safety/completion-gate/README.md) | Built | Apache-2.0 | `draft` | — |
 | `safety` | [`injection-guard`](./safety/injection-guard/README.md) | Built | Apache-2.0 | `review` | — |
 | `safety` | [`reversibility-gate`](./safety/reversibility-gate/README.md) | Built | Apache-2.0 | `execute` | `reversibility@1` |
-| `safety` | [`secrets`](./safety/secrets/README.md) | Built | Apache-2.0 | `review` | `secrets@1` |
+| `safety` | [`secrets`](./safety/secrets/README.md) | Built | Apache-2.0 | `review` | `secrets@1`, `redactor@1` |
 | `safety` | [`tenancy`](./safety/tenancy/README.md) | Built | Apache-2.0 | `review` | `scopes@1`, `dlp@1` |
 | `safety` | [`validators`](./safety/validators/README.md) | Built | Apache-2.0 | `draft` | — |
 | `tools` | [`mcp-bridge`](./tools/mcp-bridge/README.md) | Built | Apache-2.0 | `draft` | — |

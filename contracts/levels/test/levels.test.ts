@@ -30,6 +30,8 @@ describe('@neusym/contract-levels (the platform level policy)', () => {
   it('review needs the read-only safety ports and guard phases', () => {
     const missing = check({ level: 'review' });
     assert.ok(missing.some((d) => d.rule === 'Z5' && d.subject === 'secrets@1'));
+    // The kits that only scrub or check text ask for redactor@1, optionally: a review workspace has one.
+    assert.ok(missing.some((d) => d.rule === 'Z5' && d.subject === 'redactor@1'));
     assert.ok(missing.some((d) => d.rule === 'Z5' && d.subject === phaseSocketKey('action.authorize', 'guard', 'taint')));
   });
 

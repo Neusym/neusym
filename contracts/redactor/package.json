@@ -1,0 +1,36 @@
+{
+  "name": "@neusym/contract-redactor",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./contract.json": "./contract.json"
+  },
+  "description": "Read-only secret redaction: scrubs and detects a tenant's secret values in text and values, without leasing or registering credentials.",
+  "dependencies": {
+    "@neusym/sdk": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "contracts/redactor"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/contracts/redactor#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}
