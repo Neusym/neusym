@@ -344,6 +344,8 @@ async function main(): Promise<void> {
       }
       return opened;
     },
+    onRetireError: (err, generation) =>
+      log.error(`retired workspace generation ${generation} failed to close`, err, { generation }),
   });
   const ws = await supervisor.start();
 
