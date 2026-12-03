@@ -76,7 +76,6 @@ import {
   type GrantStatus,
   type GrantsPort,
 } from '@neusym/contract-grants';
-import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import {
   MEMORY_PORT,
   type MemoryClaimKind,
@@ -136,7 +135,9 @@ import {
   renderWorkOutcomes,
 } from './render.js';
 import {
+  admitOrCreateTask,
   isRetentionTarget,
+  TaskAdmissionRejectedError,
   pruneRetention,
   RETENTION_TARGETS,
   RetentionTargetUnavailableError,
@@ -456,34 +457,34 @@ async function createTask(
     readonly procedureInput?: Readonly<Record<string, unknown>>;
   } = {}
 ): Promise<TaskRecord> {
-  const tasks = requirePort<TasksPort>(session, TASKS_PORT);
-  const intake = session.port<IntakePort>(INTAKE_PORT);
-  const routing = {
-    ...(opts.goalId !== undefined ? { goalId: opts.goalId } : {}),
-    ...(opts.workerRole !== undefined ? { workerRole: opts.workerRole } : {}),
-    ...(opts.agentDefId !== undefined ? { agentDefId: opts.agentDefId } : {}),
-    ...(opts.procedureInput !== undefined ? { procedureInput: opts.procedureInput } : {}),
-  };
-  if (!intake) return tasks.createTask(ctx, { prompt, ...routing });
-  let token = session.cliProducerToken;
-  if (!token) {
-    token = `cli-${ctx.nextId('token')}`;
-    await intake.registerTrustedProducer(ctx, 'cli', token);
+  requirePort<TasksPort>(session, TASKS_PORT);
+  // Through intake when it is loaded (its producer check, admission guards and context stamping), as
+  // the server's POST /tasks does, and through tasks@1 otherwise.
+  try {
+    const { task } = await admitOrCreateTask(
+      session.kernel,
+      ctx,
+      {
+        prompt,
+        ...(opts.goalId !== undefined ? { goalId: opts.goalId } : {}),
+        ...(opts.workerRole !== undefined ? { workerRole: opts.workerRole } : {}),
+        ...(opts.agentDefId !== undefined ? { agentDefId: opts.agentDefId } : {}),
+        ...(opts.procedureInput !== undefined ? { procedureInput: opts.procedureInput } : {}),
+      },
+      { producer: session.taskProducer, ids: { next: (prefix) => ctx.nextId(prefix) }, eventId: ctx.nextId('cli-event') }
+    );
+    return task;
+  } catch (err) {
+    // What intake answered: its code (tasks@1's, when that refused the task input) and its reason.
+    if (err instanceof TaskAdmissionRejectedError) {
+      const why = (err.reason ?? err.status).replace(/\.+$/, '');
+      throw Object.assign(new Error(`Intake did not admit the prompt (${err.code}): ${why}.`, { cause: err }), {
+        code: err.code,
+        status: err.status,
+      });
+    }
+    throw err;
   }
-  const decision = await intake.admit(ctx, {
-    source: 'cli',
-    producerToken: token,
-    eventId: ctx.nextId('cli-event'),
-    declaredTenantId: ctx.tenantId,
-    prompt,
-    ...routing,
-  });
-  if (decision.status !== 'accepted' || decision.taskId === undefined) {
-    throw new Error(`Intake did not admit the prompt: ${decision.status}${decision.code ? ` (${decision.code})` : ''}.`);
-  }
-  const task = await tasks.getTask(ctx, decision.taskId);
-  if (!task) throw new Error(`Admitted task "${decision.taskId}" is missing.`);
-  return task;
 }
 
 /** `neusym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--procedure-input <json|@path>] [--full] [--json]` */
