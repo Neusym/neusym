@@ -77,7 +77,8 @@ describe('@neusym/server closed-table route & error-code policy', () => {
 
   it('registers every HttpError and mapped domain error code across apps/server/src in SERVER_ERROR_CODES', () => {
     const emitted = new Set<string>();
-    const tsFiles = readdirSync(serverSrcDir).filter((name) => name.endsWith('.ts'));
+    // Every module under src/, the route modules in src/routes/ included.
+    const tsFiles = readdirSync(serverSrcDir, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.ts'));
 
     for (const file of tsFiles) {
       const source = readFileSync(join(serverSrcDir, file), 'utf8');
