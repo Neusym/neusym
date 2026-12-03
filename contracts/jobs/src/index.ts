@@ -11,9 +11,11 @@ export const JOBS_PORT = 'jobs@1' as const;
  * so a slow or failing dependency (a model, an embedding service) never holds the event delivery
  * that started the work.
  *
- * Ownership: `registerRunner` returns the only handle that defers into its kind, and only that
- * kind's runner runs its jobs. A kind is registered once per workspace process; registration closes
- * when the provider first runs pending work and when it stops.
+ * Ownership: `registerRunner` returns the token that is the only way to defer into its kind, and
+ * only that kind's runner runs its jobs. A kind is registered once per workspace process;
+ * registration closes when the provider first runs pending work and when it stops. `defer` is a member
+ * of this port and takes the caller's context first, so the kernel checks that context and pins what
+ * only it may say (cause, event depth, clock) before the provider reads the job's origin from it.
  *
  * Trust model: processes that share one store must load the same kit set. A kind is trusted
  * store-wide: whichever process leases a job runs it with the runner that process registered for
@@ -23,6 +25,8 @@ export const JOBS_CONTRACT: PortContract = {
   port: JOBS_PORT,
   kind: 'kit',
   capabilities: contractJson.capabilities,
+  /** None: every member writes or wires, so a guard's Phase 1 calls none of them. */
+  readMembers: contractJson.readMembers,
   description: contractJson.description,
 };
 
@@ -51,14 +55,16 @@ export const CODE_JOB_KIND_INVALID = 'JOB_KIND_INVALID' as const;
 export const CODE_JOB_KIND_TAKEN = 'JOB_KIND_TAKEN' as const;
 /** `registerRunner` after the provider began running pending work, or after it stopped. */
 export const CODE_JOB_REGISTRATION_CLOSED = 'JOB_REGISTRATION_CLOSED' as const;
-/** `defer` on a handle that was released, or whose provider stopped. */
+/** `defer` with a token that was released, or whose provider stopped. */
 export const CODE_JOB_HANDLE_RELEASED = 'JOB_HANDLE_RELEASED' as const;
+/** `defer` or `release` with something `registerRunner` did not return. */
+export const CODE_JOB_TOKEN_INVALID = 'JOB_TOKEN_INVALID' as const;
 /** `defer` with an empty or overlong key, or a payload that is not JSON or is too large. */
 export const CODE_JOB_INPUT_INVALID = 'JOB_INPUT_INVALID' as const;
 
 /**
- * Where a deferred job came from: read from the deferring context after the kernel checked it, never
- * from the payload. Its runner's context is issued from it: the same tenant (the job's) and actor, the
+ * Where a deferred job came from: read from the deferring context as the kernel checked and pinned it
+ * on its way through this port, never from the payload. Its runner's context is issued from it: the same tenant (the job's) and actor, the
  * same trace, session and cause, a capture and a mode no wider, and the depth the deferring handler's
  * own events would have had, so a chain of jobs and events still stops at the kernel's `maxEventDepth`.
  */
@@ -123,35 +129,41 @@ export interface DeferJobResult {
   readonly deduplicated: boolean;
 }
 
-/** What `registerRunner` returns: the only way to defer into its kind. */
-export interface JobHandle<T = unknown> {
+/**
+ * What `registerRunner` returns: an opaque token, the only way to defer into its kind. The provider
+ * recognizes the token object itself, so a copy or a look-alike defers nothing (`JOB_TOKEN_INVALID`).
+ * The type parameter only ties `defer`'s payload to the runner's.
+ */
+export interface JobToken<T = unknown> {
   readonly kind: string;
-  /**
-   * Puts a job of this kind on the queue for the host's workers, with its origin taken from `ctx`.
-   * It writes, so a guard's Phase 1 cannot call it (`PHASE1_WRITE_FORBIDDEN`). Throws
-   * `JOB_HANDLE_RELEASED` once the handle is released or its provider stopped, and
-   * `JOB_INPUT_INVALID` for a bad key or payload. A context this kernel did not issue, or one copied
-   * onto another tenant or actor, is refused as everywhere else.
-   */
-  defer(ctx: RuntimeContext, input: DeferJobInput<T>): Promise<DeferJobResult>;
-  /**
-   * Gives the kind up: `defer` throws from now on and the kind's jobs are no longer leased by this
-   * process (jobs already queued stay queued). A kit calls it from its `stop()`. Idempotent.
-   *
-   * @hostSetup Lifecycle of the registration, not per tenant.
-   */
-  release(): void;
+  /** Never set: carries the payload type. */
+  readonly __payload?: T;
 }
 
 export interface JobsPort {
   /**
-   * Registers the runner for `kind` (`JOB_KIND_PATTERN`: `<kit id>/<name>`) and returns the handle
-   * that defers into it. A kit calls it from its `start()`. Throws `JOB_KIND_INVALID`,
-   * `JOB_KIND_TAKEN` (registered already, in this process: the boot fails rather than one kit taking
-   * over another's jobs) and `JOB_REGISTRATION_CLOSED` (the provider has begun running pending work,
-   * or stopped).
+   * Registers the runner for `kind` (`JOB_KIND_PATTERN`: `<kit id>/<name>`) and returns the token that
+   * defers into it. A kit calls it from its `start()`. Throws `JOB_KIND_INVALID`, `JOB_KIND_TAKEN`
+   * (registered already, in this process: the boot fails rather than one kit taking over another's
+   * jobs) and `JOB_REGISTRATION_CLOSED` (the provider has begun running pending work, or stopped).
    *
    * @hostSetup Registrations are wired while the workspace starts, not per tenant.
    */
-  registerRunner<T = unknown>(kind: string, runner: JobRunner<T>): JobHandle<T>;
+  registerRunner<T = unknown>(kind: string, runner: JobRunner<T>): JobToken<T>;
+  /**
+   * Puts a job of `token`'s kind on the queue for the host's workers, with its origin taken from
+   * `ctx` as the kernel checked and pinned it. A context this kernel did not issue, or one copied onto
+   * another tenant or actor, or widened, is refused as everywhere else; a cause or event depth set on
+   * the copy is replaced by the kernel's own. It writes, so a guard's Phase 1 cannot call it
+   * (`PHASE1_WRITE_FORBIDDEN`). Throws `JOB_TOKEN_INVALID`, `JOB_HANDLE_RELEASED` once the token is
+   * released or the provider stopped, and `JOB_INPUT_INVALID` for a bad key or payload.
+   */
+  defer<T = unknown>(ctx: RuntimeContext, token: JobToken<T>, input: DeferJobInput<T>): Promise<DeferJobResult>;
+  /**
+   * Gives `token`'s kind up: `defer` throws from now on and the kind's jobs are no longer leased by
+   * this process (jobs already queued stay queued). A kit calls it from its `stop()`. Idempotent.
+   *
+   * @hostSetup Lifecycle of the registration, not per tenant.
+   */
+  release(token: JobToken): void;
 }

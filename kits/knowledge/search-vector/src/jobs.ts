@@ -20,7 +20,7 @@ export const docFence = (docId: string): string => `${DOC_FENCE_PREFIX}${sha256H
  * jobs race a handler; without `jobs@1` the embedding runs in the delivery, after the deletion.
  */
 export const fenceOff = async (rt: SearchVectorRuntime, ctx: RuntimeContext, fences: readonly string[]): Promise<void> => {
-  if (rt.jobs.handle === undefined) return;
+  if (rt.jobs.deferral === undefined) return;
   const store = rt.handles.storeFor(ctx);
   for (const fence of new Set(fences)) await store.acquireFence(fence);
 };
@@ -37,10 +37,10 @@ export const embedLater = async (
   fence: string,
   docIds: readonly string[]
 ): Promise<void> => {
-  const handle = rt.jobs.handle;
+  const deferral = rt.jobs.deferral;
   const ids = [...new Set(docIds)];
   if (ids.length === 0) return;
-  if (handle === undefined) {
+  if (deferral === undefined) {
     await syncFromIndexByIds(rt, ctx, ids);
     return;
   }
@@ -50,7 +50,7 @@ export const embedLater = async (
     if (batch.length === 0) return;
     const payload: EmbedJobPayload = { docIds: batch, fence };
     // Keyed by what it embeds: the same documents changing again before the job starts run once.
-    await handle.defer(ctx, { key: sha256Hex(JSON.stringify([fence, batch])), payload });
+    await deferral.port.defer(ctx, deferral.token, { key: sha256Hex(JSON.stringify([fence, batch])), payload });
     batch = [];
     bytes = 0;
   };

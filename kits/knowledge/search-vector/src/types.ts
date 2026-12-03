@@ -1,4 +1,4 @@
-import type { JobHandle } from '@neusym/contract-jobs';
+import type { JobsPort, JobToken } from '@neusym/contract-jobs';
 import type { RuntimeHandles } from '@neusym/sdk';
 
 export interface VectorEmbeddingDoc {
@@ -30,6 +30,9 @@ export interface SearchVectorRuntime {
   readonly minSimilarity: number;
   readonly maxScanDocs: number;
   readonly configuredModel: string | undefined;
-  /** The `jobs@1` handle embeddings are deferred through, set when the kit starts with `jobs@1` bound. */
-  readonly jobs: { handle?: JobHandle<EmbedJobPayload> };
+  /**
+   * `jobs@1` and the token embeddings are deferred with, set when the kit starts with `jobs@1` bound.
+   * The kit defers through the port (context first), so the kernel pins the deferring context.
+   */
+  readonly jobs: { deferral?: { readonly port: JobsPort; readonly token: JobToken<EmbedJobPayload> } };
 }

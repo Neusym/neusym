@@ -60,8 +60,10 @@ export interface WorkerPoolRuntime {
   readonly jobMaxRetryAfterMs: number;
   /** Kinds registered through `jobs@1`, by queue name (`jobs:<kind>`). */
   readonly jobKinds: Map<string, RegisteredJobKind>;
+  /** The registration each token `registerRunner` returned stands for: the token object is the capability. */
+  readonly jobTokens: WeakMap<object, RegisteredJobKind>;
   /** Set once the pool first runs pending work, and when it stops: `registerRunner` is refused after. */
   jobRegistrationClosed: boolean;
-  /** Set when the kit stops: every handle is released. */
+  /** Set when the kit stops: every token is released. */
   stopped: boolean;
 }

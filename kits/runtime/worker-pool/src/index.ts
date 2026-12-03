@@ -82,6 +82,7 @@ export const workerPoolKit: KitDefinition = {
       jobRetryAfterMs,
       jobMaxRetryAfterMs,
       jobKinds: new Map(),
+      jobTokens: new WeakMap(),
       jobRegistrationClosed: false,
       stopped: false,
     };
@@ -91,7 +92,7 @@ export const workerPoolKit: KitDefinition = {
       ports: { [WORKERS_PORT]: workers, [JOBS_PORT]: createJobsPort(rt) },
       events: createWorkerPoolEvents(rt),
       stop() {
-        // Every handle stops deferring; jobs already queued stay for the next start.
+        // Every token stops deferring; jobs already queued stay for the next start.
         stopJobs(rt);
       },
     };

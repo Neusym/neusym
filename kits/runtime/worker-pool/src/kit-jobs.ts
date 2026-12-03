@@ -4,6 +4,7 @@ import {
   CODE_JOB_KIND_INVALID,
   CODE_JOB_KIND_TAKEN,
   CODE_JOB_REGISTRATION_CLOSED,
+  CODE_JOB_TOKEN_INVALID,
   JOB_KIND_PATTERN,
   JOB_QUEUE_PREFIX,
   MAX_JOB_KEY_CHARS,
@@ -11,10 +12,10 @@ import {
   jobQueueFor,
   type DeferJobInput,
   type DeferJobResult,
-  type JobHandle,
   type JobOrigin,
   type JobRunner,
   type JobsPort,
+  type JobToken,
   type KitJobPayload,
 } from '@neusym/contract-jobs';
 import type { JobLease, QueueJob } from '@neusym/contract-queue';
@@ -48,9 +49,11 @@ const otherSlotKey = (queueKey: string): string => `${queueKey.startsWith('0:') 
 const kitJobDocId = (jobId: string): string => `kitjob:${jobId}`;
 
 /**
- * The origin a job's runner continues, read from `ctx` (the copy the kernel checks when the job is
- * enqueued under it). The kernel binds tenant, actor, capture and mode; the rest is what the
- * deferring context carries, refused when it could not have come from the kernel.
+ * The origin a job's runner continues, read from `ctx`: the copy the kernel's facade of this port
+ * checked and pinned before `defer` got it. Tenant, actor, capture and mode are the binding's (or
+ * narrower), and cause and event depth are the kernel's own record (a copy that set them changed
+ * nothing); trace and session are the caller's, as the kernel leaves them. Anything that could not
+ * have come from the kernel is still refused.
  */
 const originOf = (ctx: RuntimeContext): JobOrigin => {
   if (typeof ctx.traceId !== 'string' || ctx.traceId.length === 0) {
@@ -99,7 +102,7 @@ const deferJob = async (
   input: DeferJobInput
 ): Promise<DeferJobResult> => {
   if (entry.released || rt.stopped) {
-    throw codedError(CODE_JOB_HANDLE_RELEASED, `The job handle of "${entry.kind}" was released; it defers nothing.`);
+    throw codedError(CODE_JOB_HANDLE_RELEASED, `The job token of "${entry.kind}" was released; it defers nothing.`);
   }
   const key: unknown = input?.key;
   if (typeof key !== 'string' || key.length === 0 || key.length > MAX_JOB_KEY_CHARS) {
@@ -116,9 +119,8 @@ const deferJob = async (
     throw codedError(CODE_JOB_INPUT_INVALID, `A job payload is at most ${MAX_JOB_PAYLOAD_BYTES} bytes as JSON.`);
   }
   const payload: unknown = JSON.parse(json);
-  // Every field is read once, from one copy: the origin comes from the same copy the kernel checks
-  // when the job is enqueued under it (a context it did not issue, or one copied onto another tenant
-  // or actor, or widened to another mode or a higher capture, is refused there, before anything is kept).
+  // `ctx` is the checked, pinned copy the kernel's facade handed in. It is copied once more, so the
+  // origin and the enqueue below read the same fields.
   const snap: RuntimeContext = { ...ctx };
   const origin = originOf(snap);
   const queuePayload: KitJobPayload = { kind: entry.kind, key };
@@ -161,9 +163,23 @@ const deferJob = async (
   return { jobId: enq.job.id, deduplicated: enq.deduplicated };
 };
 
+/** The registration a token stands for: only the token object `registerRunner` returned is one. */
+const entryOf = (rt: WorkerPoolRuntime, token: unknown): RegisteredJobKind => {
+  const entry = token !== null && typeof token === 'object' ? rt.jobTokens.get(token) : undefined;
+  if (entry === undefined) {
+    throw codedError(CODE_JOB_TOKEN_INVALID, 'Jobs are deferred with the token registerRunner returned, and only with it.');
+  }
+  return entry;
+};
+
+/**
+ * `jobs@1`. Kits reach it through the kernel's facade of this port, which checks and pins the context
+ * `defer` takes first (cause, event depth, clock and ids come from the kernel's record of it) and
+ * passes the token through as is, so the token object stays the capability `registerRunner` handed out.
+ */
 export function createJobsPort(rt: WorkerPoolRuntime): JobsPort {
   return {
-    registerRunner<T>(kind: string, runner: JobRunner<T>): JobHandle<T> {
+    registerRunner<T>(kind: string, runner: JobRunner<T>): JobToken<T> {
       if (rt.jobRegistrationClosed || rt.stopped) {
         throw codedError(
           CODE_JOB_REGISTRATION_CLOSED,
@@ -183,20 +199,25 @@ export function createJobsPort(rt: WorkerPoolRuntime): JobsPort {
       }
       const entry: RegisteredJobKind = { kind, queue, runner: runner as JobRunner<unknown>, released: false };
       rt.jobKinds.set(queue, entry);
-      return Object.freeze({
-        kind,
-        defer: (ctx: RuntimeContext, input: DeferJobInput<T>) => deferJob(rt, entry, ctx, input),
-        release: (): void => {
-          if (entry.released) return;
-          entry.released = true;
-          if (rt.jobKinds.get(queue) === entry) rt.jobKinds.delete(queue);
-        },
-      });
+      const token: JobToken<T> = Object.freeze({ kind });
+      rt.jobTokens.set(token, entry);
+      return token;
+    },
+
+    defer<T>(ctx: RuntimeContext, token: JobToken<T>, input: DeferJobInput<T>): Promise<DeferJobResult> {
+      return deferJob(rt, entryOf(rt, token), ctx, input);
+    },
+
+    release(token: JobToken): void {
+      const entry = entryOf(rt, token);
+      if (entry.released) return;
+      entry.released = true;
+      if (rt.jobKinds.get(entry.queue) === entry) rt.jobKinds.delete(entry.queue);
     },
   };
 }
 
-/** Releases every handle and closes registration, for the kit's `stop()`. */
+/** Releases every token and closes registration, for the kit's `stop()`. */
 export const stopJobs = (rt: WorkerPoolRuntime): void => {
   rt.stopped = true;
   rt.jobRegistrationClosed = true;
@@ -281,7 +302,7 @@ export const runKitJob = async (
     const record = doc?.data;
     if (!record || record.jobId !== job.id || record.queue !== job.queue || record.tenantId !== job.tenantId) {
       doc = undefined;
-      throw codedError('JOB_RECORD_MISSING', `Job "${job.id}" has no jobs@1 record: it was not deferred through a handle, and is not run.`);
+      throw codedError('JOB_RECORD_MISSING', `Job "${job.id}" has no jobs@1 record: it was not deferred through jobs@1, and is not run.`);
     }
     key = record.key;
     const running = await queue.listJobs(lookup, job.queue, { key: otherSlotKey(job.key), status: 'leased' });
