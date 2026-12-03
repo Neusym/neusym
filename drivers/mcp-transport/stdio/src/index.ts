@@ -26,6 +26,8 @@ export const CODE_MCP_SECRET_MISSING = 'MCP_SECRET_MISSING' as const;
 const DEFAULT_SAFE_ENV_KEYS = ['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'SYSTEMROOT'] as const;
 const MAX_LIST_PAGES = 50;
 const MAX_STDERR_BYTES = 4096;
+/** POSIX: the server starts its own process group, so stopping it also stops what it spawned. */
+const GROUP_KILL = process.platform !== 'win32';
 
 export interface StdioMcpServerConfig {
   readonly command: string;
@@ -120,6 +122,9 @@ class StdioMcpSession {
       env: childEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
       shell: false,
+      // A launcher (npx, uvx, a shell script) runs the real server as its own child; in a group
+      // of its own, terminateNow() reaches both.
+      detached: GROUP_KILL,
     });
 
     const maxBytes = spec.maxResponseBytes ?? 4 * 1024 * 1024;
@@ -129,6 +134,18 @@ class StdioMcpSession {
     this.proc.stderr.on('data', (chunk: Buffer) => {
       const next = this.stderrTail + chunk.toString('utf8');
       this.stderrTail = next.length > MAX_STDERR_BYTES ? next.slice(-MAX_STDERR_BYTES) : next;
+    });
+    // A server that closed its stdin (or died) turns the next write into EPIPE, which the stream
+    // emits as 'error'; unhandled, that would crash the host. The server cannot take requests any
+    // more, so the session ends and the next call starts a new one.
+    this.proc.stdin.on('error', (err) => {
+      this.failAll(
+        codedError(
+          CODE_MCP_TRANSPORT_CLOSED,
+          `MCP stdio server "${this.serverName}" stdin failed: ${err.message}`
+        )
+      );
+      this.terminateNow();
     });
     this.proc.on('error', (err) => {
       this.failAll(
@@ -203,18 +220,28 @@ class StdioMcpSession {
     }
   }
 
-  private terminateNow(): void {
+  /** Signals the server's process group (POSIX), or the server alone where there are no groups. */
+  private signal(sig: NodeJS.Signals): void {
+    const pid = this.proc.pid;
+    if (GROUP_KILL && pid !== undefined) {
+      try {
+        process.kill(-pid, sig);
+        return;
+      } catch {
+        // the group is gone; fall back to the process itself
+      }
+    }
     try {
-      this.proc.kill('SIGTERM');
+      this.proc.kill(sig);
     } catch {
       // already exited
     }
+  }
+
+  private terminateNow(): void {
+    this.signal('SIGTERM');
     const force = setTimeout(() => {
-      try {
-        this.proc.kill('SIGKILL');
-      } catch {
-        // already exited
-      }
+      this.signal('SIGKILL');
     }, 500);
     force.unref();
   }
