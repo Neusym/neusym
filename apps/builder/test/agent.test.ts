@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { parseYaml } from '@neusym/loader';
+import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
+import { computeWorkspaceDigestLock, parseYaml } from '@neusym/loader';
 import { BuilderAgent } from '../src/agent.js';
 import { levelBaseline, loadKitCatalog } from '../src/catalog.js';
 import { readDraft } from '../src/draft.js';
@@ -64,6 +65,28 @@ describe('builder environments', () => {
       const plan = await planDraft(readDraft(join(ENV, name)), ROOT);
       assert.ok(plan.ok, `${name}: ${JSON.stringify(plan)}`);
     }
+  });
+
+  it('declare every kit and driver they boot, and the profiles package, in package.json', () => {
+    // Installed, an environment under env/ resolves its packages from the builder's own
+    // node_modules and those above it: npm puts them there only if package.json names them.
+    const pkg = JSON.parse(readFileSync(join(ENV, '..', 'package.json'), 'utf8')) as Record<string, Record<string, string> | undefined>;
+    const declared = new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.peerDependencies ?? {})]);
+    const booted = new Set<string>();
+    for (const name of ['api', 'subscription']) {
+      // The lock lists exactly what a boot loads: each kit, each driver the plan selects, and the
+      // contracts and libs those depend on (which come with them).
+      const lock = computeWorkspaceDigestLock({ workspaceDir: join(ENV, name), levelPolicy: PLATFORM_LEVEL_POLICY, fallbackDirs: [ROOT] });
+      for (const key of Object.keys(lock.packages)) {
+        const pkgName = key.slice(0, key.lastIndexOf('@'));
+        if (pkgName.startsWith('@neusym/kit-') || pkgName.startsWith('@neusym/driver-')) booted.add(pkgName);
+      }
+    }
+    assert.ok(booted.has('@neusym/kit-harness') && booted.has('@neusym/driver-model-claude-cli') && booted.has('@neusym/driver-store-memory'));
+    assert.deepEqual([...booted].filter((p) => !declared.has(p)).sort(), []);
+    // Kits and drivers are peers: the builder never imports them, the loader finds them beside it.
+    assert.deepEqual(Object.keys(pkg.peerDependencies ?? {}).sort(), [...booted].sort());
+    assert.ok(declared.has('@neusym/profiles'), 'profile: test resolves @neusym/profiles');
   });
 });
 

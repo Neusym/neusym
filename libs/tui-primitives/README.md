@@ -2,18 +2,17 @@
 
 Terminal drawing pieces with no I/O of their own, shared by the terminal apps: the operator TUI (`@neusym/tui`) and the environment builder (`@neusym/builder`).
 
-This package is a placeholder. Its index exports nothing yet. These modules of `apps/tui/src` move here:
+A screen is a grid of styled cells, drawn into a fresh grid on every change and diffed against the last frame, so only changed cells are written. Nothing here reads a clock, a file or `process`: an app passes in what it needs (the environment for the color depth, the streams for the terminal).
 
 | Module | What it holds |
 |---|---|
-| `screen.ts` | the cell buffer, styles, colour depth, and the escape codes that draw a frame |
-| `widgets.ts` | boxes, panels, meters, buttons, input lines, dialogs and list rows |
-| `keys.ts` | decoding raw terminal input into keys |
-| `theme.ts` | colours and named styles |
-| `text.ts` | display width, truncation and padding of text with wide characters |
-
-Once they are here, `@neusym/builder` imports them from this package instead of from `@neusym/tui`, so it no longer depends on `@neusym/server` and its contracts through the TUI.
+| `text.ts` | Display width of text with wide and combining characters, truncation, padding, wrapping, sanitizing control and escape characters, durations |
+| `screen.ts` | The cell buffer (`Screen`), styles, rectangles, color depth (`detectColorDepth`, `rgbTo256`), and the escape codes that draw a frame (`renderDiff`, `ENTER_TERMINAL`, `LEAVE_TERMINAL`, cursor) |
+| `theme.ts` | Colors, named styles and status glyphs |
+| `widgets.ts` | Boxes, panels, meters, history bars, switches, buttons, big digits, input lines, dialogs and list rows |
+| `keys.ts` | Decoding raw terminal input into keys: escape sequences, modifiers, bracketed paste, mouse wheel, split reads |
+| `terminal.ts` | `TerminalIo`, the terminal as an app sees it (bytes in, bytes out, a size), and `processTerminal(stdin, stdout)` over the two streams the app passes in |
 
 ## Rules
 
-This is a `libs/*` package (see [ARCHITECTURE.md](../../ARCHITECTURE.md)). It does no I/O: it imports no `node:` module, loads no code at runtime and reads no clock or randomness. The code that owns a real terminal (`processTerminal`, which takes `process.stdin` and `process.stdout`) stays in the app that runs it.
+This is a `libs/*` package (see [ARCHITECTURE.md](../../ARCHITECTURE.md)). It does no I/O: it imports no `node:` module, loads no code at runtime and reads no clock or randomness. `processTerminal` only calls methods of the streams it is handed (`process.stdin` and `process.stdout` in the apps); the app owns them, and tests hand in fakes.

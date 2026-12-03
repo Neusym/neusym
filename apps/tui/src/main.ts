@@ -3,12 +3,13 @@ import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { detectColorDepth, processTerminal } from '@neusym/lib-tui-primitives';
 import { createOperatorServer, openServerWorkspace, type ServerPrincipal } from '@neusym/server';
-import { App, processTerminal } from './app.js';
+import { App } from './app.js';
 import { USAGE, parseTuiArgs } from './args.js';
 import { NeusymClient } from './client.js';
 import { defaultEnvFile, fileEnvStore } from './envstore.js';
-import { detectColorDepth } from './screen.js';
+import { packageRoot } from './package-root.js';
 
 function die(message: string): never {
   process.stderr.write(`${message}\n`);
@@ -46,7 +47,8 @@ export async function main(argv: readonly string[]): Promise<void> {
     client = new NeusymClient({ baseUrl: args.url, token: args.token });
     where = args.url;
   } else {
-    const fallbackRoot = fileURLToPath(new URL('../../../..', import.meta.url));
+    // Kits, drivers and profiles the workspace's own node_modules lack resolve as this package's imports do.
+    const fallbackRoot = packageRoot(import.meta.url, '@neusym/tui');
     const ws = await openServerWorkspace(resolve(args.dir), {
       fallbackRoot,
       onDeliveryIssue: (issue) => log(`event delivery for tenant "${issue.tenantId}" failed${issue.retryInMs !== undefined ? `; retrying in ${issue.retryInMs}ms` : ''}`),

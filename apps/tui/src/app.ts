@@ -1,20 +1,20 @@
+import {
+  ENTER_TERMINAL,
+  HIDE_CURSOR,
+  LEAVE_TERMINAL,
+  flushKeys,
+  parseKeys,
+  renderDiff,
+  showCursor,
+  type ColorDepth,
+  type Screen,
+  type TerminalIo,
+} from '@neusym/lib-tui-primitives';
 import { ApiError, type NeusymClient } from './client.js';
 import type { EnvStore } from './envstore.js';
-import { flushKeys, parseKeys } from './keys.js';
 import { initialModel, budgetScopeId, type DataPatch, type Effect, type Model, type Msg } from './model.js';
-import { ENTER_TERMINAL, HIDE_CURSOR, LEAVE_TERMINAL, renderDiff, showCursor, type ColorDepth, type Screen } from './screen.js';
 import { update } from './update.js';
 import { view } from './views.js';
-
-/** The terminal as the app sees it: bytes in, bytes out, a size. Tests supply a fake. */
-export interface TerminalIo {
-  write(bytes: string): void;
-  size(): { readonly cols: number; readonly rows: number };
-  /** Starts delivering input; returns a function that stops it. */
-  onData(cb: (chunk: string) => void): () => void;
-  onResize(cb: () => void): () => void;
-  setRaw(on: boolean): void;
-}
 
 export interface AppOptions {
   readonly client: NeusymClient;
@@ -336,28 +336,3 @@ export class App {
   }
 }
 
-/** The terminal behind `process.stdin` and `process.stdout`. */
-export function processTerminal(stdin: NodeJS.ReadStream, stdout: NodeJS.WriteStream): TerminalIo {
-  return {
-    write: (bytes) => {
-      stdout.write(bytes);
-    },
-    size: () => ({ cols: stdout.columns ?? 80, rows: stdout.rows ?? 24 }),
-    onData(cb) {
-      const handler = (d: Buffer | string) => cb(typeof d === 'string' ? d : d.toString('utf8'));
-      stdin.on('data', handler);
-      stdin.resume();
-      return () => {
-        stdin.off('data', handler);
-        stdin.pause();
-      };
-    },
-    onResize(cb) {
-      stdout.on('resize', cb);
-      return () => stdout.off('resize', cb);
-    },
-    setRaw(on) {
-      if (stdin.isTTY) stdin.setRawMode(on);
-    },
-  };
-}

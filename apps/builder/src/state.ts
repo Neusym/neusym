@@ -1,4 +1,4 @@
-import type { Key } from '@neusym/tui';
+import type { Key } from '@neusym/lib-tui-primitives';
 import type { AuthorityLevel } from '@neusym/sdk';
 import { LEVELS, levelBaseline, type GrantName, type KitCatalog, type KitInfo } from './catalog.js';
 import { draftKitIds } from './draft.js';

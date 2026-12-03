@@ -15,7 +15,9 @@
   },
   "description": "Full-screen terminal operator UI for @neusym/server: agents, approvals, environments, releases and live events. Zero third-party dependencies.",
   "dependencies": {
-    "@neusym/server": "^0.1.0"
+    "@neusym/server": "^0.1.0",
+    "@neusym/lib-tui-primitives": "^0.1.0",
+    "@neusym/lib-server-protocol": "^0.1.0"
   },
   "devDependencies": {
     "@neusym/contract-approvals": "^0.1.0",

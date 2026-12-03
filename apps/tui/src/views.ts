@@ -1,6 +1,31 @@
-import { Screen, type Rect, type Style } from './screen.js';
-import { BASE_STYLE, COLORS, STYLES, statusLook } from './theme.js';
-import { displayWidth, formatDuration, padEnd, truncate, wrap } from './text.js';
+import {
+  BASE_STYLE,
+  COLORS,
+  STYLES,
+  Screen,
+  barHistory,
+  bigText,
+  bigWidth,
+  box,
+  dialog,
+  displayWidth,
+  formatDuration,
+  inputLine,
+  inset,
+  kv,
+  kvRow,
+  listRow,
+  meter,
+  padEnd,
+  panel,
+  section,
+  statusLook,
+  toggle,
+  truncate,
+  wrap,
+  type Rect,
+  type Style,
+} from '@neusym/lib-tui-primitives';
 import {
   SCREENS,
   budgetView,
@@ -17,7 +42,6 @@ import {
   type ScreenId,
 } from './model.js';
 import { agentChoices, filterCommands, listLength } from './update.js';
-import { barHistory, bigText, bigWidth, box, dialog, inputLine, inset, kv, kvRow, listRow, meter, panel, section, toggle } from './widgets.js';
 
 export const MIN_COLS = 40;
 export const MIN_ROWS = 12;

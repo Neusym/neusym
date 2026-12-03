@@ -3,131 +3,30 @@
  * and nothing else, never touches a kernel, and so sees exactly what the token's roles allow.
  */
 
-export interface TaskRow {
-  readonly id: string;
-  readonly status: string;
-  readonly prompt: string;
-  readonly agentDefId?: string;
-  readonly scopeId?: string;
-  readonly workerRole?: string;
-  readonly goalId?: string;
-  readonly output?: string;
-  readonly haltReason?: string;
-  readonly haltCode?: string;
-  readonly waitingFor?: { readonly kind: string; readonly ref: string };
-  readonly procedureInput?: Readonly<Record<string, unknown>>;
-  readonly createdAt?: string;
-  readonly updatedAt?: string;
-}
-
-/** `GET /approvals/:id/target-state`: the target's current state, its hash, and whether it changed. */
-export interface TargetStateView {
-  readonly state: unknown;
-  readonly hash: string;
-  readonly changed: boolean;
-}
-
-export interface ApprovalRow {
-  readonly id: string;
-  readonly status: string;
-  readonly toolName: string;
-  readonly args?: Readonly<Record<string, unknown>>;
-  readonly taskId?: string;
-  readonly reason?: string;
-  readonly targetStateHash?: string;
-  readonly requiredApprovers?: number;
-  readonly createdAt?: string;
-}
-
-export interface OperationRow {
-  readonly opKey: string;
-  readonly status: string;
-  readonly toolName: string;
-  readonly taskId?: string;
-  readonly errorMessage?: string;
-  readonly createdAt?: string;
-}
-
-export interface ReleaseRow {
-  readonly id: string;
-  readonly name: string;
-  readonly version: number;
-  readonly state: string;
-  readonly canary?: {
-    readonly currentStagePercent?: number;
-    readonly stageSamples?: number;
-    readonly stageFailures?: number;
-  };
-  readonly updatedAt?: string;
-}
-
-export interface AgentDefRow {
-  readonly id: string;
-  readonly name: string;
-  readonly version: number;
-  readonly instructions: string;
-  readonly toolAllowlist?: readonly string[];
-  readonly maxSteps?: number;
-  readonly createdAt?: string;
-}
-
-export interface ActivityRow {
-  readonly taskId: string;
-  readonly status: string;
-  readonly occurredAt: string;
-}
-
-export interface SnapshotView {
-  readonly generatedAt?: string;
-  readonly counts?: Readonly<Record<string, number>>;
-  readonly recentActivity?: readonly ActivityRow[];
-  readonly audit?: { readonly entryCount: number; readonly verified: boolean; readonly chainValid?: boolean };
-}
-
-export interface LedgerView {
-  readonly scopeId: string;
-  readonly limits: {
-    readonly maxCostUsd?: number;
-    readonly maxTokens?: number;
-    readonly maxSteps?: number;
-    readonly maxActions?: number;
-  };
-  readonly usedSteps: number;
-  readonly usedActions: number;
-  readonly usedTokens: number;
-  readonly usedCostUsd: number;
-}
-
-export interface TaskTreeNode {
-  readonly taskId: string;
-  readonly parentTaskId?: string;
-  readonly depth: number;
-  readonly status: string;
-  readonly haltCode?: string;
-  readonly workerRole?: string;
-  readonly agentDefId?: string;
-  readonly createdAt?: string;
-  readonly updatedAt?: string;
-}
-
-export interface TaskTreeView {
-  readonly rootTaskId: string;
-  /** Breadth-first from the root. */
-  readonly nodes: readonly TaskTreeNode[];
-  readonly truncated: boolean;
-}
-
-export interface StreamEvent {
-  readonly seq: number;
-  readonly id?: string;
-  readonly type: string;
-  readonly source?: string;
-  readonly occurredAt: string;
-  readonly taskId?: string;
-  readonly runId?: string;
-  readonly actorId?: string;
-  readonly payload?: Readonly<Record<string, string | number | boolean>>;
-}
+import type {
+  AgentDefCreatedResponse,
+  AgentDefListResponse,
+  AgentDefRow,
+  ApprovalListResponse,
+  ApprovalRow,
+  AuditVerifyResponse,
+  KillSwitchResponse,
+  LedgerResponse,
+  LedgerView,
+  OperationListResponse,
+  OperationRow,
+  ReleaseListResponse,
+  ReleaseRow,
+  SnapshotView,
+  StreamEvent,
+  TargetStateResponse,
+  TargetStateView,
+  TaskCreatedResponse,
+  TaskListResponse,
+  TaskResponse,
+  TaskRow,
+  TaskTreeView,
+} from '@neusym/lib-server-protocol';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -217,7 +116,7 @@ export class NeusymClient {
       json = {};
     }
     if (!res.ok) {
-      // The server answers `{ "error": "<CODE>", "message": "..." }`; a `{ error: { code, message } }` body is read too.
+      // The server answers `{ "error": "<CODE>", "message": "..." }` (ErrorBody); a `{ error: { code, message } }` body is read too.
       const o = (json !== null && typeof json === 'object' ? json : {}) as Record<string, unknown>;
       const nested = (o.error !== null && typeof o.error === 'object' ? o.error : {}) as Record<string, unknown>;
       const code = typeof o.error === 'string' ? o.error : typeof nested.code === 'string' ? nested.code : typeof o.code === 'string' ? o.code : `HTTP_${res.status}`;
@@ -228,7 +127,7 @@ export class NeusymClient {
   }
 
   async tasks(limit = 50): Promise<readonly TaskRow[]> {
-    return (await this.request<{ tasks?: readonly TaskRow[] }>('GET', `/tasks?limit=${limit}`)).tasks ?? [];
+    return (await this.request<Partial<TaskListResponse>>('GET', `/tasks?limit=${limit}`)).tasks ?? [];
   }
 
   async createTask(input: {
@@ -239,11 +138,11 @@ export class NeusymClient {
     readonly procedureInput?: Readonly<Record<string, unknown>>;
     readonly run?: boolean;
   }): Promise<TaskRow> {
-    return (await this.request<{ task: TaskRow }>('POST', '/tasks', input)).task;
+    return (await this.request<TaskCreatedResponse>('POST', '/tasks', input)).task;
   }
 
   async runTask(id: string): Promise<TaskRow> {
-    return (await this.request<{ task: TaskRow }>('POST', `/tasks/${encodeURIComponent(id)}/run`, {})).task;
+    return (await this.request<TaskResponse>('POST', `/tasks/${encodeURIComponent(id)}/run`, {})).task;
   }
 
   async cancelTask(id: string, reason?: string): Promise<void> {
@@ -260,7 +159,7 @@ export class NeusymClient {
   }
 
   async approvals(): Promise<readonly ApprovalRow[]> {
-    return (await this.request<{ approvals?: readonly ApprovalRow[] }>('GET', '/approvals?status=pending')).approvals ?? [];
+    return (await this.request<Partial<ApprovalListResponse>>('GET', '/approvals?status=pending')).approvals ?? [];
   }
 
   /**
@@ -283,7 +182,7 @@ export class NeusymClient {
 
   /** The current state of what an approval's call would change, as the server reads it now. */
   async targetState(approvalId: string): Promise<TargetStateView | undefined> {
-    const body = await this.request<{ targetState?: TargetStateView | null }>(
+    const body = await this.request<Partial<TargetStateResponse>>(
       'GET',
       `/approvals/${encodeURIComponent(approvalId)}/target-state`
     );
@@ -291,7 +190,7 @@ export class NeusymClient {
   }
 
   async operations(): Promise<readonly OperationRow[]> {
-    return (await this.request<{ operations?: readonly OperationRow[] }>('GET', '/operations?status=UNKNOWN')).operations ?? [];
+    return (await this.request<Partial<OperationListResponse>>('GET', '/operations?status=UNKNOWN')).operations ?? [];
   }
 
   async reconcile(opKey: string, status: 'CONFIRMED' | 'REJECTED', note: string): Promise<void> {
@@ -303,7 +202,7 @@ export class NeusymClient {
   }
 
   async releases(): Promise<readonly ReleaseRow[]> {
-    return (await this.request<{ releases?: readonly ReleaseRow[] }>('GET', '/releases')).releases ?? [];
+    return (await this.request<Partial<ReleaseListResponse>>('GET', '/releases')).releases ?? [];
   }
 
   async rollback(name: string, reason: string): Promise<void> {
@@ -311,7 +210,7 @@ export class NeusymClient {
   }
 
   async killSwitch(): Promise<boolean> {
-    return (await this.request<{ enabled?: boolean }>('GET', '/budget/kill-switch')).enabled === true;
+    return (await this.request<Partial<KillSwitchResponse>>('GET', '/budget/kill-switch')).enabled === true;
   }
 
   async setKillSwitch(enabled: boolean, reason: string): Promise<void> {
@@ -319,7 +218,7 @@ export class NeusymClient {
   }
 
   async auditVerify(): Promise<{ readonly ok: boolean; readonly count: number }> {
-    const r = await this.request<{ auditChainVerified?: boolean; verification?: { count?: number } }>('GET', '/audit/verify');
+    const r = await this.request<Partial<AuditVerifyResponse>>('GET', '/audit/verify');
     return { ok: r.auditChainVerified === true, count: r.verification?.count ?? 0 };
   }
 
@@ -329,7 +228,7 @@ export class NeusymClient {
 
   async budgetScope(scopeId: string): Promise<LedgerView | undefined> {
     try {
-      return (await this.request<{ ledger?: LedgerView }>('GET', `/budget/scopes/${encodeURIComponent(scopeId)}`)).ledger;
+      return (await this.request<Partial<LedgerResponse>>('GET', `/budget/scopes/${encodeURIComponent(scopeId)}`)).ledger;
     } catch (err) {
       if (err instanceof ApiError && err.status === 404) return undefined;
       throw err;
@@ -337,7 +236,7 @@ export class NeusymClient {
   }
 
   async agentDefs(): Promise<{ readonly defs: readonly AgentDefRow[]; readonly active: AgentDefRow | undefined }> {
-    const r = await this.request<{ agentDefs?: readonly AgentDefRow[]; active?: AgentDefRow | null }>('GET', '/agent-defs');
+    const r = await this.request<Partial<AgentDefListResponse>>('GET', '/agent-defs');
     return { defs: r.agentDefs ?? [], active: r.active ?? undefined };
   }
 
@@ -347,7 +246,7 @@ export class NeusymClient {
     readonly toolAllowlist?: readonly string[];
     readonly maxSteps?: number;
   }): Promise<AgentDefRow> {
-    return (await this.request<{ agentDef: AgentDefRow }>('POST', '/agent-defs', input)).agentDef;
+    return (await this.request<AgentDefCreatedResponse>('POST', '/agent-defs', input)).agentDef;
   }
 
   /**
