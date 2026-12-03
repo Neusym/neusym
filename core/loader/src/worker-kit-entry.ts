@@ -282,6 +282,14 @@ const pendingW2h = new Map<
  */
 const callScope = new AsyncLocalStorage<string>();
 
+/**
+ * The kit whose call to one of this kit's ports is being handled, across awaits (`handles.callerKitId`).
+ * Only a port call from the host enters it, with the id the host read from the kernel's frame for that
+ * call. It is private to this module, and kit code cannot load `node:async_hooks`, so the kit cannot
+ * enter it with an id of its choosing.
+ */
+const portCaller = new AsyncLocalStorage<string>();
+
 function callHost(op: string, payload: Record<string, unknown>): Promise<unknown> {
   const rpcId = nextW2hId++;
   const scopeToken = callScope.getStore();
@@ -471,6 +479,7 @@ async function bootstrapWorkerKit(): Promise<{
       }
       return createPortProxy(portSpec) as T;
     },
+    callerKitId: () => portCaller.getStore(),
     runGuards: async () => {
       throw new Error('Worker isolate kits cannot run host guard points directly.');
     },
@@ -587,7 +596,10 @@ async function handleHostCall(msg: Record<string, unknown>, rpcId: number): Prom
         throw new Error(`Unknown isolated port method "${String(msg.port)}.${String(msg.member)}".`);
       }
       const ctx = hydrateWorkerContext(msg.ctxMeta as SerializedCtxMeta);
-      result = await fn.call(portImpl, ctx, ...(msg.args as unknown[]));
+      const call = () => fn.call(portImpl, ctx, ...(msg.args as unknown[]));
+      // The host sends the caller only when the kernel named one (a kit's facade); a host's own call
+      // to the port carries none, and the kit reads `undefined`.
+      result = await (typeof msg.callerKitId === 'string' ? portCaller.run(msg.callerKitId, call) : portCaller.exit(call));
     } else if (kind === 'guard') {
       const fn = kitInstance?.guards?.[msg.stage as string];
       if (typeof fn !== 'function') throw new Error(`Unknown isolated guard "${String(msg.stage)}".`);
