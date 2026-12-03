@@ -195,11 +195,17 @@ import { PROMETHEUS_CONTENT_TYPE, ServerMetrics } from './metrics.js';
 import { createMemoryRateLimiter, type RateLimitDecision, type ServerRateLimiter } from './rate-limit.js';
 import { createServerIds, serverSystemClock } from './workspace.js';
 
-export type ServerRole = 'operator' | 'approver' | 'client';
+/** The roles route policies name (`RouteRole`): three in the principal's tenant, and `platform_admin`. */
+export type ServerRole = 'platform_admin' | 'operator' | 'approver' | 'client';
 
 export interface ServerPrincipal {
   readonly tenantId: string;
   readonly actorId: string;
+  /**
+   * `operator`, `approver` and `client` act in `tenantId`. `platform_admin` reaches the routes that act
+   * on the whole process (`POST /workers/drain`, `POST /admin/reload`) and nothing else: a principal
+   * holding it alone is refused every tenant route, the client ones included.
+   */
   readonly roles: readonly ServerRole[];
   /**
    * Optional fine-grained permissions (e.g. `["approvals:read", "approvals:decide"]`).
@@ -263,7 +269,10 @@ export interface ServerRateLimitOptions {
   readonly windowMs?: number;
   /** Maximum requests per bucket within `windowMs` (default: 600). */
   readonly maxRequests?: number;
-  /** Maximum distinct buckets kept in memory (default: 10_000). */
+  /**
+   * Maximum distinct buckets kept in memory of each kind, client address, principal and webhook
+   * (default: 10_000 each); a bucket at its limit is kept while any other can go.
+   */
   readonly maxBuckets?: number;
 }
 
@@ -356,6 +365,12 @@ export interface OperatorServerOptions {
   readonly trustedProxies?: readonly string[];
   /** Session-owner bindings remembered per tenant before the least recently used goes (default 10_000). */
   readonly maxTrackedSessionsPerTenant?: number;
+  /**
+   * Producer tokens the server holds for `POST /events/ingest` callers' own sources (one per tenant
+   * and actor) before the least recently used goes; that caller's next ingest gets a new one
+   * (default 10_000).
+   */
+  readonly maxApiProducerTokens?: number;
   /** HTTP server headersTimeout in ms (default: 15_000). */
   readonly headersTimeoutMs?: number;
   /** HTTP server requestTimeout in ms (default: 60_000). */
@@ -366,6 +381,12 @@ export interface OperatorServerOptions {
   readonly shutdownTimeoutMs?: number;
   /** When true, `GET /.well-known/agent-card.json` is served without Bearer auth (default: false — Bearer required). */
   readonly exposePublicAgentCard?: boolean;
+  /**
+   * The tenant whose agent card `GET /.well-known/agent-card.json` serves without a token. Required
+   * with `exposePublicAgentCard`: a card the `a2a@1` provider keeps per tenant is never one the
+   * server guessed.
+   */
+  readonly publicAgentCardTenantId?: string;
   /** Largest artifact body served by `GET /artifacts/:id/content` in bytes (default: 1_048_576). */
   readonly maxArtifactResponseBytes?: number;
   /**
@@ -783,6 +804,29 @@ function parseBoundedIntParam(
   return n;
 }
 
+/** Starts the source an authenticated `POST /events/ingest` caller ingests under by default. */
+const API_SOURCE_PREFIX = 'api:';
+
+/**
+ * The producer an authenticated `POST /events/ingest` caller ingests as by default: one per tenant
+ * and actor, so two tenants' actors of one name never share a producer or its token. The tenant is
+ * escaped (`:` among others), so no other tenant and actor pair names the same source.
+ */
+function apiSourceOf(principal: { readonly tenantId: string; readonly actorId: string }): string {
+  return `${API_SOURCE_PREFIX}${encodeURIComponent(principal.tenantId)}:${principal.actorId}`;
+}
+
+/** Sets `key` as the most recently used entry of `map`, dropping the least recently used past `max`. */
+function touchBounded<V>(map: Map<string, V>, key: string, value: V, max: number): void {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 function headerValue(req: IncomingMessage, name: string): string | undefined {
   const v = req.headers[name.toLowerCase()];
   if (Array.isArray(v)) return v[0];
@@ -882,6 +926,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'INVALID_DISPUTE':
     case 'INVALID_DISPUTE_CHOICE':
     case 'INVALID_APPROVAL_REQUEST':
+    case 'INVALID_EVENT_ROUTE':
     case 'INVALID_MODEL_ROUTE':
     case 'INVALID_PLAN':
     case 'INVALID_PLAN_CYCLE':
@@ -1002,6 +1047,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   };
   const clock = options.clock ?? serverSystemClock;
   const ids = options.ids ?? createServerIds();
+  const publicAgentCardTenantId = options.publicAgentCardTenantId?.trim() || undefined;
+  if (options.exposePublicAgentCard === true && publicAgentCardTenantId === undefined) {
+    throw new Error('exposePublicAgentCard needs publicAgentCardTenantId: the tenant whose agent card is served without a token.');
+  }
   const replayWindowMs = options.webhookReplayWindowMs ?? DEFAULT_REPLAY_WINDOW_MS;
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const maxPromptChars = Math.max(1, options.maxPromptChars ?? DEFAULT_MAX_PROMPT_CHARS);
@@ -1116,6 +1165,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     if (source.length === 0 || source.includes('.') || source.includes('/')) {
       throw new Error(`Webhook source "${source}" must be a non-empty path segment without "." or "/".`);
     }
+    // Registering a producer replaces the one of that name: a webhook named like an ingest caller's
+    // own source would lose its token the first time that caller ingests, or take the caller's.
+    if (source.startsWith(API_SOURCE_PREFIX)) {
+      throw new Error(`Webhook source "${source}" must not start with "${API_SOURCE_PREFIX}", kept for POST /events/ingest callers.`);
+    }
     if (cfg.workerRole !== undefined && !WORKER_ROLE_RE.test(cfg.workerRole)) {
       throw new Error(
         `Webhook source "${source}" workerRole ${JSON.stringify(cfg.workerRole)} must match ${WORKER_ROLE_RE.source}.`
@@ -1133,14 +1187,21 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       tokenHash: sha256Buf(token.trim()),
       principal,
     }));
-  const validRoles = new Set<ServerRole>(['operator', 'approver', 'client']);
-  /** Per-process producer tokens registered lazily for authenticated `POST /events/ingest` API actors. */
-  const apiProducerTokens = new Map<string, string>();
+  // An identity@1 principal holds `platform_admin` only when the driver grants it (an OIDC roles
+  // claim, mapped with `roleMap`; local-token's `defaultRoles`).
+  const validRoles = new Set<ServerRole>(['platform_admin', 'operator', 'approver', 'client']);
   /**
-   * The sources each `intake@1` instance was given a token for: a reload boots a new kernel whose
-   * intake knows none of them, so a token is registered again on every intake it is used with.
+   * Per-process producer tokens registered lazily for authenticated `POST /events/ingest` API actors,
+   * by source (`apiSourceOf`: one per tenant and actor), least recently used first.
    */
-  const apiProducersRegistered = new WeakMap<IntakePort, Set<string>>();
+  const apiProducerTokens = new Map<string, string>();
+  const MAX_API_PRODUCER_TOKENS = Math.max(1, options.maxApiProducerTokens ?? 10_000);
+  /**
+   * The token each `intake@1` instance was last given for each source: a reload boots a new kernel
+   * whose intake knows none of them, and a source whose token was dropped gets a new one, so a token
+   * is registered again on every intake that does not hold it yet. Bounded like the tokens.
+   */
+  const apiProducersRegistered = new WeakMap<IntakePort, Map<string, string>>();
 
   // Authenticated session ownership (§7 #17): tenantId -> sessionId -> actorId. review #21: bounded
   // per tenant and evicted least-recently-used within it, so one tenant's traffic never evicts
@@ -1349,6 +1410,16 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const requireRole = (principal: ServerPrincipal, allowed: readonly ServerRole[]): void => {
     if (!principal.roles.some((r) => allowed.includes(r))) {
       throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" lacks required role (${allowed.join(' or ')}).`);
+    }
+  };
+
+  /**
+   * A route open to any principal of a tenant (a client route) still wants a tenant role, or none (a
+   * plain client): a principal that holds `platform_admin` alone is not its tenant's client.
+   */
+  const requireTenantPrincipal = (principal: ServerPrincipal): void => {
+    if (principal.roles.length > 0 && principal.roles.every((r) => r === 'platform_admin')) {
+      throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" holds no role in tenant "${principal.tenantId}".`);
     }
   };
 
@@ -1787,7 +1858,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         return;
       }
       if (policy.auth === 'webhook_hmac') {
-        await checkRateLimit(`webhook:${params.source!}:${clientIp}`, req, res);
+        // A source no webhook is configured as shares one bucket per client: the path names it, so
+        // keying on it would let a client make itself a fresh bucket with every request.
+        const source = Object.hasOwn(webhooks, params.source!) ? params.source! : '';
+        await checkRateLimit(`webhook:${source}:${clientIp}`, req, res);
         await handleWebhook(req, res, params.source!);
         return;
       }
@@ -1795,10 +1869,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       // Apply IP-level guard before auth so unauthenticated floods cannot hammer JWKS/token checks,
       // then apply a principal-scoped bucket once authenticated.
       await checkRateLimit(`ip:${clientIp}`, req, res);
-      if (policy.id === 'a2a.agent_card' && options.exposePublicAgentCard === true && !req.headers.authorization) {
+      if (
+        policy.id === 'a2a.agent_card' &&
+        options.exposePublicAgentCard === true &&
+        publicAgentCardTenantId !== undefined &&
+        !req.headers.authorization
+      ) {
         const a2a = kernel.getPort<A2aPort>(A2A_PORT);
         if (!a2a) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${A2A_PORT}" is not loaded.`);
-        const card = await a2a.getAgentCard(kernel.createContext({ tenantId: 'default', actorId: 'public' }));
+        const card = await a2a.getAgentCard(kernel.createContext({ tenantId: publicAgentCardTenantId, actorId: 'public' }));
         sendJson(res, 200, card);
         return;
       }
@@ -1806,6 +1885,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       await checkRateLimit(`principal:${principal.tenantId}:${principal.actorId}`, req, res);
       if (policy.roles && policy.roles.length > 0) {
         requireRole(principal, policy.roles);
+      } else {
+        requireTenantPrincipal(principal);
       }
       requirePermissions(principal, policy);
 
@@ -5118,23 +5199,24 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         if (!eventType || !eventId) {
           throw new HttpError(400, 'INVALID_EVENT', 'Fields "eventId" and "eventType" must be non-empty strings.');
         }
-        const defaultApiSource = `api:${principal.actorId}`;
+        const defaultApiSource = apiSourceOf(principal);
         const source =
           typeof body.source === 'string' && body.source.trim().length > 0 ? body.source.trim() : defaultApiSource;
         let producerToken = typeof body.producerToken === 'string' ? body.producerToken : undefined;
         if (producerToken === undefined && source === defaultApiSource) {
-          // Authenticated operator ingesting under their own `api:<actorId>` source uses a server-bound token.
+          // Authenticated operator ingesting under their own `api:<tenant>:<actorId>` source uses a
+          // server-bound token, registered for their tenant only.
           const tok = apiProducerTokens.get(source) ?? randomBytes(24).toString('hex');
-          apiProducerTokens.set(source, tok);
+          touchBounded(apiProducerTokens, source, tok, MAX_API_PRODUCER_TOKENS);
           let registered = apiProducersRegistered.get(intake);
           if (registered === undefined) {
-            registered = new Set();
+            registered = new Map();
             apiProducersRegistered.set(intake, registered);
           }
-          if (!registered.has(source)) {
-            intake.registerTrustedProducer(source, tok);
-            registered.add(source);
+          if (registered.get(source) !== tok) {
+            intake.registerTrustedProducer(source, tok, { tenantIds: [principal.tenantId] });
           }
+          touchBounded(registered, source, tok, MAX_API_PRODUCER_TOKENS);
           producerToken = tok;
         }
         const intentKey =
@@ -5215,12 +5297,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           );
         }
         const ctx = makeContext(principal, req);
-        try {
-          const route = await router.registerRoute(ctx, body as unknown as EventRouteDefinition);
-          sendJson(res, 201, { route });
-        } catch (err) {
-          throw new HttpError(400, 'INVALID_EVENT_ROUTE', err instanceof Error ? err.message : String(err));
-        }
+        // A route the kit refuses is `400 INVALID_EVENT_ROUTE` with its reason (mapDomainError); any
+        // other failure, such as the store's, is a 500 whose message the client never sees.
+        const route = await router.registerRoute(ctx, body as unknown as EventRouteDefinition);
+        sendJson(res, 201, { route });
         return;
       }
 
@@ -5278,12 +5358,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             kits: outcome.kits,
           });
           return;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
+        } catch {
+          // The cause names files, packages or a driver's error: it goes to the host's log (neusym-server
+          // logs it in `reloadWorkspace`), never to the client.
           throw new HttpError(
             400,
             'RELOAD_FAILED',
-            `Workspace hot-reload failed cleanly; previous generation remains active: ${msg}`
+            'Workspace hot-reload failed cleanly; previous generation remains active.'
           );
         }
       }

@@ -61,6 +61,38 @@ export function assertServerAuthConfigured(input: {
   }
 }
 
+/**
+ * The static Bearer tokens `neusym-server` takes from its environment. `NEUSYM_OPERATOR_TOKEN` signs in
+ * actor `operator` of tenant `tenantId` with roles `operator`, `approver` and `client`.
+ * `NEUSYM_PLATFORM_ADMIN_TOKEN` signs in actor `platform-admin` with role `platform_admin` alone: the
+ * routes that act on the whole process (`POST /workers/drain`, `POST /admin/reload`) and nothing else.
+ * Without it the operator token holds `platform_admin` too, as a server for one tenant wants; a server
+ * several tenants share sets it, so no tenant's operator can drain or reload the others' workspace.
+ */
+export function staticServerTokens(input: {
+  readonly operatorToken?: string;
+  readonly platformAdminToken?: string;
+  readonly tenantId: string;
+}): Readonly<Record<string, ServerPrincipal>> {
+  const operatorToken = input.operatorToken?.trim() || undefined;
+  const platformAdminToken = input.platformAdminToken?.trim() || undefined;
+  if (operatorToken !== undefined && operatorToken === platformAdminToken) {
+    throw new Error('NEUSYM_PLATFORM_ADMIN_TOKEN must differ from NEUSYM_OPERATOR_TOKEN.');
+  }
+  const tokens: Record<string, ServerPrincipal> = {};
+  if (operatorToken !== undefined) {
+    tokens[operatorToken] = {
+      tenantId: input.tenantId,
+      actorId: 'operator',
+      roles: platformAdminToken === undefined ? ['operator', 'approver', 'client', 'platform_admin'] : ['operator', 'approver', 'client'],
+    };
+  }
+  if (platformAdminToken !== undefined) {
+    tokens[platformAdminToken] = { tenantId: input.tenantId, actorId: 'platform-admin', roles: ['platform_admin'] };
+  }
+  return tokens;
+}
+
 /** Validates a parsed webhooks object mapping `:source` names to `WebhookSourceConfig` entries. */
 export function normalizeWebhookConfig(
   parsed: unknown,
@@ -73,6 +105,9 @@ export function normalizeWebhookConfig(
   for (const [source, value] of Object.entries(parsed as Record<string, unknown>)) {
     if (source.length === 0 || source.includes('.') || source.includes('/')) {
       throw new Error(`Webhook source "${source}" must be a non-empty path segment without "." or "/".`);
+    }
+    if (source.startsWith('api:')) {
+      throw new Error(`Webhook source "${source}" must not start with "api:", kept for POST /events/ingest callers.`);
     }
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
       throw new Error(`Webhook source "${source}" configuration must be an object.`);
@@ -251,6 +286,14 @@ async function main(): Promise<void> {
   const webhooksFile = webhooksIdx >= 0 ? args[webhooksIdx + 1] : undefined;
 
   const tenantId = process.env.NEUSYM_TENANT_ID ?? 'default';
+  // The static tokens are read before the workspace boots too: a bad pair stops the start with nothing to close.
+  const token = process.env.NEUSYM_OPERATOR_TOKEN?.trim();
+  let tokens: Readonly<Record<string, ServerPrincipal>>;
+  try {
+    tokens = staticServerTokens({ operatorToken: token, platformAdminToken: process.env.NEUSYM_PLATFORM_ADMIN_TOKEN, tenantId });
+  } catch (err) {
+    failStart(messageOf(err), err);
+  }
 
   // Webhook sources are read before the workspace boots: a bad file stops the start with nothing to close.
   let webhooks: Readonly<Record<string, WebhookSourceConfig>> | undefined;
@@ -304,7 +347,6 @@ async function main(): Promise<void> {
   });
   const ws = await supervisor.start();
 
-  const token = process.env.NEUSYM_OPERATOR_TOKEN?.trim();
   const identity = ws.kernel.getPort<IdentityDriver>(IDENTITY_PORT);
   try {
     assertServerAuthConfigured({
@@ -317,10 +359,6 @@ async function main(): Promise<void> {
     await supervisor.close();
     failStart(messageOf(err), err);
   }
-
-  const tokens: Record<string, ServerPrincipal> = token
-    ? { [token]: { tenantId, actorId: 'operator', roles: ['operator', 'approver', 'client'] } }
-    : {};
 
   const reloadWorkspace = async () => {
     try {

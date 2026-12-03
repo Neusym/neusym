@@ -7,7 +7,7 @@ import { createOperatorServer, openServerWorkspace } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
-function createTempWorkspace(): string {
+function createTempWorkspace(extraKits: readonly string[] = [], contextIssuer: readonly string[] = []): string {
   const dir = mkdtempSync(join(tmpdir(), 'neusym-rbac-'));
   writeFileSync(
     join(dir, 'workspace.json'),
@@ -34,8 +34,9 @@ function createTempWorkspace(): string {
           '@neusym/kit-operation-journal@0.1.0',
           '@neusym/kit-audit-ledger@0.1.0',
           '@neusym/kit-approvals@0.1.0',
+          ...extraKits,
         ],
-        grants: { systemStore: ['tenancy'] },
+        grants: { systemStore: ['tenancy'], ...(contextIssuer.length > 0 ? { contextIssuer } : {}) },
       },
       null,
       2
@@ -119,6 +120,57 @@ describe('Fine-Grained RBAC Permissions', () => {
         const gone = await fetch(`${bound.url}${path}`);
         assert.equal(gone.status, 404, `${path} is not a route`);
         assert.equal(((await gone.json()) as { error?: string }).error, 'NOT_FOUND');
+      }
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the process-wide routes for platform_admin, and platform_admin out of every tenant route', async () => {
+    const wsDir = createTempWorkspace(['@neusym/kit-worker-pool@0.1.0'], ['worker-pool']);
+    const ws = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot });
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      tokens: {
+        // Tenant t-1's operator, holding every tenant role, of a server that also serves t-2.
+        'tenant-op': { tenantId: 't-1', actorId: 'ops', roles: ['operator', 'approver', 'client'] },
+        'other-tenant-op': { tenantId: 't-2', actorId: 'ops', roles: ['operator'] },
+        'platform-admin': { tenantId: 't-1', actorId: 'platform-admin', roles: ['platform_admin'] },
+      },
+    });
+    const bound = await srv.listen(0, '127.0.0.1');
+    const call = (method: 'GET' | 'POST', path: string, token: string, body?: unknown) =>
+      fetch(`${bound.url}${path}`, {
+        method,
+        headers: { authorization: `Bearer ${token}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+    try {
+      // No tenant's operator stops the workers of the whole process.
+      for (const token of ['tenant-op', 'other-tenant-op']) {
+        const drain = await call('POST', '/workers/drain', token, { timeoutMs: 0 });
+        assert.equal(drain.status, 403, token);
+        assert.equal(((await drain.json()) as { error?: string }).error, 'FORBIDDEN');
+      }
+      // Its tenant routes still work.
+      assert.equal((await call('POST', '/workers/run-pending', 'tenant-op')).status, 200);
+
+      // The platform admin drains them...
+      const drained = await call('POST', '/workers/drain', 'platform-admin', { timeoutMs: 0 });
+      assert.equal(drained.status, 200, await drained.clone().text());
+
+      // ...but is no tenant's operator, approver or client: not even the client routes take it.
+      for (const [method, path, body] of [
+        ['GET', '/tasks', undefined],
+        ['POST', '/tasks', { prompt: 'as the platform admin' }],
+        ['GET', '/approvals', undefined],
+        ['POST', '/workers/run-pending', undefined],
+      ] as const) {
+        const res = await call(method, path, 'platform-admin', body);
+        assert.equal(res.status, 403, `${method} ${path}`);
+        assert.equal(((await res.json()) as { error?: string }).error, 'FORBIDDEN', `${method} ${path}`);
       }
     } finally {
       await srv.close();

@@ -4,9 +4,11 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { INTAKE_PORT, type IntakePort, type TrustedProducerOptions } from '@neusym/contract-intake';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import type { Kernel } from '@neusym/kernel';
 import { KernelSupervisor } from '@neusym/loader';
-import { createOperatorServer, openServerWorkspace } from '../src/index.js';
+import { createOperatorServer, openServerWorkspace, parseWebhookConfig } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
@@ -48,7 +50,7 @@ function writeWorkspace(dir: string, extraKits: readonly string[] = [], profile 
 }
 
 describe('Zero-Downtime KernelSupervisor & POST /admin/reload', () => {
-  it('hot-reloads added kits with zero dropped requests, preserves active generation on invalid shadow config, and enforces RBAC admin:reload', async () => {
+  it('hot-reloads added kits with zero dropped requests, preserves active generation on invalid shadow config, and enforces platform_admin and admin:reload', async () => {
     const wsDir = mkdtempSync(join(tmpdir(), 'neusym-hot-reload-'));
     writeWorkspace(wsDir);
 
@@ -65,12 +67,17 @@ describe('Zero-Downtime KernelSupervisor & POST /admin/reload', () => {
         'admin-op': {
           tenantId: 't-reload',
           actorId: 'ops-admin',
-          roles: ['operator'],
+          roles: ['operator', 'platform_admin'],
+        },
+        'tenant-op': {
+          tenantId: 't-reload',
+          actorId: 'ops-tenant',
+          roles: ['operator', 'approver', 'client'],
         },
         'scoped-readonly': {
           tenantId: 't-reload',
           actorId: 'ops-ro',
-          roles: ['operator'],
+          roles: ['platform_admin'],
           permissions: ['tasks:read'],
         },
       },
@@ -78,6 +85,15 @@ describe('Zero-Downtime KernelSupervisor & POST /admin/reload', () => {
     const bound = await srv.listen(0, '127.0.0.1');
 
     try {
+      // 0. A tenant's operator cannot reload the workspace every tenant runs on: that is a platform admin's.
+      const tenantReload = await fetch(`${bound.url}/admin/reload`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tenant-op' },
+      });
+      assert.equal(tenantReload.status, 403);
+      assert.equal(((await tenantReload.json()) as { error?: string }).error, 'FORBIDDEN');
+      assert.equal(supervisor.generation, 1);
+
       // 1. Scoped token lacking `admin:reload` is denied with 403 INSUFFICIENT_PERMISSIONS
       const deniedReload = await fetch(`${bound.url}/admin/reload`, {
         method: 'POST',
@@ -214,7 +230,7 @@ describe('a reload while work is running', () => {
     }
   });
 
-  it('an operator ingesting under its own api:<actor> source is still trusted after a reload', async () => {
+  it('an operator ingesting under its own api:<tenant>:<actor> source is still trusted after a reload', async () => {
     const wsDir = mkdtempSync(join(tmpdir(), 'neusym-reload-ingest-'));
     writeWorkspace(wsDir);
     const supervisor = new KernelSupervisor({
@@ -297,5 +313,144 @@ describe('a reload while work is running', () => {
       await supervisor.close();
       rmSync(wsDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('POST /events/ingest under the caller\'s own source', () => {
+  /** The kernel, with its intake@1 recording each producer the server registers. */
+  function recordingIntake(kernel: Kernel) {
+    const registered: { producerId: string; token: string; options?: TrustedProducerOptions }[] = [];
+    const real = kernel.getPort<IntakePort>(INTAKE_PORT)!;
+    const intake = new Proxy(real, {
+      get(target, prop) {
+        if (prop === 'registerTrustedProducer') {
+          return (producerId: string, token: string, options?: TrustedProducerOptions) => {
+            registered.push({ producerId, token, ...(options !== undefined ? { options } : {}) });
+            target.registerTrustedProducer(producerId, token, options);
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    const wrapped = new Proxy(kernel, {
+      get(target, prop) {
+        if (prop === 'getPort') return (port: string) => (port === INTAKE_PORT ? intake : target.getPort(port));
+        const value: unknown = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+      },
+    });
+    return { kernel: wrapped, real, registered };
+  }
+
+  it('gives each tenant\'s actor a producer and token of its own, good in that tenant only', async () => {
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-ingest-tenants-'));
+    writeWorkspace(wsDir);
+    const ws = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot });
+    const { kernel, real, registered } = recordingIntake(ws.kernel);
+    const srv = createOperatorServer({
+      kernel,
+      // One actor name in two tenants (an OIDC `sub` both providers issue, say), and a tenant id with a ':'.
+      tokens: {
+        a: { tenantId: 't-a', actorId: 'ops', roles: ['operator'] },
+        b: { tenantId: 't-b', actorId: 'ops', roles: ['operator'] },
+        c: { tenantId: 't-a:ops', actorId: 'x', roles: ['operator'] },
+      },
+    });
+    const bound = await srv.listen(0, '127.0.0.1');
+    const ingest = async (token: string, body: Record<string, unknown>) => {
+      const res = await fetch(`${bound.url}/events/ingest`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ eventType: 'sync.completed', payload: { n: 1 }, ...body }),
+      });
+      return { status: res.status, body: (await res.json()) as { source?: string; error?: string } };
+    };
+    try {
+      const fromA = await ingest('a', { eventId: 'e1' });
+      const fromB = await ingest('b', { eventId: 'e1' });
+      const fromC = await ingest('c', { eventId: 'e1' });
+      assert.deepEqual([fromA.status, fromA.body.source], [202, 'api:t-a:ops']);
+      assert.deepEqual([fromB.status, fromB.body.source], [202, 'api:t-b:ops']);
+      assert.deepEqual([fromC.status, fromC.body.source], [202, 'api:t-a%3Aops:x']);
+      assert.deepEqual(
+        registered.map((r) => [r.producerId, r.options?.tenantIds]),
+        [
+          ['api:t-a:ops', ['t-a']],
+          ['api:t-b:ops', ['t-b']],
+          ['api:t-a%3Aops:x', ['t-a:ops']],
+        ]
+      );
+      assert.equal(new Set(registered.map((r) => r.token)).size, 3, 'three tokens');
+
+      // Tenant b's operator cannot ingest as tenant a's producer...
+      const spoof = await ingest('b', { eventId: 'e2', source: 'api:t-a:ops' });
+      assert.equal(spoof.status, 403);
+      // ...nor would tenant a's token prove anything in tenant b.
+      const aToken = registered[0]!.token;
+      const inB = await real.ingestEvent(ws.kernel.createContext({ tenantId: 't-b', actorId: 'ops' }), {
+        source: 'api:t-a:ops',
+        eventId: 'e3',
+        eventType: 'sync.completed',
+        declaredTenantId: 't-b',
+        producerToken: aToken,
+      });
+      assert.equal(inB.status, 'rejected_guard');
+      assert.equal(inB.code, 'UNKNOWN_PRODUCER');
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a bounded number of producer tokens, and a caller whose token was dropped gets a new one', async () => {
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-ingest-bound-'));
+    writeWorkspace(wsDir);
+    const ws = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot });
+    const { kernel, registered } = recordingIntake(ws.kernel);
+    const srv = createOperatorServer({
+      kernel,
+      maxApiProducerTokens: 1,
+      tokens: {
+        one: { tenantId: 't1', actorId: 'one', roles: ['operator'] },
+        two: { tenantId: 't1', actorId: 'two', roles: ['operator'] },
+      },
+    });
+    const bound = await srv.listen(0, '127.0.0.1');
+    const ingest = async (token: string, eventId: string) =>
+      (
+        await fetch(`${bound.url}/events/ingest`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ eventId, eventType: 'sync.completed' }),
+        })
+      ).status;
+    try {
+      assert.equal(await ingest('one', 'e1'), 202);
+      assert.equal(await ingest('one', 'e2'), 202);
+      assert.equal(registered.length, 1, 'a kept token is registered once');
+      assert.equal(await ingest('two', 'e3'), 202);
+      // "one"'s token was dropped for "two"'s: its next ingest registers a new one, and is trusted.
+      assert.equal(await ingest('one', 'e4'), 202);
+      assert.deepEqual(
+        registered.map((r) => r.producerId),
+        ['api:t1:one', 'api:t1:two', 'api:t1:one']
+      );
+      assert.notEqual(registered[2]!.token, registered[0]!.token);
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a webhook source named like an ingest caller\'s own source', () => {
+    const kernel = {} as Kernel;
+    assert.throws(
+      () => createOperatorServer({ kernel, webhooks: { 'api:t1:ops': { secret: 's', tenantId: 't1', producerToken: 'p' } } }),
+      /must not start with "api:"/
+    );
+    assert.throws(() => parseWebhookConfig(JSON.stringify({ 'api:x': { producerToken: 'p' } }), 'default'), /must not start with "api:"/);
   });
 });
