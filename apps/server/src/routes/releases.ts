@@ -20,6 +20,7 @@ import {
 } from '@neusym/contract-releases';
 import { type DeclarativeRule, RULES_PORT, type RulesPort } from '@neusym/contract-rules';
 import { SKILLS_PORT, type SkillScriptSpec, type SkillsPort } from '@neusym/contract-skills';
+import type { AgentDefCreatedResponse, AgentDefListResponse, ReleaseListResponse } from '@neusym/lib-server-protocol';
 import { assertReleaseGateAllowsDirectActivation } from '@neusym/operator';
 import { HttpError, parseJsonBody, readRawBody, sendJson } from '../http.js';
 import type { RouteHandlers, RouteScope } from './scope.js';
@@ -217,7 +218,7 @@ export function createReleaseRoutes(scope: RouteScope) {
         ...(name ? { name } : {}),
         ...(stateRaw ? { state: stateRaw as ReleaseState } : {}),
       });
-      sendJson(res, 200, { releases: list });
+      sendJson(res, 200, { releases: list } satisfies ReleaseListResponse);
       return;
     },
 
@@ -643,7 +644,7 @@ export function createReleaseRoutes(scope: RouteScope) {
       const ctx = makeContext(principal, req);
       const agentDefs = await executor.listAgentDefs(ctx, name);
       const active = await executor.getActiveAgentDef(ctx, name);
-      sendJson(res, 200, { agentDefs, active: active ?? null });
+      sendJson(res, 200, { agentDefs, active: active ?? null } satisfies AgentDefListResponse);
       return;
     },
 
@@ -692,7 +693,7 @@ export function createReleaseRoutes(scope: RouteScope) {
             })
           : undefined;
       await kernel.settleEvents();
-      sendJson(res, 201, { agentDef, ...(active ? { active } : {}) });
+      sendJson(res, 201, { agentDef, ...(active ? { active } : {}) } satisfies AgentDefCreatedResponse);
       return;
     },
 

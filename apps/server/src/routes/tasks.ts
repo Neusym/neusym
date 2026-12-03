@@ -25,6 +25,7 @@ import {
   WORKER_ROLE_RE,
 } from '@neusym/contract-tasks';
 import { WORKSPACE_UI_PORT, type WorkspaceTaskTreeNode, type WorkspaceUiPort } from '@neusym/contract-workspace-ui';
+import type { TaskCreatedResponse, TaskListResponse, TaskResponse } from '@neusym/lib-server-protocol';
 import { admitOrCreateTask, TaskAdmissionRejectedError } from '@neusym/operator';
 import {
   headerValue,
@@ -111,7 +112,7 @@ export function createTaskRoutes(scope: RouteScope) {
         ...(afterId ? { afterId } : {}),
       };
       const list = await tasks.listTasks(makeContext(principal, req), filter);
-      sendJson(res, 200, { tasks: list });
+      sendJson(res, 200, { tasks: list } satisfies TaskListResponse);
       return;
     },
 
@@ -216,7 +217,7 @@ export function createTaskRoutes(scope: RouteScope) {
         task = ran;
       }
       await kernel.settleEvents();
-      sendJson(res, 201, { task, sessionId });
+      sendJson(res, 201, { task, sessionId } satisfies TaskCreatedResponse);
       return;
     },
 
@@ -257,7 +258,7 @@ export function createTaskRoutes(scope: RouteScope) {
         return;
       }
       await kernel.settleEvents();
-      sendJson(res, 200, { task });
+      sendJson(res, 200, { task } satisfies TaskResponse);
       return;
     },
 
@@ -291,7 +292,7 @@ export function createTaskRoutes(scope: RouteScope) {
         haltReason: reason,
       });
       await kernel.settleEvents();
-      sendJson(res, 200, { task });
+      sendJson(res, 200, { task } satisfies TaskResponse);
       return;
     },
 
