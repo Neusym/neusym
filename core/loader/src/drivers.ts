@@ -171,7 +171,15 @@ function resolveDriverConfigPaths(
  * - `telemetry` when explicitly requested via `bindingOverrides.telemetry` or `observe.spans` (other than `'off'`)
  * - Transitive driver dependencies (`manifest.requires`)
  * - `vault` whenever any selected non-vault binding references a `vault:*` or `vault?:*` secret
+ *
+ * A request that names a major (`model@2`) is met only by a bound driver of that port and major: a
+ * profile binding `model` to a `model@1` driver loads it for a kit asking for `model@1`, not for one
+ * asking for `model@2` (whose missing provider the kernel then reports). `store`, `bus`, telemetry
+ * asked for by `observe`, `vault` pulled in by a secret and an unversioned extra port take any major.
  */
+/** In `selectNeededDriverPorts`: a request for a port that names no major. */
+const ANY_MAJOR = '*';
+
 export function selectNeededDriverPorts(options: {
   profile: ProfileManifest;
   level: WorkspaceLevel;
@@ -193,8 +201,14 @@ export function selectNeededDriverPorts(options: {
   ]);
 
   const queue: string[] = [];
-  const enqueueIfBound = (portName: string, required: boolean): void => {
+  /** The versioned ports asked for under each port name; `ANY_MAJOR` for a request that names no major. */
+  const wanted = new Map<string, Set<string>>();
+  const enqueueIfBound = (portSpec: string, required: boolean): void => {
+    const portName = portSpec.split('@')[0]!;
     if (boundPorts.has(portName)) {
+      let asked = wanted.get(portName);
+      if (!asked) wanted.set(portName, (asked = new Set()));
+      asked.add(portSpec === portName ? ANY_MAJOR : portSpec);
       queue.push(portName);
     } else if (required) {
       // Leave unbound so planner produces a clear diagnostic
@@ -214,18 +228,18 @@ export function selectNeededDriverPorts(options: {
   for (const l of ['review', 'draft', 'execute', 'commit'] as readonly AuthorityLevel[]) {
     if (compareWorkspaceLevel(level, l) < 0) continue;
     for (const portSpec of levelPolicy[l].ports) {
-      enqueueIfBound(portSpec.split('@')[0]!, false);
+      enqueueIfBound(portSpec, false);
     }
   }
 
   for (const kit of kits) {
     for (const portSpec of [...kit.requires, ...kit.optional, ...Object.keys(kit.needs.capabilities ?? {})]) {
-      enqueueIfBound(portSpec.split('@')[0]!, false);
+      enqueueIfBound(portSpec, false);
     }
   }
 
   for (const portSpec of [...(packPorts ?? []), ...(extraPorts ?? [])]) {
-    enqueueIfBound(portSpec.split('@')[0]!, false);
+    enqueueIfBound(portSpec, false);
   }
 
   const selected = new Map<string, DriverManifest>();
@@ -237,20 +251,24 @@ export function selectNeededDriverPorts(options: {
     if (!driver) continue;
 
     const manifest = getDriverManifest(port, driver);
+    // The bound driver serves another major than every request so far: not loaded unless a later
+    // request (a driver's dependency) asks for its major.
+    const asked = wanted.get(port)!;
+    if (!asked.has(ANY_MAJOR) && !asked.has(manifest.port)) continue;
     selected.set(port, manifest);
 
     // Transitive driver dependencies
     for (const reqPortSpec of manifest.requires) {
       const reqPort = reqPortSpec.split('@')[0]!;
       if (!selected.has(reqPort) && boundPorts.has(reqPort)) {
-        queue.push(reqPort);
+        enqueueIfBound(reqPortSpec, false);
       }
     }
 
     // Secret references like `vault:KEY` or `vault?:KEY` pull in `vault`
     if (port !== 'vault' && Object.values(merged.secrets).some((v) => v.startsWith('vault:') || v.startsWith('vault?:'))) {
       if (!selected.has('vault') && boundPorts.has('vault')) {
-        queue.push('vault');
+        enqueueIfBound('vault', false);
       }
     }
   }

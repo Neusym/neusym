@@ -190,6 +190,37 @@ describe('package specs and versions (loader)', () => {
     assert.ok(!select({ spans: 'off' }).some((p) => p.startsWith('telemetry')), 'spans off: no telemetry driver');
   });
 
+  it('loads a bound driver only for a request of its major, or one that names none', () => {
+    const select = (kitPorts: { requires?: string[]; optional?: string[] }, extraPorts?: string[], driverRequires: string[] = []) =>
+      [
+        ...selectNeededDriverPorts({
+          profile: {
+            id: 'p',
+            bindings: {
+              store: { driver: 'store' },
+              bus: { driver: 'bus' },
+              model: { driver: 'model' },
+              queue: { driver: 'queue' },
+            },
+          } as never,
+          level: 'review',
+          levelPolicy: { review: { ports: [] }, draft: { ports: [] }, execute: { ports: [] }, commit: { ports: [] } } as never,
+          kits: [{ requires: [], optional: [], needs: { minLevel: 'review' }, ...kitPorts } as never],
+          getDriverManifest: (port) =>
+            ({ id: port, port: `${port}@1`, requires: port === 'queue' ? driverRequires : [], capabilities: [] }) as never,
+          ...(extraPorts !== undefined ? { extraPorts } : {}),
+        }).keys(),
+      ].sort();
+    assert.deepEqual(select({ requires: ['model@1'] }), ['bus', 'model', 'store']);
+    assert.deepEqual(select({ optional: ['model@2'] }), ['bus', 'store'], 'model@1 serves no request for model@2');
+    assert.deepEqual(select({ optional: ['model@2'] }, ['model']), ['bus', 'model', 'store'], 'an unversioned extra port takes any major');
+    assert.deepEqual(
+      select({ optional: ['model@2'], requires: ['queue@1'] }, undefined, ['model@1']),
+      ['bus', 'model', 'queue', 'store'],
+      "a driver's dependency on model@1 still loads it"
+    );
+  });
+
   it("loads the driver ports a workspace's packs and their connectors ask for, as it does for kits", async () => {
     const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-pack-ports-'));
     try {
