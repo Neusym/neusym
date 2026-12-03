@@ -46,7 +46,7 @@ import {
   DEFAULT_SESSION_TTL_MS,
   snapshotTree,
   type ExternalStructuredMerger,
-} from '@neusym/driver-runner-docker';
+} from '@neusym/lib-runner-sessions';
 import type { Clock, DriverDefinition, DriverManifest } from '@neusym/sdk';
 import driverJson from '../driver.json' with { type: 'json' };
 

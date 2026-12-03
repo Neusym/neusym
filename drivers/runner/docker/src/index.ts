@@ -53,46 +53,6 @@ import {
   type SessionVcsExecFn,
 } from '@neusym/lib-runner-sessions';
 
-export {
-  applySessionArchiveToDir,
-  applySessionArchivesToDir,
-  diffTrees,
-  isRelativeSymlinkWithinTree,
-  readSessionFileNoFollow,
-  scanTree,
-  snapshotTree,
-  type ApplySessionArchiveOptions,
-  type ApplySessionArchivesOptions,
-  type ExternalStructuredMerger,
-  type ScanTreeOptions,
-  type SnapshotTreeOptions,
-} from '@neusym/lib-runner-sessions';
-export {
-  acquireFileLock,
-  breakStaleFileLock,
-  isFileLockStale,
-  readFileLockOwner,
-  tryAcquireFileLock,
-  type AcquireFileLockOptions,
-  type FileLockOwner,
-  type FileLockTiming,
-  type HeldFileLock,
-} from '@neusym/lib-runner-sessions';
-export {
-  createSessionManager,
-  DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
-  DEFAULT_MAX_SESSION_FILES,
-  DEFAULT_SESSION_TTL_MS,
-  type RelaySocketCleanupFn,
-  type RelaySocketCloseContext,
-  type RelaySocketCloseReason,
-  type RelaySocketContext,
-  type RelaySocketProvider,
-  type SessionExecutionHooks,
-  type SessionManagerConfig,
-  type StoredSessionMeta,
-} from '@neusym/lib-runner-sessions';
-
 export const DOCKER_RUNNER_MANIFEST: DriverManifest = driverJson as DriverManifest;
 
 const DEFAULT_IMAGE = 'node:22-alpine';
