@@ -1,0 +1,35 @@
+{
+  "name": "@neusym/lib-runner-sessions",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "description": "What the runner@1 drivers share on the host: persistent sessions (claim epochs, cross-process file locks, takeover, archives), session trees and the copy-on-write snapshot pool. For drivers only: it reads and writes files and runs jj.",
+  "dependencies": {
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-runner": "^0.1.0",
+    "@neusym/lib-workspace-merge": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "libs/runner-sessions"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/libs/runner-sessions#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
+  "files": [
+    "dist/src"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

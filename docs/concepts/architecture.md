@@ -10,7 +10,7 @@ Imports go one way: kits and drivers depend on contracts, libs and core, never t
 |---|---|---|---|
 | core | `core/` | `sdk` (types and helpers), `kernel` (plans and runs an environment), `loader` (finds packages by name and loads them), `operator` (services the CLI and server share), `testkit` | `sdk`: nothing. `kernel`: only `sdk`. `loader`: `sdk`, `kernel`, Node's file and module APIs |
 | contracts | `contracts/<name>/` | one package per port, with the extension points and events it owns | `@neusym/sdk`; other contracts for types only |
-| libs | `libs/<name>/` | shared code several packages use, with no I/O, clock or randomness of its own | `@neusym/sdk`, contracts for types only, other libs |
+| libs | `libs/<name>/` | shared code several packages use, with no I/O, clock or randomness of its own; a lib that needs I/O (`runner-sessions`, for the runner drivers) has its own rule, and only drivers and apps may use it | `@neusym/sdk`, contracts for types only, other libs |
 | kits | `kits/<category>/<id>/` | one rule or capability each | `@neusym/sdk` and the contracts and libs in its `package.json` |
 | drivers | `drivers/<port>/<id>/` | backends: in-memory, SQLite, files, Postgres (Enterprise) | `@neusym/sdk`, its contracts, its own dependencies (libs included); the network only if `driver.json` says `network: true` |
 | profiles | `profiles/`, `profiles-ee/` (Enterprise) | JSON that picks a driver for each port | no code |

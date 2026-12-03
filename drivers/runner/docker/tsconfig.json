@@ -12,7 +12,7 @@
       "path": "../../../contracts/runner"
     },
     {
-      "path": "../../../libs/workspace-merge"
+      "path": "../../../libs/runner-sessions"
     }
   ],
   "include": [
