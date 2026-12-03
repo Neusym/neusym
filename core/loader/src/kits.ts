@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { mergeContractBundles } from '@neusym/kernel';
 import type { KitDefinition, KitManifest } from '@neusym/sdk';
 import { assertCarriedContractsMatch, dependencyContractSources, verifyContractDependencies } from './contracts.js';
+import { verifyLibDependencies } from './libs.js';
 import { assertSpecVersion, parsePackageSpec, readJsonFile, resolvePackageEntry, resolvePackagePath } from './resolve.js';
 import { assertManifestParity, computePackageDigest, runPackageVerification, type LoadPackageOptions } from './verify.js';
 import { createWorkerIsolatedKitDefinition } from './worker-kit-host.js';
@@ -25,6 +26,7 @@ export async function loadKitDefinition(
   const verifiedContracts = options.verifiedContracts ?? new Set<string>();
   if (options.verifyPackage) {
     await verifyContractDependencies(pkgDir, options.verifyPackage, verifiedContracts);
+    await verifyLibDependencies(pkgDir, options.verifyPackage, verifiedContracts);
     await runPackageVerification(options.verifyPackage, {
       kind: 'kit',
       packageName: parsePackageSpec(spec).name,
