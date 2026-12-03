@@ -192,8 +192,13 @@ import {
   pruneRetention,
   RETENTION_TARGETS,
   RetentionTargetUnavailableError,
+  runWorkerSweepTick,
   TaskAdmissionRejectedError,
+  WorkerSweepState,
+  type QueuePruneSettings,
   type RetentionTarget,
+  type WorkerSweepKernel,
+  type WorkerSweepReport,
 } from '@neusym/operator';
 import { createClientAddressResolver } from './client-address.js';
 import { PROMETHEUS_CONTENT_TYPE, ServerMetrics } from './metrics.js';
@@ -267,6 +272,13 @@ export interface ServerWorkerLoopOptions {
    * has events for are swept on the first tick and once a minute after, without being named.
    */
   readonly tenantIds?: readonly string[];
+  /**
+   * Deletes closed queue jobs (`done`, `dead`) last updated longer ago than `olderThanMs`, at most
+   * once every `intervalMs` (default an hour; the first tick prunes), through the bound `queue@1`
+   * driver's host-only `pruneCompleted`. Absent: never. A driver that cannot prune, or a prune that
+   * fails, is reported to `onError` and the tick goes on.
+   */
+  readonly pruneCompleted?: QueuePruneSettings;
 }
 
 export interface ServerRateLimitOptions {
@@ -441,9 +453,13 @@ export interface ReadinessFailure {
   readonly message: string;
 }
 
-/** Runs one server worker pass: drains pending cross-process events, fires due timers, sweeps unknown ops & stalled sagas, then runs queued worker jobs. */
+/**
+ * Runs one server worker pass: drains pending cross-process events, fires due timers, sweeps unknown
+ * ops & stalled sagas, then runs queued worker jobs. `runWorkerSweepTick` from `@neusym/operator`,
+ * which the CLI's `work` runs too; `tasksLeased` is its `jobsLeased` under the name this had.
+ */
 export async function runServerWorkerTick(
-  kernel: Kernel,
+  kernel: WorkerSweepKernel,
   options?: {
     readonly limit?: number;
     readonly refill?: boolean;
@@ -451,58 +467,14 @@ export async function runServerWorkerTick(
     /** Told when one tenant's sweep fails; the other tenants are still swept. */
     readonly onTenantError?: (tenantId: string, err: unknown) => void;
   }
-): Promise<{ readonly timersLeased: number; readonly tasksLeased: number }> {
-  await kernel.settleEvents();
-  await kernel.drainEvents();
-  const timers = kernel.getPort<TimersPort>(TIMERS_PORT);
-  const fired = timers ? await timers.fireDue() : undefined;
-  if (fired && fired.leased > 0) {
-    await kernel.settleEvents();
-    await kernel.drainEvents();
-  }
-  if (options?.tenantIds && options.tenantIds.length > 0) {
-    const operations = kernel.getPort<OperationsPort>(OPERATIONS_PORT);
-    const sagaPort = kernel.getPort<SagaPort>(SAGA_PORT);
-    if (operations?.sweepUnknown || sagaPort?.resumeStalledCompensations) {
-      let sweptAny = false;
-      for (const tenantId of options.tenantIds) {
-        // One tenant's failure (its store, a probe that throws) never stops the others' sweep.
-        try {
-          const ctx = kernel.createContext({ tenantId, actorId: 'system:sweeper' });
-          if (operations?.sweepUnknown) {
-            const swept = await operations.sweepUnknown(ctx);
-            if (swept.confirmed > 0 || swept.rejected > 0) sweptAny = true;
-          }
-          if (sagaPort?.resumeStalledCompensations) {
-            const resumed = await sagaPort.resumeStalledCompensations(ctx);
-            if (resumed.scanned > 0) sweptAny = true;
-          }
-        } catch (err) {
-          options.onTenantError?.(tenantId, err);
-        }
-      }
-      if (sweptAny) {
-        await kernel.settleEvents();
-        await kernel.drainEvents();
-      }
-    }
-  }
-  const workers = kernel.getPort<WorkersPort>(WORKERS_PORT);
-  const runOpts =
-    options?.limit !== undefined || options?.refill !== undefined
-      ? {
-          ...(options.limit !== undefined ? { limit: options.limit } : {}),
-          ...(options.refill !== undefined ? { refill: options.refill } : {}),
-        }
-      : undefined;
-  const summary = workers ? await workers.runPending(runOpts) : undefined;
-  if (summary && summary.leased > 0) {
-    await kernel.settleEvents();
-  }
-  return {
-    timersLeased: fired?.leased ?? 0,
-    tasksLeased: summary?.leased ?? 0,
-  };
+): Promise<WorkerSweepReport & { readonly tasksLeased: number }> {
+  const report = await runWorkerSweepTick(kernel, {
+    ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+    ...(options?.refill !== undefined ? { refill: options.refill } : {}),
+    ...(options?.tenantIds !== undefined ? { tenantIds: options.tenantIds } : {}),
+    ...(options?.onTenantError !== undefined ? { onTenantError: options.onTenantError } : {}),
+  });
+  return { ...report, tasksLeased: report.jobsLeased };
 }
 
 export interface OperatorServerHandle {
@@ -561,8 +533,6 @@ const READINESS_REUSE_MS = 1_000;
 /** The `UNKNOWN` operations count is read again at most this often, and for at most this many tenants. */
 const OPERATIONS_UNKNOWN_REUSE_MS = 15_000;
 const OPERATIONS_UNKNOWN_MAX_TENANTS = 200;
-/** How often the worker loop looks in the store for tenants, and sweeps the ones no request named. */
-const TENANT_SCAN_INTERVAL_MS = 60_000;
 const DEFAULT_MAX_EVENT_STREAMS = 64;
 const DEFAULT_MAX_EVENT_STREAMS_PER_TENANT = 8;
 const DEFAULT_MAX_EVENT_STREAM_SECONDS = 900;
@@ -1234,49 +1204,23 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
 
   /**
    * The tenants the worker loop sweeps every tick: configured ones, those of the static tokens and
-   * webhooks, and every tenant seen authenticating since the server started. The ones only the store
-   * names (an OIDC-only deployment after a restart) are added per tick by `tenantsToSweep`.
+   * webhooks, and every tenant seen authenticating since the server started. Every minute (and on
+   * the first tick after the kernel changed, as a reload changes it) the store is scanned for
+   * tenants with events too (the whole log first, then what came since, which other replicas add
+   * too), and that tick sweeps every tenant found so far. So an UNKNOWN operation or a stalled saga
+   * left by a crash is settled after a restart without waiting for its tenant to make a request (an
+   * OIDC-only deployment names none at start), and a tenant no request names costs one sweep a
+   * minute. The state also times the worker loop's queue prunes (`workerLoop.pruneCompleted`).
    */
-  const activeTenants = new Set<string>([
-    ...Object.values(options.tokens ?? {}).map((p) => p.tenantId),
-    ...Object.values(options.webhooks ?? {}).map((w) => w.tenantId),
-    ...(options.workerLoop?.tenantIds ?? []),
-  ]);
-  /** Tenants the store has events for, found by `tenantsToSweep`; after a restart nothing else names them. */
-  const storeTenants = new Set<string>();
-  /** The last scan for them: on which kernel, up to which seq, and when. */
-  let tenantScan: { readonly kernel: Kernel; readonly headSeq: number; readonly atMs: number } | undefined;
-
-  /**
-   * The tenants a worker tick on `current` (the kernel it leased) sweeps. `activeTenants` every tick; and every `TENANT_SCAN_INTERVAL_MS`
-   * the store is scanned for tenants with events (the whole log first and after a reload, then what
-   * came since, which other replicas add too), and that tick sweeps every tenant found so far. So an
-   * UNKNOWN operation or a stalled saga left by a crash is settled after a restart without waiting for
-   * its tenant to make a request, and a tenant no request names costs one sweep a minute.
-   */
-  const tenantsToSweep = async (current: Kernel): Promise<readonly string[]> => {
-    const nowMs = performance.now();
-    let scanned = false;
-    if (
-      typeof current.scanEventTenants === 'function' &&
-      (tenantScan?.kernel !== current || nowMs - tenantScan.atMs >= TENANT_SCAN_INTERVAL_MS)
-    ) {
-      try {
-        const scan = await current.scanEventTenants(tenantScan?.kernel === current ? tenantScan.headSeq : 0);
-        for (const tenantId of scan.tenantIds) storeTenants.add(tenantId);
-        tenantScan = { kernel: current, headSeq: scan.headSeq, atMs: nowMs };
-        scanned = true;
-      } catch (err) {
-        // The tick sweeps the tenants it knows; the next one scans again.
-        if (!closing) {
-          options.workerLoop?.onError?.(
-            Object.assign(new Error(`finding the tenants in the store failed: ${err instanceof Error ? err.message : String(err)}`), { cause: err })
-          );
-        }
-      }
-    }
-    return [...new Set([...activeTenants, ...(scanned ? storeTenants : [])])].sort();
-  };
+  const sweepState = new WorkerSweepState({
+    clock: { nowMs: () => performance.now() },
+    tenantIds: [
+      ...Object.values(options.tokens ?? {}).map((p) => p.tenantId),
+      ...Object.values(options.webhooks ?? {}).map((w) => w.tenantId),
+      ...(options.workerLoop?.tenantIds ?? []),
+    ],
+    ...(options.workerLoop?.pruneCompleted ? { pruneCompleted: options.workerLoop.pruneCompleted } : {}),
+  });
 
   // ---- readiness (`GET /readyz`) and metrics (`GET /metrics`) ----
   const readinessTimeoutMs = Math.max(1, options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS);
@@ -1349,7 +1293,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       const operations = kernel.getPort<OperationsPort>(OPERATIONS_PORT);
       if (!operations) return undefined;
       let total = 0;
-      for (const tenantId of [...activeTenants].sort().slice(0, OPERATIONS_UNKNOWN_MAX_TENANTS)) {
+      for (const tenantId of sweepState.activeTenantIds().slice(0, OPERATIONS_UNKNOWN_MAX_TENANTS)) {
         try {
           const ctx = kernel.createContext({ tenantId, actorId: 'system:metrics' });
           total += (await operations.listOperations(ctx, { status: 'UNKNOWN' })).length;
@@ -1414,7 +1358,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     if (!matched) {
       throw new HttpError(401, 'UNAUTHORIZED', 'Invalid Bearer token.');
     }
-    activeTenants.add(matched.tenantId);
+    sweepState.addTenant(matched.tenantId);
     tenantOf.set(req, matched.tenantId);
     return matched;
   };
@@ -5505,21 +5449,34 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
                 lastWorkerTickFailed = failed;
                 metrics.observeWorkerTick((performance.now() - tickStartedMs) / 1000, failed);
               };
-              workerTickInFlight = tenantsToSweep(tickLease.kernel).then((tenantIds) => runServerWorkerTick(tickLease.kernel, {
+              workerTickInFlight = runWorkerSweepTick(tickLease.kernel, {
+                state: sweepState,
                 refill,
                 ...(limit !== undefined ? { limit } : {}),
-                ...(tenantIds.length > 0 ? { tenantIds } : {}),
                 ...(onError !== undefined
                   ? {
                       onTenantError: (tenantId: string, err: unknown) =>
                         onError(Object.assign(new Error(`sweep of tenant "${tenantId}" failed: ${err instanceof Error ? err.message : String(err)}`), { cause: err, tenantId })),
+                      // The tick sweeps the tenants it knows; the next one scans again.
+                      onTenantScanError: (err: unknown) => {
+                        if (!closing) {
+                          onError(
+                            Object.assign(new Error(`finding the tenants in the store failed: ${err instanceof Error ? err.message : String(err)}`), { cause: err })
+                          );
+                        }
+                      },
                     }
                   : {}),
-              }))
+              })
                 .then((res) => {
                   tickEnded(false);
-                  const didWork = res.timersLeased > 0 || res.tasksLeased > 0;
-                  if (didWork || wakeRequested) {
+                  if (res.pruned?.error !== undefined) {
+                    const err = res.pruned.error;
+                    onError?.(Object.assign(new Error(`pruning closed queue jobs failed: ${err instanceof Error ? err.message : String(err)}`), { cause: err }));
+                  } else if (res.pruned?.unsupported) {
+                    onError?.(new Error(`the bound ${QUEUE_PORT} driver cannot prune closed jobs (workerLoop.pruneCompleted).`));
+                  }
+                  if (res.didWork || wakeRequested) {
                     currentBackoffMs = minIntervalMs;
                     scheduleNext(wakeRequested ? 0 : minIntervalMs);
                   } else {
