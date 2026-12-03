@@ -99,7 +99,6 @@ import {
   type ProposalsPort,
 } from '@neusym/contract-proposals';
 import {
-  CODE_RELEASE_GATE_REQUIRED,
   RELEASES_PORT,
   type ReleaseRecord,
   type ReleaseState,
@@ -147,6 +146,7 @@ import {
 } from './render.js';
 import {
   admitOrCreateTask,
+  assertReleaseGateAllowsDirectActivation,
   isRetentionTarget,
   pruneRetention,
   RETENTION_TARGETS,
@@ -2885,16 +2885,11 @@ async function reviewsCommand(
 
 /**
  * While a releases provider is loaded, a version goes live only by promoting a release (its eval
- * gate, canary and rollback apply), so switching one live directly is refused, as the server does.
+ * gate, canary and rollback apply), so switching one live directly is refused, as the server does
+ * (`assertReleaseGateAllowsDirectActivation` from @neusym/operator; `RELEASE_GATE_REQUIRED`).
  */
 function refuseDirectActivation(session: WorkspaceSession): void {
-  if (!session.port(RELEASES_PORT)) return;
-  throw Object.assign(
-    new Error(
-      `${CODE_RELEASE_GATE_REQUIRED}: direct activation is blocked while ${RELEASES_PORT} is loaded; create a release candidate and promote it with \`neusym releases promote\`.`
-    ),
-    { code: CODE_RELEASE_GATE_REQUIRED }
-  );
+  assertReleaseGateAllowsDirectActivation(session.kernel, { kind: 'constraint_set', promoteHint: '`neusym releases promote`' });
 }
 
 /** `neusym constraints list|register|activate <dir> ...` */
