@@ -239,9 +239,9 @@ export interface ComputeWorkspaceDigestLockOptions {
 }
 
 /**
- * Computes the deterministic `PackageDigestLock` covering every kit, selected driver, contract
- * dependency, pack connector, and lib package those depend on (transitively) of a workspace, without
- * importing any code.
+ * Computes the deterministic `PackageDigestLock` covering every kit, selected driver and pack
+ * connector of a workspace, the contract packages each depends on, and the lib packages each depends
+ * on (transitively), without importing any code.
  */
 export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOptions): PackageDigestLock {
   const wsDir = resolve(options.workspaceDir);
@@ -342,6 +342,7 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
       if (!located.isPath) assertSpecVersion(spec, manifest.version, 'Connector');
       const pkgName = located.isPath ? manifest.id : parsePackageSpec(spec).name;
       entries.set(`${pkgName}@${manifest.version}`, computePackageDigest(dirname(located.manifestPath), located.entry));
+      recordContractDeps(dirname(located.manifestPath));
       recordLibDeps(dirname(located.manifestPath));
     }
   }

@@ -10,6 +10,7 @@ import {
   type PackManifest,
   type WorkspaceLevel,
 } from '@neusym/sdk';
+import { verifyContractDependencies } from './contracts.js';
 import { readConfigFile } from './domain-packs.js';
 import { verifyLibDependencies } from './libs.js';
 import {
@@ -191,7 +192,11 @@ export async function loadConnectorDefinition<TItem = unknown>(
   const jsonManifest = readJsonFile<ConnectorManifest>(located.manifestPath);
   if (!located.isPath) assertSpecVersion(spec, jsonManifest.version, 'Connector');
   if (options.verifyPackage) {
-    await verifyLibDependencies(dirname(located.manifestPath), options.verifyPackage, options.verifiedContracts ?? new Set());
+    // A connector imports the contract packages and libs it depends on, as a kit does: they are
+    // checked before its code runs.
+    const verified = options.verifiedContracts ?? new Set<string>();
+    await verifyContractDependencies(dirname(located.manifestPath), options.verifyPackage, verified);
+    await verifyLibDependencies(dirname(located.manifestPath), options.verifyPackage, verified);
     await runPackageVerification(options.verifyPackage, {
       kind: 'connector',
       packageName: located.isPath ? jsonManifest.id : parsePackageSpec(spec).name,

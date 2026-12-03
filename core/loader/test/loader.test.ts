@@ -1099,7 +1099,7 @@ export default {
     }
   });
 
-  it('verifies the lib packages a kit or connector depends on, transitively, and pins them in the workspace lock', async () => {
+  it('verifies the lib packages a kit or connector depends on, transitively, and a connector\'s contract packages, and pins them in the workspace lock', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-libs-'));
     try {
       const writePackage = (name: string, files: Record<string, string>, pkg: Record<string, unknown> = {}): string => {
@@ -1145,7 +1145,7 @@ export default {
           'manifest.json': JSON.stringify(connectorManifest),
           'index.mjs': `import { beta } from '@neusym/lib-beta'; import m from './manifest.json' with { type: 'json' }; export default { manifest: m, create: () => [beta] };\n`,
         },
-        { exports: { '.': './index.mjs', './manifest.json': './manifest.json' }, dependencies: { '@neusym/lib-beta': '^1.0.0' } }
+        { exports: { '.': './index.mjs', './manifest.json': './manifest.json' }, dependencies: { '@acme/contract-conn': '^1.0.0', '@neusym/lib-beta': '^1.0.0' } }
       );
 
       // The walk: alpha, then the beta alpha depends on; each package once; not a dependency that is no lib.
@@ -1177,12 +1177,17 @@ export default {
       );
       assert.equal(existsSync(kitMarker), false, 'kit code must not run when a lib it imports is not in the lock');
 
-      // The connector's libs are checked too.
+      // The connector's contract packages and libs are checked too.
+      const contractDir = join(dir, 'node_modules', '@acme', 'contract-conn');
+      mkdirSync(contractDir, { recursive: true });
+      writeFileSync(join(contractDir, 'package.json'), JSON.stringify({ name: '@acme/contract-conn', version: '1.0.0', type: 'module', exports: { '.': './index.mjs', './contract.json': './contract.json' } }));
+      writeFileSync(join(contractDir, 'contract.json'), JSON.stringify({ kind: 'events', events: [] }));
+      writeFileSync(join(contractDir, 'index.mjs'), 'export const NOTHING = 0;\n');
       const connectorChecked: string[] = [];
       await loadConnectorDefinition('@acme/connector-uses-lib', dir, [], {
         verifyPackage: (pkg) => (connectorChecked.push(`${pkg.kind}:${pkg.packageName}`), { allowed: true }),
       });
-      assert.deepEqual(connectorChecked, ['lib:@neusym/lib-beta', 'connector:@acme/connector-uses-lib']);
+      assert.deepEqual(connectorChecked, ['contract:@acme/contract-conn', 'lib:@neusym/lib-beta', 'connector:@acme/connector-uses-lib']);
 
       // The workspace lock pins the same libs, from the kit and from the pack's connector.
       mkdirSync(join(dir, 'packs', 'p'), { recursive: true });
@@ -1192,6 +1197,7 @@ export default {
       assert.equal(lock.packages['@neusym/lib-alpha@1.0.0'], fullLock.packages['@neusym/lib-alpha@1.0.0']);
       assert.equal(lock.packages['@neusym/lib-beta@1.0.0'], fullLock.packages['@neusym/lib-beta@1.0.0']);
       assert.ok(lock.packages['@acme/connector-uses-lib@1.0.0']);
+      assert.ok(lock.packages['@acme/contract-conn@1.0.0'], "the connector's contract package is pinned");
 
       // A lib changed after the lock was made refuses the kit before its code runs.
       const betaSource = 'export const beta = 2;\n';
