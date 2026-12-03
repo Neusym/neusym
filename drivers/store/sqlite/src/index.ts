@@ -58,6 +58,7 @@ const VERSIONED_MIGRATIONS: readonly { version: number; file: string }[] = [
   { version: 3, file: '003_event_backbone.sql' },
   { version: 4, file: '004_event_session.sql' },
   { version: 5, file: '005_document_tombstones.sql' },
+  { version: 6, file: '006_event_and_dedupe_indexes.sql' },
 ];
 
 const EVENT_COLUMNS =
@@ -488,6 +489,7 @@ export class SqliteStore implements StoreDriver {
 
       // 3. Check dedupeKey (and prune expired dedupe keys for this tenant)
       if (request.dedupeKey) {
+        // The expression matches dedupe_keys_by_expiry (migration 6), so only expired keys are read.
         this.db
           .prepare(`DELETE FROM dedupe_keys WHERE tenant_id = ? AND CAST(expires_at AS INTEGER) <= ?`)
           .run(request.tenantId, nowMs);
@@ -764,24 +766,33 @@ export class SqliteStore implements StoreDriver {
   }
 
   async registerConsumer(consumerId: string, startAt: ConsumerStartAt): Promise<number> {
-    const headSeq = this.currentEventHead();
-    this.db
-      .prepare(
-        `INSERT INTO event_consumers (consumer_id, start_seq, registered_at)
-         VALUES (
-           ?,
-           CASE WHEN ? = 'latest' AND NOT EXISTS (SELECT 1 FROM event_cursors WHERE consumer_id = ?)
-                THEN ?
-                ELSE 0 END,
-           ?
-         )
-         ON CONFLICT (consumer_id) DO NOTHING`
-      )
-      .run(consumerId, startAt, consumerId, headSeq, this.options.clock.nowIso());
-    const row = this.db
-      .prepare(`SELECT start_seq FROM event_consumers WHERE consumer_id = ?`)
-      .get(consumerId) as { start_seq: number };
-    return Number(row.start_seq);
+    // One IMMEDIATE transaction: another process cannot append events between the head read and the
+    // registration, so a `latest` consumer starts exactly after what was committed before it.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const headSeq = this.currentEventHead();
+      this.db
+        .prepare(
+          `INSERT INTO event_consumers (consumer_id, start_seq, registered_at)
+           VALUES (
+             ?,
+             CASE WHEN ? = 'latest' AND NOT EXISTS (SELECT 1 FROM event_cursors WHERE consumer_id = ?)
+                  THEN ?
+                  ELSE 0 END,
+             ?
+           )
+           ON CONFLICT (consumer_id) DO NOTHING`
+        )
+        .run(consumerId, startAt, consumerId, headSeq, this.options.clock.nowIso());
+      const row = this.db
+        .prepare(`SELECT start_seq FROM event_consumers WHERE consumer_id = ?`)
+        .get(consumerId) as { start_seq: number };
+      this.db.exec('COMMIT');
+      return Number(row.start_seq);
+    } catch (err) {
+      this.safeRollback();
+      throw err;
+    }
   }
 
   async getCursor(tenantId: string, consumerId: string): Promise<number> {

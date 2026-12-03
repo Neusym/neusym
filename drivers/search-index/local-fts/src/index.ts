@@ -60,6 +60,9 @@ CREATE TABLE IF NOT EXISTS index_terms (
 );
 CREATE INDEX IF NOT EXISTS idx_index_terms_lookup
   ON index_terms (tenant_id, term);
+-- A document's terms: replaced on every upsert, and removed by the cascade when it is deleted.
+CREATE INDEX IF NOT EXISTS idx_index_terms_doc
+  ON index_terms (tenant_id, doc_id);
 `;
 
 interface DocRow {
@@ -100,6 +103,9 @@ function docOfRow(row: DocRow): SearchIndexDocument {
     ...(row.updated_at !== null ? { updatedAt: row.updated_at } : {}),
   };
 }
+
+/** The columns visibility is decided from. */
+type AccessColumns = Pick<DocRow, 'allowed_scopes_json' | 'required_scope_sets_json' | 'allowed_actors_json'>;
 
 function placeholders(count: number): string {
   return new Array(count).fill('?').join(', ');
@@ -244,100 +250,118 @@ export class SqliteLocalFtsSearchIndexDriver implements SearchIndexDriver {
     if (query.kinds && query.kinds.length === 0) return [];
     if (query.sourceIds && query.sourceIds.length === 0) return [];
 
+    // Its reads see one snapshot: another process's upsert landing between them could otherwise
+    // hand back a document's new contents and access lists under the visibility decided from its
+    // old ones.
+    this.db.exec('BEGIN DEFERRED');
+    try {
+      const hits = this.searchIn(query, limit, queryTerms);
+      this.db.exec('COMMIT');
+      return hits;
+    } catch (err) {
+      this.safeRollback();
+      throw err;
+    }
+  }
+
+  private searchIn(query: SearchIndexQuery, limit: number, queryTerms: readonly string[]): readonly SearchIndexHit[] {
+    // Visibility depends only on a document's three access lists, so it is decided once per distinct
+    // set of lists (most documents share a few), never by parsing every document's.
+    const visibleByAccess = new Map<string, boolean>();
+    const isVisible = (row: AccessColumns): boolean => {
+      const key = JSON.stringify([row.allowed_scopes_json, row.required_scope_sets_json, row.allowed_actors_json]);
+      let visible = visibleByAccess.get(key);
+      if (visible === undefined) {
+        visible = isDocumentVisibleToScope(
+          {
+            ...(row.allowed_scopes_json ? { allowedScopes: JSON.parse(row.allowed_scopes_json) as string[] } : {}),
+            ...(row.required_scope_sets_json
+              ? { requiredScopeSets: JSON.parse(row.required_scope_sets_json) as string[][] }
+              : {}),
+            ...(row.allowed_actors_json ? { allowedActors: JSON.parse(row.allowed_actors_json) as string[] } : {}),
+          },
+          query.scope
+        );
+        visibleByAccess.set(key, visible);
+      }
+      return visible;
+    };
+
     // review #41: corpus statistics (document count, average length, document frequency) cover
     // only the documents this caller may see, so a returned score never reflects, and so leaks,
     // the terms of hidden ones. Visibility is decided per document, as for the hits.
-    const visibilityRows = this.db
+    const accessGroups = this.db
       .prepare(
-        `SELECT id, doc_len, allowed_scopes_json, required_scope_sets_json, allowed_actors_json
-         FROM index_docs WHERE tenant_id = ?`
+        `SELECT allowed_scopes_json, required_scope_sets_json, allowed_actors_json, COUNT(*) AS docs, SUM(doc_len) AS len
+         FROM index_docs WHERE tenant_id = ?
+         GROUP BY allowed_scopes_json, required_scope_sets_json, allowed_actors_json`
       )
-      .all(query.tenantId) as unknown as Pick<
-        DocRow,
-        'id' | 'doc_len' | 'allowed_scopes_json' | 'required_scope_sets_json' | 'allowed_actors_json'
-      >[];
-    const visibleIds = new Set<string>();
+      .all(query.tenantId) as unknown as (AccessColumns & { docs: number; len: number })[];
+    let docCount = 0;
     let totalLength = 0;
-    for (const row of visibilityRows) {
-      const doc = {
-        ...(row.allowed_scopes_json ? { allowedScopes: JSON.parse(row.allowed_scopes_json) as string[] } : {}),
-        ...(row.required_scope_sets_json
-          ? { requiredScopeSets: JSON.parse(row.required_scope_sets_json) as string[][] }
-          : {}),
-        ...(row.allowed_actors_json ? { allowedActors: JSON.parse(row.allowed_actors_json) as string[] } : {}),
-      };
-      if (!isDocumentVisibleToScope(doc, query.scope)) continue;
-      visibleIds.add(row.id);
-      totalLength += Number(row.doc_len);
+    for (const group of accessGroups) {
+      if (!isVisible(group)) continue;
+      docCount += Number(group.docs);
+      totalLength += Number(group.len);
     }
-    const docCount = visibleIds.size;
     if (docCount === 0) return [];
     const avgDocLength = totalLength / docCount || 1;
 
-    const termPh = placeholders(queryTerms.length);
-
-    const whereParts: string[] = [
-      'd.tenant_id = ?',
-      `EXISTS (SELECT 1 FROM index_terms t WHERE t.tenant_id = d.tenant_id AND t.doc_id = d.id AND t.term IN (${termPh}))`,
-    ];
-    const params: SQLInputValue[] = [query.tenantId, ...queryTerms];
-
-    if (query.kinds && query.kinds.length > 0) {
-      whereParts.push(`d.kind IN (${placeholders(query.kinds.length)})`);
-      params.push(...query.kinds);
-    }
-    if (query.sourceIds && query.sourceIds.length > 0) {
-      whereParts.push(`d.source_id IN (${placeholders(query.sourceIds.length)})`);
-      params.push(...query.sourceIds);
-    }
-
-    const candidateRows = this.db
-      .prepare(`SELECT d.* FROM index_docs d WHERE ${whereParts.join(' AND ')}`)
-      .all(...params) as unknown as DocRow[];
-    if (candidateRows.length === 0) return [];
-
-    const tfRows = this.db
+    // The query's terms, with what scoring and filtering need of each document holding one; full
+    // documents are read only for the hits returned.
+    const termRows = this.db
       .prepare(
-        `SELECT doc_id, term, tf
-         FROM index_terms
-         WHERE tenant_id = ? AND term IN (${termPh})`
+        `SELECT t.doc_id, t.term, t.tf, d.doc_len, d.kind, d.source_id,
+                d.allowed_scopes_json, d.required_scope_sets_json, d.allowed_actors_json
+         FROM index_terms t JOIN index_docs d ON d.tenant_id = t.tenant_id AND d.id = t.doc_id
+         WHERE t.tenant_id = ? AND t.term IN (${placeholders(queryTerms.length)})`
       )
-      .all(query.tenantId, ...queryTerms) as { doc_id: string; term: string; tf: number }[];
-    const tfByDoc = new Map<string, Map<string, number>>();
+      .all(query.tenantId, ...queryTerms) as unknown as (AccessColumns & {
+      doc_id: string;
+      term: string;
+      tf: number;
+      doc_len: number;
+      kind: string;
+      source_id: string | null;
+    })[];
+    const kinds = query.kinds && query.kinds.length > 0 ? new Set(query.kinds) : undefined;
+    const sourceIds = query.sourceIds && query.sourceIds.length > 0 ? new Set(query.sourceIds) : undefined;
     const termDocFreqs = new Map<string, number>();
-    for (const r of tfRows) {
-      if (!visibleIds.has(r.doc_id)) continue;
+    const candidates = new Map<string, { docLength: number; termFreqs: Map<string, number> }>();
+    for (const r of termRows) {
+      if (!isVisible(r)) continue;
       termDocFreqs.set(r.term, (termDocFreqs.get(r.term) ?? 0) + 1);
-      let docMap = tfByDoc.get(r.doc_id);
-      if (!docMap) {
-        docMap = new Map();
-        tfByDoc.set(r.doc_id, docMap);
+      if (kinds && !kinds.has(r.kind)) continue;
+      if (sourceIds && (r.source_id === null || !sourceIds.has(r.source_id))) continue;
+      let candidate = candidates.get(r.doc_id);
+      if (!candidate) {
+        candidate = { docLength: Number(r.doc_len), termFreqs: new Map() };
+        candidates.set(r.doc_id, candidate);
       }
-      docMap.set(r.term, Number(r.tf));
+      candidate.termFreqs.set(r.term, Number(r.tf));
     }
 
-    const hits: SearchIndexHit[] = [];
-    for (const row of candidateRows) {
-      if (!visibleIds.has(row.id)) continue;
-      const doc = docOfRow(row);
-      const docTermFreqs = tfByDoc.get(doc.id);
-      if (!docTermFreqs) continue;
-
+    const scored: { id: string; score: number }[] = [];
+    for (const [id, candidate] of candidates) {
       const score = computeBm25Score({
         queryTerms,
-        docTermFreqs,
-        docLength: Number(row.doc_len),
+        docTermFreqs: candidate.termFreqs,
+        docLength: candidate.docLength,
         docCount,
         avgDocLength,
         termDocFreqs,
       });
-      if (score > 0) {
-        hits.push({ ...doc, score });
-      }
+      if (score > 0) scored.push({ id, score });
     }
+    scored.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const top = scored.slice(0, limit);
+    if (top.length === 0) return [];
 
-    hits.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    return hits.slice(0, limit);
+    const rows = this.db
+      .prepare(`SELECT * FROM index_docs WHERE tenant_id = ? AND id IN (${placeholders(top.length)})`)
+      .all(query.tenantId, ...top.map((h) => h.id)) as unknown as DocRow[];
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    return top.map(({ id, score }) => ({ ...docOfRow(byId.get(id)!), score }));
   }
 
   async count(tenantId: string, filter?: SearchIndexCountFilter): Promise<number> {

@@ -224,6 +224,36 @@ describe('@neusym/driver-bus-inproc (two processes on one SQLite file)', () => {
     );
   });
 
+  it('a delivery reads the delivery fence once per pass, since each cursor save checks it', async () => {
+    const clock = createClock();
+    const ids = createIds();
+    const store = createMemoryStore({ clock, ids });
+    let fenceReads = 0;
+    let cursorSaves = 0;
+    const counted = new Proxy(store, {
+      get(target, prop) {
+        const value: unknown = Reflect.get(target, prop, target);
+        if (typeof value !== 'function') return value;
+        const fn = (value as (...args: unknown[]) => unknown).bind(target);
+        if (prop === 'getFenceEpoch') return (...args: unknown[]) => (fenceReads++, fn(...args));
+        if (prop === 'advanceCursor') return (...args: unknown[]) => (cursorSaves++, fn(...args));
+        return fn;
+      },
+    });
+    const bus = createInprocBus({ store: counted, clock, ids });
+    const seen: number[] = [];
+    bus.subscribe({ consumerId: 'c1', eventTypes: ['tick'], handler: (ev) => void seen.push(ev.seq) });
+    await bus.start();
+    await store.commit({
+      tenantId: 't1',
+      events: [1, 2, 3, 4, 5].map((n) => ({ type: n === 3 ? 'other' : 'tick', source: 'p', traceId: 'tr', payload: { n } })),
+    });
+    assert.equal((await bus.drain('t1')).delivered, 4);
+    assert.deepEqual(seen, [1, 2, 4, 5]);
+    assert.equal(fenceReads, 1);
+    assert.equal(cursorSaves, 4, 'still one save per handled event (review #30)');
+  });
+
   it('one process never cuts off its own deliveries: queued drains of a tenant each finish', async () => {
     const clock = createClock();
     const ids = createIds();

@@ -58,7 +58,7 @@ export interface InprocBusOptions {
   ids?: IdGenerator;
   /** @deprecated Unused since §7 #10; kept optional for caller compatibility. */
   level?: WorkspaceLevel;
-  /** Events read from the log per page (default 256). One cursor write covers a whole page. */
+  /** Events read from the log per page (default 256). One cursor write covers the events of a page a consumer passes over. */
   pageSize?: number;
   /** Rounds one drain makes before it stops and reports `roundLimitReached` (default 32). */
   maxRounds?: number;
@@ -127,11 +127,13 @@ function positiveInt(value: number | undefined, fallback: number, name: string):
  * Delivery runs one tenant at a time (concurrent drains of a tenant queue up rather than deliver an
  * event twice) and repeats rounds until no consumer moves, so an event a handler commits reaches
  * every listener in the same drain whatever order they subscribed in. Each consumer reads the log a
- * page at a time and saves its cursor once per page, not once per event.
+ * page at a time; its cursor is saved after each event it handles (review #30, below) and once per
+ * page for the events it passes over, not once per event read.
  *
  * Across buses on one store (`neusym work --watch` beside `neusym run`), each delivery first takes the
- * tenant's delivery fence (`DELIVERY_FENCE_SCOPE`). It checks the fence before every handler call,
- * and saves cursors and counts failures only under it, so once a later delivery takes the tenant over
+ * tenant's delivery fence (`DELIVERY_FENCE_SCOPE`). It checks the fence before every handler call (a
+ * cursor save or failure count under the fence since the previous call is that check), and saves
+ * cursors and counts failures only under it, so once a later delivery takes the tenant over
  * the earlier one stops (`yielded`) without counting a failure: a `dead-letter` consumer still gets
  * `maxAttempts` attempts in all. The later delivery reads every event committed before it took the
  * fence, so nothing is left behind. `redeliver` takes no fence: it moves no cursor, and touches only
@@ -335,6 +337,11 @@ export class InprocBus implements BusDriver {
     let delivered = 0;
     let advanced = false;
     const failures: BusDeliveryFailure[] = [];
+    /**
+     * A write under the claim (a cursor save, a failure count) succeeded since the last handler ran,
+     * so the claim is known to hold without reading the fence again before the next handler.
+     */
+    let verified = false;
 
     /**
      * Saves the cursor at `done`, under the claim (`YIELDED` once another bus took the tenant over). A
@@ -345,6 +352,7 @@ export class InprocBus implements BusDriver {
       if (done <= saved || !last) return undefined;
       try {
         await store.advanceCursor(tenantId, consumer.consumerId, done, { fence });
+        verified = true;
       } catch (err) {
         if (isFenceStale(err)) return YIELDED;
         return {
@@ -376,8 +384,10 @@ export class InprocBus implements BusDriver {
           last = ev;
           continue;
         }
-        // Taken over by another bus: the event is its to deliver now
-        if (!(await this.holds(claim))) return stop(YIELDED);
+        // Taken over by another bus: the event is its to deliver now. The fence is read only when no
+        // write under the claim confirmed it since the last handler ran.
+        if (!verified && !(await this.holds(claim))) return stop(YIELDED);
+        verified = false;
         try {
           await consumer.handler(ev);
           done = ev.seq;
@@ -418,6 +428,7 @@ export class InprocBus implements BusDriver {
             if (isFenceStale(recordErr)) return stop(YIELDED);
             throw recordErr;
           }
+          verified = true;
           const deadLettered = record.status === 'dead_lettered';
           failures.push({
             tenantId,
