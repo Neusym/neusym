@@ -609,4 +609,32 @@ describe('@neusym/driver-mcp-transport-http (mcp-transport@1 contract & Streamab
       await srv.close();
     }
   });
+
+  it('keeps at most maxSessions sessions, ending the least recently used idle one, and ends idle ones', async () => {
+    const srv = await startFakeMcpHttpServer();
+    try {
+      const transport = createHttpMcpTransportDriver({
+        servers: { billing: { url: srv.url, allowInsecureHttp: true } },
+        maxSessions: 2,
+        sessionIdleMs: 250,
+      });
+      const call = (tenantId: string) =>
+        transport.callTool({ tenantId, server: 'billing', name: 'billing.invoice', args: { invoiceId: tenantId } });
+      await call('t1'); // mcp-ses-1
+      await call('t2'); // mcp-ses-2
+      await call('t1'); // t1 is now the most recent
+      await call('t3'); // mcp-ses-3 ends t2's session, the least recently used
+      for (let i = 0; i < 20 && srv.deletedSessions.length < 1; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual(srv.deletedSessions, ['mcp-ses-2']);
+
+      // No call for sessionIdleMs: both remaining sessions are ended.
+      for (let i = 0; i < 100 && srv.deletedSessions.length < 3; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual([...srv.deletedSessions].sort(), ['mcp-ses-1', 'mcp-ses-2', 'mcp-ses-3']);
+      await call('t1'); // starts a new session
+      await transport.close();
+      assert.ok(srv.deletedSessions.includes('mcp-ses-4'));
+    } finally {
+      await srv.close();
+    }
+  });
 });

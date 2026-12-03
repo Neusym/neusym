@@ -26,6 +26,8 @@ export const CODE_MCP_ABORTED = 'MCP_ABORTED' as const;
 
 const MAX_LIST_PAGES = 50;
 const DEFAULT_MAX_STREAM_MS = 600_000;
+const DEFAULT_MAX_SESSIONS = 1_000;
+const DEFAULT_SESSION_IDLE_MS = 600_000;
 /** The most close() waits for one server to answer its session DELETE. */
 const CLOSE_TIMEOUT_MS = 5_000;
 const MAX_REDIRECTS = 5;
@@ -56,6 +58,13 @@ export interface HttpMcpTransportOptions {
   readonly clientName?: string;
   readonly clientVersion?: string;
   readonly fetchImpl?: typeof fetch;
+  /**
+   * Sessions kept at once, one per tenant and server (default 1000). A new one ends the least
+   * recently used idle one (its DELETE is sent); sessions serving a call are never ended for it.
+   */
+  readonly maxSessions?: number;
+  /** A session with no call for this long is ended and its DELETE sent (default 600 000 ms; 0 keeps it). */
+  readonly sessionIdleMs?: number;
 }
 
 export interface HttpMcpTransportDriver extends McpTransportDriver {
@@ -70,9 +79,13 @@ export interface HttpMcpTransportDriver extends McpTransportDriver {
 }
 
 interface HttpSessionState {
+  readonly serverName: string;
   sessionId?: string;
   initialized: boolean;
   initPromise?: Promise<void>;
+  /** Calls using the session; it can be ended as idle only at zero. */
+  users: number;
+  idleTimer?: ReturnType<typeof setTimeout>;
 }
 
 interface JsonRpcResponse {
@@ -357,6 +370,9 @@ export function createHttpMcpTransportDriver(
     validatedUrls.set(name, validateServerUrl(name, spec));
   }
 
+  const maxSessions = Math.max(1, Math.floor(options.maxSessions ?? DEFAULT_MAX_SESSIONS));
+  const sessionIdleMs = Math.max(0, options.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS);
+  /** Least recently used first: a session used again moves to the end. */
   const sessions = new Map<string, HttpSessionState>();
   let nextRpcId = 1;
 
@@ -581,18 +597,91 @@ export function createHttpMcpTransportDriver(
     return { status: response.status, result: parsed.result };
   };
 
+  /** Ends a session on the server (best effort, bounded so a silent server holds nothing up). */
+  const deleteRemoteSession = async (session: HttpSessionState): Promise<void> => {
+    if (!session.sessionId || !Object.hasOwn(servers, session.serverName)) return;
+    const spec = servers[session.serverName]!;
+    const url = validatedUrls.get(session.serverName)!;
+    const deadline = startDeadline(Math.min(spec.requestTimeoutMs ?? 30_000, CLOSE_TIMEOUT_MS));
+    try {
+      const res = await fetchSameOriginRedirects(fetchFn, session.serverName, url, {
+        method: 'DELETE',
+        headers: buildHeaders(session.serverName, spec, session.sessionId),
+        signal: deadline.signal,
+      });
+      await res.body?.cancel();
+    } catch {
+      // Best-effort session teardown
+    } finally {
+      deadline.done();
+    }
+  };
+
+  /** Drops a session from the map and ends it on the server. */
+  const endSession = (key: string, session: HttpSessionState): void => {
+    if (session.idleTimer !== undefined) clearTimeout(session.idleTimer);
+    session.idleTimer = undefined;
+    if (sessions.get(key) === session) sessions.delete(key);
+    void deleteRemoteSession(session);
+  };
+
+  /** A call is done with the session; the last one out starts its idle clock. */
+  const releaseSession = (key: string, session: HttpSessionState): void => {
+    session.users = Math.max(0, session.users - 1);
+    if (session.users > 0 || sessionIdleMs <= 0 || sessions.get(key) !== session) return;
+    session.idleTimer = setTimeout(() => {
+      session.idleTimer = undefined;
+      if (session.users === 0) endSession(key, session);
+    }, sessionIdleMs);
+    session.idleTimer.unref();
+  };
+
+  /**
+   * The session for a tenant and server, held for the caller (`users`) until releaseSession, so it
+   * is not ended as idle or evicted while a call is starting or running on it.
+   */
   const ensureSession = async (
     tenantId: string | undefined,
     serverName: string,
     signal?: AbortSignal
-  ): Promise<{ spec: HttpMcpServerConfig; url: URL; session: HttpSessionState }> => {
+  ): Promise<{ spec: HttpMcpServerConfig; url: URL; session: HttpSessionState; key: string }> => {
     const { spec, url } = getServerSpec(serverName);
     const key = `${tenantId ?? 'default'}\u0000${serverName}`;
     let session = sessions.get(key);
-    if (!session) {
-      session = { initialized: false };
+    if (session) {
+      sessions.delete(key);
+      sessions.set(key, session);
+    } else {
+      // Past the cap, idle sessions are ended least recently used first. Sessions serving a call
+      // are left alone, so the map may run over the cap by the calls in flight.
+      for (const [oldKey, old] of sessions) {
+        if (sessions.size < maxSessions) break;
+        if (old.users === 0) endSession(oldKey, old);
+      }
+      session = { serverName, initialized: false, users: 0 };
       sessions.set(key, session);
     }
+    session.users++;
+    if (session.idleTimer !== undefined) {
+      clearTimeout(session.idleTimer);
+      session.idleTimer = undefined;
+    }
+    try {
+      await startSession(session, spec, url, signal);
+    } catch (err) {
+      releaseSession(key, session);
+      throw err;
+    }
+    return { spec, url, session, key };
+  };
+
+  const startSession = async (
+    session: HttpSessionState,
+    spec: HttpMcpServerConfig,
+    url: URL,
+    signal?: AbortSignal
+  ): Promise<void> => {
+    const serverName = session.serverName;
     if (!session.initialized) {
       let started = session.initPromise;
       if (!started) {
@@ -637,7 +726,6 @@ export function createHttpMcpTransportDriver(
       }
       await untilAborted(started, signal, serverName);
     }
-    return { spec, url, session };
   };
 
   const callWithSessionRetry = async (
@@ -650,9 +738,14 @@ export function createHttpMcpTransportDriver(
     extraHeaders?: Readonly<Record<string, string>>
   ): Promise<unknown> => {
     for (let attempt = 0; attempt < 2; attempt++) {
-      const { spec, url, session } = await ensureSession(tenantId, serverName, signal);
+      const { spec, url, session, key } = await ensureSession(tenantId, serverName, signal);
       const timeoutMs = timeoutMsOverride ?? spec.requestTimeoutMs ?? 30_000;
-      const res = await rpcCall(serverName, spec, url, session, method, params, timeoutMs, signal, extraHeaders);
+      let res: Awaited<ReturnType<typeof rpcCall>>;
+      try {
+        res = await rpcCall(serverName, spec, url, session, method, params, timeoutMs, signal, extraHeaders);
+      } finally {
+        releaseSession(key, session);
+      }
       if (res.expiredSession && attempt === 0) {
         session.initialized = false;
         session.initPromise = undefined;
@@ -749,31 +842,14 @@ export function createHttpMcpTransportDriver(
     },
 
     async close(): Promise<void> {
-      const entries = [...sessions.entries()];
+      const active = [...sessions.values()];
       sessions.clear();
-      await Promise.all(
-        entries.map(async ([key, session]) => {
-          if (!session.sessionId) return;
-          const serverName = key.split('\u0000')[1];
-          if (!serverName || !Object.hasOwn(servers, serverName)) return;
-          const spec = servers[serverName]!;
-          const url = validatedUrls.get(serverName)!;
-          // A server that does not answer must not hold close() up.
-          const deadline = startDeadline(Math.min(spec.requestTimeoutMs ?? 30_000, CLOSE_TIMEOUT_MS));
-          try {
-            const res = await fetchSameOriginRedirects(fetchFn, serverName, url, {
-              method: 'DELETE',
-              headers: buildHeaders(serverName, spec, session.sessionId),
-              signal: deadline.signal,
-            });
-            await res.body?.cancel();
-          } catch {
-            // Best-effort session teardown
-          } finally {
-            deadline.done();
-          }
-        })
-      );
+      for (const session of active) {
+        if (session.idleTimer !== undefined) clearTimeout(session.idleTimer);
+        session.idleTimer = undefined;
+      }
+      // A server that does not answer must not hold close() up: each DELETE is bounded.
+      await Promise.all(active.map((session) => deleteRemoteSession(session)));
     },
 
     updateSecrets(next: Readonly<Record<string, string>>): void {
@@ -806,6 +882,8 @@ export const httpMcpTransportDriver: DriverDefinition<HttpMcpTransportDriver> = 
       secrets: env.secrets,
       clientName,
       clientVersion,
+      ...(typeof config.maxSessions === 'number' ? { maxSessions: config.maxSessions } : {}),
+      ...(typeof config.sessionIdleMs === 'number' ? { sessionIdleMs: config.sessionIdleMs } : {}),
     });
   },
 };
