@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -456,6 +457,43 @@ describe('@neusym/driver-runner-docker (hardened offline container flags & patch
     assert.ok(!seenArgs.some((a) => a.includes('sk-live-123') || a.includes('proxy:3128')), 'no value on the command line');
     assert.equal(fileDuringRun, 'AGENT_API_KEY=sk-live-123\nHTTPS_PROXY=http://proxy:3128\n');
     assert.equal(existsSync(envPath), false, 'the env file is gone once the command ended');
+  });
+
+  it('removes the env file of a session process that never starts', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-env-leak-'));
+    const envTmp = join(root, 'tmp');
+    const baseDir = join(root, 'base');
+    mkdirSync(envTmp);
+    mkdirSync(baseDir);
+    const savedTmp = process.env.TMPDIR;
+    const restoreTmp = (): void => {
+      if (savedTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = savedTmp;
+    };
+    try {
+      // A limit buildDockerRunArgs refuses, and an argument spawn refuses: both after the env file is written.
+      const badLimits = createDockerRunnerDriver({
+        memory: 'lots',
+        sessionRootDir: join(root, 'sessions'),
+        allowedMountRoots: [root],
+        execFn: async () => ok(),
+      });
+      const runner = createDockerRunnerDriver({
+        sessionRootDir: join(root, 'sessions'),
+        allowedMountRoots: [root],
+        execFn: async () => ok(),
+      });
+      const h = await runner.openSession!({ tenantId: 't1', sessionKey: 'k', claimEpoch: 1, baseDir });
+      const call = { tenantId: 't1', sessionId: h.sessionId, claimEpoch: 1, env: { TOKEN: 'secret' } };
+      process.env.TMPDIR = envTmp;
+      await assert.rejects(badLimits.spawnInSession!({ ...call, command: 'node' }), /memory limit/);
+      await assert.rejects(runner.spawnInSession!({ ...call, command: 'node', args: ['a\0b'] }), /null bytes/);
+      restoreTmp();
+      assert.deepEqual(readdirSync(envTmp), [], 'no env file (with its secret) was left behind');
+    } finally {
+      restoreTmp();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('review #43: a non-finite output limit falls back to the default instead of disabling it', async () => {
