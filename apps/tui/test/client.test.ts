@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { ApiError, NeusymClient, createSseParser, type ApprovalRow, type SseFrame, type StreamEvent } from '../src/client.js';
+import type { ApprovalRow, StreamEvent } from '@neusym/lib-server-protocol';
+import { ApiError, NeusymClient, createSseParser, type SseFrame } from '../src/client.js';
 
 interface Call {
   readonly url: string;

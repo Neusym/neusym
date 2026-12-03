@@ -12,6 +12,9 @@
       "path": "../../libs/tui-primitives"
     },
     {
+      "path": "../../libs/server-protocol"
+    },
+    {
       "path": "../../contracts/approvals"
     },
     {
