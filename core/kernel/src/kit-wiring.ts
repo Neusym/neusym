@@ -221,7 +221,7 @@ export function registerKit(def: KitDefinition, instance: KitInstance, w: KitWir
         const specific = Object.hasOwn(listeners, ev.type) ? listeners[ev.type] : undefined;
         const wildcard = Object.hasOwn(listeners, '*') ? listeners['*'] : undefined;
         // One span per delivery, under the span that committed the event (detail `stages` only).
-            await runInDelivery((ev.depth ?? 0) + 1, () => w.tracer.run(
+        await runInDelivery((ev.depth ?? 0) + 1, () => w.tracer.run(
           ctx,
           `event ${ev.type}`,
           kitId,
