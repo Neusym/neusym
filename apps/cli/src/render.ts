@@ -1,7 +1,7 @@
 import type { FailureReport, RunSummary, SessionSummary } from '@neusym/contract-diagnostics';
 import type { EvalCase, EvalRunReport, EvalSuiteSummary } from '@neusym/contract-evals';
 import type { RunRecord, TaskRecord } from '@neusym/contract-tasks';
-import type { WorkOutcome } from '@neusym/contract-workers';
+import type { JobOutcome, WorkOutcome } from '@neusym/contract-workers';
 import type { BusDeliveryFailure, DeliveryFailureRecord, SpanRecord, StoredEvent } from '@neusym/sdk';
 
 const STAGE_NAME = /^[a-z0-9-]+:[a-z0-9-]+$/;
@@ -293,6 +293,14 @@ export function renderWorkOutcomes(outcomes: readonly WorkOutcome[]): string {
   return table([
     ['task', 'tenant', 'attempt', 'outcome', 'error'],
     ...outcomes.map((o) => [o.taskId, o.tenantId, String(o.attempt), o.outcome, o.error ?? '-']),
+  ]);
+}
+
+/** The deferred kit jobs (`jobs@1`) a work call ran: a `gave_up` one is dead and stays on its queue. */
+export function renderJobOutcomes(outcomes: readonly JobOutcome[]): string {
+  return table([
+    ['kit job', 'key', 'tenant', 'attempt', 'outcome', 'error'],
+    ...outcomes.map((o) => [o.kind, o.key, o.tenantId, String(o.attempt), o.outcome, o.error ?? '-']),
   ]);
 }
 

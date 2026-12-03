@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { DIAGNOSTICS_PORT, type DiagnosticsPort, type FailureReport } from '@neusym/contract-diagnostics';
 import type { EvalRunReport, EvalSuiteSummary } from '@neusym/contract-evals';
+import { QUEUE_PORT } from '@neusym/contract-queue';
 import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@neusym/contract-scheduler';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
@@ -347,9 +348,10 @@ describe('@neusym/cli run, runs, report, feedback and eval (the learning loop fr
           return { leased, outcomes: [] };
         },
       };
+      const port = (name: string) => (name === WORKERS_PORT ? workers : undefined);
       const session = {
-        kernel: { settleEvents: async () => {}, drainEvents: async () => ({ failures: [] }) },
-        port: (name: string) => (name === WORKERS_PORT ? workers : undefined),
+        kernel: { settleEvents: async () => {}, drainEvents: async () => ({ failures: [] }), getPort: port },
+        port,
       } as unknown as WorkspaceSession;
       const startedMs = Date.now();
       const result = await executeCommand(session, 'work', ['--watch', '--interval', '60000', '--json']);
@@ -376,8 +378,18 @@ describe('@neusym/cli run, runs, report, feedback and eval (the learning loop fr
       // A transient delivery error (a busy database) is reported, and the watcher keeps working.
       let polls = 0;
       let failOnce = true;
+      const flakyPort = (name: string) =>
+        name === WORKERS_PORT
+          ? {
+              async runPending() {
+                polls++;
+                if (polls === 3) process.emit('SIGINT');
+                return { leased: 1, outcomes: [] };
+              },
+            }
+          : undefined;
       const flaky = {
-        kernel: { settleEvents: async () => {}, drainEvents: async () => ({ failures: [] }) },
+        kernel: { settleEvents: async () => {}, drainEvents: async () => ({ failures: [] }), getPort: flakyPort },
         takeDeliveryFailures: () => {
           if (failOnce) {
             failOnce = false;
@@ -385,16 +397,7 @@ describe('@neusym/cli run, runs, report, feedback and eval (the learning loop fr
           }
           return [];
         },
-        port: (name: string) =>
-          name === WORKERS_PORT
-            ? {
-                async runPending() {
-                  polls++;
-                  if (polls === 3) process.emit('SIGINT');
-                  return { leased: 1, outcomes: [] };
-                },
-              }
-            : undefined,
+        port: flakyPort,
       } as unknown as WorkspaceSession;
       const stderrWrite = process.stderr.write;
       let stderr = '';
@@ -412,6 +415,81 @@ describe('@neusym/cli run, runs, report, feedback and eval (the learning loop fr
       assert.match(stderr, /SQLITE_BUSY \(continuing\)/);
     } finally {
       for (const listener of others) process.on('SIGINT', listener);
+    }
+  });
+
+  it('`work` reports kit jobs and fails on a dead one; `--watch` wakes when a task is queued and stops on SIGTERM', async () => {
+    const deadJob = {
+      tenantId: 'default',
+      kind: 'memory-consolidation/consolidate',
+      key: 'scope-1',
+      jobId: 'job-1',
+      attempt: 3,
+      outcome: 'gave_up' as const,
+      error: 'embedding service down',
+    };
+    /** A session whose workers answer from `batches`, with a queue that tells subscribers about new tasks. */
+    const fakeSession = (batches: ((n: number) => Awaited<ReturnType<WorkersPort['runPending']>>)) => {
+      let calls = 0;
+      const subscribers = new Map<string, () => void>();
+      const workers: WorkersPort = {
+        async runPending() {
+          calls++;
+          return batches(calls);
+        },
+      };
+      const queue = {
+        subscribe(name: string, onAvailable: () => void) {
+          subscribers.set(name, onAvailable);
+          return () => subscribers.delete(name);
+        },
+      };
+      const port = (name: string) => (name === WORKERS_PORT ? workers : name === QUEUE_PORT ? queue : undefined);
+      const session = {
+        kernel: { settleEvents: async () => {}, drainEvents: async () => ({ failures: [] }), getPort: port },
+        kitConfigs: { 'worker-pool': { allowedRoles: ['coder'] } },
+        port,
+      } as unknown as WorkspaceSession;
+      return { session, subscribers, calls: () => calls };
+    };
+
+    // One-shot: the dead kit job is listed with the tasks, and the exit code says something died.
+    const once = fakeSession((n) => (n === 1 ? { leased: 1, outcomes: [], jobOutcomes: [deadJob] } : { leased: 0, outcomes: [] }));
+    const oneShot = await executeCommand(once.session, 'work', []);
+    assert.equal(oneShot.exitCode, 1);
+    assert.match(oneShot.stdout, /kit job\s+key\s+tenant\s+attempt\s+outcome\s+error/);
+    assert.match(oneShot.stdout, /memory-consolidation\/consolidate\s+scope-1\s+default\s+3\s+gave_up\s+embedding service down/);
+    assert.equal(once.subscribers.size, 0, 'one-shot work subscribes to nothing');
+
+    // Watch: idle on a 60 s poll, woken by a task queued on a role's queue, stopped by SIGTERM.
+    // (Its watcher prints the dead job's line to stdout as it happens: capturing stdout here would
+    // also swallow the test runner's own report lines.)
+    const others = process.listeners('SIGTERM');
+    process.removeAllListeners('SIGTERM');
+    try {
+      const watched = fakeSession((n) => {
+        if (n === 2) {
+          process.emit('SIGTERM');
+          return { leased: 1, outcomes: [], jobOutcomes: [deadJob] };
+        }
+        return { leased: 0, outcomes: [] };
+      });
+      const queued = setTimeout(() => watched.subscribers.get('tasks:coder')?.(), 50);
+      const startedMs = Date.now();
+      let result: Awaited<ReturnType<typeof executeCommand>>;
+      try {
+        result = await executeCommand(watched.session, 'work', ['--watch', '--interval', '60000', '--json']);
+      } finally {
+        clearTimeout(queued);
+      }
+      assert.ok(Date.now() - startedMs < 10_000, 'the queued task woke the watcher before the poll');
+      assert.equal(watched.calls(), 2, 'SIGTERM stopped the watcher after the batch it came in');
+      assert.equal(result.exitCode, 1);
+      assert.deepEqual((JSON.parse(result.stdout) as { jobOutcomes: unknown[] }).jobOutcomes, [deadJob]);
+      assert.deepEqual([...watched.subscribers.keys()], [], 'the watcher unsubscribed from the queues');
+      assert.equal(process.listenerCount('SIGTERM'), 0);
+    } finally {
+      for (const listener of others) process.on('SIGTERM', listener);
     }
   });
 
