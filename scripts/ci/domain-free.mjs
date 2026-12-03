@@ -3,8 +3,8 @@ import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const SCAN_ROOTS = ['core', 'contracts', 'drivers', 'kits', 'apps', 'profiles', 'schemas', 'scenarios'];
-const VERTICAL_FREE_ROOTS = ['core', 'contracts', 'drivers', 'kits', 'apps', 'profiles', 'schemas'];
+const SCAN_ROOTS = ['core', 'contracts', 'libs', 'drivers', 'kits', 'apps', 'profiles', 'schemas', 'scenarios'];
+const VERTICAL_FREE_ROOTS = ['core', 'contracts', 'libs', 'drivers', 'kits', 'apps', 'profiles', 'schemas'];
 // profiles-ee/ is the Enterprise twin of profiles/ and gets the same scans. The open-source export
 // leaves it out, so it is scanned where it exists.
 const OPTIONAL_ROOTS = ['profiles-ee'];
@@ -97,7 +97,7 @@ function main() {
   }
 
   console.log(
-    `PASS domain-free check (${roots.scan.length} platform roots clean, ${roots.verticalFree.length} core/kit/contract/driver/app roots free of coding-vertical terms).`
+    `PASS domain-free check (${roots.scan.length} platform roots clean, ${roots.verticalFree.length} core/contract/lib/driver/kit/app roots free of coding-vertical terms).`
   );
 }
 

@@ -444,6 +444,12 @@
     },
     {
       "path": "./contracts/browser-agent"
+    },
+    {
+      "path": "./libs/tui-primitives"
+    },
+    {
+      "path": "./libs/server-protocol"
     }
   ]
 }

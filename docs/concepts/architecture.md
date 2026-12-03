@@ -4,20 +4,21 @@ This page explains how Neusym is built: the layers, how kits connect without kno
 
 ## Layers
 
-Imports go one way: kits and drivers depend on contracts and core, never the other way round, and no core package, kit or app imports a kit or a driver.
+Imports go one way: kits and drivers depend on contracts, libs and core, never the other way round, and no core package, kit or app imports a kit or a driver.
 
 | Layer | Folder | What it holds | May import |
 |---|---|---|---|
 | core | `core/` | `sdk` (types and helpers), `kernel` (plans and runs an environment), `loader` (finds packages by name and loads them), `operator` (services the CLI and server share), `testkit` | `sdk`: nothing. `kernel`: only `sdk`. `loader`: `sdk`, `kernel`, Node's file and module APIs |
 | contracts | `contracts/<name>/` | one package per port, with the extension points and events it owns | `@neusym/sdk`; other contracts for types only |
-| kits | `kits/<category>/<id>/` | one rule or capability each | `@neusym/sdk` and the contracts in its `package.json` |
-| drivers | `drivers/<port>/<id>/` | backends: in-memory, SQLite, files, Postgres (Enterprise) | `@neusym/sdk`, its contracts, its own dependencies; the network only if `driver.json` says `network: true` |
+| libs | `libs/<name>/` | shared code several packages use, with no I/O, clock or randomness of its own | `@neusym/sdk`, contracts for types only, other libs |
+| kits | `kits/<category>/<id>/` | one rule or capability each | `@neusym/sdk` and the contracts and libs in its `package.json` |
+| drivers | `drivers/<port>/<id>/` | backends: in-memory, SQLite, files, Postgres (Enterprise) | `@neusym/sdk`, its contracts, its own dependencies (libs included); the network only if `driver.json` says `network: true` |
 | profiles | `profiles/`, `profiles-ee/` (Enterprise) | JSON that picks a driver for each port | no code |
-| apps | `apps/cli`, `apps/server`, `apps/tui` | the `neusym` CLI, the HTTP server, the terminal UI | core and contracts, never kits or drivers |
+| apps | `apps/cli`, `apps/server`, `apps/tui` | the `neusym` CLI, the HTTP server, the terminal UI | core, contracts and libs, never kits or drivers |
 
 The kernel reads no files and opens no connections. The loader reads the workspace file and loads each kit and driver by package name, so a kit is plugged in by a line in `workspace.yaml`, not by an import. The profile binds only the drivers the kits need: the seven-kit environment from [Build an Environment](../guides/build-an-environment.md) plans to five (`store`, `bus`, `model`, `blobs`, `vault`).
 
-`npm run check` ([scripts/ci/run-check.mjs](../../scripts/ci/run-check.mjs)) enforces this. It compares every `package.json` with the allow-list (a kit may depend only on `@neusym/sdk` and `@neusym/contract-*`), refuses cycles between contracts, and reads every source file under `src/` as tokens ([scripts/ci/source-scan.mjs](../../scripts/ci/source-scan.mjs)) to check it against [scripts/boundaries/rules.json](../../scripts/boundaries/rules.json): a kit that imports another kit fails with `disallowed import "@neusym/kit-budget"`, and one that writes a point name as a plain string fails with `raw connection string literal "task.complete" in kit code`. ARCHITECTURE.md has the [layer graph](../../ARCHITECTURE.md#1-repository-shape--allow-list-dependency-graph) and the [plug-in rules](../../ARCHITECTURE.md#plug-in--plug-out-rules-rules-112) behind these checks.
+`npm run check` ([scripts/ci/run-check.mjs](../../scripts/ci/run-check.mjs)) enforces this. It compares every `package.json` with the allow-list (a kit may depend only on `@neusym/sdk`, `@neusym/contract-*` and `@neusym/lib-*`, and a contract never on a lib), refuses cycles between contracts, and reads every source file under `src/` as tokens ([scripts/ci/source-scan.mjs](../../scripts/ci/source-scan.mjs)) to check it against [scripts/boundaries/rules.json](../../scripts/boundaries/rules.json): a kit that imports another kit fails with `disallowed import "@neusym/kit-budget"`, and one that writes a point name as a plain string fails with `raw connection string literal "task.complete" in kit code`. ARCHITECTURE.md has the [layer graph](../../ARCHITECTURE.md#1-repository-shape--allow-list-dependency-graph) and the [plug-in rules](../../ARCHITECTURE.md#plug-in--plug-out-rules-rules-112) behind these checks.
 
 ## Contracts
 

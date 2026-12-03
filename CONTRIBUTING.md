@@ -4,7 +4,7 @@ Thank you for your interest in contributing to **Neusym**, the open runtime and 
 
 ## Open Source & Licensing Model
 
-Neusym is open core. The runtime (`core/*`), every contract in `contracts/*`, the schemas, the operator apps, the `test` and `local` profiles, the single-node drivers, and the kits for all five authority levels are open source under [Apache-2.0](./LICENSE). The Enterprise Edition (multi-process self-host drivers, plus the governance, coordination and self-learning kits) is commercial and distributed separately. It plugs into the same open `contracts/*` interfaces, nothing open source depends on it, and `npm run check:licensing` enforces both. [docs/guides/open-core-editions.md](./docs/guides/open-core-editions.md) lists which package belongs to which edition.
+Neusym is open core. The runtime (`core/*`), every contract in `contracts/*`, the shared libraries in `libs/*`, the schemas, the operator apps, the `test` and `local` profiles, the single-node drivers, and the kits for all five authority levels are open source under [Apache-2.0](./LICENSE). The Enterprise Edition (multi-process self-host drivers, plus the governance, coordination and self-learning kits) is commercial and distributed separately. It plugs into the same open `contracts/*` interfaces, nothing open source depends on it, and `npm run check:licensing` enforces both. [docs/guides/open-core-editions.md](./docs/guides/open-core-editions.md) lists which package belongs to which edition.
 
 ## Developer Certificate of Origin (DCO)
 
@@ -30,8 +30,8 @@ npm run verify       # Full check + build + test gate
 
 Before opening a PR, please ensure `npm run verify` passes cleanly:
 
-1. **Dependency allow-list (`scripts/boundaries/rules.json`):** Kits may only import `@neusym/sdk` and their declared `@neusym/contract-*` packages. Apps never import kits or drivers directly.
-2. **Determinism:** `core/*`, `contracts/*`, `kits/*/*`, and `examples/**` forbid ambient wall-clock and randomness globals (`Date.now`, `new Date()`, `Math.random`, `crypto.randomUUID`, etc.). Use `ctx.nowMs()`, `ctx.nowIso()`, and `ctx.nextId()`.
+1. **Dependency allow-list (`scripts/boundaries/rules.json`):** Kits may only import `@neusym/sdk` and their declared `@neusym/contract-*` and `@neusym/lib-*` packages. Contracts never import a lib. Apps never import kits or drivers directly.
+2. **Determinism:** `core/*`, `contracts/*`, `libs/*`, `kits/*/*`, and `examples/**` forbid ambient wall-clock and randomness globals (`Date.now`, `new Date()`, `Math.random`, `crypto.randomUUID`, etc.). Use `ctx.nowMs()`, `ctx.nowIso()`, and `ctx.nextId()`.
 3. **Domain-free platform (`scripts/ci/domain-free.mjs`):** Keep vertical/product vocabulary out of platform roots; domain logic belongs in external Domain Packs.
 4. **No raw port/point/event literals:** Kit code must import exported constants from `@neusym/contract-*`.
 5. **Sync generated tables:** If you add, move or change a package or manifest (`kit.json`, `driver.json`, `contract.json`), run `npm run sync:docs`. It regenerates the kits, drivers and contracts catalogs, the ARCHITECTURE tables, the editions breakdown and the README tree counts. Do not write package counts anywhere else; `npm run check` fails when a generated table is stale.

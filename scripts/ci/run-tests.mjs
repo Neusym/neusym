@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const SCAN_ROOTS = ['core', 'contracts', 'drivers', 'kits', 'scenarios', 'apps', 'examples'];
+const SCAN_ROOTS = ['core', 'contracts', 'libs', 'drivers', 'kits', 'scenarios', 'apps', 'examples'];
 
 function collectTests(dir, out = []) {
   if (!existsSync(dir)) return out;
