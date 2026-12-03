@@ -1,20 +1,6 @@
-import {
-  CAPTURE_LEVELS,
-  captureAllows,
-  captureOf,
-  EVENT_BUS_DEAD_LETTERED,
-  isCaptureLevel,
-  isSpanDetail,
-  isValidSessionId,
-  KERNEL_EVENT_SOURCE,
-  narrowestCapture,
-  SESSION_ID_PATTERN,
-  SPAN_DETAILS,
-  StoreError,
-} from '@neusym/sdk';
+import { EVENT_BUS_DEAD_LETTERED, KERNEL_EVENT_SOURCE, StoreError } from '@neusym/sdk';
 import type {
   BusDeadLetteredPayload,
-  CaptureLevel,
   ObserveSettings,
   DeploymentInfo,
   ActionProposal,
@@ -33,8 +19,6 @@ import type {
   DriverInstance,
   EventTenantScan,
   DriverManifest,
-  EventRunContext,
-  ExecutionMode,
   GuardTallyResult,
   IdGenerator,
   InterceptNext,
@@ -56,8 +40,14 @@ import type {
   WorkspaceLevel,
   WorkspaceResilienceConfig,
 } from '@neusym/sdk';
+import {
+  bindingOf,
+  ContextIssuer,
+  resolveObserveSettings,
+  type CreateContextInput,
+} from './context-binding.js';
 import { mergeContractBundles, type ContractSource, type MergedContracts } from './contracts.js';
-import { currentDeliveryDepth, runInDelivery } from './delivery-depth.js';
+import { runInDelivery } from './delivery-depth.js';
 import { currentGuardPhase } from './guard-phase.js';
 import { orderDriversByDependencies } from './driver-order.js';
 import { ExtensionExecutor } from './executor.js';
@@ -72,13 +62,10 @@ import {
   KitResilienceController,
   type KitCircuitSnapshot,
 } from './resilience.js';
-import {
-  createKitDataScope,
-  createSystemStoreView,
-  createTenantStoreView,
-  eventRunContextOf,
-} from './tenant-store.js';
+import { createKitDataScope, createSystemStoreView, createTenantStoreView } from './tenant-store.js';
 import { Tracer } from './tracer.js';
+
+export type { CreateContextInput } from './context-binding.js';
 
 /** The driver port whose driver receives spans when no `spanSink` is given. */
 const TELEMETRY_DRIVER_SLOT = 'telemetry';
@@ -99,42 +86,6 @@ function resolveSpanSink(options: KernelBootOptions): SpanSink | undefined {
 
 /** Kernel slots are reached through `handles.storeFor` and declarative `events`, never as raw ports. */
 const KERNEL_SLOT_PORTS: ReadonlySet<string> = new Set(['store@1', 'bus@1']);
-
-/**
- * Key under which a kernel-issued context carries its binding. Module-private, and each binding
- * object is registered with the kernel that issued it, so a kit cannot mint one: copying a binding
- * onto another object only works for the tenant and actor it was issued for.
- */
-const CONTEXT_BINDING: unique symbol = Symbol('neusym.kernel.context-binding');
-
-/** What the kernel issued a context for. Events are stamped from here, never from the context's fields. */
-interface ContextBinding {
-  readonly tenantId: string;
-  readonly actorId?: string;
-  /** The event whose delivery the context handles. */
-  readonly causationId?: string;
-  /** The depth events committed from the context get. */
-  readonly eventDepth: number;
-  /** The most the work may capture; a copy may lower its `capture`, never raise it above this. */
-  readonly capture: CaptureLevel;
-  /**
-   * The mode the work was issued in. A copy of `live` work may move to `shadow` or `simulation` (as
-   * `evals` does for a replay); non-`live` work never moves back to `live` or to another mode, so a
-   * replay cannot reach the live tools its recording stands in for.
-   */
-  readonly mode: ExecutionMode;
-}
-
-const EXECUTION_MODES: ReadonlySet<string> = new Set<ExecutionMode>(['live', 'shadow', 'simulation']);
-
-function isExecutionMode(value: unknown): value is ExecutionMode {
-  return typeof value === 'string' && EXECUTION_MODES.has(value);
-}
-
-/** The binding a context carries (unchecked; `checkedContext` decides whether it counts). */
-function bindingOf(ctx: RuntimeContext): ContextBinding | undefined {
-  return (ctx as BoundContext | undefined)?.[CONTEXT_BINDING];
-}
 
 /** Host-managed driver lifecycle methods: never exposed on kit facades. */
 const DRIVER_LIFECYCLE_METHODS: ReadonlySet<PropertyKey> = new Set(['close', 'flush', 'start', 'stop']);
@@ -319,36 +270,6 @@ function kitPortFacade(
   return Object.freeze(facade);
 }
 
-/** Whether a context issued in `issued` mode may run in `requested`: the same mode, or out of `live`. */
-function modeAllows(issued: ExecutionMode, requested: ExecutionMode): boolean {
-  return requested === issued || issued === 'live';
-}
-
-/** Checks `workspace.json` `observe` and returns it with its defaults applied. */
-function resolveObserveSettings(observe: ObserveSettings | undefined): Required<ObserveSettings> {
-  const capture = observe?.capture ?? 'content';
-  if (!isCaptureLevel(capture)) {
-    throw new Error(`observe.capture must be one of ${CAPTURE_LEVELS.join(', ')}, got ${JSON.stringify(capture)}.`);
-  }
-  const spans = observe?.spans ?? 'stages';
-  if (!isSpanDetail(spans)) {
-    throw new Error(`observe.spans must be one of ${SPAN_DETAILS.join(', ')}, got ${JSON.stringify(spans)}.`);
-  }
-  const sessions = observe?.sessions ?? true;
-  if (typeof sessions !== 'boolean') {
-    throw new Error(`observe.sessions must be true or false, got ${JSON.stringify(sessions)}.`);
-  }
-  const tenantCapture = observe?.tenantCapture ?? {};
-  for (const [tenantId, level] of Object.entries(tenantCapture)) {
-    if (!isCaptureLevel(level)) {
-      throw new Error(
-        `observe.tenantCapture["${tenantId}"] must be one of ${CAPTURE_LEVELS.join(', ')}, got ${JSON.stringify(level)}.`
-      );
-    }
-  }
-  return Object.freeze({ capture, spans, sessions, tenantCapture: Object.freeze({ ...tenantCapture }) });
-}
-
 /** Longest event chain a commit may extend when `maxEventDepth` is not set. */
 export const DEFAULT_MAX_EVENT_DEPTH = 8;
 
@@ -413,8 +334,6 @@ function resolveDeliveryRetry(retry: DeliveryRetryOptions | undefined): Required
 
 /** A read of one tenant's event log (`readEvents` options without the tenant). */
 export type EventQuery = Omit<ReadEventsOptions, 'tenantId'>;
-
-type BoundContext = RuntimeContext & { readonly [CONTEXT_BINDING]?: ContextBinding };
 
 /**
  * Orders kits so that a kit is created after the kits providing its required ports.
@@ -540,28 +459,6 @@ export interface KernelBootOptions {
   migrationTenants?: readonly string[];
 }
 
-export interface CreateContextInput {
-  tenantId: string;
-  traceId?: string;
-  runId?: string;
-  taskId?: string;
-  actorId?: string;
-  mode?: ExecutionMode;
-  /**
-   * For work an event started and the host resumes later (a queued task): the causing event's id,
-   * and the depth that work's events get (the cause's depth + 1). Both default to none and 0.
-   */
-  causationId?: string;
-  eventDepth?: number;
-  /** The session the work belongs to (see `SESSION_ID_PATTERN`); dropped when sessions are off. */
-  sessionId?: string;
-  /**
-   * What the work may capture. The context gets the lowest of this, the workspace's and the
-   * tenant's ceiling, so a request can only lower what the workspace allows.
-   */
-  capture?: CaptureLevel;
-}
-
 /**
  * Every contract the drivers, kits and host carry, merged by the same rules `neusym plan` uses on the
  * contract packages: a second, different definition of a port, point or event stops boot.
@@ -613,7 +510,8 @@ export class Kernel {
   private readonly executor: ExtensionExecutor;
   private readonly resilience: KitResilienceController;
   private readonly tracer: Tracer;
-  private readonly issuedBindings = new WeakSet<ContextBinding>();
+  /** Issues contexts, checks the copies kits hand back, and says what their events carry. */
+  private readonly contexts: ContextIssuer;
   /**
    * Ports bound to drivers (as opposed to provided by kits), and the facades kits get for them: one
    * per port and kit, since a facade checks contexts in the name of the kit it was made for.
@@ -647,14 +545,6 @@ export class Kernel {
   private readonly eventWatchers = new Set<(tenantId: string) => void>();
   /** Per tenant: the end of its latest `migrateTenant` run (settled, never rejecting), while one runs. */
   private readonly tenantMigrations = new Map<string, Promise<void>>();
-  /**
-   * The clock, ids and sleep every context the kernel issues carries, and every checked copy gets
-   * back: the kernel's own, so no copy hands another kit a clock or ids of the caller's choosing.
-   */
-  private readonly contextNowMs = (): number => this.options.clock.nowMs();
-  private readonly contextNowIso = (): string => this.options.clock.nowIso();
-  private readonly contextNextId = (prefix?: string): string => this.options.ids.next(prefix);
-  private readonly contextSleep = (ms: number): Promise<void> => this.sleep(ms);
 
   constructor(private readonly options: KernelBootOptions) {
     const storeEntry = options.drivers.get('store');
@@ -705,6 +595,7 @@ export class Kernel {
 
     this.level = this.plan.level;
     this.deployment = describeDeployment(this.level, options);
+    this.contexts = new ContextIssuer(options, this.level, this.observe);
     if (options.spanMaxInFlight !== undefined && (!Number.isInteger(options.spanMaxInFlight) || options.spanMaxInFlight < 1)) {
       throw new Error(`Kernel spanMaxInFlight must be a positive integer, got ${options.spanMaxInFlight}.`);
     }
@@ -720,12 +611,12 @@ export class Kernel {
       this.level,
       this.plan.points,
       this.tracer,
-      (ctx) => this.eventRunContextFor(ctx),
+      (ctx) => this.contexts.eventRunContextFor(ctx),
       (original, passed, kitId) => {
         // A host-run chain may start from a context the kernel never issued (the host is trusted):
         // there is no binding to hold a stage to, so the stage's context passes on as before.
         const expected = bindingOf(original);
-        return expected === undefined ? passed : this.checkedContext(passed, kitId, expected);
+        return expected === undefined ? passed : this.contexts.checkedContext(passed, kitId, expected);
       },
       this.resilience
     );
@@ -853,37 +744,6 @@ export class Kernel {
     this.retryTimers.delete(tenantId);
     this.retryStreaks.delete(tenantId);
     return undefined;
-  }
-
-  /**
-   * The run context events committed from `ctx` carry: run, task, span, mode and session from the
-   * context; actor, cause and depth from the kernel's own record of it; capture as the lower of the
-   * context's and the record's. The session is left out when sessions are off or nothing may be captured.
-   */
-  private eventRunContextFor(ctx: RuntimeContext): EventRunContext {
-    const binding = (ctx as BoundContext | undefined)?.[CONTEXT_BINDING];
-    const issued = binding && this.issuedBindings.has(binding) ? binding : undefined;
-    const capture = narrowestCapture(ctx.capture, issued?.capture);
-    return eventRunContextOf(ctx, {
-      // Non-live work is stamped with the mode it was issued in, whatever a copy claims.
-      mode: issued && issued.mode !== 'live' ? issued.mode : (ctx.mode ?? 'live'),
-      ...(issued?.actorId !== undefined ? { actorId: issued.actorId } : {}),
-      ...(issued?.causationId !== undefined ? { causationId: issued.causationId } : {}),
-      // review #6: never shallower than the delivery being handled, whichever context commits.
-      depth: Math.max(issued?.eventDepth ?? 0, currentDeliveryDepth()),
-      capture,
-      ...(this.keepsSession(ctx.sessionId, capture) ? {} : { sessionId: null }),
-    });
-  }
-
-  /** Whether work may carry `sessionId`: sessions are on, the id is well formed and the work captures something. */
-  private keepsSession(sessionId: string | undefined, capture: CaptureLevel): boolean {
-    return this.observe.sessions && capture !== 'none' && isValidSessionId(sessionId);
-  }
-
-  /** The most work for `tenantId` may capture: the lowest of the workspace's, the tenant's and `requested`. */
-  private captureCeiling(tenantId: string, requested?: CaptureLevel): CaptureLevel {
-    return narrowestCapture(this.observe.capture, this.observe.tenantCapture[tenantId], requested);
   }
 
   /**
@@ -1051,8 +911,8 @@ export class Kernel {
         // Events committed through this view carry the context's run, task, span and mode, and the
         // actor, cause and depth the kernel issued the context with.
         storeFor: (ctx) => {
-          const checked = this.checkedContext(ctx, kitId);
-          return createTenantStoreView(this.store, checked.tenantId, dataScope, this.eventRunContextFor(checked));
+          const checked = this.contexts.checkedContext(ctx, kitId);
+          return createTenantStoreView(this.store, checked.tenantId, dataScope, this.contexts.eventRunContextFor(checked));
         },
         systemStore: grantedSystemStore ? createSystemStoreView(this.store, dataScope) : undefined,
         // Only for a kit the workspace granted it: the host's own power to issue contexts.
@@ -1077,7 +937,7 @@ export class Kernel {
         // context would let a kit run them against another tenant's data.
         runGuards: async <TInput>(point: string, ctx: RuntimeContext, input: TInput, options?: RunGuardsOptions) => {
           assertCanRun(point);
-          return this.executor.runGuards(point, this.checkedContext(ctx, kitId), input, options);
+          return this.executor.runGuards(point, this.contexts.checkedContext(ctx, kitId), input, options);
         },
         runIntercepts: async <TInput, TOutput>(
           point: string,
@@ -1086,7 +946,7 @@ export class Kernel {
           target: InterceptNext<TInput, TOutput>
         ) => {
           assertCanRun(point);
-          return this.executor.runIntercepts(point, this.checkedContext(ctx, kitId), input, target);
+          return this.executor.runIntercepts(point, this.contexts.checkedContext(ctx, kitId), input, target);
         },
         runContextPipeline: async <TInput>(
           point: string,
@@ -1095,7 +955,7 @@ export class Kernel {
           initialItems?: readonly ContextItem[]
         ) => {
           assertCanRun(point);
-          return this.executor.runContextPipeline(point, this.checkedContext(ctx, kitId), input, initialItems);
+          return this.executor.runContextPipeline(point, this.contexts.checkedContext(ctx, kitId), input, initialItems);
         },
         runContextFilters: async <TInput>(
           point: string,
@@ -1104,10 +964,10 @@ export class Kernel {
           items: readonly ContextItem[]
         ) => {
           assertCanRun(point);
-          return this.executor.runContextFilters(point, this.checkedContext(ctx, kitId), input, items);
+          return this.executor.runContextFilters(point, this.contexts.checkedContext(ctx, kitId), input, items);
         },
         withSpan: async (ctx, name, fn, attributes) =>
-          this.tracer.run(this.checkedContext(ctx, kitId), name, kitId, attributes, fn),
+          this.tracer.run(this.contexts.checkedContext(ctx, kitId), name, kitId, attributes, fn),
       };
 
       // Validated config with manifest schema defaults already applied (Rule 11)
@@ -1167,7 +1027,7 @@ export class Kernel {
             // handler's context, bound to the event's tenant and actor and continuing the event's
             // run, task, span, mode, session and capture. What it commits names this event as its
             // cause and sits one hop deeper.
-            const ctx = this.issueContext({
+            const ctx = this.contexts.issueContext({
               tenantId: ev.tenantId,
               traceId: ev.traceId,
               runId: ev.runId,
@@ -1180,10 +1040,10 @@ export class Kernel {
               sessionId: ev.sessionId,
               capture: ev.capture,
               level: this.level,
-              nowMs: this.contextNowMs,
-              nowIso: this.contextNowIso,
-              nextId: this.contextNextId,
-              sleep: this.contextSleep,
+              nowMs: this.contexts.contextNowMs,
+              nowIso: this.contexts.contextNowIso,
+              nextId: this.contexts.contextNextId,
+              sleep: this.contexts.contextSleep,
             });
             const specific = Object.hasOwn(listeners, ev.type) ? listeners[ev.type] : undefined;
             const wildcard = Object.hasOwn(listeners, '*') ? listeners['*'] : undefined;
@@ -1376,193 +1236,7 @@ export class Kernel {
    * tenant's store only through a context issued here (or a copy of one that keeps its tenant).
    */
   createContext(input: CreateContextInput): RuntimeContext {
-    if (!input.tenantId || input.tenantId.trim().length === 0) {
-      throw new StoreError('TENANT_REQUIRED', 'A non-empty tenantId is required to create a context.');
-    }
-    if (input.eventDepth !== undefined && (!Number.isInteger(input.eventDepth) || input.eventDepth < 0)) {
-      throw new Error(`createContext eventDepth must be a non-negative integer, got ${input.eventDepth}.`);
-    }
-    if (input.sessionId !== undefined && !isValidSessionId(input.sessionId)) {
-      throw new Error(
-        `createContext sessionId must match ${SESSION_ID_PATTERN} (1-128 letters, digits, ".", "_", ":" or "-"), got ${JSON.stringify(input.sessionId)}.`
-      );
-    }
-    if (input.capture !== undefined && !isCaptureLevel(input.capture)) {
-      throw new Error(`createContext capture must be one of ${CAPTURE_LEVELS.join(', ')}, got ${JSON.stringify(input.capture)}.`);
-    }
-    if (input.mode !== undefined && !isExecutionMode(input.mode)) {
-      throw new Error(`createContext mode must be one of ${[...EXECUTION_MODES].join(', ')}, got ${JSON.stringify(input.mode)}.`);
-    }
-    const traceId = input.traceId ?? this.options.ids.next('tr');
-    return this.issueContext({
-      tenantId: input.tenantId,
-      traceId,
-      runId: input.runId,
-      taskId: input.taskId,
-      actorId: input.actorId,
-      ...(input.causationId !== undefined ? { causationId: input.causationId } : {}),
-      ...(input.eventDepth !== undefined ? { eventDepth: input.eventDepth } : {}),
-      mode: input.mode ?? 'live',
-      ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
-      ...(input.capture !== undefined ? { capture: input.capture } : {}),
-      level: this.level,
-      nowMs: this.contextNowMs,
-      nowIso: this.contextNowIso,
-      nextId: this.contextNextId,
-      sleep: this.contextSleep,
-    });
-  }
-
-  /**
-   * Binds `base` to its tenant and actor. Its capture becomes the lowest of what it asks for and the
-   * workspace's and tenant's ceilings, and its session is kept only when `keepsSession` allows it.
-   */
-  private issueContext(base: RuntimeContext): RuntimeContext {
-    const { sessionId, capture: requested, ...rest } = base;
-    const capture = this.captureCeiling(base.tenantId, requested);
-    const mode: ExecutionMode = base.mode ?? 'live';
-    const binding: ContextBinding = Object.freeze({
-      tenantId: base.tenantId,
-      ...(base.actorId !== undefined ? { actorId: base.actorId } : {}),
-      ...(base.causationId !== undefined ? { causationId: base.causationId } : {}),
-      eventDepth: base.eventDepth ?? 0,
-      capture,
-      mode,
-    });
-    this.issuedBindings.add(binding);
-    const ctx: BoundContext = {
-      ...rest,
-      mode,
-      capture,
-      ...(this.keepsSession(sessionId, capture) ? { sessionId } : {}),
-      [CONTEXT_BINDING]: binding,
-    };
-    return ctx;
-  }
-
-  /**
-   * A checked copy of a context a kit handed in, which is what the kernel passes on. The copy reads
-   * every field once (a getter or proxy cannot show the checks one tenant and the work another), and
-   * is refused unless this kernel issued its binding (`expected`, when given) and it keeps the
-   * binding's tenant and actor (guards decide on `ctx.actorId`), and neither raises its capture above
-   * the one it was issued with nor leaves the mode it was issued in (a copy may only narrow them).
-   * What only the kernel may say is put back from its own plan, clock and record, whatever the copy
-   * set: the level (policy rules match on `ctx.level`), the clock, ids and sleep (providers trust them
-   * for expiry and record ids), and the cause and depth (the scheduler carries `ctx.eventDepth` into
-   * the timers it fires). Run, task, trace, session and span stay the copy's: kits set those.
-   */
-  private checkedContext(ctx: RuntimeContext, kitId: string, expected?: ContextBinding): RuntimeContext {
-    if (ctx === null || typeof ctx !== 'object') {
-      throw new StoreError('CONTEXT_NOT_ISSUED', `Kit "${kitId}" passed no context.`, { kitId });
-    }
-    const rawSnapshot: BoundContext = { ...ctx };
-    const binding = rawSnapshot[CONTEXT_BINDING];
-    if (!binding || !this.issuedBindings.has(binding) || (expected !== undefined && binding !== expected)) {
-      throw new StoreError(
-        'CONTEXT_NOT_ISSUED',
-        `Kit "${kitId}" used a context this kernel did not issue. Pass on the context you were handed (or a copy of it).`,
-        { kitId }
-      );
-    }
-    if (rawSnapshot.tenantId !== binding.tenantId) {
-      throw new StoreError(
-        'CONTEXT_TENANT_MISMATCH',
-        `Kit "${kitId}" used a context for tenant "${rawSnapshot.tenantId}" that was issued for tenant "${binding.tenantId}".`,
-        { kitId, tenantId: rawSnapshot.tenantId, issuedFor: binding.tenantId }
-      );
-    }
-    if (rawSnapshot.actorId !== binding.actorId) {
-      throw new StoreError(
-        'CONTEXT_ACTOR_MISMATCH',
-        `Kit "${kitId}" used a context for actor "${rawSnapshot.actorId ?? '(none)'}" that was issued for actor "${binding.actorId ?? '(none)'}".`,
-        { kitId, actorId: rawSnapshot.actorId, issuedFor: binding.actorId }
-      );
-    }
-    if (rawSnapshot.capture !== undefined && !isCaptureLevel(rawSnapshot.capture)) {
-      throw new StoreError(
-        'CONTEXT_CAPTURE_INVALID',
-        `Kit "${kitId}" used a context whose capture ${JSON.stringify(rawSnapshot.capture)} is not one of ${CAPTURE_LEVELS.join(', ')}.`,
-        { kitId, capture: rawSnapshot.capture }
-      );
-    }
-    const effectiveCapture = captureOf(rawSnapshot);
-    if (!captureAllows(binding.capture, effectiveCapture)) {
-      throw new StoreError(
-        'CONTEXT_CAPTURE_WIDENED',
-        `Kit "${kitId}" used a context that captures "${effectiveCapture}", above the "${binding.capture}" it was issued with. A copy may lower its capture, never raise it.`,
-        { kitId, capture: effectiveCapture, issuedWith: binding.capture }
-      );
-    }
-    const mode = rawSnapshot.mode ?? 'live';
-    if (!isExecutionMode(mode) || !modeAllows(binding.mode, mode)) {
-      throw new StoreError(
-        'CONTEXT_MODE_WIDENED',
-        `Kit "${kitId}" used a context in mode "${mode}" that was issued in mode "${binding.mode}". A copy of live work may move to shadow or simulation, never back to live or to another mode.`,
-        { kitId, mode, issuedWith: binding.mode }
-      );
-    }
-    // Latch any capture or mode narrowing onto a new binding so downstream stages cannot widen it back.
-    let activeBinding = binding;
-    if (effectiveCapture !== binding.capture || mode !== binding.mode) {
-      activeBinding = Object.freeze({
-        ...binding,
-        capture: effectiveCapture,
-        mode,
-      });
-      this.issuedBindings.add(activeBinding);
-    }
-    const { sessionId, causationId: _causationId, eventDepth: _eventDepth, ...restSnapshot } = rawSnapshot;
-    const snapshot: BoundContext = {
-      ...restSnapshot,
-      level: this.level,
-      nowMs: this.contextNowMs,
-      nowIso: this.contextNowIso,
-      nextId: this.contextNextId,
-      sleep: this.contextSleep,
-      ...(activeBinding.causationId !== undefined ? { causationId: activeBinding.causationId } : {}),
-      // review #6: never shallower than the delivery being handled, as the events it commits.
-      eventDepth: Math.max(activeBinding.eventDepth, currentDeliveryDepth()),
-      mode,
-      capture: effectiveCapture,
-      ...(this.keepsSession(sessionId, effectiveCapture) ? { sessionId } : {}),
-      [CONTEXT_BINDING]: activeBinding,
-    };
-    return snapshot;
-  }
-
-  /** Waits `ms` on the kernel's clock: its own `sleep`, or a real timer. */
-  private sleep(ms: number): Promise<void> {
-    const wait = Number.isFinite(ms) && ms > 0 ? ms : 0;
-    const clock = this.options.clock;
-    if (clock.sleep) return clock.sleep(wait);
-    return new Promise((resolve) => {
-      const timer = setTimeout(resolve, wait);
-      (timer as { unref?: () => void }).unref?.();
-    });
-  }
-
-  /**
-   * A kernel-issued context handed to another kit's port, checked and with any narrowing of its mode
-   * or capture latched onto its binding (review #4). An object without a binding that names a tenant
-   * and a trace (the identity every `RuntimeContext` carries) is a context the kernel never issued,
-   * and is refused here rather than handed to the provider. Anything else (a `@hostSetup` or
-   * `@platformScope` method's first argument: a tool definition, a model request, run options that
-   * may name a tenant but never a trace) passes through untouched.
-   */
-  private latchedContext(arg: unknown, port: string): unknown {
-    if (arg === null || typeof arg !== 'object') return arg;
-    if (!(CONTEXT_BINDING in arg)) {
-      const claimed = arg as { readonly tenantId?: unknown; readonly traceId?: unknown };
-      if (typeof claimed.tenantId === 'string' && typeof claimed.traceId === 'string') {
-        throw new StoreError(
-          'CONTEXT_NOT_ISSUED',
-          `A caller of ${port} used a context this kernel did not issue. Pass on the context you were handed (or a copy of it).`,
-          { port }
-        );
-      }
-      return arg;
-    }
-    return this.checkedContext(arg as unknown as RuntimeContext, `caller of ${port}`);
+    return this.contexts.createContext(input);
   }
 
   /** What kits get for `port`: a kit's port as a frozen facade, a driver as a method-only facade. */
@@ -1576,7 +1250,7 @@ export class Kernel {
         facade = kitPortFacade(
           port,
           value,
-          (arg) => this.latchedContext(arg, port),
+          (arg) => this.contexts.latchedContext(arg, port),
           new Set<PropertyKey>(contract?.hostMembers ?? []),
           contract?.readMembers !== undefined ? new Set<PropertyKey>(contract.readMembers) : undefined
         );
@@ -1621,13 +1295,13 @@ export class Kernel {
               if (typeof b === 'object' && 'ctx' in b) {
                 // The member takes the caller's context itself: checked in place, shape unchanged.
                 return (...args: unknown[]) => {
-                  args[b.ctx] = this.checkedContext(args[b.ctx] as RuntimeContext, kitId);
+                  args[b.ctx] = this.contexts.checkedContext(args[b.ctx] as RuntimeContext, kitId);
                   return method(...args);
                 };
               }
               // review #2: context-first; the context is checked like storeFor's, then its tenant bound.
               return (ctx: unknown, ...args: unknown[]) => {
-                const checked = this.checkedContext(ctx as RuntimeContext, kitId);
+                const checked = this.contexts.checkedContext(ctx as RuntimeContext, kitId);
                 bindTenant(port, member, b, args, checked.tenantId);
                 return method(...args);
               };
