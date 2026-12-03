@@ -148,6 +148,7 @@ import {
   WORKER_ROLE_RE,
   type ListTasksFilter,
   type TaskAcceptanceCriterion,
+  type TaskRecord,
   type TaskStatus,
   type TasksPort,
 } from '@neusym/contract-tasks';
@@ -372,6 +373,12 @@ export interface OperatorServerOptions {
   readonly maxBodyBytes?: number;
   /** Maximum task prompt length in characters on POST /tasks (default: 32_768). */
   readonly maxPromptChars?: number;
+  /**
+   * How long a request that runs a task (`POST /tasks` with `run: true`, `POST /tasks/:id/run`)
+   * waits for the run, in ms (default 30_000; 0 answers at once). Past it the request is answered
+   * `202` with the task as it stands, its run id, and `Location: /tasks/:id`; the run goes on.
+   */
+  readonly syncRunWaitMs?: number;
   /** Maximum concurrent in-flight non-health HTTP requests before answering 503 (default: 256). */
   readonly maxConcurrentRequests?: number;
   /** Per-client fixed-window rate limit (default: 600 req / 60s; pass `false` to disable). */
@@ -518,6 +525,11 @@ const DEFAULT_REPLAY_WINDOW_MS = 300_000;
 const DEFAULT_MAX_WEBHOOK_REPLAY_ENTRIES_PER_SOURCE = 10_000;
 const DEFAULT_MAX_BODY_BYTES = 1_048_576;
 const DEFAULT_MAX_PROMPT_CHARS = 32_768;
+/**
+ * Below the 60 s a load balancer or reverse proxy commonly allows a response (nginx, AWS ALB), so a
+ * long run is answered `202` by the server rather than cut off by the proxy.
+ */
+const DEFAULT_SYNC_RUN_WAIT_MS = 30_000;
 const DEFAULT_MAX_CONCURRENT_REQUESTS = 256;
 const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
 const DEFAULT_RATE_LIMIT_MAX_REQUESTS = 600;
@@ -1045,6 +1057,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const replayWindowMs = options.webhookReplayWindowMs ?? DEFAULT_REPLAY_WINDOW_MS;
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const maxPromptChars = Math.max(1, options.maxPromptChars ?? DEFAULT_MAX_PROMPT_CHARS);
+  const syncRunWaitMs = Math.max(0, options.syncRunWaitMs ?? DEFAULT_SYNC_RUN_WAIT_MS);
   const maxConcurrentRequests = Math.max(1, options.maxConcurrentRequests ?? DEFAULT_MAX_CONCURRENT_REQUESTS);
   const shutdownTimeoutMs = Math.max(50, options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS);
   const maxArtifactResponseBytes = Math.max(
@@ -1119,6 +1132,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   /** The trace a request's contexts share (the first one's, minted by the kernel), and its tenant. */
   const traceIdOf = new WeakMap<IncomingMessage, string>();
   const tenantOf = new WeakMap<IncomingMessage, string>();
+  /** Work a request left running past its response (a run past `syncRunWaitMs`): its lease waits for it. */
+  const outlivedBy = new WeakMap<IncomingMessage, Promise<unknown>[]>();
   /** The worker loop: whether it runs, and whether its latest tick failed. */
   let workerLoopRunning = false;
   let lastWorkerTickFailed = false;
@@ -1805,8 +1820,70 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     try {
       await pinnedKernel.run(lease.kernel, () => routeRequest(req, res));
     } finally {
-      lease.release();
+      // A run the request answered before it ended keeps the kernel leased until it ends.
+      const outliving = outlivedBy.get(req);
+      if (outliving === undefined) lease.release();
+      else void Promise.allSettled(outliving).then(() => lease.release());
     }
+  };
+
+  /**
+   * Waits for a run the request started for at most `syncRunWaitMs`: its task, or `undefined` once
+   * the wait is over. The run then goes on, on the kernel this request leased, which stays leased
+   * (a reload retires it only then) until the run ends and its events are settled; a run that throws
+   * then is reported to `onInternalError`, as it would have been behind a 500. One that throws within
+   * the wait throws here.
+   */
+  const awaitRun = async (req: IncomingMessage, run: Promise<TaskRecord>): Promise<TaskRecord | undefined> => {
+    const current = pinnedKernel.getStore() ?? activeKernel;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waited = new Promise<undefined>((resolveWait) => {
+      timer = setTimeout(() => resolveWait(undefined), syncRunWaitMs);
+    });
+    try {
+      const task = await Promise.race([run, waited]);
+      if (task !== undefined) return task;
+    } finally {
+      clearTimeout(timer);
+    }
+    const outliving = run
+      .then(() => current.settleEvents())
+      .catch((err: unknown) => {
+        try {
+          const traceId = traceIdOf.get(req);
+          options.onInternalError?.(err, {
+            method: req.method ?? '',
+            path: (req.url ?? '').split('?', 1)[0]!,
+            requestId: requestIdOf.get(req) ?? '',
+            ...(traceId !== undefined ? { traceId } : {}),
+          });
+        } catch {
+          // A failing listener changes nothing.
+        }
+      });
+    outlivedBy.set(req, [...(outlivedBy.get(req) ?? []), outliving]);
+    return undefined;
+  };
+
+  /** Answers a request whose run outlasted `syncRunWaitMs`: the task as it stands, and where to follow it. */
+  const sendRunGoingOn = async (
+    res: ServerResponse,
+    tasks: TasksPort,
+    ctx: RuntimeContext,
+    taskId: string,
+    extra: Readonly<Record<string, unknown>> = {}
+  ): Promise<void> => {
+    const task = await tasks.getTask(ctx, taskId);
+    res.setHeader('location', `/tasks/${encodeURIComponent(taskId)}`);
+    sendJson(res, 202, {
+      task,
+      ...extra,
+      run: {
+        taskId,
+        status: 'running',
+        ...(task?.activeRunId !== undefined ? { runId: task.activeRunId } : {}),
+      },
+    });
   };
 
   const routeRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -2049,7 +2126,12 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         session.confirm();
         let task = created;
         if (body.run === true) {
-          task = await tasks.runTask(ctx, created.id);
+          const ran = await awaitRun(req, tasks.runTask(ctx, created.id));
+          if (ran === undefined) {
+            await sendRunGoingOn(res, tasks, ctx, created.id, { sessionId });
+            return;
+          }
+          task = ran;
         }
         await kernel.settleEvents();
         sendJson(res, 201, { task, sessionId });
@@ -2087,7 +2169,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           existing.actorId !== lookupCtx.actorId
             ? makeContext(principal, req, { actorId: existing.actorId ?? null })
             : lookupCtx;
-        const task = await tasks.runTask(runCtx, params.id!);
+        const task = await awaitRun(req, tasks.runTask(runCtx, params.id!));
+        if (task === undefined) {
+          await sendRunGoingOn(res, tasks, lookupCtx, params.id!);
+          return;
+        }
         await kernel.settleEvents();
         sendJson(res, 200, { task });
         return;

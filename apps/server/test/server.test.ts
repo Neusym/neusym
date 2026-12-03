@@ -449,6 +449,96 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     }
   });
 
+  it('answers 202 with a run handle when a run outlasts syncRunWaitMs, and keeps the kernel leased until it ends', async () => {
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-server-sync-wait-'));
+    writeFileSync(
+      join(wsDir, 'workspace.json'),
+      JSON.stringify({
+        level: 'review',
+        profile: 'test',
+        kits: ['intake', 'tasks', 'harness', 'tool-gateway', 'secrets', 'budget', 'tenancy', 'injection-guard'].map(
+          (id) => `@neusym/kit-${id}@0.1.0`
+        ),
+        grants: { systemStore: ['tenancy'] },
+      })
+    );
+    // The first run's model call waits for the test; the second answers at once.
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: {
+        model: {
+          turns: [
+            async () => {
+              await answered;
+              return { modelId: 'scripted', text: 'slow answer', toolCalls: [], usage: { inputTokens: 1, outputTokens: 1 }, finishReason: 'stop' };
+            },
+            { text: 'quick answer' },
+          ],
+        },
+        vault: { env: {} },
+      },
+    });
+    let leased = 0;
+    const workspace = {
+      kernel: ws.kernel,
+      acquire: () => {
+        leased++;
+        let released = false;
+        return {
+          kernel: ws.kernel,
+          release: () => {
+            if (!released) leased--;
+            released = true;
+          },
+        };
+      },
+    };
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      workspace,
+      syncRunWaitMs: 100,
+      tokens: { 'tok-op': { tenantId: 'tenant-a', actorId: 'op', roles: ['operator'] } },
+    });
+    const auth = { authorization: 'Bearer tok-op', 'content-type': 'application/json' };
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const slow = await fetch(`${url}/tasks`, { method: 'POST', headers: auth, body: JSON.stringify({ prompt: 'slow', run: true }) });
+      assert.equal(slow.status, 202);
+      const going = (await slow.json()) as {
+        task: { id: string; status: string; activeRunId?: string };
+        sessionId: string;
+        run: { taskId: string; status: string; runId?: string };
+      };
+      assert.equal(slow.headers.get('location'), `/tasks/${going.task.id}`);
+      assert.equal(going.task.status, 'running');
+      assert.ok(going.sessionId.startsWith('sess_'));
+      assert.deepEqual(going.run, { taskId: going.task.id, status: 'running', runId: going.task.activeRunId });
+      assert.equal(leased, 1, 'the request answered, but its run still holds the kernel');
+
+      answer();
+      const deadline = Date.now() + 3_000;
+      let task = going.task;
+      while (task.status === 'running' && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+        task = ((await (await fetch(`${url}/tasks/${going.task.id}`, { headers: auth })).json()) as { task: typeof task }).task;
+      }
+      assert.equal(task.status, 'completed');
+      while (leased > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(leased, 0, 'the lease ends with the run');
+
+      // A run that ends within the wait is answered as before.
+      const quick = await fetch(`${url}/tasks`, { method: 'POST', headers: auth, body: JSON.stringify({ prompt: 'quick', run: true }) });
+      assert.equal(quick.status, 201);
+      assert.equal(((await quick.json()) as { task: { status: string } }).task.status, 'completed');
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
   it('authenticates Bearer requests through @neusym/driver-identity-local-token (identity@1)', async () => {
     const wsDir = createTempCommitWorkspace();
     const ws = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot });

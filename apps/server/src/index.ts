@@ -238,6 +238,21 @@ export function parseQueuePruneAfterDays(raw: string | undefined): QueuePruneSet
   return { olderThanMs: Math.round(days * DAY_MS) };
 }
 
+/**
+ * How long a request that runs a task waits for the run (`syncRunWaitMs`), from
+ * `NEUSYM_SYNC_RUN_WAIT_MS`: whole milliseconds, 0 to answer at once. Unset or blank: the server's
+ * default. Anything else throws.
+ */
+export function parseSyncRunWaitMs(raw: string | undefined): number | undefined {
+  const text = raw?.trim();
+  if (!text) return undefined;
+  const ms = /^\d+$/.test(text) ? Number(text) : Number.NaN;
+  if (!Number.isSafeInteger(ms)) {
+    throw new Error(`NEUSYM_SYNC_RUN_WAIT_MS must be a whole number of milliseconds, got ${JSON.stringify(raw)}.`);
+  }
+  return ms;
+}
+
 /** One line naming what an automatic event delivery reported: each failed handler (the first five), a round limit, the retry. */
 export function describeDeliveryIssue(issue: DeliveryIssue): string {
   const parts: string[] = [];
@@ -333,8 +348,10 @@ async function main(): Promise<void> {
   }
 
   let pruneCompleted: QueuePruneSettings | undefined;
+  let syncRunWaitMs: number | undefined;
   try {
     pruneCompleted = parseQueuePruneAfterDays(process.env.NEUSYM_QUEUE_PRUNE_AFTER_DAYS);
+    syncRunWaitMs = parseSyncRunWaitMs(process.env.NEUSYM_SYNC_RUN_WAIT_MS);
   } catch (err) {
     failStart(messageOf(err), err);
   }
@@ -421,6 +438,7 @@ async function main(): Promise<void> {
     clock: ws.clock,
     ids: ws.ids,
     queueRoles: ws.queueRoles,
+    ...(syncRunWaitMs !== undefined ? { syncRunWaitMs } : {}),
     ...(webhooks !== undefined ? { webhooks } : {}),
     ...(tls !== undefined ? { tls } : {}),
     onInternalError: (err, request) =>
