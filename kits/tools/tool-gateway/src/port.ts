@@ -1,5 +1,6 @@
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
+  CODE_ACTION_DENIED,
   CODE_TARGET_STATE_ARGS_REDACTED,
   CODE_TARGET_STATE_READ_DENIED,
   EVENT_ACTION_COMPLETED,
@@ -82,7 +83,7 @@ export function createToolsPort(rt: ToolGatewayRuntime): ToolsPort {
             new Error(`Reading the target of "${descriptor.name}" was denied: ${denied.reason ?? 'action.authorize denied it.'}`),
             {
               code: CODE_TARGET_STATE_READ_DENIED,
-              guardCode: denied.code ?? 'ACTION_DENIED',
+              guardCode: denied.code ?? CODE_ACTION_DENIED,
               ...(denied.decidedBy !== undefined ? { decidedBy: denied.decidedBy } : {}),
             }
           );

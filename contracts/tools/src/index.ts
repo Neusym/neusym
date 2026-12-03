@@ -63,6 +63,32 @@ export function isActionNotStarted(err: unknown): boolean {
 }
 export const EVENT_ACTION_COMPLETED = 'action.completed' as const;
 
+/** A call no registered tool answers to. */
+export const CODE_UNKNOWN_TOOL = 'UNKNOWN_TOOL' as const;
+/** Arguments that do not match the tool's input schema (or could not be parsed). */
+export const CODE_INVALID_TOOL_ARGS = 'INVALID_TOOL_ARGS' as const;
+/** An `action.authorize` denial whose guard named no code of its own. */
+export const CODE_ACTION_DENIED = 'ACTION_DENIED' as const;
+/**
+ * A call an `action.authorize` guard sent for a person's approval (`require_approval`) when it named
+ * no code of its own; the approvals guard answers with it too.
+ */
+export const CODE_APPROVAL_REQUIRED = 'APPROVAL_REQUIRED' as const;
+/** A tool that threw an error carrying no code of its own. */
+export const CODE_TOOL_EXECUTION_ERROR = 'TOOL_EXECUTION_ERROR' as const;
+/** The state a write would change could not be read, so the call is not authorized against it. */
+export const CODE_TARGET_STATE_UNREADABLE = 'TARGET_STATE_UNREADABLE' as const;
+/** An `action.execute` stage changed the authorized arguments: refused before the tool ran. */
+export const CODE_ACTION_ARGS_CHANGED = 'ACTION_ARGS_CHANGED' as const;
+/** A result that breaks the tool's data contract: not an object with a `data` object, a required field missing, a malformed wait target. */
+export const CODE_CONTRACT_BREAKING_PAYLOAD = 'CONTRACT_BREAKING_PAYLOAD' as const;
+/** A result of a tool with a freshness contract (`maxAgeMs`) that carries no `fetchedAtMs`. */
+export const CODE_MISSING_FETCH_TIMESTAMP = 'MISSING_FETCH_TIMESTAMP' as const;
+/** A result whose `fetchedAtMs` lies further ahead than the clock-skew tolerance. */
+export const CODE_FUTURE_FETCH_TIMESTAMP = 'FUTURE_FETCH_TIMESTAMP' as const;
+/** A result older than the tool's `maxAgeMs`. */
+export const CODE_STALE_CONNECTOR_PAYLOAD = 'STALE_CONNECTOR_PAYLOAD' as const;
+
 /** Quarantine code when an allowlisted declassifying tool's output violates its bounded `outputSchema` or content bounds. */
 export const CODE_DECLASSIFICATION_SCHEMA_FAILED = 'DECLASSIFICATION_SCHEMA_FAILED' as const;
 
@@ -721,7 +747,7 @@ export function buildToolsContractCases(
           });
           const missingTs = await tools.invoke(ctx, { toolName: 'fresh_check', args: {} });
           assert.equal(missingTs.status, 'quarantined');
-          assert.equal(missingTs.code, 'MISSING_FETCH_TIMESTAMP');
+          assert.equal(missingTs.code, CODE_MISSING_FETCH_TIMESTAMP);
 
           // contract review #25: an old payload and one missing a required field are quarantined too,
           // while a fresh, complete one passes (so both refusals are down to what they check).
@@ -740,10 +766,10 @@ export function buildToolsContractCases(
           assert.equal((await tools.invoke(ctx, { toolName: 'fresh_ok', args: {} })).status, 'ok');
           const old = await tools.invoke(ctx, { toolName: 'too_old', args: {} });
           assert.equal(old.status, 'quarantined');
-          assert.equal(old.code, 'STALE_CONNECTOR_PAYLOAD');
+          assert.equal(old.code, CODE_STALE_CONNECTOR_PAYLOAD);
           const incomplete = await tools.invoke(ctx, { toolName: 'no_status', args: {} });
           assert.equal(incomplete.status, 'quarantined');
-          assert.equal(incomplete.code, 'CONTRACT_BREAKING_PAYLOAD');
+          assert.equal(incomplete.code, CODE_CONTRACT_BREAKING_PAYLOAD);
         }),
     },
     {
