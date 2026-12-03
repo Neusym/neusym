@@ -48,6 +48,9 @@
       "path": "../../contracts/policy"
     },
     {
+      "path": "../../contracts/releases"
+    },
+    {
       "path": "../../contracts/reversibility"
     },
     {
