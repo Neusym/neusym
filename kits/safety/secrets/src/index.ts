@@ -35,6 +35,22 @@ const REFS_META_COLLECTION = 'credential_refs_meta';
 const REFS_META_ID = 'refs';
 
 /**
+ * contract review #15: the dynamic leases this kit handed out and nobody released yet, by lease id
+ * (in the leasing tenant's store, so a tenant releases only its own), with when they end on their
+ * own. Kept in the store, so a process that did not lease a credential can still end it. Never the
+ * value: a dynamic credential cannot be fetched again, and the store is no place for it.
+ */
+const LEASES_COLLECTION = 'credential_leases';
+/** How many of a ref's open leases one new lease of it looks at to drop the ones that ended. */
+const LEASE_SWEEP_LIMIT = 100;
+interface StoredDynamicLease {
+  readonly leaseId: string;
+  readonly refId: string;
+  readonly tenantId: string;
+  readonly expiresAtMs: number;
+}
+
+/**
  * High-confidence secret format detectors that apply identically across every tenant (zero
  * cross-tenant oracle leakage) so unleased raw credentials (PEM private keys, cloud IAM keys,
  * long structured API tokens) are still scrubbed from context/logs and blocked on output.release.
@@ -112,13 +128,38 @@ export const secretsKit: KitDefinition = {
     const activeSecretsByTenant = new Map<string, Set<string>>();
     /** When each dynamic value's lease ends: past it, the value is a revoked credential and is let go. */
     const dynamicExpiry = new Map<string, Map<string, number>>();
+
     /**
-     * contract review #15: the dynamic leases this kit handed out and nobody released yet, by lease
-     * id, with their tenant (so a tenant releases only its own) and when they end on their own.
+     * Records an open dynamic lease (`LEASES_COLLECTION`). If it cannot be recorded, no process could
+     * end it early, so it is revoked now and the lease fails: the caller never holds a credential that
+     * `releaseLease` cannot end.
      */
-    const openDynamicLeases = new Map<string, { readonly tenantId: string; readonly expiresAtMs: number }>();
-    const forgetEndedLeases = (nowMs: number): void => {
-      for (const [leaseId, lease] of openDynamicLeases) if (lease.expiresAtMs <= nowMs) openDynamicLeases.delete(leaseId);
+    const recordOpenLease = async (ctx: RuntimeContext, refId: string, leaseId: string, expiresAtMs: number): Promise<void> => {
+      const store = handles.storeFor(ctx);
+      const lease: StoredDynamicLease = { leaseId, refId, tenantId: store.tenantId, expiresAtMs };
+      try {
+        await store.commit({
+          writes: [{ kind: 'put', collection: LEASES_COLLECTION, id: leaseId, data: lease as unknown as Record<string, unknown> }],
+        });
+      } catch (err) {
+        if (typeof vault.revoke === 'function') await vault.revoke(ctx, leaseId).catch(() => undefined);
+        throw err;
+      }
+      // Leases of this ref that ended without a release (their process stopped first) go now, on
+      // a commit of their own: a sweep that loses a race with a release must not fail the lease.
+      try {
+        const nowMs = ctx.nowMs();
+        const ended = (
+          await store.query<StoredDynamicLease>(LEASES_COLLECTION, { index: 'by_ref', values: [refId], limit: LEASE_SWEEP_LIMIT })
+        ).filter((doc) => doc.id !== leaseId && doc.data.expiresAtMs <= nowMs);
+        if (ended.length > 0) {
+          await store.commit({
+            writes: ended.map((doc) => ({ kind: 'delete' as const, collection: LEASES_COLLECTION, id: doc.id, expectedVersion: doc.version })),
+          });
+        }
+      } catch {
+        // Best effort: the next lease of this ref sweeps again.
+      }
     };
 
     const secretsForTenant = (tenantId: string): ReadonlySet<string> =>
@@ -352,8 +393,7 @@ export const secretsKit: KitDefinition = {
         forgetExpired(store.tenantId, ctx.nowMs());
         remember(store.tenantId, lease.value, ref.dynamic === true ? lease.expiresAtMs : undefined);
         if (ref.dynamic === true) {
-          forgetEndedLeases(ctx.nowMs());
-          openDynamicLeases.set(lease.leaseId, { tenantId: store.tenantId, expiresAtMs: lease.expiresAtMs });
+          await recordOpenLease(ctx, ref.id, lease.leaseId, lease.expiresAtMs);
         }
         return {
           leaseId: lease.leaseId,
@@ -365,11 +405,20 @@ export const secretsKit: KitDefinition = {
       },
 
       async releaseLease(ctx, leaseId) {
-        const tenantId = handles.storeFor(ctx).tenantId;
-        const open = openDynamicLeases.get(leaseId);
-        // A static secret's lease, an unknown or released id, or another tenant's lease: nothing to end.
-        if (open === undefined || open.tenantId !== tenantId) return;
-        openDynamicLeases.delete(leaseId);
+        const store = handles.storeFor(ctx);
+        const open = await store.get<StoredDynamicLease>(LEASES_COLLECTION, leaseId);
+        // A static secret's lease, an unknown or released id, or another tenant's lease (not in
+        // this tenant's store): nothing to end.
+        if (open === undefined) return;
+        try {
+          await store.commit({ writes: [{ kind: 'delete', collection: LEASES_COLLECTION, id: leaseId, expectedVersion: open.version }] });
+        } catch (err) {
+          // Another process released it first, and revoked it.
+          if ((err as { code?: unknown } | undefined)?.code === 'CAS_CONFLICT') return;
+          throw err;
+        }
+        // A lease that already ended on its own has nothing left to revoke.
+        if (open.data.expiresAtMs <= ctx.nowMs()) return;
         // The value stays in the redaction set until its lease would have ended (forgetExpired).
         if (typeof vault.revoke === 'function') await vault.revoke(ctx, leaseId);
       },

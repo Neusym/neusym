@@ -235,6 +235,109 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     }
   });
 
+  it('a dynamic lease taken on one process is revoked when another process releases it, once, and the store never holds its value', async () => {
+    let issued = 0;
+    const revoked: string[] = [];
+    // One vault behind both processes, as an OpenBao server is.
+    const dynamicVault: DriverDefinition = {
+      ...envVaultDriver,
+      create: (driverEnv) =>
+        ({
+          lease: async (key: string, ttlSeconds: number) => ({
+            leaseId: `l${++issued}`,
+            key,
+            value: `db-user-${issued}`,
+            expiresAtMs: driverEnv.clock.nowMs() + ttlSeconds * 1000,
+          }),
+          revoke: async (leaseId: string) => {
+            revoked.push(leaseId);
+          },
+          redact: (input: string) => input,
+        }) satisfies VaultDriver,
+    };
+    const procA = await bootKitInIsolation(secretsKit, {
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['vault', dynamicVault]]),
+    });
+    const sharedStore = procA.store;
+    const procB = await bootKitInIsolation(secretsKit, {
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', { ...memoryStoreDriver, create: () => sharedStore }],
+        ['bus', inprocBusDriver],
+        ['vault', dynamicVault],
+      ]),
+    });
+    try {
+      const secretsA = procA.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+      const secretsB = procB.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+      const a1 = procA.kernel.createContext({ tenantId: 't1' });
+      const b1 = procB.kernel.createContext({ tenantId: 't1' });
+      const b2 = procB.kernel.createContext({ tenantId: 't2' });
+      await secretsA.registerRef(a1, { id: 'd1', target: 'db', vaultKey: 'DB_CREDS', ttlSeconds: 600, dynamic: true });
+      const lease = await secretsA.leaseForTarget(a1, 'db');
+
+      // Only metadata is stored: lease id, ref id and expiry, never the credential itself.
+      const stored = await sharedStore.query('t1', 'credential_leases', { index: 'by_ref', values: ['d1'] });
+      assert.equal(stored.length, 1);
+      assert.ok(!JSON.stringify(stored).includes(lease.secretValue), 'the store never holds a dynamic value');
+
+      await secretsB.releaseLease!(b2, lease.leaseId);
+      assert.deepEqual(revoked, [], "another tenant cannot end this tenant's lease, from any process");
+      // Both processes release at once: the vault revokes it once.
+      await Promise.all([secretsB.releaseLease!(b1, lease.leaseId), secretsA.releaseLease!(a1, lease.leaseId)]);
+      await secretsB.releaseLease!(b1, lease.leaseId);
+      assert.deepEqual(revoked, [lease.leaseId]);
+      assert.equal((await sharedStore.query('t1', 'credential_leases', { index: 'by_ref', values: ['d1'] })).length, 0);
+
+      // A lease nobody released (its process stopped) is dropped by the next lease of its ref once it
+      // ended, and is not revoked: it ended on its own.
+      const orphan = await secretsA.leaseForTarget(a1, 'db');
+      procB.clock.advance(600_000);
+      const next = await secretsB.leaseForTarget(b1, 'db');
+      const open = await sharedStore.query('t1', 'credential_leases', { index: 'by_ref', values: ['d1'] });
+      assert.deepEqual(open.map((d) => d.id), [next.leaseId]);
+      await secretsA.releaseLease!(a1, orphan.leaseId);
+      assert.deepEqual(revoked, [lease.leaseId]);
+    } finally {
+      await procB.stop();
+      await procA.stop();
+    }
+  });
+
+  it('a dynamic lease that cannot be recorded is revoked at once and the lease fails', async () => {
+    const revoked: string[] = [];
+    const dynamicVault: DriverDefinition = {
+      ...envVaultDriver,
+      create: (driverEnv) =>
+        ({
+          lease: async (key: string, ttlSeconds: number) => ({
+            leaseId: 'l-unrecorded',
+            key,
+            value: 'db-user-unrecorded',
+            expiresAtMs: driverEnv.clock.nowMs() + ttlSeconds * 1000,
+          }),
+          revoke: async (leaseId: string) => {
+            revoked.push(leaseId);
+          },
+          redact: (input: string) => input,
+        }) satisfies VaultDriver,
+    };
+    const h = await bootKitInIsolation(secretsKit, {
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['vault', dynamicVault]]),
+    });
+    try {
+      const secrets = h.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      await secrets.registerRef(ctx, { id: 'd1', target: 'db', vaultKey: 'DB_CREDS', dynamic: true });
+      // The store refuses every write from here (as while it is being restored).
+      await h.store.setRecoveryMode('restore');
+      await assert.rejects(secrets.leaseForTarget(ctx, 'db'), { code: 'RESTORE_MODE_BLOCKED' });
+      assert.deepEqual(revoked, ['l-unrecorded']);
+    } finally {
+      await h.store.setRecoveryMode('normal');
+      await h.stop();
+    }
+  });
+
   it('lets go of a dynamic secret once its lease has ended', async () => {
     // A dynamic vault: every lease issues a new credential, and it keeps no list of its own.
     let issued = 0;

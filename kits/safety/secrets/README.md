@@ -1,6 +1,6 @@
 # @neusym/kit-secrets
 
-Scoped secret leasing and redaction kit (`secrets@1`) warming tenant refs from `vault@1`, revoking dynamic leases on call settlement (`releaseLease`), enforcing `allowedVaultKeys` (per tenant with `{tenantId}`, for example `tenants/{tenantId}/*`), scrubbing leased values (plus built-in and `redactPatterns` secret formats) across strings and nested structures, and blocking `output.release` of any output carrying one (`SECRET_LEAK_BLOCKED`, or `SECRETS_NOT_WARMED` while the tenant's static secrets are not warmed on this process, or another process registered a ref since this one warmed up).
+Scoped secret leasing and redaction kit (`secrets@1`) warming tenant refs from `vault@1`, revoking dynamic leases on call settlement (`releaseLease`, on any process sharing the store: only the lease id, ref id and expiry are stored, never the value), enforcing `allowedVaultKeys` (per tenant with `{tenantId}`, for example `tenants/{tenantId}/*`), scrubbing leased values (plus built-in and `redactPatterns` secret formats) across strings and nested structures, and blocking `output.release` of any output carrying one (`SECRET_LEAK_BLOCKED`, or `SECRETS_NOT_WARMED` while the tenant's static secrets are not warmed on this process, or another process registered a ref since this one warmed up).
 
 ## Manifest Overview
 
@@ -31,6 +31,7 @@ Scoped secret leasing and redaction kit (`secrets@1`) warming tenant refs from `
 |---|---|
 | `credential_refs` | `by_target` (`target`), `by_tenant` (`tenantId`) |
 | `credential_refs_meta` | — |
+| `credential_leases` | `by_ref` (`refId`) |
 
 ## Configuration (`configSchema`)
 
