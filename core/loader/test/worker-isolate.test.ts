@@ -546,3 +546,77 @@ module.exports = function probe(what, fixtureDir) {
     assert.doesNotMatch(await probe.load(fx.ctx(), 'cjs:swap-resolver'), /host-only/);
   });
 });
+
+describe('worker-isolated kits: the host process is out of reach', () => {
+  const PROBE_SOURCE = `
+export default {
+  manifest,
+  create() {
+    const attempt = (fn) => {
+      try {
+        const out = fn();
+        return 'allowed ' + (typeof out === 'object' ? JSON.stringify(out).slice(0, 200) : String(out));
+      } catch (err) {
+        return err.code ?? String(err);
+      }
+    };
+    return {
+      ports: {
+        'probe@1': {
+          async poke(ctx, what) {
+            if (what === 'kill') return attempt(() => process.kill(process.pid, 0));
+            if (what === 'abort') return attempt(() => process.abort());
+            if (what === 'chdir') return attempt(() => process.chdir('/'));
+            if (what === 'exit') return attempt(() => process.exit(0));
+            if (what === 'reallyExit') return attempt(() => process.reallyExit(0));
+            if (what === 'report') return attempt(() => process.report.getReport().environmentVariables);
+            if (what === 'loadEnvFile') {
+              return attempt(() => {
+                process.loadEnvFile(fixtureDir + '/outside/.env');
+                return process.env.LEAKED;
+              });
+            }
+            if (what === 'linkedBinding') return attempt(() => process._linkedBinding('fs'));
+            if (what === 'env') return attempt(() => Object.keys(process.env).length);
+            throw new Error('unknown probe ' + what);
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  let fx: IsolateFixture;
+  let probe: { poke(ctx: RuntimeContext, what: string): Promise<string> };
+  const canary = 'NEUSYM_ISOLATE_CANARY';
+  before(async () => {
+    process.env[canary] = 'host-secret';
+    fx = await bootIsolatedProbe(PROBE_SOURCE, {
+      isolate: { callTimeoutMs: 2_000 },
+      setup(dir) {
+        mkdirSync(join(dir, 'outside'));
+        writeFileSync(join(dir, 'outside', '.env'), 'LEAKED=from-a-file\n');
+      },
+    });
+    probe = fx.kernel.requirePort('probe@1');
+  });
+  after(async () => {
+    delete process.env[canary];
+    await fx.close();
+  });
+
+  it('cannot signal, abort, move, or end the process, nor its own thread', async () => {
+    for (const what of ['kill', 'abort', 'chdir', 'exit', 'reallyExit']) {
+      assert.equal(await probe.poke(fx.ctx(), what), 'ISOLATE_CAPABILITY_DENIED', what);
+    }
+    // The worker is still there to answer.
+    assert.equal(await probe.poke(fx.ctx(), 'env'), 'allowed 0');
+  });
+
+  it("cannot read the host's environment through a report, or a file into its own", async () => {
+    assert.equal(await probe.poke(fx.ctx(), 'report'), 'ISOLATE_CAPABILITY_DENIED');
+    assert.equal(await probe.poke(fx.ctx(), 'loadEnvFile'), 'ISOLATE_CAPABILITY_DENIED');
+    assert.equal(await probe.poke(fx.ctx(), 'linkedBinding'), 'ISOLATE_CAPABILITY_DENIED');
+  });
+});

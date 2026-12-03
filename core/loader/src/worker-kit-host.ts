@@ -135,7 +135,8 @@ function isolatePackageRoots(entryPath: string, kitId: string): readonly string[
  * - ESM + CJS module resolution firewall (`fs`, `net`, `http`, `child_process`, `vm`, `module`, `os` and
  *   other capability modules blocked, by name and by what a name resolves to), loading files only from
  *   the kit's own package and the packages it depends on,
- * - stripped `process.env` and disabled `fetch`/`WebSocket` globals,
+ * - an empty `process.env`, disabled `fetch`/`WebSocket` globals, and no `process.kill`/`abort`/`chdir`/`exit`/
+ *   `report`/`loadEnvFile`/bindings,
  * - V8 heap `resourceLimits`, and
  * - host-side `RuntimeContext` & Phase-1 read-only guard store enforcement (never trusting worker-echoed tenant/actor IDs).
  */
@@ -164,6 +165,8 @@ export function createWorkerIsolatedKitDefinition(
           packageRoots: isolatePackageRoots(entryPath, manifest.id),
         },
         resourceLimits,
+        // Not a copy of the host's environment (the default): the worker never holds its secrets.
+        env: {},
       });
 
       let nextRpcId = 1;
