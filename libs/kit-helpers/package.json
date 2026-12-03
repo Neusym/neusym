@@ -10,7 +10,7 @@
       "default": "./dist/src/index.js"
     }
   },
-  "description": "Helpers kits share instead of copying: the compare-and-swap retry loop around a store write (withCasRetry, isCasConflict, casRetryDelay).",
+  "description": "Helpers kits share instead of copying: the compare-and-swap retry loop around a store write (withCasRetry, isCasConflict, casRetryDelay) and the store error codes kits branch on (isFenceStale).",
   "dependencies": {
     "@neusym/sdk": "^0.1.0"
   },

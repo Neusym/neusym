@@ -1,4 +1,5 @@
 import { stableHash } from '@neusym/sdk';
+import { CODE_CAS_CONFLICT, storeErrorCodeOf } from './store-codes.js';
 
 /**
  * True when `err` is a store compare-and-swap conflict (`CAS_CONFLICT`): the document changed
@@ -7,7 +8,7 @@ import { stableHash } from '@neusym/sdk';
  * a `StoreError`, so `err instanceof StoreError` misses it there.
  */
 export function isCasConflict(err: unknown): boolean {
-  return (err as { code?: unknown } | null | undefined)?.code === 'CAS_CONFLICT';
+  return storeErrorCodeOf(err) === CODE_CAS_CONFLICT;
 }
 
 /**
