@@ -37,7 +37,6 @@ import {
   type ModelCalledPayload,
 } from '@neusym/contract-executor';
 import {
-  checkSymbolWriteScope,
   CODE_SESSION_NOT_FOUND,
   RUNNER_PORT,
   validateSessionArchive,
@@ -60,6 +59,7 @@ import {
   type TasksPort,
   type ToolObservation,
 } from '@neusym/contract-tasks';
+import { checkSymbolWriteScope } from '@neusym/lib-workspace-merge';
 import {
   captureAllows,
   compareText,

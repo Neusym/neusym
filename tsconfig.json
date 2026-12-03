@@ -450,6 +450,9 @@
     },
     {
       "path": "./libs/server-protocol"
+    },
+    {
+      "path": "./libs/workspace-merge"
     }
   ]
 }

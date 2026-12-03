@@ -32,7 +32,6 @@ import {
   CODE_SESSION_UNSAFE_SYMLINK,
   CODE_UNKNOWN_RUNNER_WORKSPACE,
   computeTreeDigest,
-  mergeText3Way,
   RUNNER_RELAY_SOCKET_TARGET,
   RUNNER_SESSION_ARCHIVE_FORMAT,
   validateSessionArchive,
@@ -40,6 +39,7 @@ import {
   type RunnerSessionArchive,
   type RunnerTreeEntry,
 } from '@neusym/contract-runner';
+import { mergeText3Way } from '@neusym/lib-workspace-merge';
 import { sha256Hex } from '@neusym/sdk';
 import {
   applySessionArchivesToDir,

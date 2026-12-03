@@ -32,16 +32,14 @@ import {
   DEFAULT_PATCH_IGNORE_DIRS,
   isExcludedSecretFileName,
   matchesSimplePattern,
-  mergeStructured3Way,
-  mergeText3Way,
   RUNNER_SESSION_ARCHIVE_FORMAT,
   validateSessionArchive,
   type ArchiveConflictStrategy,
   type RunnerArchiveEntry,
   type RunnerSessionArchive,
   type RunnerTreeEntry,
-  type StructuredMerge3WayResult,
 } from '@neusym/contract-runner';
+import { mergeStructured3Way, mergeText3Way, type StructuredMerge3WayResult } from '@neusym/lib-workspace-merge';
 
 const HASH_CHUNK_BYTES = 1_048_576;
 
