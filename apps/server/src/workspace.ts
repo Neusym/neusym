@@ -6,7 +6,9 @@ import {
   supplyChainInstallCheck,
   type SupplyChainPort,
 } from '@neusym/contract-supply-chain';
+import { TASKS_PORT } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
+import { WORKERS_PORT } from '@neusym/contract-workers';
 import type { DeliveryIssue, Kernel } from '@neusym/kernel';
 import {
   openWorkspaceSession,
@@ -71,7 +73,10 @@ export interface ServerWorkspace {
   readonly clock: Clock;
   readonly ids: IdGenerator;
   readonly identityDriver?: string;
-  /** Roles named by the workspace's worker-pool `allowedRoles` and tasks `allowedCreateRoles` (for queue depths). */
+  /**
+   * Roles named by the `allowedRoles` of the kit providing workers@1 (worker-pool) and the
+   * `allowedCreateRoles` of the kit providing tasks@1 (tasks): for queue depths and queue wakeups.
+   */
   readonly queueRoles: readonly string[];
   /** Declarative domain bootstrap seeds resolved from packs and workspace.domain. */
   readonly seeds: ResolvedDomainSeeds;
@@ -154,8 +159,17 @@ export async function openServerWorkspace(
   const roleNames = (value: unknown): string[] =>
     Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v !== '*') : [];
   const kitConfigs = session.kitConfigs as Readonly<Record<string, Readonly<Record<string, unknown>> | undefined>>;
+  // The roles with task queues of their own come from the kits that provide workers@1 (the roles
+  // its pool serves) and tasks@1 (the roles a task may be created for), whichever kits those are.
+  const providerConfig = (port: string): Readonly<Record<string, unknown>> | undefined => {
+    const provider = kernel.plan.portProviders.get(port);
+    return provider?.startsWith('kit:') ? kitConfigs[provider.slice('kit:'.length)] : undefined;
+  };
   const queueRoles = [
-    ...new Set([...roleNames(kitConfigs['worker-pool']?.allowedRoles), ...roleNames(kitConfigs.tasks?.allowedCreateRoles)]),
+    ...new Set([
+      ...roleNames(providerConfig(WORKERS_PORT)?.allowedRoles),
+      ...roleNames(providerConfig(TASKS_PORT)?.allowedCreateRoles),
+    ]),
   ];
 
   return {
