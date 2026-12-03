@@ -6,7 +6,7 @@ import {
   type ContextBuildInput,
 } from '@neusym/contract-executor';
 import type { TaskRecord } from '@neusym/contract-tasks';
-import type { ToolInvocationResult } from '@neusym/contract-tools';
+import { CODE_INVALID_TOOL_ARGS, type ToolInvocationResult } from '@neusym/contract-tools';
 import { stableJson, type ActiveSpan, type ContextItem, type RuntimeContext } from '@neusym/sdk';
 import { snapshot, type RunLoop } from './run-loop.js';
 import { selectEvidence } from './state.js';
@@ -104,7 +104,7 @@ export const answerCalls = async (
   const precomputed: Record<string, ToolInvocationResult> = initialPrecomputed ? { ...initialPrecomputed } : {};
   const invokeOne = async (tc: TurnCall): Promise<ToolInvocationResult> =>
     tc.argsParseError !== undefined
-      ? { status: 'invalid_args', code: 'INVALID_TOOL_ARGS', reason: tc.argsParseError }
+      ? { status: 'invalid_args', code: CODE_INVALID_TOOL_ARGS, reason: tc.argsParseError }
       : allowedToolSet !== undefined && !allowedToolSet.has(tc.toolName)
         ? {
             status: 'denied',

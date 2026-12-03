@@ -7,7 +7,13 @@ import {
   type ModelToolSpec,
 } from '@neusym/contract-model';
 import { CODE_MODEL_ROUTE_REQUIREMENTS_UNMET } from '@neusym/contract-model-router';
-import { TERMINAL_TASK_STATUSES, type RunCheckpoint, type TaskRecord } from '@neusym/contract-tasks';
+import {
+  CODE_COMPLETION_DENIED,
+  CODE_OUTPUT_SCHEMA_INVALID,
+  TERMINAL_TASK_STATUSES,
+  type RunCheckpoint,
+  type TaskRecord,
+} from '@neusym/contract-tasks';
 import { stableJson, validateJsonValue, type ActiveSpan } from '@neusym/sdk';
 import { hydrateMessagesForModel } from './attachments.js';
 import { resolveInputTokenEstimate } from './estimate.js';
@@ -239,7 +245,7 @@ export const runStep = async (
     if (errors.length > 0) {
       if (loop.step + 1 >= effectiveMaxSteps) {
         return fail(
-          'OUTPUT_SCHEMA_INVALID',
+          CODE_OUTPUT_SCHEMA_INVALID,
           `Model "${response.modelId}" did not match the required output schema within ${effectiveMaxSteps} step(s): ${errors.join(' ')}`
         );
       }
@@ -277,7 +283,7 @@ export const runStep = async (
   }
   if (loop.completionRetries < maxCompletionRetries && loop.step + 1 < effectiveMaxSteps) {
     loop.completionRetries++;
-    const refusalCode = completion.code ?? 'COMPLETION_DENIED';
+    const refusalCode = completion.code ?? CODE_COMPLETION_DENIED;
     const refusalReason = completion.reason ?? 'Completion was refused.';
     loop.messages.push({ role: 'assistant', content: text });
     loop.messages.push({
@@ -289,5 +295,5 @@ export const runStep = async (
     span.setAttributes({ outcome: 'completion_retry', code: refusalCode, completionRetries: loop.completionRetries });
     return undefined;
   }
-  return fail(completion.code ?? 'COMPLETION_DENIED', completion.reason ?? 'Completion was refused.');
+  return fail(completion.code ?? CODE_COMPLETION_DENIED, completion.reason ?? 'Completion was refused.');
 };
