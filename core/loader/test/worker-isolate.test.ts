@@ -13,6 +13,7 @@ import {
   type RuntimeContext,
   type RuntimeHandles,
   type SpanRecord,
+  type WorkspaceGrants,
 } from '@neusym/sdk';
 import {
   createWorkerIsolatedKitDefinition,
@@ -132,6 +133,8 @@ async function bootIsolatedProbe(
     readonly level?: 'review' | 'commit';
     /** More in-process kits beside the sink. */
     readonly extraKits?: readonly KitDefinition[];
+    /** The workspace's grants. */
+    readonly grants?: WorkspaceGrants;
   } = {}
 ): Promise<IsolateFixture> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'neusym-worker-isolate-')));
@@ -187,6 +190,7 @@ async function bootIsolatedProbe(
       clock,
       ids,
       levelRules: [],
+      ...(options.grants !== undefined ? { grants: options.grants } : {}),
       ...(options.spans !== undefined ? { spanSink: { recordSpan: (span: SpanRecord) => void options.spans!.push(span) } } : {}),
     });
     return {
@@ -1316,5 +1320,137 @@ export default {
     // Its timer would have stopped the isolate after the call timeout had it been left running.
     await new Promise((resolve) => setTimeout(resolve, callTimeoutMs + 300));
     assert.equal(await probe.echo(fx.ctx(), 'still here'), 'still here');
+  });
+});
+
+describe('worker-isolated kits: an isolated kit registers its own job kind and defers into it (jobs@1)', () => {
+  const PROBE_SOURCE = `
+const ran = [];
+let token;
+let foreign = 'not tried';
+export default {
+  manifest,
+  create(handles) {
+    const jobs = handles.requirePort('jobs@1');
+    const settle = (promise) => promise.then(() => 'ok', (err) => err.code ?? String(err));
+    return {
+      ports: {
+        'probe@1': {
+          // Defers with the token it got back, a copy of the one the provider made.
+          async defer(ctx, key) {
+            return jobs.defer(ctx, token, { key, payload: { key } });
+          },
+          async deferInto(ctx, kind) {
+            return settle(jobs.defer(ctx, { kind }, { key: 'forged', payload: {} }));
+          },
+          async releaseKind(ctx, kind) {
+            return settle(jobs.release({ kind }));
+          },
+          async foreign() {
+            return foreign;
+          },
+          async ran() {
+            return ran;
+          },
+          async has(ctx, id) {
+            return (await handles.storeFor(ctx).get('probe_notes', id)) != null;
+          },
+        },
+      },
+      async start() {
+        token = await jobs.registerRunner('probe/work', async (ctx, job) => {
+          ran.push({ key: job.key, payload: job.payload, tenantId: ctx.tenantId, actorId: ctx.actorId });
+          // The runner's context is issued to the kit: its store takes it.
+          await handles.storeFor(ctx).commit({ writes: [{ kind: 'put', collection: 'probe_notes', id: 'job-' + job.key, data: {} }] });
+        });
+        // A kind under another kit's id, while registration is still open.
+        foreign = await settle(jobs.registerRunner('owner/stolen', async () => {}));
+      },
+      async stop() {
+        await jobs.release(token).catch(() => undefined);
+      },
+    };
+  },
+};
+`;
+  interface JobsProbe {
+    defer(ctx: RuntimeContext, key: string): Promise<{ jobId: string; deduplicated: boolean }>;
+    deferInto(ctx: RuntimeContext, kind: string): Promise<string>;
+    releaseKind(ctx: RuntimeContext, kind: string): Promise<string>;
+    foreign(ctx: RuntimeContext): Promise<string>;
+    ran(ctx: RuntimeContext): Promise<{ key: string; payload: unknown; tenantId: string; actorId?: string }[]>;
+    has(ctx: RuntimeContext, id: string): Promise<boolean>;
+  }
+  interface Jobs {
+    registerRunner(kind: string, runner: (ctx: RuntimeContext, job: unknown) => Promise<void>): { kind: string };
+    defer(ctx: RuntimeContext, token: { kind: string }, input: { key: string; payload: unknown }): Promise<unknown>;
+    release(token: { kind: string }): void;
+  }
+  let ownerRuns = 0;
+  let owner!: RuntimeHandles;
+  /** In process: registers `owner/work` when it starts. */
+  const ownerKit: KitDefinition = {
+    manifest: kitManifest({ id: 'owner', optional: ['jobs@1'] }),
+    create(handles) {
+      owner = handles;
+      return {
+        start() {
+          handles.requirePort<Jobs>('jobs@1').registerRunner('owner/work', async () => void ownerRuns++);
+        },
+      };
+    },
+  };
+  let fx: IsolateFixture;
+  let probe: JobsProbe;
+  before(async () => {
+    const [tasksKit, workerPoolKit] = await Promise.all([
+      loadKitDefinition('@neusym/kit-tasks', repoRoot),
+      loadKitDefinition('@neusym/kit-worker-pool', repoRoot),
+    ]);
+    fx = await bootIsolatedProbe(PROBE_SOURCE, {
+      manifest: kitManifest({
+        id: 'probe',
+        provides: ['probe@1'],
+        optional: ['jobs@1'],
+        collections: [{ name: 'probe_notes', indexes: [] }],
+      }),
+      extraKits: [tasksKit, workerPoolKit, ownerKit],
+      grants: { contextIssuer: ['worker-pool'] },
+    });
+    probe = fx.kernel.requirePort<JobsProbe>('probe@1');
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it('registers from its start, defers with the token it got back, and its runner runs in the isolate', async () => {
+    const ctx = fx.ctx();
+    const deferred = await probe.defer(ctx, 'k1');
+    assert.equal(deferred.deduplicated, false);
+    const report = await fx.kernel.requirePort<{ runPending(): Promise<{ jobOutcomes?: { kind: string; outcome: string }[] }> }>('workers@1').runPending();
+    assert.deepEqual(
+      report.jobOutcomes?.map((o) => [o.kind, o.outcome]),
+      [['probe/work', 'done']]
+    );
+    assert.deepEqual(await probe.ran(ctx), [{ key: 'k1', payload: { key: 'k1' }, tenantId: 'tenant-a', actorId: 'tester' }]);
+    assert.equal(await probe.has(ctx, 'job-k1'), true);
+  });
+
+  it("cannot register under another kit's id, nor defer into or release another kit's kind", async () => {
+    const ctx = fx.ctx();
+    assert.equal(await probe.foreign(ctx), 'JOB_KIND_NOT_OWNED', 'refused when it tried from its start');
+    assert.equal(await probe.deferInto(ctx, 'owner/work'), 'JOB_KIND_NOT_OWNED');
+    assert.equal(await probe.releaseKind(ctx, 'owner/work'), 'JOB_KIND_NOT_OWNED');
+    // Nor can an in-process kit defer into the isolated kit's kind, or the host.
+    const ownerJobs = owner.requirePort<Jobs>('jobs@1');
+    await assert.rejects(async () => ownerJobs.defer(ctx, { kind: 'probe/work' }, { key: 'forged', payload: {} }), {
+      code: 'JOB_KIND_NOT_OWNED',
+    });
+    await assert.rejects(async () => fx.kernel.requirePort<Jobs>('jobs@1').defer(ctx, { kind: 'probe/work' }, { key: 'forged', payload: {} }), {
+      code: 'JOB_KIND_NOT_OWNED',
+    });
+    await fx.kernel.requirePort<{ runPending(): Promise<unknown> }>('workers@1').runPending();
+    assert.deepEqual((await probe.ran(ctx)).map((r) => r.key), ['k1']);
+    assert.equal(ownerRuns, 0);
   });
 });

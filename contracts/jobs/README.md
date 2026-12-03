@@ -24,6 +24,8 @@ const token = jobs.registerRunner('my-kit/reindex', async (ctx, job) => { /* the
 await jobs.defer(ctx, token, { key: digestOf(docId), payload: { docId } });
 ```
 
+A kit in a worker isolate does the same, awaiting `registerRunner` as it awaits every port call: its runner crosses to the provider as a function that calls it back in the isolate, with the job's context issued to it.
+
 - **Who runs it:** the `jobs@1` provider (`worker-pool`) keeps the job on `queue@1` (queue `jobs:<kind>`), and `workers@1` `runPending` runs it with the kind's runner. The CLI (`neusym run`, `neusym work`, and every command's final event flush, which runs jobs and never tasks) and the server's worker loop already call it.
 - **As whom:** `defer` takes the caller's context first, so the kernel's facade of this port checks it and pins what only the kernel may say (cause, event depth, clock) before the provider reads the job's origin from it; a cause or depth set on a copy changes nothing. The runner's context is issued from that origin: the job's tenant, the same actor, trace, session and cause, the deferring context's event depth (so a chain of events and jobs still stops at `maxEventDepth`), and a capture and mode no wider. Nothing in the payload changes it. The provider keeps each job's payload and origin where only it can write them; the queue holds only the job's kind and key, since any kit bound to `queue@1` can put a job on any queue, and a job the provider holds no record of is never run (its worker completes it as `skipped`).
 - **Failures:** a runner that throws is retried with exponential backoff (`worker-pool` `jobMaxAttempts`, `jobRetryAfterMs`, `jobMaxRetryAfterMs`). After its attempts the job is dead: the queue keeps it as a dead job of `jobs:<kind>`, and the `runPending` call where it died reports it as `gave_up` in `jobOutcomes`. The event that deferred it was delivered long before, so nothing waits on it.
@@ -32,9 +34,12 @@ await jobs.defer(ctx, token, { key: digestOf(docId), payload: { docId } });
 
 ## Ownership
 
-`registerRunner` returns an opaque token, the only way to defer into its kind, and only that kind's runner runs its jobs. The provider recognizes the token object itself, which the kernel's facade passes through as is: a look-alike or a copy defers nothing and releases nothing (`JOB_TOKEN_INVALID`). A kind is `<kit id>/<name>` and is registered once: a second registration throws `JOB_KIND_TAKEN`, so the boot fails rather than one kit taking over another's jobs. Registration closes once the provider first runs pending work, and when it stops (`JOB_REGISTRATION_CLOSED`). A released token (`release(token)`), or any token once the provider stopped, defers nothing (`JOB_HANDLE_RELEASED`).
+A kind belongs to the kit that registered it, and only that kind's runner runs its jobs. The provider knows which kit calls it: each kit reaches the port through a facade of its own, and the kernel names that kit to the provider (`handles.callerKitId()`), never anything the call passes. So:
 
-The provider cannot see which kit calls it (kit ports reach every consumer through one facade), so the `<kit id>/` prefix is a rule kits keep, not one the provider checks.
+- A kind is `<kit id>/<name>`, and a kit registers kinds under its own id only. A kind under another kit's id throws `JOB_KIND_NOT_OWNED`, whether or not that kit registered it.
+- Only the kind's owner defers into it or releases it (`JOB_KIND_NOT_OWNED` for anyone else). The token `registerRunner` returns names the kind and is no capability: a copy of it names the kind as well (a kit in a worker isolate only ever holds a copy), and a token handed to another kit defers nothing for that kit. A token that names no kind registered in this process throws `JOB_TOKEN_INVALID`.
+- The host calls the port itself, so it is no kit: it owns the kinds it registers, which no kit defers into, and it cannot defer into or release a kit's kind.
+- A kind is registered once: a second registration throws `JOB_KIND_TAKEN`, so the boot fails rather than one registration taking over another's jobs. Registration closes once the provider first runs pending work, and when it stops (`JOB_REGISTRATION_CLOSED`). A released kind (`release(token)`), or any kind once the provider stopped, defers nothing (`JOB_HANDLE_RELEASED`) until its owner registers it again, while registration is still open.
 
 ## Trust Model
 

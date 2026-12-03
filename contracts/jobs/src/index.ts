@@ -11,11 +11,14 @@ export const JOBS_PORT = 'jobs@1' as const;
  * so a slow or failing dependency (a model, an embedding service) never holds the event delivery
  * that started the work.
  *
- * Ownership: `registerRunner` returns the token that is the only way to defer into its kind, and
- * only that kind's runner runs its jobs. A kind is registered once per workspace process;
- * registration closes when the provider first runs pending work and when it stops. `defer` is a member
- * of this port and takes the caller's context first, so the kernel checks that context and pins what
- * only it may say (cause, event depth, clock) before the provider reads the job's origin from it.
+ * Ownership: a kind belongs to the kit that registered it, as the kernel names that kit to the
+ * provider (`handles.callerKitId()`), never as the call says. A kit registers kinds under its own id
+ * only, and only the kind's owner defers into it or releases it (`JOB_KIND_NOT_OWNED`); only the
+ * kind's runner runs its jobs. The host, which calls the port itself and so is no kit, owns the kinds
+ * it registers. A kind is registered once per workspace process; registration closes when the provider
+ * first runs pending work and when it stops. `defer` is a member of this port and takes the caller's
+ * context first, so the kernel checks that context and pins what only it may say (cause, event depth,
+ * clock) before the provider reads the job's origin from it.
  *
  * Trust model: processes that share one store must load the same kit set. A kind is trusted
  * store-wide: whichever process leases a job runs it with the runner that process registered for
@@ -40,8 +43,9 @@ export function jobQueueFor(kind: string): string {
 
 /**
  * A kind is `<kit id>/<name>`: the registering kit's id, a slash, and a name of its own. The provider
- * cannot see which kit calls it, so the prefix is a naming rule the kit keeps, and `JOB_KIND_TAKEN`
- * (a kind registered twice fails the boot) is what stops another kit from taking a kind over.
+ * checks the prefix against the kit the kernel names as calling, so a kit cannot register a kind under
+ * another kit's id (`JOB_KIND_NOT_OWNED`), and `JOB_KIND_TAKEN` (a kind registered twice fails the
+ * boot) stops a second registration of a kind, the host's included.
  */
 export const JOB_KIND_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}\/[a-z0-9][a-z0-9._-]{0,63}$/;
 /** Longest job key, in characters. Keys show in work reports: make them ids or digests, never content. */
@@ -55,10 +59,15 @@ export const CODE_JOB_KIND_INVALID = 'JOB_KIND_INVALID' as const;
 export const CODE_JOB_KIND_TAKEN = 'JOB_KIND_TAKEN' as const;
 /** `registerRunner` after the provider began running pending work, or after it stopped. */
 export const CODE_JOB_REGISTRATION_CLOSED = 'JOB_REGISTRATION_CLOSED' as const;
-/** `defer` with a token that was released, or whose provider stopped. */
+/** `defer` into a kind that was released, or whose provider stopped. */
 export const CODE_JOB_HANDLE_RELEASED = 'JOB_HANDLE_RELEASED' as const;
-/** `defer` or `release` with something `registerRunner` did not return. */
+/** `defer` or `release` with a token that names no kind registered in this process. */
 export const CODE_JOB_TOKEN_INVALID = 'JOB_TOKEN_INVALID' as const;
+/**
+ * `registerRunner` of a kind under another kit's id, or `defer` or `release` of a kind that another
+ * kit registered, or the host (and, for the host, a kind a kit registered).
+ */
+export const CODE_JOB_KIND_NOT_OWNED = 'JOB_KIND_NOT_OWNED' as const;
 /** `defer` with an empty or overlong key, or a payload that is not JSON or is too large. */
 export const CODE_JOB_INPUT_INVALID = 'JOB_INPUT_INVALID' as const;
 
@@ -131,9 +140,11 @@ export interface DeferJobResult {
 }
 
 /**
- * What `registerRunner` returns: an opaque token, the only way to defer into its kind. The provider
- * recognizes the token object itself, so a copy or a look-alike defers nothing (`JOB_TOKEN_INVALID`).
- * The type parameter only ties `defer`'s payload to the runner's.
+ * What `registerRunner` returns: the kind, named for `defer` and `release`. It is not a capability:
+ * the provider recognizes the kit calling (`handles.callerKitId()`), not the object, so a copy names
+ * the kind as well (a kit in a worker isolate only ever holds a copy), and a token in another kit's
+ * hands defers nothing (`JOB_KIND_NOT_OWNED`). The type parameter only ties `defer`'s payload to the
+ * runner's.
  */
 export interface JobToken<T = unknown> {
   readonly kind: string;
@@ -143,10 +154,12 @@ export interface JobToken<T = unknown> {
 
 export interface JobsPort {
   /**
-   * Registers the runner for `kind` (`JOB_KIND_PATTERN`: `<kit id>/<name>`) and returns the token that
-   * defers into it. A kit calls it from its `start()`. Throws `JOB_KIND_INVALID`, `JOB_KIND_TAKEN`
-   * (registered already, in this process: the boot fails rather than one kit taking over another's
-   * jobs) and `JOB_REGISTRATION_CLOSED` (the provider has begun running pending work, or stopped).
+   * Registers the runner for `kind` (`JOB_KIND_PATTERN`: `<kit id>/<name>`, under the calling kit's own
+   * id) and returns the token that names it. A kit calls it from its `start()`, and owns the kind from
+   * then on. Throws `JOB_KIND_INVALID`, `JOB_KIND_NOT_OWNED` (a kind under another kit's id),
+   * `JOB_KIND_TAKEN` (registered already, in this process: the boot fails rather than one kit taking
+   * over another's jobs) and `JOB_REGISTRATION_CLOSED` (the provider has begun running pending work, or
+   * stopped).
    *
    * @hostSetup Registrations are wired while the workspace starts, not per tenant.
    */
@@ -156,13 +169,15 @@ export interface JobsPort {
    * `ctx` as the kernel checked and pinned it. A context this kernel did not issue, or one copied onto
    * another tenant or actor, or widened, is refused as everywhere else; a cause or event depth set on
    * the copy is replaced by the kernel's own. It writes, so a guard's Phase 1 cannot call it
-   * (`PHASE1_WRITE_FORBIDDEN`). Throws `JOB_TOKEN_INVALID`, `JOB_HANDLE_RELEASED` once the token is
+   * (`PHASE1_WRITE_FORBIDDEN`). Only the kind's owner may defer into it. Throws `JOB_TOKEN_INVALID`
+   * (the token names no registered kind), `JOB_KIND_NOT_OWNED`, `JOB_HANDLE_RELEASED` once the kind is
    * released or the provider stopped, and `JOB_INPUT_INVALID` for a bad key or payload.
    */
   defer<T = unknown>(ctx: RuntimeContext, token: JobToken<T>, input: DeferJobInput<T>): Promise<DeferJobResult>;
   /**
    * Gives `token`'s kind up: `defer` throws from now on and the kind's jobs are no longer leased by
-   * this process (jobs already queued stay queued). A kit calls it from its `stop()`. Idempotent.
+   * this process (jobs already queued stay queued). A kit calls it from its `stop()`. Only the kind's
+   * owner may (`JOB_KIND_NOT_OWNED`). Idempotent.
    *
    * @hostSetup Lifecycle of the registration, not per tenant.
    */
