@@ -44,6 +44,13 @@
         "type": "integer",
         "minimum": 1000,
         "default": 300000
+      },
+      "secretGraceSeconds": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 86400,
+        "default": 300,
+        "description": "After the token or webhookSecret secret is rotated, the value it replaced is still accepted for this long. 0 refuses it at once, as after a leak."
       }
     }
   },

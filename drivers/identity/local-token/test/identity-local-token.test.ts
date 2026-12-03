@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { buildIdentityContractCases, createWebhookReplayRecord } from '@neusym/contract-identity';
 import { FakeClock, SeqIdGenerator } from '@neusym/testkit';
+import { validateConfig } from '@neusym/sdk';
 import localTokenIdentityDriver, {
   createLocalTokenIdentityDriver,
+  LOCAL_TOKEN_IDENTITY_MANIFEST,
   signLocalWebhookPayload,
 } from '../src/index.js';
 
@@ -176,5 +178,75 @@ describe('@neusym/driver-identity-local-token (identity@1 contract + secrets wir
     const again = await b.verifyWebhook(delivery);
     assert.equal(again.valid, false);
     assert.equal(again.valid ? undefined : again.code, 'WEBHOOK_REPLAY');
+  });
+
+  it('takes rotated secrets: the new token and webhook secret verify, the replaced ones only for secretGraceSeconds, a bad update changes nothing', async () => {
+    const clock = new FakeClock(1_700_000_000_000);
+    const create = (secrets: Record<string, string>, config: Record<string, unknown>, runtime?: Record<string, unknown>) =>
+      localTokenIdentityDriver.create(
+        {
+          clock,
+          ids: new SeqIdGenerator(),
+          secrets,
+          requireDriver: () => {
+            throw new Error('unused');
+          },
+          getDriver: () => undefined,
+          ...(runtime ? { runtime } : {}),
+        },
+        config
+      );
+    const identity = await create({ token: 'tok-old', webhookSecret: 'whsec-old' }, { secretGraceSeconds: 60 });
+    let n = 0;
+    const delivery = async (secret: string, target = identity) => {
+      const ts = clock.nowMs();
+      const eventId = `evt-${++n}`;
+      const result = await target.verifyWebhook({
+        source: 'default',
+        timestampMs: ts,
+        eventId,
+        rawBody: '{}',
+        signature: signLocalWebhookPayload(secret, ts, '{}', { source: 'default', eventId }),
+      });
+      return result.valid;
+    };
+    const signsIn = async (token: string, target = identity) => (await target.verifyBearer(token)).authenticated;
+
+    // Refused as a whole: a missing or empty value, or a token another principal uses.
+    const bad: Record<string, string>[] = [{ token: 'tok-new' }, { webhookSecret: 'whsec-new' }, { token: '', webhookSecret: 'whsec-new' }];
+    for (const secrets of bad) assert.throws(() => identity.updateSecrets(secrets), { code: 'IDENTITY_CONFIG_INVALID' });
+    assert.equal(await signsIn('tok-new'), false);
+    assert.equal(await delivery('whsec-new'), false);
+    assert.equal(await signsIn('tok-old'), true);
+
+    identity.updateSecrets({ token: 'tok-new', webhookSecret: 'whsec-new' });
+    assert.equal(await signsIn('tok-new'), true);
+    assert.equal(await delivery('whsec-new'), true);
+    // Within the grace period the replaced values still work ...
+    clock.advance(59_000);
+    assert.equal(await signsIn('tok-old'), true);
+    assert.equal(await delivery('whsec-old'), true);
+    // ... and after it, no longer.
+    clock.advance(2_000);
+    assert.equal(await signsIn('tok-old'), false);
+    assert.equal(await delivery('whsec-old'), false);
+    assert.equal(await signsIn('tok-new'), true);
+
+    // With no grace the replaced value is refused at once (a rotation after a leak).
+    const strict = await create({ token: 'tok-old', webhookSecret: 'whsec-old' }, { secretGraceSeconds: 0 });
+    strict.updateSecrets({ token: 'tok-new', webhookSecret: 'whsec-new' });
+    assert.equal(await signsIn('tok-old', strict), false);
+    assert.equal(await delivery('whsec-old', strict), false);
+    assert.equal(await signsIn('tok-new', strict), true);
+
+    // Tokens the host injected are not the secret's: an update without a token leaves them alone.
+    const injected = await create({}, {}, { tokens: { 'tok-host': { tenantId: 't1', actorId: 'host', roles: [] } } });
+    injected.updateSecrets({});
+    assert.equal(await signsIn('tok-host', injected), true);
+    const clash = await create({ token: 'tok-old' }, {}, { tokens: { 'tok-host': { tenantId: 't1', actorId: 'host', roles: [] } } });
+    assert.throws(() => clash.updateSecrets({ token: 'tok-host' }), { code: 'IDENTITY_CONFIG_INVALID' });
+
+    assert.equal(validateConfig(LOCAL_TOKEN_IDENTITY_MANIFEST.configSchema, { secretGraceSeconds: 86_401 }, 'cfg').ok, false);
+    assert.throws(() => createLocalTokenIdentityDriver({ secretGraceSeconds: -1 }), { code: 'IDENTITY_CONFIG_INVALID' });
   });
 });
