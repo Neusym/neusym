@@ -9,6 +9,10 @@ export const EMBEDDING_CONTRACT: PortContract = {
   kind: 'driver',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
+  /**
+   * Not `embed`: it sends text to a paid, external provider, which a guard's Phase 1 (read-only,
+   * and run again on every retry) must not do. A guard that needs vectors reads stored ones.
+   */
   readMembers: contractJson.readMembers,
   tenantBinding: contractJson.tenantBinding as PortContract['tenantBinding'],
   description: contractJson.description,
