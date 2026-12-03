@@ -652,10 +652,14 @@ export class AiSdkModel implements ModelDriver {
         const streamResult = await languageModel.doStream(callOptions);
         requestId = headerLookup(streamResult.response?.headers, 'x-request-id');
         const reader = streamResult.stream.getReader();
+        let drained = false;
         try {
           for (;;) {
             const { done, value } = await reader.read();
-            if (done) break;
+            if (done) {
+              drained = true;
+              break;
+            }
             const part: LanguageModelV4StreamPart = value;
             if (part.type === 'response-metadata') {
               if (typeof part.modelId === 'string' && part.modelId.length > 0) resolvedModelId = part.modelId;
@@ -707,6 +711,9 @@ export class AiSdkModel implements ModelDriver {
             }
           }
         } finally {
+          // Leaving early (an error part, a failed read) cancels the stream, which ends the
+          // provider's HTTP response instead of leaving it open and unread.
+          if (!drained) await reader.cancel().catch(() => undefined);
           reader.releaseLock();
         }
       } catch (err) {
