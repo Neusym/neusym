@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import {
   KIT_SECTIONS,
   sha256Hex,
@@ -74,7 +74,94 @@ export async function verifyKitRegistrySignature(
   }
 }
 
-export function scaffoldKitPackage(spec: string, targetRootDir: string): {
+/**
+ * Where a package's source, home page and issues are, from the repository's root package.json
+ * (`repository.url`, as `git+https://<host>/<org>/<repo>.git`): the fields `npm run check:licensing`
+ * requires of every open-source package, and npm shows. Nothing without a root package.json naming
+ * its repository.
+ */
+function repositoryFields(rootDir: string, packageDir: string): Record<string, unknown> {
+  const rootPkgPath = join(rootDir, 'package.json');
+  if (!existsSync(rootPkgPath)) return {};
+  let repository: unknown;
+  try {
+    repository = (JSON.parse(readFileSync(rootPkgPath, 'utf8')) as { repository?: unknown }).repository;
+  } catch {
+    return {};
+  }
+  const url = typeof repository === 'string' ? repository : (repository as { url?: unknown } | undefined)?.url;
+  if (typeof url !== 'string' || url.trim().length === 0) return {};
+  const directory = relative(rootDir, packageDir).split(sep).join('/');
+  const web = /^git\+(https:\/\/[^\s]+?)(?:\.git)?$/.exec(url.trim())?.[1];
+  return {
+    repository: { type: 'git', url, directory },
+    ...(web ? { homepage: `${web}/tree/main/${directory}#readme`, bugs: { url: `${web}/issues` } } : {}),
+  };
+}
+
+/** The packages a scaffolded kit and its test build against, where a repository holds them as projects. */
+const SCAFFOLD_PROJECT_REFERENCES = ['core/sdk', 'core/testkit', 'drivers/store/memory', 'drivers/bus/inproc'];
+
+/** A repository's shared compiler options, which a kit scaffolded inside it extends. */
+const BASE_TSCONFIG = 'tsconfig.base.json';
+
+/**
+ * The Node type definitions a kit scaffolded outside such a repository declares, for its test's
+ * `node:` imports: those of the oldest Node the platform runs on (`engines`).
+ */
+const STANDALONE_TYPES_NODE = '^22.14.0';
+
+/**
+ * The kit's tsconfig.json. In a repository with a shared `tsconfig.base.json` at its root (this one),
+ * it extends that and references the projects the kit builds against that the repository has; anywhere
+ * else it stands alone, with the base's compiler options inline, so no path leads out of the kit.
+ */
+function kitTsconfig(rootDir: string, kitDir: string): Record<string, unknown> {
+  const include = ['src/**/*.ts', 'test/**/*.ts', 'kit.json'];
+  const fromKit = (path: string): string => relative(kitDir, path).split(sep).join('/');
+  const base = join(rootDir, BASE_TSCONFIG);
+  if (existsSync(base)) {
+    const references = SCAFFOLD_PROJECT_REFERENCES.filter((p) => existsSync(join(rootDir, p, 'tsconfig.json'))).map((p) => ({
+      path: fromKit(join(rootDir, p)),
+    }));
+    return {
+      extends: fromKit(base),
+      compilerOptions: { rootDir: '.', outDir: './dist' },
+      ...(references.length > 0 ? { references } : {}),
+      include,
+    };
+  }
+  return {
+    compilerOptions: {
+      target: 'ES2022',
+      module: 'NodeNext',
+      moduleResolution: 'NodeNext',
+      lib: ['ES2022'],
+      types: ['node'],
+      strict: true,
+      noUncheckedIndexedAccess: true,
+      verbatimModuleSyntax: true,
+      isolatedModules: true,
+      resolveJsonModule: true,
+      declaration: true,
+      sourceMap: true,
+      skipLibCheck: true,
+      forceConsistentCasingInFileNames: true,
+      rootDir: '.',
+      outDir: './dist',
+    },
+    include,
+  };
+}
+
+export function scaffoldKitPackage(
+  spec: string,
+  targetRootDir: string,
+  options: {
+    /** The package's npm description (default: one naming the kit and its section). */
+    readonly description?: string;
+  } = {}
+): {
   readonly kitDir: string;
   readonly packageName: string;
   readonly id: string;
@@ -96,7 +183,8 @@ export function scaffoldKitPackage(spec: string, targetRootDir: string): {
     );
   }
   const section = sectionRaw as KitSection;
-  const kitDir = join(resolve(targetRootDir), 'kits', section, id);
+  const rootDir = resolve(targetRootDir);
+  const kitDir = join(rootDir, 'kits', section, id);
   if (existsSync(kitDir)) {
     throw new Error(`Kit directory "${kitDir}" already exists.`);
   }
@@ -141,6 +229,8 @@ export function scaffoldKitPackage(spec: string, targetRootDir: string): {
           },
           './kit.json': './kit.json',
         },
+        // npm shows it, and `npm run check:licensing` requires one of every package.
+        description: options.description?.trim() || `The ${id} kit (${section}) for Neusym environments.`,
         dependencies: {
           '@neusym/sdk': '^0.1.0',
         },
@@ -148,8 +238,11 @@ export function scaffoldKitPackage(spec: string, targetRootDir: string): {
           '@neusym/driver-bus-inproc': '^0.1.0',
           '@neusym/driver-store-memory': '^0.1.0',
           '@neusym/testkit': '^0.1.0',
+          // A repository with a base config has its own; a kit standing alone brings them.
+          ...(existsSync(join(rootDir, BASE_TSCONFIG)) ? {} : { '@types/node': STANDALONE_TYPES_NODE }),
         },
         license: 'Apache-2.0',
+        ...repositoryFields(rootDir, kitDir),
         files: ['dist/src', 'dist/kit.json', 'kit.json'],
         // Scoped packages publish as restricted unless told otherwise; `npm run check:licensing`
         // requires this on every Apache-2.0 package in the repository.
@@ -160,20 +253,7 @@ export function scaffoldKitPackage(spec: string, targetRootDir: string): {
     ) + '\n',
     'utf8'
   );
-  writeFileSync(
-    join(kitDir, 'tsconfig.json'),
-    JSON.stringify(
-      {
-        extends: '../../../tsconfig.base.json',
-        compilerOptions: { rootDir: '.', outDir: './dist' },
-        references: [{ path: '../../../core/sdk' }],
-        include: ['src/**/*.ts', 'test/**/*.ts', 'kit.json'],
-      },
-      null,
-      2
-    ) + '\n',
-    'utf8'
-  );
+  writeFileSync(join(kitDir, 'tsconfig.json'), JSON.stringify(kitTsconfig(rootDir, kitDir), null, 2) + '\n', 'utf8');
 
   const camel = id.replace(/-([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
   writeFileSync(
@@ -290,14 +370,16 @@ export async function runKitCliSubcommand(
 ): Promise<{ exitCode: number; stdout: string }> {
   if (sub === 'init') {
     let dir = '.';
+    let description: string | undefined;
     const positional: string[] = [];
     for (let i = 0; i < args.length; i++) {
       if (args[i] === '--dir') dir = args[++i] ?? '.';
+      else if (args[i] === '--description') description = args[++i];
       else positional.push(args[i]!);
     }
     const spec = positional[0];
-    if (!spec) throw new Error('Usage: neusym kit init <section>/<kit-id> [--dir <rootDir>]');
-    const created = scaffoldKitPackage(spec, dir);
+    if (!spec) throw new Error('Usage: neusym kit init <section>/<kit-id> [--dir <rootDir>] [--description <text>]');
+    const created = scaffoldKitPackage(spec, dir, description !== undefined ? { description } : {});
     return { exitCode: 0, stdout: JSON.stringify(created, null, 2) };
   }
 

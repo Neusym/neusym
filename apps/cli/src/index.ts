@@ -227,7 +227,7 @@ export const USAGE = [
   '  neusym lock <dir> [--write] [--sign-key <pemPath|env:VAR>] [--key-id <id>]',
   '  neusym migrate <dir> [--dry-run | --apply] [--json]',
   '  neusym db migrate <dir>',
-  '  neusym kit init <section>/<kit-id> [--dir <rootDir>]',
+  '  neusym kit init <section>/<kit-id> [--dir <rootDir>] [--description <text>]',
   '  neusym kit verify <kitDir>',
   '  neusym kit search <query> --registry <registry-index.json>',
   '  neusym kit add <pkg[@version]> [workspaceDir] [--registry <file>] [--isolate]',

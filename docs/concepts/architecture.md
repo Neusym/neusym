@@ -122,7 +122,7 @@ Start from the scaffold, at the root of a Neusym checkout (`--dir <root>` writes
 neusym kit init safety/answer-limit
 ```
 
-It creates `kits/safety/answer-limit/` with `kit.json`, a `package.json` named `@neusym/kit-answer-limit`, a `tsconfig.json` that extends the repository's `tsconfig.base.json`, an empty kit in `src/index.ts`, and a test that boots the kit alone with `bootKitInIsolation`. The category (`safety`) only picks the folder. The fields of `kit.json`:
+It creates `kits/safety/answer-limit/` with `kit.json`, a `package.json` named `@neusym/kit-answer-limit` (with the `description`, `repository`, `homepage` and `bugs` the repository's checks require; `--description` sets the first), a `tsconfig.json` that extends the repository's `tsconfig.base.json` (outside a checkout it stands alone), an empty kit in `src/index.ts`, and a test that boots the kit alone with `bootKitInIsolation`. The category (`safety`) only picks the folder. The fields of `kit.json`:
 
 | Field | What it declares |
 |---|---|
