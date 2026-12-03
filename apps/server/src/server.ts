@@ -818,17 +818,6 @@ function apiSourceOf(principal: { readonly tenantId: string; readonly actorId: s
   return `${API_SOURCE_PREFIX}${encodeURIComponent(principal.tenantId)}:${principal.actorId}`;
 }
 
-/** Sets `key` as the most recently used entry of `map`, dropping the least recently used past `max`. */
-function touchBounded<V>(map: Map<string, V>, key: string, value: V, max: number): void {
-  map.delete(key);
-  map.set(key, value);
-  while (map.size > max) {
-    const oldest = map.keys().next().value;
-    if (oldest === undefined) break;
-    map.delete(oldest);
-  }
-}
-
 function headerValue(req: IncomingMessage, name: string): string | undefined {
   const v = req.headers[name.toLowerCase()];
   if (Array.isArray(v)) return v[0];
