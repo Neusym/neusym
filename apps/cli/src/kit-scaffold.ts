@@ -8,7 +8,6 @@ import {
   verifyEd25519Signature,
   type KitManifest,
   type KitSection,
-  type WorkspaceConfig,
 } from '@neusym/sdk';
 import {
   assertSpecVersion,
@@ -21,6 +20,7 @@ import {
   resolvePackagePath,
   versionSatisfies,
 } from '@neusym/loader';
+import { addKitToWorkspaceFile } from './workspace-edit.js';
 
 export interface RegistryKitEntry {
   readonly name: string;
@@ -380,21 +380,6 @@ export function verifyKitDirectory(kitDir: string): {
 }
 
 /**
- * The workspace with `spec` in its kits: in place of a spec of the same package (one package is
- * listed once), else at the end; and, given the kit's id, run in a worker isolate.
- */
-function withKitAdded(ws: WorkspaceConfig, spec: string, isolateKitId: string | undefined): WorkspaceConfig {
-  const name = parsePackageSpec(spec).name;
-  const at = ws.kits.findIndex((k) => parsePackageSpec(k).name === name);
-  const kits = at < 0 ? [...ws.kits, spec] : ws.kits.map((k, i) => (i === at ? spec : k));
-  return {
-    ...ws,
-    kits,
-    ...(isolateKitId !== undefined ? { isolation: { ...(ws.isolation ?? {}), [isolateKitId]: 'worker' } } : {}),
-  };
-}
-
-/**
  * Runs `neusym kit <sub>`. `fallbackRoot` is where packages a workspace does not install itself are
  * resolved from (`kit add` reads the installed kit's kit.json and digest), as for the other commands.
  */
@@ -517,10 +502,11 @@ export async function runKitCliSubcommand(
       }
     }
 
-    const wsFile = join(wsDir, 'workspace.json');
-    const ws = JSON.parse(readFileSync(wsFile, 'utf8')) as WorkspaceConfig;
-    const nextWs = withKitAdded(ws, resolvedSpec, isolate ? kitId : undefined);
-    writeFileSync(wsFile, JSON.stringify(nextWs, null, 2) + '\n', 'utf8');
+    // workspace.json, .yaml or .yml: a YAML file keeps its comments and layout.
+    const { file: wsFile, workspace: nextWs } = addKitToWorkspaceFile(wsDir, {
+      spec: resolvedSpec,
+      ...(isolate && kitId !== undefined ? { isolateKitId: kitId } : {}),
+    });
     return {
       exitCode: 0,
       stdout: JSON.stringify(
