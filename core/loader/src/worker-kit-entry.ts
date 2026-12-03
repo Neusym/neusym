@@ -27,6 +27,7 @@ interface WorkerInitData {
    * depends on, transitively (computed by the host before the worker starts).
    */
   readonly packageRoots: readonly string[];
+  readonly idNonce: string;
 }
 
 const init = workerData as WorkerInitData;
@@ -240,14 +241,31 @@ interface SerializedCtxMeta {
   readonly taskId?: string;
   readonly runId?: string;
   readonly sessionId?: string;
+  readonly spanId?: string;
+  readonly parentSpanId?: string;
+  readonly causationId?: string;
+  readonly eventDepth?: number;
   readonly mode?: RuntimeContext['mode'];
   readonly capture?: RuntimeContext['capture'];
   readonly level: RuntimeContext['level'];
-  readonly nowMsVal: number;
-  readonly nowIsoVal: string;
 }
 
 const port = parentPort!;
+
+/** The host clock as of the last message from the host (each one carries a reading). */
+let hostClock: { nowMs: number; nowIso: string } = { nowMs: 0, nowIso: '1970-01-01T00:00:00.000Z' };
+function takeClock(msg: Record<string, unknown>): void {
+  const reading = msg.clock as { nowMs?: unknown; nowIso?: unknown } | undefined;
+  if (typeof reading?.nowMs === 'number' && typeof reading.nowIso === 'string') {
+    hostClock = { nowMs: reading.nowMs, nowIso: reading.nowIso };
+  }
+}
+
+/** Ids made in this worker (`ids.next`, `ctx.nextId`): a nonce the host chose for it, then a counter. */
+let nextIdSeq = 0;
+function nextIsolateId(prefix: string): string {
+  return `${prefix}_${init.idNonce}${(++nextIdSeq).toString(36)}`;
+}
 
 let nextW2hId = 1;
 const pendingW2h = new Map<
@@ -286,7 +304,6 @@ const weakMapGet = Function.prototype.call.bind(WeakMap.prototype.get) as (map: 
 const weakMapSet = Function.prototype.call.bind(WeakMap.prototype.set) as (map: WeakMap<object, string>, key: object, value: string) => void;
 
 function hydrateWorkerContext(meta: SerializedCtxMeta): WorkerBoundCtx {
-  let localSeq = 0;
   const handle = Object.freeze(Object.create(null) as object);
   weakMapSet(tokensByHandle, handle, meta.callToken);
   return {
@@ -296,12 +313,16 @@ function hydrateWorkerContext(meta: SerializedCtxMeta): WorkerBoundCtx {
     ...(meta.taskId !== undefined ? { taskId: meta.taskId } : {}),
     ...(meta.runId !== undefined ? { runId: meta.runId } : {}),
     ...(meta.sessionId !== undefined ? { sessionId: meta.sessionId } : {}),
+    ...(meta.spanId !== undefined ? { spanId: meta.spanId } : {}),
+    ...(meta.parentSpanId !== undefined ? { parentSpanId: meta.parentSpanId } : {}),
+    ...(meta.causationId !== undefined ? { causationId: meta.causationId } : {}),
+    ...(meta.eventDepth !== undefined ? { eventDepth: meta.eventDepth } : {}),
     mode: meta.mode ?? 'live',
     capture: meta.capture ?? 'content',
     level: meta.level,
-    nowMs: () => meta.nowMsVal,
-    nowIso: () => meta.nowIsoVal,
-    nextId: (prefix = 'wk') => `${prefix}_${meta.traceId}_${++localSeq}`,
+    nowMs: () => hostClock.nowMs,
+    nowIso: () => hostClock.nowIso,
+    nextId: (prefix = 'wk') => nextIsolateId(prefix),
     sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)),
     [ISSUED]: handle,
   };
@@ -350,7 +371,6 @@ function createPortProxy(portSpec: string): unknown {
 }
 
 let kitInstance: KitInstance | undefined;
-let localIdCounter = 0;
 
 async function bootstrapWorkerKit(): Promise<{
   readonly portMethods: Readonly<Record<string, readonly string[]>>;
@@ -400,12 +420,12 @@ async function bootstrapWorkerKit(): Promise<{
     },
     systemStore: undefined,
     clock: {
-      nowMs: () => 0,
-      nowIso: () => '1970-01-01T00:00:00.000Z',
+      nowMs: () => hostClock.nowMs,
+      nowIso: () => hostClock.nowIso,
     },
     deployment: init.deployment,
     ids: {
-      next: (prefix = 'id') => `${prefix}_iso_${++localIdCounter}`,
+      next: (prefix = 'id') => nextIsolateId(prefix),
     },
     getPort<T = unknown>(portSpec: string): T | undefined {
       if (!declaredPorts.has(portSpec)) {
@@ -431,13 +451,36 @@ async function bootstrapWorkerKit(): Promise<{
     runContextFilters: async () => {
       throw new Error('Worker isolate kits cannot run host context filters directly.');
     },
-    withSpan: async (ctx, _name, fn) =>
-      fn({
-        ctx,
-        spanId: `span_iso_${++localIdCounter}`,
-        setAttributes: () => undefined,
-        setError: () => undefined,
-      }),
+    // The host opens and records the span; the work runs here, with the span's context issued to it.
+    withSpan: async (ctx, name, fn, attributes) => {
+      const opened = (await callHost('span.open', {
+        callToken: tokenOf(ctx),
+        name,
+        ...(attributes !== undefined ? { attributes } : {}),
+      })) as { readonly spanToken: string; readonly spanId: string; readonly ctxMeta: SerializedCtxMeta };
+      const tell = (op: string, payload: Record<string, unknown>): void => {
+        callHost(op, { spanToken: opened.spanToken, ...payload }).catch(() => undefined);
+      };
+      let outcome: Record<string, unknown> = { ok: true };
+      try {
+        return await fn({
+          ctx: hydrateWorkerContext(opened.ctxMeta),
+          spanId: opened.spanId,
+          setAttributes: (attrs) => tell('span.attrs', { attributes: attrs }),
+          setError: (code) => tell('span.error', { code }),
+        });
+      } catch (err) {
+        const code = (err as { code?: unknown } | null)?.code;
+        outcome = {
+          ok: false,
+          message: err instanceof Error ? err.message : String(err),
+          ...(typeof code === 'string' ? { code } : {}),
+        };
+        throw err;
+      } finally {
+        await callHost('span.close', { spanToken: opened.spanToken, ...outcome }).catch(() => undefined);
+      }
+    },
   };
 
   kitInstance = await def.create(handles, init.config);
@@ -469,6 +512,7 @@ async function bootstrapWorkerKit(): Promise<{
 }
 
 port.on('message', async (msg: Record<string, unknown>) => {
+  takeClock(msg);
   if (msg.dir === 'w2h_reply') {
     const entry = pendingW2h.get(msg.rpcId as number);
     if (!entry) return;
