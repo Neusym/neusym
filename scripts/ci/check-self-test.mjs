@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkSourceFile, parseForbiddenGlobals } from './source-scan.mjs';
-import { checkKitLayout } from './kit-layout.mjs';
+import { checkFileLines, checkKitLayout } from './kit-layout.mjs';
 import { portMethodsWithoutContext } from './port-methods.mjs';
 import { domainFreeRoots, domainWords } from './domain-free.mjs';
 import { orphanedBuildOutputs } from '../release/build-outputs.mjs';
@@ -694,6 +694,54 @@ for (const fx of layoutFixtures) {
   }
 }
 
+// File-length ceiling for core/* and apps/* (scripts/ci/kit-layout.mjs checkFileLines, run-check GATE
+// 4c): each fixture is every covered src file at once. The last fixture pins what rules.json covers.
+const fileLinesLimits = { maxFileLines: 4, allowFileLines: { 'apps/s/src/table.ts': 6 } };
+const fileLinesFixtures = [
+  {
+    name: 'file lines: files within the ceiling and an allowance in use are clean',
+    files: { 'core/k/src/a.ts': linesOf(4), 'apps/s/src/routes/b.ts': linesOf(1), 'apps/s/src/table.ts': linesOf(6) },
+    expect: [],
+  },
+  {
+    name: 'file lines: a core or app file past the ceiling, in src/ or a subfolder',
+    files: { 'core/k/src/a.ts': linesOf(5), 'apps/s/src/routes/b.ts': linesOf(5), 'apps/s/src/table.ts': linesOf(5) },
+    expect: ['core/k/src/a.ts: 5 lines, over 4', 'apps/s/src/routes/b.ts: 5 lines, over 4'],
+  },
+  { name: 'file lines: an allowance is a cap too', files: { 'apps/s/src/table.ts': linesOf(7) }, expect: ['apps/s/src/table.ts: 7 lines, over 6'] },
+  {
+    name: 'file lines: an allowance for a file back within the ceiling, or for no file, is reported',
+    files: { 'apps/s/src/other.ts': linesOf(1), 'apps/s/src/table.ts-not': linesOf(1) },
+    expect: ['apps/s/src/table.ts: has a line allowance but is not a src file'],
+  },
+  { name: 'file lines: an allowance no longer needed', files: { 'apps/s/src/table.ts': linesOf(4) }, expect: ['apps/s/src/table.ts: 4 lines, within 4 now'] },
+];
+for (const fx of fileLinesFixtures) {
+  const files = Object.entries(fx.files).map(([rel, code]) => ({ rel, code }));
+  const got = checkFileLines(files, fileLinesLimits);
+  const unmatched = [...got];
+  const missing = [];
+  for (const want of fx.expect) {
+    const at = unmatched.findIndex((msg) => msg.startsWith(want));
+    if (at < 0) missing.push(want);
+    else unmatched.splice(at, 1);
+  }
+  if (missing.length || unmatched.length) {
+    failed++;
+    console.error(`FAIL check-self-test: ${fx.name}`);
+    for (const m of missing) console.error(`    missing:    ${m}`);
+    for (const u of unmatched) console.error(`    unexpected: ${u}`);
+  }
+}
+fileLinesFixtures.push({ name: 'file lines: rules.json covers core/* and apps/* at 1,000 lines' });
+if (
+  rules.sourceLayout?.maxFileLines !== 1000 ||
+  !['core/*', 'apps/*'].every((p) => rules.sourceLayout.packages?.includes(p))
+) {
+  failed++;
+  console.error('FAIL check-self-test: rules.json sourceLayout must cover core/* and apps/* with maxFileLines 1000');
+}
+
 // Kit port methods take the caller's context first (scripts/ci/port-methods.mjs, run-check GATE 3):
 // optional methods and function-typed properties are methods too.
 const portFixtures = [
@@ -787,9 +835,9 @@ for (const fx of releaseFixtures) {
   }
 }
 
-const total = fixtures.length + layoutFixtures.length + portFixtures.length + domainFixtures.length + releaseFixtures.length;
+const total = fixtures.length + layoutFixtures.length + fileLinesFixtures.length + portFixtures.length + domainFixtures.length + releaseFixtures.length;
 if (failed) {
   console.error(`FAIL check-self-test (${failed} of ${total} fixture(s))`);
   process.exit(1);
 }
-console.log(`PASS check-self-test (${total} fixtures: import, module-loading, dynamic-code, network, determinism and raw-literal evasions caught; kit layout ceilings, index imports and value-free types.ts enforced; port methods take ctx; domain-free roots and Compose keys; stale build outputs kept out of tarballs; legitimate code clean).`);
+console.log(`PASS check-self-test (${total} fixtures: import, module-loading, dynamic-code, network, determinism and raw-literal evasions caught; kit layout ceilings, index imports and value-free types.ts enforced; core and app file-length ceilings; port methods take ctx; domain-free roots and Compose keys; stale build outputs kept out of tarballs; legitimate code clean).`);

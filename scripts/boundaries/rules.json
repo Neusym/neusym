@@ -218,5 +218,16 @@
     "allowIndexImports": [
       "kits/knowledge/skills/src/skill-md.ts"
     ]
+  },
+  "sourceLayout": {
+    "description": "File-length ceiling for the packages under core/* and apps/* (scripts/ci/kit-layout.mjs checkFileLines, run-check GATE 4c): every src file stays within maxFileLines, or its entry in allowFileLines, which caps it in turn. An allowance names a file still over maxFileLines. apps/server/src/route-policy.ts holds the server's closed route table, which the server matches first-to-last and a reviewer reads as one list of every route's authentication, roles and permission; it is long because the server has many routes, not because it mixes concerns, so it keeps one file under a cap that a new route raises in review.",
+    "packages": [
+      "core/*",
+      "apps/*"
+    ],
+    "maxFileLines": 1000,
+    "allowFileLines": {
+      "apps/server/src/route-policy.ts": 1450
+    }
   }
 }
