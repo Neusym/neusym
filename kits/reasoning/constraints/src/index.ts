@@ -47,12 +47,9 @@ export const constraintsKit: KitDefinition = {
       };
     });
 
-    const shadowOverrides = new Map<string, string>();
-
     const rt: ConstraintsRuntime = {
       handles,
       staticSets,
-      shadowOverrides,
     };
     const port = createConstraintsPort(rt);
 
