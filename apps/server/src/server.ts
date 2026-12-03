@@ -185,6 +185,7 @@ import {
 } from './route-policy.js';
 import {
   admitOrCreateTask,
+  assertReleaseGateAllowsDirectActivation,
   collectWaitingSnapshot,
   createTrustedProducerTokens,
   isRetentionTarget,
@@ -808,6 +809,12 @@ function parseBoundedIntParam(
   return n;
 }
 
+/**
+ * How a refused direct activation (`RELEASE_GATE_REQUIRED`, while `releases@1` is loaded) tells the
+ * caller to make the version live instead.
+ */
+const RELEASE_PROMOTE_HINT = 'POST /releases/:id/promote';
+
 /** Starts the source an authenticated `POST /events/ingest` caller ingests under by default. */
 const API_SOURCE_PREFIX = 'api:';
 
@@ -908,6 +915,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'PROPOSAL_RELEASE_REVOKED':
     case 'PROPOSAL_SUPERSEDED':
     case 'RELEASE_GATE_BLOCKED':
+    case 'RELEASE_GATE_REQUIRED':
     case 'RESTORE_MODE_BLOCKED':
     case 'REVIEW_ALREADY_SETTLED':
     case 'SAGA_ALREADY_COMPLETED':
@@ -4520,12 +4528,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         if (body.temperature !== undefined && (typeof body.temperature !== 'number' || !Number.isFinite(body.temperature) || body.temperature < 0 || body.temperature > 2)) {
           throw new HttpError(400, 'INVALID_AGENT_DEF', 'Field "temperature" must be a finite number in [0, 2].');
         }
-        if (body.activate === true && kernel.getPort(RELEASES_PORT)) {
-          throw new HttpError(
-            409,
-            'RELEASE_GATE_REQUIRED',
-            'Direct activation is blocked while release-manager is loaded; create a release candidate and promote it through /releases/:id/promote.'
-          );
+        if (body.activate === true) {
+          assertReleaseGateAllowsDirectActivation(kernel, { kind: 'agent_def', promoteHint: RELEASE_PROMOTE_HINT });
         }
         const ctx = makeContext(principal, req);
         const agentDef = await executor.registerAgentDef(ctx, {
@@ -4588,12 +4592,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           }
           script = body.script as SkillScriptSpec;
         }
-        if (body.activate === true && kernel.getPort(RELEASES_PORT)) {
-          throw new HttpError(
-            409,
-            'RELEASE_GATE_REQUIRED',
-            'Direct activation is blocked while release-manager is loaded; create a release candidate and promote it through /releases/:id/promote.'
-          );
+        if (body.activate === true) {
+          assertReleaseGateAllowsDirectActivation(kernel, { kind: 'skill', promoteHint: RELEASE_PROMOTE_HINT });
         }
         const ctx = makeContext(principal, req);
         const skill = await skills.registerSkill(ctx, {
@@ -4634,12 +4634,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         if (!Array.isArray(body.rules) || body.rules.some((r) => r === null || typeof r !== 'object' || Array.isArray(r))) {
           throw new HttpError(400, 'INVALID_RULE_TABLE', 'Field "rules" must be an array of rule objects.');
         }
-        if (body.activate === true && kernel.getPort(RELEASES_PORT)) {
-          throw new HttpError(
-            409,
-            'RELEASE_GATE_REQUIRED',
-            'Direct activation is blocked while release-manager is loaded; create a release candidate and promote it through /releases/:id/promote.'
-          );
+        if (body.activate === true) {
+          assertReleaseGateAllowsDirectActivation(kernel, { kind: 'rule_table', promoteHint: RELEASE_PROMOTE_HINT });
         }
         const ctx = makeContext(principal, req);
         // The kit's coded INVALID_RULE_TABLE refusal maps to 400; anything else stays an internal error.
@@ -4697,12 +4693,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             throw new HttpError(400, 'INVALID_MODEL_ROUTE', `Field "${key}" must be a positive finite number.`);
           }
         }
-        if (body.activate === true && kernel.getPort(RELEASES_PORT)) {
-          throw new HttpError(
-            409,
-            'RELEASE_GATE_REQUIRED',
-            'Direct activation is blocked while release-manager is loaded; create a release candidate and promote it through /releases/:id/promote.'
-          );
+        if (body.activate === true) {
+          assertReleaseGateAllowsDirectActivation(kernel, { kind: 'model_route', promoteHint: RELEASE_PROMOTE_HINT });
         }
         const ctx = makeContext(principal, req);
         const routeVersion = await router.registerRouteVersion(ctx, {
@@ -4939,12 +4931,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         if (!Array.isArray(body.entries) || body.entries.length === 0) {
           throw new HttpError(400, 'INVALID_CONSTRAINT_SET', 'Field "entries" must be a non-empty array.');
         }
-        if (body.activate === true && kernel.getPort(RELEASES_PORT)) {
-          throw new HttpError(
-            409,
-            'RELEASE_GATE_REQUIRED',
-            'Direct activation is blocked while release-manager is loaded; create a release candidate and promote it through /releases/:id/promote.'
-          );
+        if (body.activate === true) {
+          assertReleaseGateAllowsDirectActivation(kernel, { kind: 'constraint_set', promoteHint: RELEASE_PROMOTE_HINT });
         }
         const ctx = makeContext(principal, req);
         const constraintSet = await constraints.registerConstraintSet(ctx, {
@@ -4964,13 +4952,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       case 'constraints.activate': {
         const constraints = kernel.getPort<ConstraintsPort>(CONSTRAINTS_PORT);
         if (!constraints) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${CONSTRAINTS_PORT}" is not loaded.`);
-        if (kernel.getPort(RELEASES_PORT)) {
-          throw new HttpError(
-            409,
-            'RELEASE_GATE_REQUIRED',
-            'Direct activation is blocked while release-manager is loaded; promote through /releases/:id/promote.'
-          );
-        }
+        assertReleaseGateAllowsDirectActivation(kernel, { kind: 'constraint_set', promoteHint: RELEASE_PROMOTE_HINT });
         const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
         if (typeof body.constraintSetVersionId !== 'string' || body.constraintSetVersionId.trim().length === 0) {
           throw new HttpError(400, 'INVALID_CONSTRAINT_SET', 'Field "constraintSetVersionId" must be a non-empty string.');

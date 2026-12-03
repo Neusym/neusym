@@ -69,7 +69,7 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 - `GET /delegations` · `POST /delegations/batches` · `GET /delegations/disputes` · `POST /delegations/disputes/:id/resolve` — fan-out batches (`403 STANDING_SEAL_REQUIRED` / `DELEGATION_DENIED` when the delegation guard refuses) and named-arbiter dispute resolution (`403 ARBITER_MISMATCH`)
 
 ### Versioned Targets
-- `GET /agent-defs` · `POST /agent-defs` · `GET /skills` · `POST /skills` · `GET /rules` · `POST /rules` · `GET /model-routes` · `POST /model-routes` — register (optionally activate) and list versioned agent definitions, skills, rule tables, and model routes (`400 INVALID_SKILL` / `INVALID_RULE_TABLE` / `INVALID_MODEL_ROUTE`); reads are operator/approver, writes operator
+- `GET /agent-defs` · `POST /agent-defs` · `GET /skills` · `POST /skills` · `GET /rules` · `POST /rules` · `GET /model-routes` · `POST /model-routes` — register (optionally activate) and list versioned agent definitions, skills, rule tables, and model routes (`400 INVALID_SKILL` / `INVALID_RULE_TABLE` / `INVALID_MODEL_ROUTE`); reads are operator/approver, writes operator. While `releases@1` is loaded, a version goes live only through a release: `activate: true` here, and `POST /constraints` with it or `POST /constraints/activate`, answer `409 RELEASE_GATE_REQUIRED` before anything is recorded (the check `@neusym/operator` shares with the CLI)
 
 ### Reliability, Reviews, Reversibility, Sagas & A2A
 - `GET /working-states/:scopeId` · `POST /working-states/:scopeId` — read and update external compaction-safe working state (`working-state@1`)
