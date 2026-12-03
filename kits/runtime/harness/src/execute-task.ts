@@ -27,7 +27,6 @@ import {
   MODEL_PORT,
   spentModelUsageOf,
   stripJsonCodeFence,
-  type ModelContentPart,
   type ModelDriver,
   type ModelMessage,
   type ModelRequest,
@@ -60,6 +59,7 @@ import {
   type ActiveSpan,
   type RuntimeContext,
 } from '@neusym/sdk';
+import { hydrateMessagesForModel } from './attachments.js';
 import {
   HALT_REQUEUE_LIMIT_EXCEEDED,
   HARNESS_KIT,
@@ -295,66 +295,6 @@ export const executeTask = async (
   const remainingTokenAllowance = async (stepCtx: RuntimeContext): Promise<number | undefined> => {
     const ledger = budget ? await budget.getScopeBudget(stepCtx, budgetScopeId) : undefined;
     return ledger ? modelCallAllowance(ledger, run.id, loop.step) : undefined;
-  };
-
-  /**
-   * Hydrates any compact `blob` content parts from tenant-scoped `blobs@1` into `file` parts
-   * immediately before a `model@1` call, enforcing `maxAttachmentBytes` without mutating
-   * checkpoint messages.
-   */
-  const hydrateMessagesForModel = async (
-    stepCtx: RuntimeContext,
-    outbound: readonly ModelMessage[]
-  ): Promise<
-    | { readonly ok: true; readonly messages: readonly ModelMessage[] }
-    | { readonly ok: false; readonly haltCode: string; readonly haltReason: string }
-  > => {
-    const hasBlobs = outbound.some((m) => m.parts?.some((p) => p.type === 'blob') === true);
-    if (!hasBlobs) return { ok: true, messages: outbound };
-    if (!blobs) {
-      return {
-        ok: false,
-        haltCode: 'ATTACHMENT_UNAVAILABLE',
-        haltReason: 'Cannot hydrate multimodal blob attachment because blobs@1 is not bound.',
-      };
-    }
-    const hydrated: ModelMessage[] = [];
-    for (const m of outbound) {
-      if (!m.parts?.some((p) => p.type === 'blob')) {
-        hydrated.push(m);
-        continue;
-      }
-      const nextParts: ModelContentPart[] = [];
-      for (const part of m.parts) {
-        if (part.type !== 'blob') {
-          nextParts.push(part);
-          continue;
-        }
-        const loaded = await blobs.get(stepCtx, stepCtx.tenantId, part.sha256);
-        if (!loaded) {
-          return {
-            ok: false,
-            haltCode: 'ATTACHMENT_UNAVAILABLE',
-            haltReason: `Multimodal attachment blob "${part.sha256}" was not found for tenant "${stepCtx.tenantId}".`,
-          };
-        }
-        if (loaded.sizeBytes > maxAttachmentBytes) {
-          return {
-            ok: false,
-            haltCode: 'ATTACHMENT_TOO_LARGE',
-            haltReason: `Multimodal attachment blob "${part.sha256}" (${loaded.sizeBytes} bytes) exceeds maxAttachmentBytes (${maxAttachmentBytes}).`,
-          };
-        }
-        nextParts.push({
-          type: 'file',
-          mediaType: part.mediaType || loaded.contentType,
-          data: loaded.data,
-          ...(part.filename !== undefined ? { filename: part.filename } : {}),
-        });
-      }
-      hydrated.push({ ...m, parts: nextParts });
-    }
-    return { ok: true, messages: hydrated };
   };
 
   const publishModelCall = (callCtx: RuntimeContext, payload: ModelCalledPayload) =>
@@ -989,7 +929,7 @@ export const executeTask = async (
         }
       }
     }
-    const hydratedStep = await hydrateMessagesForModel(stepCtx, compacted);
+    const hydratedStep = await hydrateMessagesForModel(loop, stepCtx, compacted);
     if (!hydratedStep.ok) {
       return fail(hydratedStep.haltCode, hydratedStep.haltReason);
     }
@@ -1182,6 +1122,7 @@ export const executeTask = async (
         const stepCtx = span.ctx;
         const maxContextTokens = await resolveContextTokenBudget(stepCtx);
         const hydratedSynth = await hydrateMessagesForModel(
+          loop,
           stepCtx,
           buildSynthesisMessages(loop.messages, maxSeenToolChars, {
             ...(maxContextTokens !== undefined ? { maxContextTokens } : {}),
