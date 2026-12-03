@@ -3,7 +3,6 @@ import type {
   ObserveSettings,
   DeploymentInfo,
   ActionProposal,
-  IssueContextInput,
   BusDeliveryReport,
   BusSlot,
   Clock,
@@ -42,7 +41,6 @@ import {
   type CreateContextInput,
 } from './context-binding.js';
 import { mergeContractBundles, type ContractSource, type MergedContracts } from './contracts.js';
-import { runInDelivery } from './delivery-depth.js';
 import { orderDriversByDependencies } from './driver-order.js';
 import {
   DEFAULT_MAX_EVENT_DEPTH,
@@ -52,6 +50,7 @@ import {
   type EventDeliveryMode,
 } from './delivery.js';
 import { ExtensionExecutor } from './executor.js';
+import { createKitHandles, registerKit, type KitWiring } from './kit-wiring.js';
 import { PortRegistry } from './facades.js';
 import {
   KIT_SCHEMA_VERSIONS_SPEC,
@@ -59,12 +58,7 @@ import {
   type KitMigrationPlanReport,
 } from './migrations.js';
 import { planWorkspace } from './planner.js';
-import {
-  CODE_KIT_CIRCUIT_OPEN,
-  KitResilienceController,
-  type KitCircuitSnapshot,
-} from './resilience.js';
-import { createKitDataScope, createSystemStoreView, createTenantStoreView } from './tenant-store.js';
+import { KitResilienceController, type KitCircuitSnapshot } from './resilience.js';
 import { Tracer } from './tracer.js';
 
 export type { CreateContextInput } from './context-binding.js';
@@ -92,9 +86,6 @@ function resolveSpanSink(options: KernelBootOptions): SpanSink | undefined {
   }
   return undefined;
 }
-
-/** Kernel slots are reached through `handles.storeFor` and declarative `events`, never as raw ports. */
-const KERNEL_SLOT_PORTS: ReadonlySet<string> = new Set(['store@1', 'bus@1']);
 
 /** A read of one tenant's event log (`readEvents` options without the tenant). */
 export type EventQuery = Omit<ReadEventsOptions, 'tenantId'>;
@@ -493,211 +484,28 @@ export class Kernel {
     }
 
     // 3. Instantiate kits with least-privilege RuntimeHandles, providers before consumers
+    const wiring: KitWiring = {
+      options: this.options,
+      plan: this.plan,
+      level: this.level,
+      deployment: this.deployment,
+      store: this.store,
+      bus: this.bus,
+      ports: this.ports,
+      contexts: this.contexts,
+      executor: this.executor,
+      resilience: this.resilience,
+      tracer: this.tracer,
+    };
     for (const def of orderKitsByRequiredPorts(this.options.kits)) {
-      const grantedSystemStore = this.plan.systemStoreGrants.has(def.manifest.id);
-      const allowedRuns = new Set(def.manifest.runs);
-      const assertCanRun = (point: string): void => {
-        if (!allowedRuns.has(point)) {
-          throw new Error(
-            `Kit "${def.manifest.id}" attempted to run extension point "${point}" without declaring it in its "runs".`
-          );
-        }
-      };
-
-      const declaredPorts = new Set([
-        ...def.manifest.requires,
-        ...def.manifest.optional,
-        ...def.manifest.provides,
-      ]);
-      const assertPortAccess = (port: string): void => {
-        if (KERNEL_SLOT_PORTS.has(port)) {
-          throw new Error(
-            `Kit "${def.manifest.id}" asked for kernel slot "${port}". Kits use handles.storeFor(ctx) and declarative events instead.`
-          );
-        }
-        if (!declaredPorts.has(port)) {
-          throw new Error(
-            `Kit "${def.manifest.id}" asked for port "${port}" without declaring it in its "requires" or "optional".`
-          );
-        }
-      };
-
-      const dataScope = createKitDataScope(def.manifest);
-      const kitId = def.manifest.id;
-
-      const handles: RuntimeHandles = {
-        // Events committed through this view carry the context's run, task, span and mode, and the
-        // actor, cause and depth the kernel issued the context with.
-        storeFor: (ctx) => {
-          const checked = this.contexts.checkedContext(ctx, kitId);
-          return createTenantStoreView(this.store, checked.tenantId, dataScope, this.contexts.eventRunContextFor(checked));
-        },
-        systemStore: grantedSystemStore ? createSystemStoreView(this.store, dataScope) : undefined,
-        // Only for a kit the workspace granted it: the host's own power to issue contexts.
-        ...(this.plan.contextIssuerGrants?.has(def.manifest.id)
-          ? { issueContext: (input: IssueContextInput) => this.createContext(input) }
-          : {}),
-        clock: this.options.clock,
-        deployment: this.deployment,
-        ids: this.options.ids,
-        // Driver ports reach kits as method-only facades: a driver's fields (its raw store, its
-        // options) are the host's, and a kit holding one could write any tenant's data unchecked.
-        getPort: <T = unknown>(port: string): T | undefined => {
-          assertPortAccess(port);
-          return this.ports.kitPort<T>(port, kitId);
-        },
-        requirePort: <T = unknown>(port: string): T => {
-          assertPortAccess(port);
-          this.requirePort(port);
-          return this.ports.kitPort<T>(port, kitId) as T;
-        },
-        // Every runner checks the context: guards read and commit for `ctx.tenantId`, so a forged
-        // context would let a kit run them against another tenant's data.
-        runGuards: async <TInput>(point: string, ctx: RuntimeContext, input: TInput, options?: RunGuardsOptions) => {
-          assertCanRun(point);
-          return this.executor.runGuards(point, this.contexts.checkedContext(ctx, kitId), input, options);
-        },
-        runIntercepts: async <TInput, TOutput>(
-          point: string,
-          ctx: RuntimeContext,
-          input: TInput,
-          target: InterceptNext<TInput, TOutput>
-        ) => {
-          assertCanRun(point);
-          return this.executor.runIntercepts(point, this.contexts.checkedContext(ctx, kitId), input, target);
-        },
-        runContextPipeline: async <TInput>(
-          point: string,
-          ctx: RuntimeContext,
-          input: TInput,
-          initialItems?: readonly ContextItem[]
-        ) => {
-          assertCanRun(point);
-          return this.executor.runContextPipeline(point, this.contexts.checkedContext(ctx, kitId), input, initialItems);
-        },
-        runContextFilters: async <TInput>(
-          point: string,
-          ctx: RuntimeContext,
-          input: TInput,
-          items: readonly ContextItem[]
-        ) => {
-          assertCanRun(point);
-          return this.executor.runContextFilters(point, this.contexts.checkedContext(ctx, kitId), input, items);
-        },
-        withSpan: async (ctx, name, fn, attributes) =>
-          this.tracer.run(this.contexts.checkedContext(ctx, kitId), name, kitId, attributes, fn),
-      };
+      const handles = createKitHandles(def, wiring);
 
       // Validated config with manifest schema defaults already applied (Rule 11)
       const resolvedConfig = this.plan.resolvedKitConfigs.get(def.manifest.id) ?? {};
       const instance = await def.create(handles, resolvedConfig);
       this.kitInstances.set(def.manifest.id, instance);
 
-      // Synthesize legacy port facades from declared `contractAdapters` before checking `provides`
-      const resolvedPorts: Record<string, unknown> = { ...(instance.ports ?? {}) };
-      for (const adapter of def.contractAdapters ?? []) {
-        if (!(adapter.legacyPort in resolvedPorts) && adapter.targetPort in resolvedPorts) {
-          resolvedPorts[adapter.legacyPort] = adapter.adapt(resolvedPorts[adapter.targetPort]);
-        }
-      }
-
-      // Register provided ports and reject undeclared returned ports (Rule 2)
-      const declaredProvides = new Set(def.manifest.provides);
-      for (const port of def.manifest.provides) {
-        if (!(port in resolvedPorts)) {
-          throw new Error(
-            `Kit "${def.manifest.id}" declared provides "${port}" but did not return it in instance.ports.`
-          );
-        }
-        this.ports.provide(port, resolvedPorts[port]);
-      }
-      for (const returnedPort of Object.keys(resolvedPorts)) {
-        if (!declaredProvides.has(returnedPort)) {
-          throw new Error(
-            `Kit "${def.manifest.id}" returned undeclared port "${returnedPort}" not listed in manifest.provides.`
-          );
-        }
-      }
-
-      // Register extension stages (also rejects undeclared stages)
-      this.executor.registerKit(def.manifest, instance);
-
-      // Validate and register event subscriptions on bus (Rule 2)
-      const declaredListens = new Set(def.manifest.events.listens);
-      const listeners = instance.events ?? {};
-      for (const evType of Object.keys(listeners)) {
-        if (!declaredListens.has(evType)) {
-          throw new Error(
-            `Kit "${def.manifest.id}" returned handler for undeclared event "${evType}" not listed in manifest.events.listens.`
-          );
-        }
-      }
-      if (def.manifest.events.listens.length > 0) {
-        const delivery = def.manifest.events.delivery;
-        this.bus.subscribe({
-          consumerId: `kit:${def.manifest.id}`,
-          eventTypes: def.manifest.events.listens,
-          ...(delivery?.startAt !== undefined ? { startAt: delivery.startAt } : {}),
-          ...(delivery?.onFailure !== undefined ? { onFailure: delivery.onFailure } : {}),
-          ...(delivery?.maxAttempts !== undefined ? { maxAttempts: delivery.maxAttempts } : {}),
-          handler: async (ev) => {
-            // §7 #10: bus drivers deliver the stored event only; the kernel alone issues the
-            // handler's context, bound to the event's tenant and actor and continuing the event's
-            // run, task, span, mode, session and capture. What it commits names this event as its
-            // cause and sits one hop deeper.
-            const ctx = this.contexts.issueContext({
-              tenantId: ev.tenantId,
-              traceId: ev.traceId,
-              runId: ev.runId,
-              taskId: ev.taskId,
-              spanId: ev.spanId,
-              actorId: ev.actorId,
-              causationId: ev.id,
-              eventDepth: (ev.depth ?? 0) + 1,
-              mode: ev.mode ?? 'live',
-              sessionId: ev.sessionId,
-              capture: ev.capture,
-              level: this.level,
-              nowMs: this.contexts.contextNowMs,
-              nowIso: this.contexts.contextNowIso,
-              nextId: this.contexts.contextNextId,
-              sleep: this.contexts.contextSleep,
-            });
-            const specific = Object.hasOwn(listeners, ev.type) ? listeners[ev.type] : undefined;
-            const wildcard = Object.hasOwn(listeners, '*') ? listeners['*'] : undefined;
-            // One span per delivery, under the span that committed the event (detail `stages` only).
-                await runInDelivery((ev.depth ?? 0) + 1, () => this.tracer.run(
-              ctx,
-              `event ${ev.type}`,
-              kitId,
-              { kind: 'delivery', eventId: ev.id, seq: ev.seq },
-              async (span) => {
-                if (delivery?.onFailure === 'dead-letter') {
-                  if (!this.resilience.canExecuteBypassable(kitId)) {
-                    throw Object.assign(new Error(`Circuit open for dead-letter listener "${kitId}".`), {
-                      code: CODE_KIT_CIRCUIT_OPEN,
-                    });
-                  }
-                  try {
-                    await this.resilience.runWithTimeout(kitId, `${kitId}:event:${ev.type}`, async () => {
-                      if (specific) await specific(ev, span.ctx);
-                      if (wildcard) await wildcard(ev, span.ctx);
-                    });
-                    this.resilience.recordSuccess(kitId);
-                    return;
-                  } catch (err) {
-                    this.resilience.recordFailure(kitId);
-                    throw err;
-                  }
-                }
-                if (specific) await specific(ev, span.ctx);
-                if (wildcard) await wildcard(ev, span.ctx);
-              },
-              { stage: true }
-            ));
-          },
-        });
-      }
+      registerKit(def, instance, wiring);
     }
 
     // 4. Register the subscriptions with the store (fixing `latest` start positions) before any kit
@@ -832,10 +640,7 @@ export class Kernel {
   }
 
   requirePort<T = unknown>(port: string): T {
-    if (!this.ports.has(port)) {
-      throw new Error(`Required port "${port}" is not available in this kernel.`);
-    }
-    return this.ports.get(port) as T;
+    return this.ports.require(port) as T;
   }
 
   authorizeAction(ctx: RuntimeContext, proposal: ActionProposal): Promise<GuardTallyResult> {

@@ -222,8 +222,12 @@ export class PortRegistry {
     return this.ports.get(port);
   }
 
-  has(port: string): boolean {
-    return this.ports.has(port);
+  /** The port itself, or a throw when nothing provides it (`Kernel.requirePort`, a kit's `requirePort`). */
+  require(port: string): unknown {
+    if (!this.ports.has(port)) {
+      throw new Error(`Required port "${port}" is not available in this kernel.`);
+    }
+    return this.ports.get(port);
   }
 
   /** What kits get for `port`: a kit's port as a frozen facade, a driver as a method-only facade. */
