@@ -344,6 +344,36 @@ function tokenOf(ctx: RuntimeContext): string {
   return tok;
 }
 
+/** The context fields a call back carries from the copy the kit passed (see `narrowedContext` on the host). */
+const PASSED_CONTEXT_FIELDS = [
+  'traceId',
+  'runId',
+  'taskId',
+  'sessionId',
+  'spanId',
+  'parentSpanId',
+  'mode',
+  'capture',
+] as const;
+
+/**
+ * What a call back sends for the context the kit passed (an issued one or a copy): the token of the call
+ * it names, and the fields the kit may change on its copy, read once as plain values. The host applies
+ * them to the context it issued by the kernel's rules for a copy: a narrowing of the mode or capture
+ * (live work moved to shadow) holds there too, a widening is refused. The tenant and actor are not
+ * sent: the host keeps the issued ones, whatever the copy says.
+ */
+function passedContext(ctx: RuntimeContext): { readonly callToken: string; readonly ctxFields: Record<string, unknown> } {
+  const callToken = tokenOf(ctx);
+  const ctxFields: Record<string, unknown> = {};
+  for (const key of PASSED_CONTEXT_FIELDS) {
+    const value: unknown = (ctx as unknown as Record<string, unknown>)[key];
+    if (typeof value === 'string') ctxFields[key] = value;
+    else if (value !== undefined) ctxFields[key] = String(value);
+  }
+  return { callToken, ctxFields };
+}
+
 function createPortProxy(portSpec: string): unknown {
   return new Proxy(Object.create(null) as Record<string, unknown>, {
     get(_target, prop) {
@@ -355,7 +385,7 @@ function createPortProxy(portSpec: string): unknown {
           return callHost('port.call', {
             port: portSpec,
             member: prop,
-            callToken: tokenOf(firstArg as unknown as RuntimeContext),
+            ...passedContext(firstArg as unknown as RuntimeContext),
             hasCtxFirst: true,
             args: restArgs,
           });
@@ -402,21 +432,22 @@ async function bootstrapWorkerKit(): Promise<{
 
   const handles: RuntimeHandles = {
     storeFor(ctx: RuntimeContext) {
-      const callToken = tokenOf(ctx);
+      // The context as passed now: a store handle keeps working in the mode it was made in.
+      const passed = passedContext(ctx);
       return {
         tenantId: ctx.tenantId,
         get: (collection: string, id: string) =>
-          callHost('store.get', { callToken, collection, id }) as Promise<never>,
+          callHost('store.get', { ...passed, collection, id }) as Promise<never>,
         query: (collection: string, filter: QueryByIndex) =>
-          callHost('store.query', { callToken, collection, filter }) as Promise<never>,
+          callHost('store.query', { ...passed, collection, filter }) as Promise<never>,
         getFenceEpoch: (scope: string) =>
-          callHost('store.getFenceEpoch', { callToken, scope }) as Promise<number>,
+          callHost('store.getFenceEpoch', { ...passed, scope }) as Promise<number>,
         getRecoveryMode: () =>
-          callHost('store.getRecoveryMode', { callToken }) as Promise<'normal' | 'restore'>,
+          callHost('store.getRecoveryMode', { ...passed }) as Promise<'normal' | 'restore'>,
         commit: (request: TenantCommitRequest) =>
-          callHost('store.commit', { callToken, request }) as Promise<never>,
+          callHost('store.commit', { ...passed, request }) as Promise<never>,
         acquireFence: (scope: string) =>
-          callHost('store.acquireFence', { callToken, scope }) as Promise<number>,
+          callHost('store.acquireFence', { ...passed, scope }) as Promise<number>,
       };
     },
     systemStore: undefined,
@@ -455,7 +486,7 @@ async function bootstrapWorkerKit(): Promise<{
     // The host opens and records the span; the work runs here, with the span's context issued to it.
     withSpan: async (ctx, name, fn, attributes) => {
       const opened = (await callHost('span.open', {
-        callToken: tokenOf(ctx),
+        ...passedContext(ctx),
         name,
         ...(attributes !== undefined ? { attributes } : {}),
       })) as { readonly spanToken: string; readonly spanId: string; readonly ctxMeta: SerializedCtxMeta };
