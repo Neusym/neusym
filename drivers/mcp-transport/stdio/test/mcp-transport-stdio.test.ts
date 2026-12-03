@@ -10,6 +10,7 @@ import {
   computeMcpSchemaSha256,
 } from '@neusym/contract-mcp-transport';
 import {
+  CODE_MCP_ABORTED,
   CODE_MCP_RESPONSE_TOO_LARGE,
   CODE_MCP_TIMEOUT,
   CODE_MCP_TRANSPORT_CLOSED,
@@ -340,6 +341,27 @@ describe('@neusym/driver-mcp-transport-stdio (mcp-transport@1 contract & live pr
       assert.equal(isAlive(grandchild), false, 'the server child outlived close()');
     } finally {
       if (grandchild > 0 && isAlive(grandchild)) process.kill(grandchild, 'SIGKILL');
+      await transport.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('lets one caller abort while it waits for a shared session start without failing the others', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-mcp-stdio-abort-'));
+    const serverScript = writeOddMcpServer(dir);
+    const transport = createStdioMcpTransportDriver({
+      hostEnv: { PATH: process.env.PATH, ODD_INIT_DELAY_MS: '300' },
+      servers: { odd: { command: process.execPath, args: [serverScript], envAllowlist: ['ODD_INIT_DELAY_MS'] } },
+    });
+    try {
+      const impatient = new AbortController();
+      const first = transport.listTools({ tenantId: 't1', server: 'odd', signal: impatient.signal });
+      const second = transport.listTools({ tenantId: 't1', server: 'odd' });
+      setTimeout(() => impatient.abort(), 50);
+      await assert.rejects(first, (err: unknown) => (err as { code?: unknown })?.code === CODE_MCP_ABORTED);
+      const tools = await second;
+      assert.equal(tools[0]?.name, 'odd.tool');
+    } finally {
       await transport.close();
       rmSync(dir, { recursive: true, force: true });
     }
