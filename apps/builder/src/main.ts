@@ -132,7 +132,7 @@ export async function main(argv: readonly string[]): Promise<void> {
   const fallbackRoot = packageRoot(import.meta.url, '@neusym/builder');
   const envRoot = join(fallbackRoot, 'env');
   const catalog = loadKitCatalog(dir, [fallbackRoot]);
-  if (catalog.kits.length === 0) die(`No Neusym kits are installed where ${dir} resolves packages (node_modules/@neusym/kit-*).`);
+  if (catalog.kits.length === 0) die(`No Neusym kits are installed where ${dir} resolves packages (no package in its node_modules exports a kit.json).`);
   const session = new DraftSession(dir, catalog, fallbackRoot);
   const choice = chooseAgent(args, envRoot, process.env);
 
