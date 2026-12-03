@@ -34,7 +34,7 @@ import {
   type TasksPort,
   type ToolObservation,
 } from '@neusym/contract-tasks';
-import { getRunManifest, pinAgentDefForRun } from '@neusym/lib-kit-helpers';
+import { CODE_FENCE_STALE, getRunManifest, isFenceStale, pinAgentDefForRun } from '@neusym/lib-kit-helpers';
 import { captureAllows, sha256Hex, type KitDriverPort, type RuntimeContext } from '@neusym/sdk';
 import { loadPreApplyArchives } from './archives.js';
 import { snapshot, type CliRun } from './cli-run.js';
@@ -276,7 +276,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
           haltReason: redact(`${phase}: ${refusal.message}`),
         });
       } catch (err) {
-        if (errorCodeOf(err) === 'FENCE_STALE') {
+        if (isFenceStale(err)) {
           throw Object.assign(new Error('Run claim superseded while failing the task.'), { code: HALT_LEASE_LOST });
         }
         throw err;
@@ -286,7 +286,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     try {
       session = await runner.openSession(ctx, openReq);
     } catch (err) {
-      if (errorCodeOf(err) === 'FENCE_STALE') {
+      if (isFenceStale(err)) {
         throw Object.assign(new Error('Run claim superseded while opening session.'), { code: HALT_LEASE_LOST });
       }
       const refusal = deterministicSessionRefusal(err);
@@ -380,7 +380,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
         { adapter, step }
       );
     } catch (err) {
-      if (errorCodeOf(err) === 'FENCE_STALE') {
+      if (isFenceStale(err)) {
         throw Object.assign(new Error('Run claim superseded during CLI execution.'), { code: HALT_LEASE_LOST });
       }
       const refusal = deterministicSessionRefusal(err);
@@ -439,7 +439,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
         },
       });
     } catch (err) {
-      if (errorCodeOf(err) === 'FENCE_STALE') {
+      if (isFenceStale(err)) {
         throw Object.assign(new Error('Run claim superseded while exporting session archive.'), {
           code: HALT_LEASE_LOST,
         });
@@ -506,7 +506,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     try {
       await tasks.saveCheckpoint(ctx, run.id, finalCheckpoint);
     } catch (err) {
-      if (errorCodeOf(err) === 'FENCE_STALE') {
+      if (isFenceStale(err)) {
         throw Object.assign(new Error('Run claim superseded while saving final checkpoint.'), {
           code: HALT_LEASE_LOST,
         });
@@ -607,7 +607,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
         await runner.closeSession?.(ctx, { sessionId: session.sessionId, claimEpoch });
       } catch (err) {
         const code = errorCodeOf(err);
-        if (code !== 'FENCE_STALE' && code !== CODE_SESSION_NOT_FOUND) {
+        if (code !== CODE_FENCE_STALE && code !== CODE_SESSION_NOT_FOUND) {
           // Best-effort cleanup on exit; never mask primary outcome.
         }
       }

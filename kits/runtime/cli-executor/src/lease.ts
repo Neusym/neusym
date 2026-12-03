@@ -1,5 +1,6 @@
 import type { BlackboardPort } from '@neusym/contract-blackboard';
 import type { TaskRecord } from '@neusym/contract-tasks';
+import { CODE_CAS_CONFLICT, CODE_FENCE_STALE } from '@neusym/lib-kit-helpers';
 import { snapshot, type CliRun } from './cli-run.js';
 import { CODE_CLI_LEASE_INVALID, CODE_CLI_LEASE_REQUIRED, HALT_REQUEUE_LIMIT_EXCEEDED } from './constants.js';
 import { deadlockYieldPause, leaseRefusalAction, releaseRunLeases } from './lease-refusal.js';
@@ -42,8 +43,8 @@ export const acquireRunLease = async (
       // path) repeats on every retry: fail the task with it instead of throwing into the worker.
       // Transient concurrency errors (`FENCE_STALE`, `CAS_CONFLICT`) are retried/requeued instead.
       const code = errorCodeOf(err);
-      if (code === undefined || code === 'FENCE_STALE') throw err;
-      if (code === 'CAS_CONFLICT') {
+      if (code === undefined || code === CODE_FENCE_STALE) throw err;
+      if (code === CODE_CAS_CONFLICT) {
         if (leaseConflictBehavior === 'requeue') {
           const requeues = (cliRun.leaseRequeues?.step === step ? cliRun.leaseRequeues.count : 0) + 1;
           if (requeues > maxLeaseRequeues) {
@@ -55,7 +56,7 @@ export const acquireRunLease = async (
           cliRun.leaseRequeues = { step, count: requeues };
           await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
           return tasks.transitionTask(ctx, task.id, 'queued', {
-            haltCode: 'CAS_CONFLICT',
+            haltCode: CODE_CAS_CONFLICT,
             haltReason: err instanceof Error ? err.message : String(err),
             requeues,
           });
