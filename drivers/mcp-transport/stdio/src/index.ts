@@ -66,6 +66,15 @@ export interface StdioMcpTransportOptions {
 
 export interface StdioMcpTransportDriver extends McpTransportDriver {
   close(): Promise<void>;
+  /**
+   * Takes rotated secrets (the loader calls this when the vault hands out new values). A server
+   * process got its `secretEnv` when it started, so each running one that uses a changed secret
+   * is retired: new calls start a new process with the new values, and the old one is closed once
+   * the calls on it have returned. The promise settles after that, so the loader revokes the old
+   * values only when no process holds them. A secret that is set now but missing or empty in
+   * `secrets` is refused, and nothing changes.
+   */
+  updateSecrets(secrets: Readonly<Record<string, string>>): Promise<void>;
 }
 
 interface PendingRpc {
@@ -121,9 +130,11 @@ class StdioMcpSession {
   /** Calls holding the session (acquire/release); it counts as idle only at zero. */
   private users = 0;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Set by retire(): the session closes when its last call releases it. */
+  private retirement: { readonly done: Promise<void>; readonly resolve: () => void } | undefined;
 
   constructor(
-    private readonly serverName: string,
+    readonly serverName: string,
     private readonly spec: StdioMcpServerConfig,
     private readonly clientName: string,
     private readonly clientVersion: string,
@@ -235,6 +246,11 @@ class StdioMcpSession {
   /** A call is done with the session; the last one out starts the idle clock. */
   release(): void {
     this.users = Math.max(0, this.users - 1);
+    if (this.users === 0 && this.retirement !== undefined) {
+      const retirement = this.retirement;
+      void this.close().then(() => retirement.resolve());
+      return;
+    }
     if (this.users > 0 || this.closed || this.idleMs <= 0) return;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = undefined;
@@ -245,6 +261,19 @@ class StdioMcpSession {
 
   get inUse(): boolean {
     return this.users > 0;
+  }
+
+  /** Closes the session once no call holds it; settles when it is closed. */
+  retire(): Promise<void> {
+    if (this.users === 0 || this.closed) return this.close();
+    if (this.retirement === undefined) {
+      let resolve!: () => void;
+      const done = new Promise<void>((r) => {
+        resolve = r;
+      });
+      this.retirement = { done, resolve };
+    }
+    return this.retirement.done;
   }
 
   private failAll(err: Error): void {
@@ -484,7 +513,7 @@ export function createStdioMcpTransportDriver(
   options: StdioMcpTransportOptions = {}
 ): StdioMcpTransportDriver {
   const servers = options.servers ?? {};
-  const secrets = options.secrets ?? {};
+  let secrets: Readonly<Record<string, string>> = options.secrets ?? {};
   const hostEnv = options.hostEnv ?? process.env;
   const clientName = options.clientName ?? 'neusym';
   const clientVersion = options.clientVersion ?? '0.1.0';
@@ -576,6 +605,33 @@ export function createStdioMcpTransportDriver(
       const active = [...sessions.values()];
       sessions.clear();
       await Promise.all(active.map((s) => s.close()));
+    },
+
+    async updateSecrets(next: Readonly<Record<string, string>>): Promise<void> {
+      // Everything is checked before anything changes, so a refused update leaves the old values.
+      const changedKeys = new Set<string>();
+      for (const [serverName, spec] of Object.entries(servers)) {
+        for (const [envVar, secretKey] of Object.entries(spec.secretEnv ?? {})) {
+          const current = Object.hasOwn(secrets, secretKey) ? secrets[secretKey] : undefined;
+          const value = Object.hasOwn(next, secretKey) ? next[secretKey] : undefined;
+          if (typeof current === 'string' && current.length > 0 && (typeof value !== 'string' || value.length === 0)) {
+            throw codedError(
+              CODE_MCP_SECRET_MISSING,
+              `MCP stdio server "${serverName}" was given no "${secretKey}" for env "${envVar}" to rotate to; it keeps the current value.`
+            );
+          }
+          if (value !== current) changedKeys.add(secretKey);
+        }
+      }
+      secrets = Object.freeze({ ...next });
+      const retiring: Promise<void>[] = [];
+      for (const [key, session] of [...sessions]) {
+        const spec = Object.hasOwn(servers, session.serverName) ? servers[session.serverName] : undefined;
+        if (!Object.values(spec?.secretEnv ?? {}).some((secretKey) => changedKeys.has(secretKey))) continue;
+        sessions.delete(key);
+        retiring.push(session.retire());
+      }
+      await Promise.all(retiring);
     },
   };
 }

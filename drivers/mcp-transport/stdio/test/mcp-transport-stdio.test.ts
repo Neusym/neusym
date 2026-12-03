@@ -424,4 +424,42 @@ describe('@neusym/driver-mcp-transport-stdio (mcp-transport@1 contract & live pr
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('takes rotated secrets: new calls get them, the old process finishes its calls first, and an empty value is refused', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-mcp-stdio-rotate-'));
+    const serverScript = writeFakeMcpStdioServer(dir);
+    const transport = createStdioMcpTransportDriver({
+      hostEnv: { PATH: process.env.PATH },
+      secrets: { crmKey: 'key-v1' },
+      servers: { crm: { command: process.execPath, args: [serverScript], secretEnv: { MCP_API_KEY: 'crmKey' } } },
+    });
+    const leasedKey = async (): Promise<unknown> => {
+      const res = await transport.callTool({ tenantId: 't1', server: 'crm', name: 'env.inspect', args: {} });
+      return JSON.parse((res.content[0] as { text: string }).text).leasedSecret;
+    };
+    try {
+      assert.equal(await leasedKey(), 'key-v1');
+
+      // A call in flight on the old process finishes before updateSecrets settles.
+      let slowDone = false;
+      const slow = transport
+        .callTool({ tenantId: 't1', server: 'crm', name: 'slow.op', args: { delayMs: 300 } })
+        .then((res) => {
+          slowDone = true;
+          return res;
+        });
+      await new Promise((r) => setTimeout(r, 50));
+      await transport.updateSecrets({ crmKey: 'key-v2' });
+      assert.equal(slowDone, true, 'updateSecrets settled while the old process still served a call');
+      assert.equal(((await slow).content[0] as { text: string }).text, 'late');
+      assert.equal(await leasedKey(), 'key-v2');
+
+      await assert.rejects(() => transport.updateSecrets({ crmKey: '' }), /keeps the current value/);
+      await assert.rejects(() => transport.updateSecrets({}), /keeps the current value/);
+      assert.equal(await leasedKey(), 'key-v2');
+    } finally {
+      await transport.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
