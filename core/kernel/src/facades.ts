@@ -6,13 +6,6 @@ import { currentGuardPhase } from './guard-phase.js';
 /** Host-managed driver lifecycle methods: never exposed on kit facades. */
 const DRIVER_LIFECYCLE_METHODS: ReadonlySet<PropertyKey> = new Set(['close', 'flush', 'start', 'stop']);
 
-/**
- * A frozen facade over a driver for kits: only the members its port contract declares
- * (`allowedMembers`), never host lifecycle methods (`close`/`flush`/`start`/`stop`), object fields
- * (raw stores, options), or undeclared own function fields (such as `fetchFn`). There is no
- * fallback without a members list: a TS-`private` method or field is a plain property at runtime,
- * so only an explicit allowlist can keep driver internals (tokens, helpers) away from kits.
- */
 /** Binds `tenantId` into `args` as `binding` says, or refuses a call naming another tenant (review #2). */
 function bindTenant(port: string, member: string, binding: TenantBinding, args: unknown[], tenantId: string): void {
   if (binding === 'none' || binding === 'platform' || 'ctx' in binding) return;
@@ -72,6 +65,13 @@ function assertNotInGuardPhase(port: string, member: PropertyKey): void {
   }
 }
 
+/**
+ * A frozen facade over a driver for kits: only the members its port contract declares
+ * (`allowedMembers`), never host lifecycle methods (`close`/`flush`/`start`/`stop`), object fields
+ * (raw stores, options), or undeclared own function fields (such as `fetchFn`). There is no
+ * fallback without a members list: a TS-`private` method or field is a plain property at runtime,
+ * so only an explicit allowlist can keep driver internals (tokens, helpers) away from kits.
+ */
 function methodFacade(
   port: string,
   instance: unknown,
