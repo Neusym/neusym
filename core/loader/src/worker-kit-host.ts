@@ -540,7 +540,7 @@ export function createWorkerIsolatedKitDefinition(
             facade[methodName] = (ctx: RuntimeContext, ...args: unknown[]) => {
               // The kit calling, read now: the kernel's facade runs this method inside its frame for
               // the call, and the worker cannot read that frame. Nothing the isolate sends sets it.
-              const callerKitId = handles.callerKitId?.();
+              const callerKitId = handles.callerKitId();
               return callWorker(
                 { kind: 'port', port: portSpec, member: methodName, args, ...(callerKitId !== undefined ? { callerKitId } : {}) },
                 { ctx }
