@@ -9,6 +9,7 @@ import { checkSourceFile, parseForbiddenGlobals } from './source-scan.mjs';
 import { checkKitLayout } from './kit-layout.mjs';
 import { portMethodsWithoutContext } from './port-methods.mjs';
 import { domainFreeRoots, domainWords } from './domain-free.mjs';
+import { orphanedBuildOutputs } from '../release/build-outputs.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const rules = JSON.parse(readFileSync(join(ROOT, 'scripts/boundaries/rules.json'), 'utf8'));
@@ -711,9 +712,38 @@ for (const fx of domainFixtures) {
   }
 }
 
-const total = fixtures.length + layoutFixtures.length + portFixtures.length + domainFixtures.length;
+// Release packing (scripts/release/build-outputs.mjs, used by pack-workspace.mjs): a packed dist/ file
+// must have the source tsc built it from; a stale one (its source deleted) never ships.
+const sources = new Set(['src/index.ts', 'src/view.tsx', 'src/worker.mts', 'kit.json', 'src/seed.json']);
+const releaseFixtures = [
+  {
+    name: 'release: packed build outputs without a source are orphans; tarball metadata is not under dist/',
+    got: () =>
+      orphanedBuildOutputs(
+        [
+          'package.json', 'README.md', 'LICENSE',
+          'dist/src/index.js', 'dist/src/index.js.map', 'dist/src/index.d.ts', 'dist/src/index.d.ts.map',
+          'dist/src/view.js', 'dist/src/worker.mjs', 'dist/src/worker.d.mts', 'dist/kit.json', 'dist/src/seed.json',
+          'dist/src/seeds.js', 'dist/src/seeds.d.ts', 'dist/src/waiting.js.map', 'dist/src/notes.md',
+        ],
+        (rel) => sources.has(rel)
+      ),
+    expect: ['dist/src/notes.md', 'dist/src/seeds.d.ts', 'dist/src/seeds.js', 'dist/src/waiting.js.map'],
+  },
+];
+for (const fx of releaseFixtures) {
+  const got = fx.got();
+  if (JSON.stringify(got) !== JSON.stringify(fx.expect)) {
+    failed++;
+    console.error(`FAIL check-self-test: ${fx.name}`);
+    console.error(`    expected: ${JSON.stringify(fx.expect)}`);
+    console.error(`    got:      ${JSON.stringify(got)}`);
+  }
+}
+
+const total = fixtures.length + layoutFixtures.length + portFixtures.length + domainFixtures.length + releaseFixtures.length;
 if (failed) {
   console.error(`FAIL check-self-test (${failed} of ${total} fixture(s))`);
   process.exit(1);
 }
-console.log(`PASS check-self-test (${total} fixtures: import, module-loading, dynamic-code, network, determinism and raw-literal evasions caught; kit layout ceilings, index imports and value-free types.ts enforced; port methods take ctx; domain-free roots and Compose keys; legitimate code clean).`);
+console.log(`PASS check-self-test (${total} fixtures: import, module-loading, dynamic-code, network, determinism and raw-literal evasions caught; kit layout ceilings, index imports and value-free types.ts enforced; port methods take ctx; domain-free roots and Compose keys; stale build outputs kept out of tarballs; legitimate code clean).`);
