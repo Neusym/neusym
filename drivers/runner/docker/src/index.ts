@@ -863,6 +863,19 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
     nowIso: () => new Date().toISOString(),
   };
 
+  /**
+   * The commands this driver has running in containers (one-shot runs, session commands, session
+   * processes), each with how to stop it and a promise that settles once its container is gone:
+   * `close()` stops them all and waits.
+   */
+  const activeCommands = new Set<{ readonly stop: () => void; readonly settled: Promise<void> }>();
+  const trackCommand = <T>(stop: () => void, running: Promise<T>): Promise<T> => {
+    const entry = { stop, settled: running.then(() => undefined, () => undefined) };
+    activeCommands.add(entry);
+    void entry.settled.then(() => activeCommands.delete(entry));
+    return running;
+  };
+
   const sessions = createSessionManager(
     {
       ...(options.sessionRootDir !== undefined ? { sessionRootDir: options.sessionRootDir } : {}),
@@ -935,17 +948,29 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
           ...(meta.relaySocketPath !== undefined ? { relaySocketPath: meta.relaySocketPath } : {}),
           ...(runAs !== undefined ? { user: runAs } : {}),
         });
-        const outcome = await execFn(dockerArgs, {
-          timeoutMs,
-          maxOutputBytes,
-          workDir,
-          ...(request.signal !== undefined ? { signal: request.signal } : {}),
-          ...(request.onStdout !== undefined ? { onStdout: request.onStdout } : {}),
-        });
-        return {
-          ...outcome,
-          durationMs: Math.max(0, Date.now() - startedMs),
-        };
+        // Stopped by the caller's signal or by close(); either way the container is removed.
+        const stopRun = new AbortController();
+        const onCallerAbort = (): void => stopRun.abort();
+        if (request.signal?.aborted) stopRun.abort();
+        else request.signal?.addEventListener('abort', onCallerAbort, { once: true });
+        try {
+          const outcome = await trackCommand(
+            () => stopRun.abort(),
+            execFn(dockerArgs, {
+              timeoutMs,
+              maxOutputBytes,
+              workDir,
+              signal: stopRun.signal,
+              ...(request.onStdout !== undefined ? { onStdout: request.onStdout } : {}),
+            })
+          );
+          return {
+            ...outcome,
+            durationMs: Math.max(0, Date.now() - startedMs),
+          };
+        } finally {
+          request.signal?.removeEventListener('abort', onCallerAbort);
+        }
         } finally {
           envFile.cleanup();
         }
@@ -1147,6 +1172,8 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
           });
         });
 
+        void trackCommand(forceStopContainer, done);
+
         return {
           writeStdin: (chunk: string) => {
             if (child.killed || child.stdin.destroyed || !child.stdin.writable) return false;
@@ -1176,6 +1203,22 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
 
   return {
     limits: () => ({ maxTimeoutMs }),
+    /**
+     * Stops every command this driver has running and waits until their containers are removed
+     * (each removal is bounded by CONTAINER_REMOVAL_WAIT_MS, and so is the whole wait).
+     */
+    async close() {
+      const running = [...activeCommands];
+      for (const command of running) command.stop();
+      let bound: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.all(running.map((command) => command.settled)),
+        new Promise<void>((resolve) => {
+          bound = setTimeout(resolve, CONTAINER_REMOVAL_WAIT_MS);
+        }),
+      ]);
+      clearTimeout(bound);
+    },
     openSession: sessions.openSession,
     execInSession: sessions.execInSession,
     spawnInSession: sessions.spawnInSession!,
@@ -1327,7 +1370,11 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
             ...(validatedMounts.length > 0 ? { mounts: validatedMounts } : {}),
             ...(runAs !== undefined ? { user: runAs } : {}),
           });
-          outcome = await execFn(dockerArgs, { timeoutMs, maxOutputBytes, workDir });
+          const stopRun = new AbortController();
+          outcome = await trackCommand(
+            () => stopRun.abort(),
+            execFn(dockerArgs, { timeoutMs, maxOutputBytes, workDir, signal: stopRun.signal })
+          );
         } finally {
           envFile.cleanup();
         }
