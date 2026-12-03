@@ -217,6 +217,68 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
     }
   });
 
+  it('keeps output within maxOutputBytes and fails a run whose agent sends a line over maxLineBytes', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-caps-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({
+        testOnly: true,
+        sessionRootDir: join(tmpRoot, 'sessions'),
+        allowedMountRoots: [tmpRoot],
+      });
+      try {
+        const driver = createAcpCliHarness({
+          runner,
+          adapters: {
+            capped: { command: process.execPath, args: [MOCK_AGENT_PATH], maxLineBytes: 65_536 },
+          },
+        });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-caps', claimEpoch: 1, baseDir });
+        const instructions = 'Caps.';
+        const base = {
+          tenantId: 't1',
+          adapter: 'capped',
+          sessionId: ses.sessionId,
+          claimEpoch: 1,
+          prompt: 'caps',
+          instructions,
+          instructionsSha256: sha256Hex(instructions),
+          timeoutMs: 15_000,
+        };
+
+        // 20 000 characters of assistant text against a 4 096-byte output cap.
+        const capped = await driver.run({ ...base, maxOutputBytes: 4_096, env: { MOCK_ACP_BIG_TEXT_CHARS: '20000' } });
+        assert.equal(capped.status, 'ok', capped.output ?? '');
+        assert.equal(capped.streamStatus, 'truncated');
+        assert.ok(Buffer.byteLength(capped.output ?? '', 'utf8') <= 4_096, `output was ${capped.output?.length} chars`);
+        assert.ok(capped.output?.includes('yyyy'), capped.output?.slice(0, 80) ?? '');
+
+        // One 200 KB line against a 64 KiB line cap: the message it held is lost, so the run fails.
+        const events: CliHarnessEvent[] = [];
+        const overLong = await driver.run({
+          ...base,
+          env: { MOCK_ACP_GARBAGE_LINE_BYTES: String(200 * 1024) },
+          onEvent: (ev) => {
+            events.push(ev);
+          },
+        });
+        assert.equal(overLong.status, 'failed');
+        assert.equal(overLong.streamStatus, 'truncated');
+        assert.ok(
+          events.some((e) => e.kind === 'error' && /line over 65536 bytes/.test(e.message)),
+          JSON.stringify(events.filter((e) => e.kind === 'error'))
+        );
+
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   it('enforces session/request_permission policies (rejects path traversal and enforces read-only)', async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-perm-'));
     try {
