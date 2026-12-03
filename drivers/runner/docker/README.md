@@ -59,6 +59,23 @@ Hardened offline Docker container (--network=none, --cap-drop=ALL, read-only roo
 }
 ```
 
+## Sessions shared by several processes
+
+Workers that run as separate processes (or containers) may share one `sessionRootDir`. They
+coordinate through lock files in `<sessionRootDir>/.locks/`, created with `O_EXCL` so they work on
+macOS and Linux without native modules:
+
+- `<sessionId>.claim` is held while a session's meta is read and written back. A lower claim epoch
+  can never overwrite a higher one, and a new session is claimed before its tree is built, so two
+  processes never both build it.
+- `<sessionId>.busy` is held while a command runs in the session, or while an open, close, reap or
+  export uses its files. A second command or an export gets `SESSION_BUSY` from any process; a
+  takeover or a close first stops the old epoch's containers, then waits for the lock.
+
+A lock left by a crashed process is taken over at once when that process ran on the same host
+(same pid namespace), and otherwise once its file has not been touched for 60 s (10 s for a claim
+lock); a held busy lock is touched every 5 s.
+
 ## Relay socket
 
 A session's containers have no network. The relay socket is their one way out: a Unix socket on
