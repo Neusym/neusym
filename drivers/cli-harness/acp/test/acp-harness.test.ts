@@ -10,6 +10,7 @@ import {
   buildCliHarnessContractCases,
   type CliHarnessEvent,
 } from '@neusym/contract-cli-harness';
+import type { RunnerDriver } from '@neusym/contract-runner';
 import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import memoryBlobsDriver from '@neusym/driver-blobs-memory';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
@@ -270,6 +271,79 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
           JSON.stringify(events.filter((e) => e.kind === 'error'))
         );
 
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('takes stdout a runner delivers before spawnInSession resolves, and never kills an agent that already exited', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-early-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({
+        testOnly: true,
+        sessionRootDir: join(tmpRoot, 'sessions'),
+        allowedMountRoots: [tmpRoot],
+      });
+      try {
+        let killsAfterExit = 0;
+        let exitObserved = false;
+        // A runner that hands over a first line of stdout before spawnInSession resolves, and
+        // records kill() calls that arrive after the process exited.
+        const earlyRunner: RunnerDriver = {
+          ...runner,
+          spawnInSession: async (req) => {
+            req.onStdout?.(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                method: 'session/update',
+                params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'early-banner;' } } },
+              })}\n`
+            );
+            await new Promise((r) => setTimeout(r, 20));
+            const proc = await runner.spawnInSession!(req);
+            void proc.done.finally(() => {
+              exitObserved = true;
+            });
+            return {
+              writeStdin: (chunk) => proc.writeStdin(chunk),
+              endStdin: () => proc.endStdin(),
+              kill: () => {
+                if (exitObserved) killsAfterExit++;
+                proc.kill();
+              },
+              done: proc.done,
+            };
+          },
+        };
+        const driver = createAcpCliHarness({
+          runner: earlyRunner,
+          adapters: { early: { command: process.execPath, args: [MOCK_AGENT_PATH], cancelGraceMs: 300 } },
+        });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-early', claimEpoch: 1, baseDir });
+        const instructions = 'Early.';
+        const res = await driver.run({
+          tenantId: 't1',
+          adapter: 'early',
+          sessionId: ses.sessionId,
+          claimEpoch: 1,
+          prompt: 'early',
+          instructions,
+          instructionsSha256: sha256Hex(instructions),
+          timeoutMs: 15_000,
+        });
+        assert.equal(res.status, 'ok', res.output ?? '');
+        assert.ok(res.output?.startsWith('early-banner;'), res.output ?? '');
+        assert.ok(res.rawStreamLog?.includes('early-banner;'));
+        // The agent exits on stdin EOF well within cancelGraceMs; wait past the grace period.
+        await new Promise((r) => setTimeout(r, 450));
+        assert.equal(exitObserved, true);
+        assert.equal(killsAfterExit, 0, 'kill() reached a process that had already exited');
         await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
       } finally {
         await runner.close?.();
