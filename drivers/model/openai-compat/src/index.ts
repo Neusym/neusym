@@ -332,6 +332,8 @@ export class OpenAiCompatModel implements ModelDriver {
   readonly id = 'model-openai-compat';
   private readonly fetchFn: typeof fetch;
   private readonly maxResponseBytes: number;
+  /** Sent as the Bearer token; replaced by `updateSecrets` when the key is rotated in the vault. */
+  private apiKey: string | undefined;
 
   constructor(private readonly options: OpenAiCompatModelOptions) {
     let parsedUrl: URL;
@@ -354,6 +356,24 @@ export class OpenAiCompatModel implements ModelDriver {
     }
     this.fetchFn = options.fetchFn ?? fetch;
     this.maxResponseBytes = Math.max(1024, Math.floor(options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES));
+    this.apiKey = options.apiKey !== undefined && options.apiKey.length > 0 ? options.apiKey : undefined;
+  }
+
+  /**
+   * Takes a rotated `apiKey` (the loader calls this when the vault hands out a new one): every request
+   * from now on sends it, and a request already sent finishes with the key it went out with. An empty
+   * or missing key would turn every later request into an anonymous one, so it is refused and the
+   * current key stays (a driver bound without a key has nothing to keep and ignores it).
+   */
+  updateSecrets(secrets: Readonly<Record<string, string>>): void {
+    const next = secrets.apiKey;
+    if (typeof next === 'string' && next.length > 0) {
+      this.apiKey = next;
+      return;
+    }
+    if (this.apiKey !== undefined) {
+      throw new Error('model-openai-compat was given no apiKey to rotate to; it keeps the current key.');
+    }
   }
 
   private providerFor(modelId: string): string {
@@ -400,8 +420,8 @@ export class OpenAiCompatModel implements ModelDriver {
       setSafeHeader('x-neusym-claim-epoch', request.callerMetadata?.claimEpoch);
       setSafeHeader('x-neusym-budget-scope', request.callerMetadata?.budgetScopeId);
     }
-    if (this.options.apiKey) {
-      headers.authorization = `Bearer ${this.options.apiKey}`;
+    if (this.apiKey) {
+      headers.authorization = `Bearer ${this.apiKey}`;
     }
 
     const body: Record<string, unknown> = {

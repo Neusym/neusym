@@ -84,8 +84,17 @@ export interface OpenWorkspaceOptions {
   supplyChainTenantId?: string;
   /** Host-asserted package registry forwarded to `supply-chain@1.checkInstall` (also `NEUSYM_SUPPLY_CHAIN_REGISTRY`). */
   supplyChainRegistry?: string;
-  /** When true, skips automatic boot-time tenant schema migrations (used by `neusym migrate --dry-run`). */
+  /**
+   * When true, no tenant's kit data migrations run as the kernel boots: `neusym migrate` plans or
+   * applies them itself, and `neusym db migrate` leaves them to it.
+   */
   skipBootMigrations?: boolean;
+  /**
+   * When true, the workspace's domain seeds are not applied (`neusym migrate` and `neusym db migrate`,
+   * which must not write a tenant's data; the next session applies them, after its tenant's data is
+   * migrated).
+   */
+  skipDomainSeeds?: boolean;
   /**
    * `manual` boots without automatic event delivery: nothing is delivered and no bus watcher starts
    * (`neusym db migrate`, which prepares the database and touches no events). Default `auto`.
@@ -224,7 +233,8 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
       onDeliveryIssue: (issue) => deliveryIssues.push(issue),
       ...(ws.observe ? { observe: ws.observe } : {}),
       ...(ws.resilience ? { resilience: ws.resilience } : {}),
-      ...(options.skipBootMigrations ? {} : { migrationTenants: [options.tenantId ?? 'default'] }),
+      // An empty list, not a missing one: the kernel migrates `default` when given no list.
+      migrationTenants: options.skipBootMigrations ? [] : [options.tenantId ?? 'default'],
     });
   } catch (err) {
     await loaded.stop().catch(() => undefined);
@@ -262,7 +272,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
     for (const tool of packTools) {
       tools?.registerTool(tool);
     }
-    if (hasDomainSeeds(resolvedDomain.seeds)) {
+    if (!options.skipDomainSeeds && hasDomainSeeds(resolvedDomain.seeds)) {
       const seedTenant = options.tenantId ?? 'default';
       const seedCtx = kernel.createContext({ tenantId: seedTenant, actorId: 'loader' });
       await applyDomainSeeds(kernel, seedCtx, resolvedDomain.seeds);

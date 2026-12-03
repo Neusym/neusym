@@ -147,6 +147,8 @@ export interface DriverManifest {
   port: string;
   profile: DriverProfileKind;
   network: boolean;
+  /** A preview: built and tested, but not ready for production work (its README says what is missing). */
+  preview?: boolean;
   capabilities: readonly string[];
   /** Versioned driver ports this driver depends on (e.g. `["store@1"]`). */
   requires: readonly string[];
