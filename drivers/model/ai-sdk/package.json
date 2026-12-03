@@ -19,6 +19,7 @@
     "@ai-sdk/openai-compatible": "^3.0.94",
     "@ai-sdk/provider": "^4.0.39",
     "@neusym/contract-model": "^0.1.0",
+    "@neusym/lib-model-catalog": "^0.1.0",
     "@neusym/sdk": "^0.1.0"
   },
   "license": "Apache-2.0",

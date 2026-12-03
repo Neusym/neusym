@@ -453,6 +453,9 @@
     },
     {
       "path": "./libs/workspace-merge"
+    },
+    {
+      "path": "./libs/model-catalog"
     }
   ]
 }

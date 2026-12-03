@@ -4,9 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   MODEL_CONTRACT,
-  buildModelDescriptor,
-  pricingToPerToken,
-  resolveModelPricing,
   stripJsonCodeFence,
   type ModelDescriptor,
   type ModelDriver,
@@ -17,6 +14,11 @@ import {
   type ModelToolCallProposal,
   type ModelToolSpec,
 } from '@neusym/contract-model';
+import {
+  buildModelDescriptor,
+  pricingToPerToken,
+  resolveModelPricing,
+} from '@neusym/lib-model-catalog';
 import type { DriverDefinition, DriverManifest, RuntimeContext } from '@neusym/sdk';
 import driverJson from '../driver.json' with { type: 'json' };
 
