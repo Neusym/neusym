@@ -11,7 +11,9 @@
     "embedding@1"
   ],
   "optional": [
-    "tools@1"
+    "tools@1",
+    "jobs@1",
+    "retrieval@1"
   ],
   "owns": [
     "vector_embedding"

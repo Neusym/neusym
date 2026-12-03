@@ -1,24 +1,26 @@
 import { EMBEDDING_CONTRACT } from '@neusym/contract-embedding';
 import { SEARCH_INDEX_CONTRACT } from '@neusym/contract-search-index';
 import { INGESTION_EVENTS } from '@neusym/contract-ingestion';
+import { JOBS_CONTRACT, JOBS_PORT, type JobsPort } from '@neusym/contract-jobs';
 import { LINEAGE_EVENTS } from '@neusym/contract-lineage';
 import { MEMORY_EVENTS } from '@neusym/contract-memory';
-import { RETRIEVAL_POINTS } from '@neusym/contract-retrieval';
+import { RETRIEVAL_CONTRACT, RETRIEVAL_POINTS } from '@neusym/contract-retrieval';
 import { SCOPES_CONTRACT } from '@neusym/contract-scopes';
 import { TOOLS_CONTRACT } from '@neusym/contract-tools';
 import type { KitDefinition } from '@neusym/sdk';
 import { createSearchVectorCollectors } from './collectors.js';
-import { SEARCH_VECTOR_KIT } from './constants.js';
+import { EMBED_JOB_KIND, SEARCH_VECTOR_KIT } from './constants.js';
 import { createSearchVectorEvents } from './events.js';
+import { runEmbedJob } from './jobs.js';
 import { registerSearchVectorTools } from './tools.js';
-import type { SearchVectorRuntime } from './types.js';
+import type { EmbedJobPayload, SearchVectorRuntime } from './types.js';
 
 export { SEARCH_VECTOR_KIT } from './constants.js';
 
 export const searchVectorKit: KitDefinition = {
   manifest: SEARCH_VECTOR_KIT,
   contracts: {
-    ports: [EMBEDDING_CONTRACT, SEARCH_INDEX_CONTRACT, SCOPES_CONTRACT, TOOLS_CONTRACT],
+    ports: [EMBEDDING_CONTRACT, SEARCH_INDEX_CONTRACT, SCOPES_CONTRACT, TOOLS_CONTRACT, JOBS_CONTRACT, RETRIEVAL_CONTRACT],
     points: [...RETRIEVAL_POINTS],
     events: [...INGESTION_EVENTS, ...LINEAGE_EVENTS, ...MEMORY_EVENTS],
   },
@@ -32,6 +34,7 @@ export const searchVectorKit: KitDefinition = {
       minSimilarity,
       maxScanDocs,
       configuredModel,
+      jobs: {},
     };
     return {
       collectors: createSearchVectorCollectors(rt),
@@ -39,7 +42,16 @@ export const searchVectorKit: KitDefinition = {
       events: createSearchVectorEvents(rt),
 
       start() {
+        // Embedding waits on embedding@1, so it runs in a worker's job, not in the event handler.
+        const jobs = handles.getPort<JobsPort>(JOBS_PORT);
+        if (jobs) {
+          rt.jobs.handle = jobs.registerRunner<EmbedJobPayload>(EMBED_JOB_KIND, (ctx, job) => runEmbedJob(rt, ctx, job));
+        }
         return registerSearchVectorTools(rt);
+      },
+
+      stop() {
+        rt.jobs.handle?.release();
       },
     };
   },
