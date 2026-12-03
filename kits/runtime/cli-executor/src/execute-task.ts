@@ -71,7 +71,7 @@ import { createWatchdog } from './watchdog.js';
 import type { CliExecutorRuntime, SessionRefusal, SessionSourceSpec } from './types.js';
 
 export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, task: TaskRecord, run: RunRecord): Promise<TaskRecord> => {
-  const { handles, adapter, configuredImage, timeoutMs, watchdogIntervalMs, sessionTtlMs, defaultSession, externalProxyBilling, relaySocketPath, maxRawStreamBytes, maxTokenRequeues, requireBlackboardLease, enforceLeasePaths, leaseConflictBehavior, maxLeaseRequeues, leaseTtlMs } = rt;
+  const { handles, adapter, configuredImage, timeoutMs, watchdogIntervalMs, sessionTtlMs, defaultSession, externalProxyBilling, relaySocketPath, maxRawStreamBytes, requireBlackboardLease, enforceLeasePaths, leaseTtlMs } = rt;
   const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
   const runner = handles.requirePort<KitDriverPort<RunnerDriver>>(RUNNER_PORT);
   const cliHarness = handles.requirePort<KitDriverPort<CliHarnessDriver>>(CLI_HARNESS_PORT);
