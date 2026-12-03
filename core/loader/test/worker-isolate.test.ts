@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
 import { bootKernel, type Kernel } from '@neusym/kernel';
-import type { GuardTallyResult, KitDefinition, KitManifest, RuntimeContext } from '@neusym/sdk';
+import type { GuardTallyResult, KitDefinition, KitManifest, RuntimeContext, SpanRecord } from '@neusym/sdk';
 import {
   createWorkerIsolatedKitDefinition,
   loadDriversFromProfile,
@@ -110,6 +110,8 @@ async function bootIsolatedProbe(
     readonly packageJson?: Readonly<Record<string, unknown>>;
     /** Runs before boot with the fixture directory and the kit's package directory. */
     readonly setup?: (dir: string, kitDir: string) => void;
+    /** Where the kernel records finished spans. */
+    readonly spans?: SpanRecord[];
   } = {}
 ): Promise<IsolateFixture> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'neusym-worker-isolate-')));
@@ -163,6 +165,7 @@ async function bootIsolatedProbe(
       clock,
       ids,
       levelRules: [],
+      ...(options.spans !== undefined ? { spanSink: { recordSpan: (span: SpanRecord) => void options.spans!.push(span) } } : {}),
     });
     return {
       kernel,
@@ -694,5 +697,91 @@ export default {
     } finally {
       await fx.close();
     }
+  });
+});
+
+describe("worker-isolated kits: the host's clock, ids and spans", () => {
+  const PROBE_SOURCE = `
+export default {
+  manifest,
+  create(handles) {
+    return {
+      ports: {
+        'probe@1': {
+          async now(ctx) {
+            return { clock: handles.clock.nowMs(), ctx: ctx.nowMs(), iso: handles.clock.nowIso() };
+          },
+          async ids(ctx) {
+            return [ctx.nextId('note'), handles.ids.next('note')];
+          },
+          async traced(ctx, fail) {
+            return handles.withSpan(ctx, 'probe.work', async (span) => {
+              span.setAttributes({ items: 2 });
+              await handles.storeFor(span.ctx).commit({
+                writes: [{ kind: 'put', collection: 'probe_notes', id: 'in-span', data: { spanId: span.ctx.spanId } }],
+              });
+              if (fail) throw Object.assign(new Error('work failed'), { code: 'PROBE_FAILED' });
+              return span.spanId;
+            }, { kind: 'probe' });
+          },
+          async has(ctx, id) {
+            return (await handles.storeFor(ctx).get('probe_notes', id))?.data ?? null;
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  interface ClockProbe {
+    now(ctx: RuntimeContext): Promise<{ clock: number; ctx: number; iso: string }>;
+    ids(ctx: RuntimeContext): Promise<string[]>;
+    traced(ctx: RuntimeContext, fail: boolean): Promise<string>;
+    has(ctx: RuntimeContext, id: string): Promise<{ spanId?: string } | null>;
+  }
+  const spans: SpanRecord[] = [];
+  let fx: IsolateFixture;
+  let other: IsolateFixture;
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE, { spans });
+    other = await bootIsolatedProbe(PROBE_SOURCE);
+  });
+  after(async () => {
+    await fx.close();
+    await other.close();
+  });
+
+  it("reads the host's clock, through its handles and its context", async () => {
+    const seen = await fx.kernel.requirePort<ClockProbe>('probe@1').now(fx.ctx());
+    assert.ok(seen.clock >= 1_767_225_600_000, `clock ${seen.clock}`);
+    assert.ok(seen.ctx >= 1_767_225_600_000, `ctx clock ${seen.ctx}`);
+    assert.match(seen.iso, /^2026-/);
+  });
+
+  it('makes ids that do not repeat across calls of one trace, nor across isolates of the same kit', async () => {
+    const ctx = () => fx.kernel.createContext({ tenantId: 'tenant-a', traceId: 'trace-shared' });
+    const first = await fx.kernel.requirePort<ClockProbe>('probe@1').ids(ctx());
+    const second = await fx.kernel.requirePort<ClockProbe>('probe@1').ids(ctx());
+    const elsewhere = await other.kernel.requirePort<ClockProbe>('probe@1').ids(other.ctx());
+    const all = [...first, ...second, ...elsewhere];
+    assert.equal(new Set(all).size, all.length, all.join(', '));
+  });
+
+  it('records its spans through the host, with their attributes, context and outcome', async () => {
+    const probe = fx.kernel.requirePort<ClockProbe>('probe@1');
+    const ctx = fx.ctx();
+    const spanId = await probe.traced(ctx, false);
+    const ok = spans.find((s) => s.spanId === spanId);
+    assert.ok(ok, 'the span was recorded');
+    assert.equal(ok.name, 'probe.work');
+    assert.equal(ok.kitId, 'probe');
+    assert.equal(ok.status, 'ok');
+    assert.deepEqual(ok.attributes, { kind: 'probe', items: 2 });
+    assert.equal((await probe.has(ctx, 'in-span'))?.spanId, spanId, "work inside ran with the span's context");
+
+    await assert.rejects(probe.traced(ctx, true), (err: unknown) => (err as { code?: unknown }).code === 'PROBE_FAILED');
+    const failed = spans.filter((s) => s.name === 'probe.work').at(-1);
+    assert.equal(failed?.status, 'error');
   });
 });

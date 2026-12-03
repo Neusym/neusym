@@ -10,6 +10,7 @@ import {
   type GuardPhaseFrame,
 } from '@neusym/kernel';
 import type {
+  ActiveSpan,
   ContextItem,
   ContractBundle,
   GuardEvalContext,
@@ -21,6 +22,7 @@ import type {
   ReadOnlyTenantStoreView,
   RuntimeContext,
   RuntimeHandles,
+  SpanAttributes,
   StoredEvent,
   TenantCommitRequest,
 } from '@neusym/sdk';
@@ -72,6 +74,26 @@ interface WorkerInitShape {
   readonly events: readonly string[];
   readonly hasStart: boolean;
   readonly hasStop: boolean;
+}
+
+/** What the worker rebuilds a context from: the fields kits read, and the token of the call it is for. */
+function contextMeta(ctx: RuntimeContext, callToken: string): Record<string, unknown> {
+  return {
+    callToken,
+    tenantId: ctx.tenantId,
+    traceId: ctx.traceId,
+    ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}),
+    ...(ctx.taskId !== undefined ? { taskId: ctx.taskId } : {}),
+    ...(ctx.runId !== undefined ? { runId: ctx.runId } : {}),
+    ...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
+    ...(ctx.spanId !== undefined ? { spanId: ctx.spanId } : {}),
+    ...(ctx.parentSpanId !== undefined ? { parentSpanId: ctx.parentSpanId } : {}),
+    ...(ctx.causationId !== undefined ? { causationId: ctx.causationId } : {}),
+    ...(ctx.eventDepth !== undefined ? { eventDepth: ctx.eventDepth } : {}),
+    mode: ctx.mode,
+    capture: ctx.capture,
+    level: ctx.level,
+  };
 }
 
 function readPackageJson(dir: string): { name?: unknown; dependencies?: unknown; optionalDependencies?: unknown; peerDependencies?: unknown } | undefined {
@@ -164,6 +186,9 @@ export function createWorkerIsolatedKitDefinition(
           config,
           deployment: handles.deployment,
           packageRoots: isolatePackageRoots(entryPath, manifest.id),
+          // The worker cannot ask the host for an id synchronously (`ids.next`, `ctx.nextId`), so it
+          // makes its own, unique to this worker: this nonce, then a counter.
+          idNonce: randomBytes(6).toString('hex'),
         },
         resourceLimits,
         // Not a copy of the host's environment (the default): the worker never holds its secrets.
@@ -174,6 +199,10 @@ export function createWorkerIsolatedKitDefinition(
       let terminated = false;
 
       const activeCalls = new Map<string, ActiveCallFrame>();
+      /** Spans the kit opened with `withSpan` and has not closed, by the token the worker names them by. */
+      const openSpans = new Map<string, { readonly span: ActiveSpan; close(err?: Error): void }>();
+      /** The host clock, sent with every message to the worker: its `clock` and contexts read the latest. */
+      const clockReading = () => ({ nowMs: handles.clock.nowMs(), nowIso: handles.clock.nowIso() });
       const pendingH2w = new Map<
         number,
         { resolve: (val: unknown) => void; reject: (err: Error) => void; timer?: ReturnType<typeof setTimeout> }
@@ -196,6 +225,7 @@ export function createWorkerIsolatedKitDefinition(
         terminated = true;
         failAllPending(err);
         activeCalls.clear();
+        for (const entry of [...openSpans.values()]) entry.close(err);
       };
 
       worker.on('error', (err: unknown) => {
@@ -303,11 +333,58 @@ export function createWorkerIsolatedKitDefinition(
             } else {
               result = await withinCallFrames([scope], async () => fn.call(targetPort, ...(msg.args as unknown[])));
             }
+          } else if (op === 'span.open') {
+            // `withSpan` runs the kit's work in the worker: the host opens the span and holds it open
+            // until the worker closes it, and the span's context is issued to the worker as a call of
+            // its own (in the guard phase and delivery depth of the call that opened it).
+            const frame = issuedFrame();
+            result = await new Promise((resolveOpen, rejectOpen) => {
+              const spanToken = randomBytes(16).toString('hex');
+              const attributes = msg.attributes as SpanAttributes | undefined;
+              handles
+                .withSpan(
+                  frame.ctx,
+                  String(msg.name),
+                  (span) =>
+                    new Promise<void>((resolveSpan, rejectSpan) => {
+                      const spanCallToken = randomBytes(16).toString('hex');
+                      activeCalls.set(spanCallToken, { ...frame, ctx: span.ctx });
+                      openSpans.set(spanToken, {
+                        span,
+                        close(err) {
+                          openSpans.delete(spanToken);
+                          activeCalls.delete(spanCallToken);
+                          if (err) rejectSpan(err);
+                          else resolveSpan();
+                        },
+                      });
+                      resolveOpen({ spanToken, spanId: span.spanId, ctxMeta: contextMeta(span.ctx, spanCallToken) });
+                    }),
+                  attributes
+                )
+                // The span's outcome is the worker's to report (`span.close`); a span that could not
+                // be opened fails the open.
+                .catch((err: unknown) => rejectOpen(err));
+            });
+          } else if (op === 'span.attrs' || op === 'span.error' || op === 'span.close') {
+            const entry = openSpans.get(String(msg.spanToken ?? ''));
+            if (!entry) throw contextNotIssued('Invalid or ended isolate span.');
+            if (op === 'span.attrs') entry.span.setAttributes(msg.attributes as SpanAttributes);
+            else if (op === 'span.error') entry.span.setError(String(msg.code));
+            else if (msg.ok === true) entry.close();
+            else {
+              entry.close(
+                Object.assign(new Error(String(msg.message ?? 'Isolated span failed')), {
+                  ...(typeof msg.code === 'string' ? { code: msg.code } : {}),
+                })
+              );
+            }
+            result = true;
           } else {
             throw new Error(`Isolated kit "${manifest.id}" asked for unknown host operation "${op}".`);
           }
 
-          if (!terminated) worker.postMessage({ dir: 'w2h_reply', rpcId, ok: true, result });
+          if (!terminated) worker.postMessage({ dir: 'w2h_reply', rpcId, ok: true, result, clock: clockReading() });
         } catch (err) {
           if (terminated) return;
           const message = err instanceof Error ? err.message : String(err);
@@ -318,6 +395,7 @@ export function createWorkerIsolatedKitDefinition(
             ok: false,
             message,
             ...(typeof code === 'string' ? { code } : {}),
+            clock: clockReading(),
           });
         }
       });
@@ -339,23 +417,7 @@ export function createWorkerIsolatedKitDefinition(
           const guard = currentGuardPhase();
           activeCalls.set(callToken, { ...frame, ...(guard !== undefined ? { guard } : {}), depth: currentDeliveryDepth() });
         }
-        const ctxMeta =
-          callToken && frame
-            ? {
-                callToken,
-                tenantId: frame.ctx.tenantId,
-                traceId: frame.ctx.traceId,
-                ...(frame.ctx.actorId !== undefined ? { actorId: frame.ctx.actorId } : {}),
-                ...(frame.ctx.taskId !== undefined ? { taskId: frame.ctx.taskId } : {}),
-                ...(frame.ctx.runId !== undefined ? { runId: frame.ctx.runId } : {}),
-                ...(frame.ctx.sessionId !== undefined ? { sessionId: frame.ctx.sessionId } : {}),
-                mode: frame.ctx.mode,
-                capture: frame.ctx.capture,
-                level: frame.ctx.level,
-                nowMsVal: frame.ctx.nowMs(),
-                nowIsoVal: frame.ctx.nowIso(),
-              }
-            : undefined;
+        const ctxMeta = callToken && frame ? contextMeta(frame.ctx, callToken) : undefined;
 
         return new Promise<T>((resolvePromise, rejectPromise) => {
           const timer =
@@ -398,6 +460,7 @@ export function createWorkerIsolatedKitDefinition(
             dir: 'h2w',
             rpcId,
             ...(ctxMeta !== undefined ? { ctxMeta } : {}),
+            clock: clockReading(),
             ...payload,
           });
         });
