@@ -13,6 +13,7 @@ import {
   type SignedKitRegistryIndex,
 } from './kit-scaffold.js';
 import { assertSeedPortsAvailable } from '@neusym/operator';
+import { defaultFallbackRoot } from './package-root.js';
 import { openWorkspace, type OpenWorkspaceOptions } from './session.js';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
 import { planWorkspace } from '@neusym/kernel';
@@ -527,6 +528,7 @@ export async function runCli(
 export { executeCommand, parseArgs, SESSION_COMMANDS, SUBCOMMAND_COMMANDS, type CommandResult } from './commands.js';
 export { applyDomainSeeds, assertSeedPortsAvailable, hasDomainSeeds, type AppliedDomainSeeds } from '@neusym/operator';
 export { createProcessIds, openWorkspace, systemClock, type OpenWorkspaceOptions, type WorkspaceSession } from './session.js';
+export { defaultFallbackRoot } from './package-root.js';
 export { describeSpan, renderSpanTree } from './render.js';
 export { collectCliWaiting, renderWaiting, type CliWaitingSnapshot } from './waiting.js';
 export {
@@ -551,8 +553,7 @@ function isEntryPoint(): boolean {
 }
 
 if (isEntryPoint()) {
-  const repoRoot = fileURLToPath(new URL('../../../..', import.meta.url));
-  runCli(process.argv.slice(2), repoRoot).then(
+  runCli(process.argv.slice(2), defaultFallbackRoot()).then(
     (result) => {
       // A run that did not complete still printed its trace: it goes to stdout like any result.
       console.log(result.stdout);

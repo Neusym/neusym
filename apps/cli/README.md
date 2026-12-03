@@ -120,5 +120,6 @@ Programmatic options (`packageLockPath`, `trustedPublicKeys`, `supplyChainRegist
 ## Exports & Boundaries
 
 - License: `Apache-2.0`
-- Exports `planWorkspaceDir`, `runCli`, `openWorkspace`, `executeCommand`, `parseArgs`, `USAGE`, span renderers (`renderSpanTree`, `describeSpan`), and the kit tooling behind `neusym kit` (`scaffoldKitPackage`, `verifyKitDirectory`, `verifyKitRegistrySignature`, `canonicalKitRegistryPayload`, `runKitCliSubcommand`).
+- Exports `planWorkspaceDir`, `runCli`, `openWorkspace`, `executeCommand`, `parseArgs`, `USAGE`, `defaultFallbackRoot`, span renderers (`renderSpanTree`, `describeSpan`), and the kit tooling behind `neusym kit` (`scaffoldKitPackage`, `verifyKitDirectory`, `verifyKitRegistrySignature`, `canonicalKitRegistryPayload`, `runKitCliSubcommand`).
+- Packages a workspace does not install itself (its profile, kits, drivers) are resolved from `@neusym/cli`'s own package folder (`defaultFallbackRoot`, found by its `package.json`), so the `neusym` bin works from a checkout and when installed, also with its dependencies nested in its own `node_modules`.
 - Imports only `core/*` (`@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, `@neusym/operator`) and `contracts/*`—never kit or driver implementation packages.
