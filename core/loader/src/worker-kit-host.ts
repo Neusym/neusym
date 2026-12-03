@@ -9,22 +9,28 @@ import {
   runInGuardPhase,
   type GuardPhaseFrame,
 } from '@neusym/kernel';
-import type {
-  ActiveSpan,
-  ContextItem,
-  ContractBundle,
-  GuardEvalContext,
-  GuardVote,
-  KitDefinition,
-  KitInstance,
-  KitManifest,
-  QueryByIndex,
-  ReadOnlyTenantStoreView,
-  RuntimeContext,
-  RuntimeHandles,
-  SpanAttributes,
-  StoredEvent,
-  TenantCommitRequest,
+import {
+  captureAllows,
+  captureOf,
+  CAPTURE_LEVELS,
+  isCaptureLevel,
+  StoreError,
+  type ActiveSpan,
+  type ContextItem,
+  type ContractBundle,
+  type ExecutionMode,
+  type GuardEvalContext,
+  type GuardVote,
+  type KitDefinition,
+  type KitInstance,
+  type KitManifest,
+  type QueryByIndex,
+  type ReadOnlyTenantStoreView,
+  type RuntimeContext,
+  type RuntimeHandles,
+  type SpanAttributes,
+  type StoredEvent,
+  type TenantCommitRequest,
 } from '@neusym/sdk';
 import { errorForCrossing, errorFromCrossing } from './worker-kit-errors.js';
 
@@ -61,6 +67,74 @@ function withinCallFrames<T>(frames: readonly (ActiveCallFrame | undefined)[], f
   }
   const inDelivery = depth > 0 ? () => runInDelivery(depth, fn) : fn;
   return guard ? runInGuardPhase(guard, inDelivery) : inDelivery();
+}
+
+/**
+ * The fields of a context a kit passes back, as the isolate read them off the copy it was handed (see
+ * `passedContext` in worker-kit-entry.ts): the ids kits set, and the mode and capture the host checks.
+ * Nothing else a kit sets on a copy (tenant, actor, level, clock, cause, depth) is sent or taken.
+ */
+interface PassedContextFields {
+  readonly traceId?: unknown;
+  readonly runId?: unknown;
+  readonly taskId?: unknown;
+  readonly sessionId?: unknown;
+  readonly spanId?: unknown;
+  readonly parentSpanId?: unknown;
+  readonly mode?: unknown;
+  readonly capture?: unknown;
+}
+
+/** The context ids a kit may set on a copy, as the kernel keeps them from the copy it checks. */
+const KIT_SET_CONTEXT_IDS = ['traceId', 'runId', 'taskId', 'sessionId', 'spanId', 'parentSpanId'] as const;
+
+const EXECUTION_MODES: ReadonlySet<string> = new Set<ExecutionMode>(['live', 'shadow', 'simulation']);
+
+/**
+ * The context a call back from the isolate works in: the one the host issued for the call, changed as
+ * the kit changed the copy it passed, by the kernel's rules for a copy. The ids kits set (run, task,
+ * trace, session, span) are the copy's. The mode and capture may only narrow: live work may move to
+ * shadow or simulation and its capture may go down, never back (`CONTEXT_MODE_WIDENED`,
+ * `CONTEXT_CAPTURE_WIDENED`), so a call the kit meant as shadow is not run live. The tenant and actor
+ * are the issued ones whatever the copy says (the isolate does not send them). The result keeps the
+ * issued context's binding, so the kernel checks it again (and latches the narrowing) wherever it
+ * checks a context; the checks here hold for the driver members that take a context unchecked too.
+ */
+function narrowedContext(issued: RuntimeContext, passed: PassedContextFields | undefined, kitId: string): RuntimeContext {
+  if (passed === undefined || passed === null || typeof passed !== 'object') return issued;
+  const issuedMode = issued.mode ?? 'live';
+  const mode = passed.mode ?? 'live';
+  if (typeof mode !== 'string' || !EXECUTION_MODES.has(mode) || (mode !== issuedMode && issuedMode !== 'live')) {
+    throw new StoreError(
+      'CONTEXT_MODE_WIDENED',
+      `Kit "${kitId}" used a context in mode "${String(mode)}" that was issued in mode "${issuedMode}". A copy of live work may move to shadow or simulation, never back to live or to another mode.`,
+      { kitId, mode, issuedWith: issuedMode }
+    );
+  }
+  if (passed.capture !== undefined && !isCaptureLevel(passed.capture)) {
+    throw new StoreError(
+      'CONTEXT_CAPTURE_INVALID',
+      `Kit "${kitId}" used a context whose capture ${JSON.stringify(passed.capture)} is not one of ${CAPTURE_LEVELS.join(', ')}.`,
+      { kitId, capture: passed.capture }
+    );
+  }
+  const issuedCapture = captureOf(issued);
+  const capture = passed.capture ?? 'content';
+  if (!captureAllows(issuedCapture, capture)) {
+    throw new StoreError(
+      'CONTEXT_CAPTURE_WIDENED',
+      `Kit "${kitId}" used a context that captures "${capture}", above the "${issuedCapture}" it was issued with. A copy may lower its capture, never raise it.`,
+      { kitId, capture, issuedWith: issuedCapture }
+    );
+  }
+  // A copy of the issued context: its binding (a symbol the kit never sees) and everything the kit
+  // cannot set stay as issued.
+  const out: Record<string | symbol, unknown> = { ...issued, mode, capture };
+  for (const key of KIT_SET_CONTEXT_IDS) {
+    if (typeof passed[key] === 'string') out[key] = passed[key];
+    else delete out[key];
+  }
+  return out as unknown as RuntimeContext;
 }
 
 function contextNotIssued(message: string): Error {
@@ -162,7 +236,9 @@ function isolatePackageRoots(entryPath: string, kitId: string): readonly string[
  *   `report`/`loadEnvFile`/bindings,
  * - V8 heap `resourceLimits`, and a per-call timeout that stops the worker (a call that never yields
  *   would hold it for good),
- * - host-side `RuntimeContext` & Phase-1 read-only guard store enforcement (never trusting worker-echoed tenant/actor IDs).
+ * - host-side `RuntimeContext` & Phase-1 read-only guard store enforcement (never trusting worker-echoed tenant/actor IDs);
+ *   what the kit changes on a context's copy is applied to the issued context by the kernel's rules for a
+ *   copy (`narrowedContext`): the ids kits set, and the mode and capture narrowed only.
  */
 export function createWorkerIsolatedKitDefinition(
   entryPath: string,
@@ -299,7 +375,7 @@ export function createWorkerIsolatedKitDefinition(
                 if (op === 'store.getFenceEpoch') return frame.guardStore.getFenceEpoch(msg.scope as string);
                 if (op === 'store.getRecoveryMode') return frame.guardStore.getRecoveryMode();
               } else {
-                const store = handles.storeFor(frame.ctx);
+                const store = handles.storeFor(narrowedContext(frame.ctx, msg.ctxFields as PassedContextFields | undefined, manifest.id));
                 if (op === 'store.get') return store.get(msg.collection as string, msg.id as string);
                 if (op === 'store.query') return store.query(msg.collection as string, msg.filter as QueryByIndex);
                 if (op === 'store.commit') return store.commit(msg.request as TenantCommitRequest);
@@ -324,9 +400,8 @@ export function createWorkerIsolatedKitDefinition(
             // the guard only when the call runs inside it, as it would for an in-process kit.
             if (msg.hasCtxFirst) {
               const frame = issuedFrame();
-              result = await withinCallFrames([scope, frame], async () =>
-                fn.call(targetPort, frame.ctx, ...(msg.args as unknown[]))
-              );
+              const ctx = narrowedContext(frame.ctx, msg.ctxFields as PassedContextFields | undefined, manifest.id);
+              result = await withinCallFrames([scope, frame], async () => fn.call(targetPort, ctx, ...(msg.args as unknown[])));
             } else {
               result = await withinCallFrames([scope], async () => fn.call(targetPort, ...(msg.args as unknown[])));
             }
@@ -335,12 +410,13 @@ export function createWorkerIsolatedKitDefinition(
             // until the worker closes it, and the span's context is issued to the worker as a call of
             // its own (in the guard phase and delivery depth of the call that opened it).
             const frame = issuedFrame();
+            const spanParent = narrowedContext(frame.ctx, msg.ctxFields as PassedContextFields | undefined, manifest.id);
             result = await new Promise((resolveOpen, rejectOpen) => {
               const spanToken = randomBytes(16).toString('hex');
               const attributes = msg.attributes as SpanAttributes | undefined;
               handles
                 .withSpan(
-                  frame.ctx,
+                  spanParent,
                   String(msg.name),
                   (span) =>
                     new Promise<void>((resolveSpan, rejectSpan) => {
