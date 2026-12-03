@@ -446,8 +446,14 @@ describe('@neusym/cli run, runs, report, feedback and eval (the learning loop fr
       };
       const port = (name: string) => (name === WORKERS_PORT ? workers : name === QUEUE_PORT ? queue : undefined);
       const session = {
-        kernel: { settleEvents: async () => {}, drainEvents: async () => ({ failures: [] }), getPort: port },
-        kitConfigs: { 'worker-pool': { allowedRoles: ['coder'] } },
+        kernel: {
+          settleEvents: async () => {},
+          drainEvents: async () => ({ failures: [] }),
+          getPort: port,
+          // The kit providing workers@1 is found by its port, whatever its id.
+          plan: { portProviders: new Map([[WORKERS_PORT, 'kit:pool']]) },
+        },
+        kitConfigs: { pool: { allowedRoles: ['coder'] } },
         port,
       } as unknown as WorkspaceSession;
       return { session, subscribers, calls: () => calls };
