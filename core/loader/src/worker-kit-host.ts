@@ -1,4 +1,11 @@
 import { Worker, type ResourceLimits } from 'node:worker_threads';
+import {
+  currentDeliveryDepth,
+  currentGuardPhase,
+  runInDelivery,
+  runInGuardPhase,
+  type GuardPhaseFrame,
+} from '@neusym/kernel';
 import type {
   ContextItem,
   ContractBundle,
@@ -27,6 +34,31 @@ export interface WorkerKitIsolateOptions {
 interface ActiveCallFrame {
   readonly ctx: RuntimeContext;
   readonly guardStore?: ReadOnlyTenantStoreView;
+  /**
+   * The guard being evaluated when the call went out to the isolate, and the delivery depth it went
+   * out at. The isolate's calls back arrive on worker messages, outside the async chain those live
+   * on, so the host re-enters them for each call back: a guard's Phase 1 stays read-only through
+   * every handle, and what an event handler commits stays at least as deep as its delivery.
+   */
+  readonly guard?: GuardPhaseFrame;
+  readonly depth: number;
+}
+
+/** Runs `fn` in the guard phase and delivery depth `frames` were called in (the most restrictive of them). */
+function withinCallFrames<T>(frames: readonly (ActiveCallFrame | undefined)[], fn: () => Promise<T>): Promise<T> {
+  let guard: GuardPhaseFrame | undefined;
+  let depth = 0;
+  for (const frame of frames) {
+    if (!frame) continue;
+    guard ??= frame.guard;
+    depth = Math.max(depth, frame.depth);
+  }
+  const inDelivery = depth > 0 ? () => runInDelivery(depth, fn) : fn;
+  return guard ? runInGuardPhase(guard, inDelivery) : inDelivery();
+}
+
+function contextNotIssued(message: string): Error {
+  return Object.assign(new Error(message), { code: 'CONTEXT_NOT_ISSUED' });
 }
 
 interface WorkerInitShape {
@@ -131,48 +163,47 @@ export function createWorkerIsolatedKitDefinition(
         const rpcId = msg.rpcId as number;
         try {
           const op = msg.op as string;
+          // The call the isolate was handling when it called back (`scopeToken`, absent for work outside
+          // any call: create, start, stop, or a timer they set), and the call whose context the work
+          // names (`callToken`). Either one, when named, must still be in flight.
+          let scope: ActiveCallFrame | undefined;
+          if (msg.scopeToken !== undefined) {
+            scope = activeCalls.get(String(msg.scopeToken));
+            if (!scope) throw contextNotIssued('Invalid or expired isolate call token: the call this work belongs to has ended.');
+          }
+          const issuedFrame = (): ActiveCallFrame => {
+            const frame = activeCalls.get(String(msg.callToken ?? ''));
+            if (!frame) throw contextNotIssued('Invalid or expired isolate call token.');
+            return frame;
+          };
           let result: unknown;
 
           if (op.startsWith('store.')) {
-            const frame = activeCalls.get(String(msg.callToken ?? ''));
-            if (!frame) {
-              throw Object.assign(new Error('Invalid or expired isolate call token.'), {
-                code: 'CONTEXT_NOT_ISSUED',
-              });
-            }
-            if (frame.guardStore) {
-              // Phase 1 guard evaluation: strictly read-only store view!
-              if (op === 'store.commit' || op === 'store.acquireFence') {
-                throw Object.assign(
-                  new Error(`Guard Phase 1 is read-only inside isolated kit "${manifest.id}".`),
-                  { code: 'PHASE1_WRITE_FORBIDDEN' }
-                );
+            const frame = issuedFrame();
+            result = await withinCallFrames([scope, frame], async () => {
+              if (frame.guardStore) {
+                // Phase 1 guard evaluation: strictly read-only store view!
+                if (op === 'store.commit' || op === 'store.acquireFence') {
+                  throw Object.assign(
+                    new Error(`Guard Phase 1 is read-only inside isolated kit "${manifest.id}".`),
+                    { code: 'PHASE1_WRITE_FORBIDDEN' }
+                  );
+                }
+                if (op === 'store.get') return frame.guardStore.get(msg.collection as string, msg.id as string);
+                if (op === 'store.query') return frame.guardStore.query(msg.collection as string, msg.filter as QueryByIndex);
+                if (op === 'store.getFenceEpoch') return frame.guardStore.getFenceEpoch(msg.scope as string);
+                if (op === 'store.getRecoveryMode') return frame.guardStore.getRecoveryMode();
+              } else {
+                const store = handles.storeFor(frame.ctx);
+                if (op === 'store.get') return store.get(msg.collection as string, msg.id as string);
+                if (op === 'store.query') return store.query(msg.collection as string, msg.filter as QueryByIndex);
+                if (op === 'store.commit') return store.commit(msg.request as TenantCommitRequest);
+                if (op === 'store.acquireFence') return store.acquireFence(msg.scope as string);
+                if (op === 'store.getFenceEpoch') return store.getFenceEpoch(msg.scope as string);
+                if (op === 'store.getRecoveryMode') return store.getRecoveryMode();
               }
-              if (op === 'store.get') {
-                result = await frame.guardStore.get(msg.collection as string, msg.id as string);
-              } else if (op === 'store.query') {
-                result = await frame.guardStore.query(msg.collection as string, msg.filter as QueryByIndex);
-              } else if (op === 'store.getFenceEpoch') {
-                result = await frame.guardStore.getFenceEpoch(msg.scope as string);
-              } else if (op === 'store.getRecoveryMode') {
-                result = await frame.guardStore.getRecoveryMode();
-              }
-            } else {
-              const store = handles.storeFor(frame.ctx);
-              if (op === 'store.get') {
-                result = await store.get(msg.collection as string, msg.id as string);
-              } else if (op === 'store.query') {
-                result = await store.query(msg.collection as string, msg.filter as QueryByIndex);
-              } else if (op === 'store.commit') {
-                result = await store.commit(msg.request as TenantCommitRequest);
-              } else if (op === 'store.acquireFence') {
-                result = await store.acquireFence(msg.scope as string);
-              } else if (op === 'store.getFenceEpoch') {
-                result = await store.getFenceEpoch(msg.scope as string);
-              } else if (op === 'store.getRecoveryMode') {
-                result = await store.getRecoveryMode();
-              }
-            }
+              throw new Error(`Isolated kit "${manifest.id}" asked for unknown store operation "${op}".`);
+            });
           } else if (op === 'port.call') {
             const targetPort = handles.getPort<Record<string, (...a: unknown[]) => unknown>>(msg.port as string);
             if (!targetPort) {
@@ -184,20 +215,18 @@ export function createWorkerIsolatedKitDefinition(
             if (typeof fn !== 'function') {
               throw new Error(`Port "${String(msg.port)}" has no method "${String(msg.member)}".`);
             }
+            // The port facades refuse a non-read member while a guard is evaluated (Phase 1); they see
+            // the guard only when the call runs inside it, as it would for an in-process kit.
             if (msg.hasCtxFirst) {
-              const frame = activeCalls.get(String(msg.callToken ?? ''));
-              if (!frame) {
-                throw Object.assign(new Error('Invalid or expired isolate call token.'), {
-                  code: 'CONTEXT_NOT_ISSUED',
-                });
-              }
-              if (frame.guardStore) {
-                // Ensure host-side Phase 1 guard driver checks apply if called outside guard AsyncLocalStorage!
-              }
-              result = await fn.call(targetPort, frame.ctx, ...(msg.args as unknown[]));
+              const frame = issuedFrame();
+              result = await withinCallFrames([scope, frame], async () =>
+                fn.call(targetPort, frame.ctx, ...(msg.args as unknown[]))
+              );
             } else {
-              result = await fn.call(targetPort, ...(msg.args as unknown[]));
+              result = await withinCallFrames([scope], async () => fn.call(targetPort, ...(msg.args as unknown[])));
             }
+          } else {
+            throw new Error(`Isolated kit "${manifest.id}" asked for unknown host operation "${op}".`);
           }
 
           worker.postMessage({ dir: 'w2h_reply', rpcId, ok: true, result });
@@ -214,7 +243,10 @@ export function createWorkerIsolatedKitDefinition(
         }
       });
 
-      const callWorker = <T>(payload: Record<string, unknown>, frame?: ActiveCallFrame): Promise<T> => {
+      const callWorker = <T>(
+        payload: Record<string, unknown>,
+        frame?: Pick<ActiveCallFrame, 'ctx' | 'guardStore'>
+      ): Promise<T> => {
         if (terminated) {
           return Promise.reject(
             Object.assign(new Error(`Isolated kit "${manifest.id}" is stopped.`), { code: CODE_ISOLATE_CRASHED })
@@ -223,7 +255,9 @@ export function createWorkerIsolatedKitDefinition(
         const rpcId = nextRpcId++;
         const callToken = frame ? `tok_${manifest.id}_${nextCallSeq++}` : undefined;
         if (callToken && frame) {
-          activeCalls.set(callToken, frame);
+          // What the call goes out inside of, re-entered for each of its calls back (see ActiveCallFrame).
+          const guard = currentGuardPhase();
+          activeCalls.set(callToken, { ...frame, ...(guard !== undefined ? { guard } : {}), depth: currentDeliveryDepth() });
         }
         const ctxMeta =
           callToken && frame
