@@ -639,17 +639,28 @@ export function createWorkerIsolatedKitDefinition(
       /**
        * The function a provider gets for one the kit passed (`placeCallbacks`): calling it calls the
        * kit's function in the isolate and resolves to what that returns, so it is always async. A
-       * context first is issued to the kit as one, under a token of its own, as for a call to the kit's
-       * port. Without one, the call still gets a token for its frame, so what the function does runs in
-       * the guard phase and delivery depth the provider called it in. Its other arguments are copied to
-       * the isolate: a function among them fails the call.
+       * context is issued to the kit as one, under a token of its own, as for a call to the kit's port,
+       * when it is the first argument, or else the `ctx` of a plain-object argument (tools@1 calls a
+       * tool's `execute(args, env)` with the context as `env.ctx`). Without one, the call still gets a
+       * token for its frame, so what the function does runs in the guard phase and delivery depth the
+       * provider called it in. Its other arguments are copied to the isolate: a function among them
+       * fails the call.
        */
       const callbackStandIn = (callbackId: number): ((...args: unknown[]) => Promise<unknown>) => {
         const standIn = (...args: unknown[]): Promise<unknown> => {
           const [first, ...rest] = args;
-          return isRuntimeContext(first)
-            ? callWorker({ kind: 'callback', callbackId, args: rest }, { ctx: first })
-            : callWorker({ kind: 'callback', callbackId, args }, {});
+          if (isRuntimeContext(first)) return callWorker({ kind: 'callback', callbackId, args: rest }, { ctx: first });
+          const ctxAt = args.findIndex(
+            (arg) => isPlainContainer(arg) && !Array.isArray(arg) && isRuntimeContext((arg as { ctx?: unknown }).ctx)
+          );
+          if (ctxAt >= 0) {
+            // The context crosses in place of `ctx` (the rest of that argument is data), issued.
+            const holder = args[ctxAt] as { readonly ctx: RuntimeContext };
+            const crossed = [...args];
+            crossed[ctxAt] = { ...holder, ctx: null };
+            return callWorker({ kind: 'callback', callbackId, args: crossed, ctxAt }, { ctx: holder.ctx });
+          }
+          return callWorker({ kind: 'callback', callbackId, args }, {});
         };
         callbackReleases.register(standIn, callbackId);
         return standIn;
