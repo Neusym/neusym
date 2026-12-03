@@ -16,6 +16,7 @@ import type {
   StoredEvent,
   TenantCommitRequest,
 } from '@neusym/sdk';
+import { errorForCrossing, errorFromCrossing } from './worker-kit-errors.js';
 
 interface WorkerInitData {
   readonly entryPath: string;
@@ -520,10 +521,8 @@ port.on('message', async (msg: Record<string, unknown>) => {
     if (msg.ok) {
       entry.resolve(msg.result);
     } else {
-      const err = Object.assign(new Error(String(msg.message ?? 'Host RPC error')), {
-        ...(typeof msg.code === 'string' ? { code: msg.code } : {}),
-      });
-      entry.reject(err);
+      // Rebuilt as the SDK's class where it is one: a kit's `err instanceof StoreError` holds here too.
+      entry.reject(errorFromCrossing(msg, 'Host RPC error'));
     }
     return;
   }
@@ -594,14 +593,6 @@ async function handleHostCall(msg: Record<string, unknown>, rpcId: number): Prom
     }
     port.postMessage({ dir: 'h2w_reply', rpcId, ok: true, result });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    const code = (err as { code?: unknown } | null)?.code;
-    port.postMessage({
-      dir: 'h2w_reply',
-      rpcId,
-      ok: false,
-      message,
-      ...(typeof code === 'string' ? { code } : {}),
-    });
+    port.postMessage({ dir: 'h2w_reply', rpcId, ok: false, ...errorForCrossing(err) });
   }
 }

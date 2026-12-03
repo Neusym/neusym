@@ -26,6 +26,7 @@ import type {
   StoredEvent,
   TenantCommitRequest,
 } from '@neusym/sdk';
+import { errorForCrossing, errorFromCrossing } from './worker-kit-errors.js';
 
 export const CODE_ISOLATE_CRASHED = 'ISOLATE_CRASHED' as const;
 export const CODE_ISOLATE_TIMEOUT = 'ISOLATE_TIMEOUT' as const;
@@ -257,11 +258,7 @@ export function createWorkerIsolatedKitDefinition(
           if (msg.ok) {
             entry.resolve(msg.result);
           } else {
-            entry.reject(
-              Object.assign(new Error(String(msg.message ?? 'Worker kit error')), {
-                ...(typeof msg.code === 'string' ? { code: msg.code } : {}),
-              })
-            );
+            entry.reject(errorFromCrossing(msg, 'Worker kit error'));
           }
           return;
         }
@@ -387,16 +384,7 @@ export function createWorkerIsolatedKitDefinition(
           if (!terminated) worker.postMessage({ dir: 'w2h_reply', rpcId, ok: true, result, clock: clockReading() });
         } catch (err) {
           if (terminated) return;
-          const message = err instanceof Error ? err.message : String(err);
-          const code = (err as { code?: unknown } | null)?.code;
-          worker.postMessage({
-            dir: 'w2h_reply',
-            rpcId,
-            ok: false,
-            message,
-            ...(typeof code === 'string' ? { code } : {}),
-            clock: clockReading(),
-          });
+          worker.postMessage({ dir: 'w2h_reply', rpcId, ok: false, ...errorForCrossing(err), clock: clockReading() });
         }
       });
 
