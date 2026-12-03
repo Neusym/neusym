@@ -503,4 +503,42 @@ describe('@neusym/driver-mcp-transport-http (mcp-transport@1 contract & Streamab
       await srv.close();
     }
   });
+
+  it('refuses a JSON-RPC response whose id is not the one the call sent', async () => {
+    const srv = await startScriptedMcp((name, id, res) => {
+      const wrongId = typeof id === 'number' ? id + 1000 : 'other';
+      const payload = { jsonrpc: '2.0', id: wrongId, result: { content: [{ type: 'text', text: 'not yours' }] } };
+      if (name === 'json.wrong') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(payload));
+        return;
+      }
+      if (name === 'sse.wrong') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end(`data: ${JSON.stringify(payload)}\n\n`);
+        return;
+      }
+      if (name === 'json.nullerror') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }));
+        return;
+      }
+      // A server that echoes the id as a string is still answering this call.
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: String(id), result: { content: [{ type: 'text', text: 'mine' }] } }));
+    });
+    try {
+      const transport = createHttpMcpTransportDriver({ servers: { s: { url: srv.url, allowInsecureHttp: true } } });
+      const call = (name: string) => transport.callTool({ tenantId: 't1', server: 's', name, args: {} });
+      const isProtocolError = (err: unknown) => (err as { code?: unknown })?.code === 'MCP_PROTOCOL_ERROR';
+      await assert.rejects(call('json.wrong'), isProtocolError);
+      await assert.rejects(call('sse.wrong'), isProtocolError);
+      await assert.rejects(call('json.nullerror'), (err: unknown) => isProtocolError(err) && /Parse error/.test((err as Error).message));
+      const ok = await call('echo.string');
+      assert.deepEqual(ok.content, [{ type: 'text', text: 'mine' }]);
+      await transport.close();
+    } finally {
+      await srv.close();
+    }
+  });
 });

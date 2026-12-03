@@ -255,9 +255,18 @@ async function fetchSameOriginRedirects(
   }
 }
 
+/**
+ * Whether `msg` is the answer to the request sent with `id`: a result or error under that id (a
+ * server that echoes it as a string included), or an error under a null id, which JSON-RPC uses
+ * when the server could not read the request's id.
+ */
+function answersRequest(msg: Record<string, unknown>, id: number): boolean {
+  if (msg.id === id || msg.id === String(id)) return 'result' in msg || 'error' in msg;
+  return msg.id === null && isPlainObject(msg.error);
+}
+
 function parseSseJsonRpc(body: string, expectedId: number, serverName: string): JsonRpcResponse {
   const blocks = body.replace(/\r\n/g, '\n').split('\n\n');
-  let lastValid: JsonRpcResponse | undefined;
   for (const block of blocks) {
     const dataLines: string[] = [];
     for (const rawLine of block.split('\n')) {
@@ -276,12 +285,10 @@ function parseSseJsonRpc(body: string, expectedId: number, serverName: string): 
     }
     const candidates = Array.isArray(parsed) ? parsed : [parsed];
     for (const msg of candidates) {
-      if (!isPlainObject(msg)) continue;
-      if (msg.id === expectedId) return msg as JsonRpcResponse;
-      if ('result' in msg || 'error' in msg) lastValid = msg as JsonRpcResponse;
+      // Requests and notifications from the server, and answers to other requests, are skipped.
+      if (isPlainObject(msg) && answersRequest(msg, expectedId)) return msg as JsonRpcResponse;
     }
   }
-  if (lastValid) return lastValid;
   throw codedError(
     CODE_MCP_PROTOCOL_ERROR,
     `MCP HTTP server "${serverName}" SSE stream did not contain a JSON-RPC response for id ${expectedId}.`
@@ -513,7 +520,7 @@ export function createHttpMcpTransportDriver(
         );
       }
       if (Array.isArray(raw)) {
-        const match = raw.find((m) => isPlainObject(m) && m.id === id);
+        const match = raw.find((m) => isPlainObject(m) && answersRequest(m, id));
         if (!isPlainObject(match)) {
           throw codedError(
             CODE_MCP_PROTOCOL_ERROR,
@@ -522,6 +529,12 @@ export function createHttpMcpTransportDriver(
         }
         parsed = match as JsonRpcResponse;
       } else if (isPlainObject(raw)) {
+        if (!answersRequest(raw, id)) {
+          throw codedError(
+            CODE_MCP_PROTOCOL_ERROR,
+            `MCP HTTP server "${serverName}" answered "${method}" (id ${id}) with a response for id ${JSON.stringify(raw.id ?? null)}.`
+          );
+        }
         parsed = raw as JsonRpcResponse;
       } else {
         throw codedError(
