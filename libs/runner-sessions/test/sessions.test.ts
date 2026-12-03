@@ -99,3 +99,57 @@ describe('runner sessions: takeover fencing (no Docker needed)', () => {
     }
   });
 });
+
+describe('runner sessions: an open request is read once', () => {
+  it('lays a mount out at the target it checked, even when the target reads differently later', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-ses-read-once-'));
+    try {
+      const baseDir = join(root, 'base');
+      const ref = join(root, 'ref');
+      const victim = join(root, 'victim');
+      mkdirSync(baseDir);
+      mkdirSync(ref);
+      mkdirSync(victim);
+      writeFileSync(join(baseDir, 'a.txt'), 'a', 'utf8');
+      writeFileSync(join(ref, 'r.txt'), 'ref', 'utf8');
+      writeFileSync(join(victim, 'keep.txt'), 'host file', 'utf8');
+      const manager = createSessionManager(
+        {
+          sessionRootDir: join(root, 'sessions'),
+          sessionTtlMs: 3_600_000,
+          maxSessionArchiveBytes: 1 << 20,
+          maxSessionFiles: 1000,
+          defaultImage: 'node:22-alpine',
+          allowedMountRoots: [root],
+          allowWritableMounts: false,
+          workspaces: {},
+          clock: { nowMs: () => Date.now(), nowIso: () => new Date().toISOString() },
+        },
+        {
+          stopSession: async () => {},
+          execCommand: async () => {
+            throw new Error('not run');
+          },
+        }
+      );
+      // "ref" the first time; from <root>/sessions/<id>/work, "../../../victim" (<root>/victim) after that.
+      let reads = 0;
+      const mount = {
+        hostPath: ref,
+        readOnly: true,
+        get target() {
+          return reads++ === 0 ? 'ref' : '../../../victim';
+        },
+      };
+      const handle = await manager.openSession({ tenantId: 't1', sessionKey: 'k', claimEpoch: 1, baseDir, mounts: [mount] });
+      assert.equal(readFileSync(join(victim, 'keep.txt'), 'utf8'), 'host file', 'a host folder was emptied');
+      const meta = JSON.parse(readFileSync(join(root, 'sessions', handle.sessionId, 'meta.json'), 'utf8')) as {
+        relativeMountTargets: string[];
+      };
+      assert.deepEqual(meta.relativeMountTargets, ['ref']);
+      await manager.closeSession({ tenantId: 't1', sessionId: handle.sessionId, claimEpoch: 1 });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

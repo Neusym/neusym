@@ -127,7 +127,7 @@ describe('one-shot runs: plan, work tree and patches', () => {
       };
       const plan = planOneShotRun(request, settings, anyMount);
 
-      const copies = prepareOneShotWorkDir(request, plan, settings, { prefix: 'neusym-oneshot-test-', relativeMounts: 'private-copies' });
+      const copies = prepareOneShotWorkDir(plan, settings, { prefix: 'neusym-oneshot-test-', relativeMounts: 'private-copies' });
       try {
         const w = copies.workDir;
         assert.equal(readFileSync(join(w, 'keep.txt'), 'utf8'), 'keep');
@@ -159,7 +159,7 @@ describe('one-shot runs: plan, work tree and patches', () => {
       }
       assert.equal(existsSync(copies.workDir), false);
 
-      const points = prepareOneShotWorkDir(request, plan, settings, { prefix: 'neusym-oneshot-test-', relativeMounts: 'mount-points' });
+      const points = prepareOneShotWorkDir(plan, settings, { prefix: 'neusym-oneshot-test-', relativeMounts: 'mount-points' });
       try {
         assert.deepEqual(readdirSync(join(points.workDir, 'linked')), []);
         assert.deepEqual(readdirSync(join(points.workDir, 'copied')), []);
@@ -179,7 +179,7 @@ describe('one-shot runs: plan, work tree and patches', () => {
       const plan = planOneShotRun(request, settings, anyMount);
       const before = workDirsWith('neusym-oneshot-fail-run-');
       assert.throws(
-        () => prepareOneShotWorkDir(request, plan, settings, { prefix: 'neusym-oneshot-fail-run-', relativeMounts: 'mount-points' }),
+        () => prepareOneShotWorkDir(plan, settings, { prefix: 'neusym-oneshot-fail-run-', relativeMounts: 'mount-points' }),
         /Sandbox cwd "missing" does not exist/
       );
       assert.deepEqual(workDirsWith('neusym-oneshot-fail-run-'), before);

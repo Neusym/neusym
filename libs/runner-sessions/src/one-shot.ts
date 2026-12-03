@@ -354,33 +354,69 @@ export interface OneShotMount {
   readonly strategy: RunnerMountStrategy;
 }
 
-/** A one-shot request, checked, with its sources resolved and its limits applied. */
+/**
+ * Each mount of `list` as a plain object, every field read once. A caller can hand over an object
+ * whose getters or proxy traps answer differently each time: read twice, a target could pass the
+ * checks as `assets` and then name `../../somewhere` where the work tree is laid out on the host.
+ */
+export function readMountSpecs(list: readonly RunnerMountSpec[] | undefined): readonly RunnerMountSpec[] {
+  return [...(list ?? [])].map((m) => {
+    const { hostPath, target, readOnly, strategy } = m;
+    return {
+      hostPath,
+      target,
+      ...(readOnly !== undefined ? { readOnly } : {}),
+      ...(strategy !== undefined ? { strategy } : {}),
+    };
+  });
+}
+
+/**
+ * A one-shot request as the run uses it: read once, checked, with its sources resolved and its
+ * limits applied. Nothing after `planOneShotRun` reads the request again, so the values that were
+ * checked are the values that run.
+ */
 export interface OneShotPlan {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly image?: string;
   readonly workspace?: RunnerWorkspaceSpec;
   /** The resolved folder the run starts from, the workspace's or the request's `baseDir`. */
   readonly baseDir?: string;
-  readonly files: Readonly<Record<string, string>>;
+  /** The request's files as `[path, content]`, each path checked. */
+  readonly files: readonly (readonly [string, string])[];
   readonly mounts: readonly OneShotMount[];
   /** The workspace-relative mount targets: never copied from the base, never patched. */
   readonly relativeMountTargets: ReadonlySet<string>;
+  /** Folder names left out of the snapshot (defaults, the workspace's and the request's). */
+  readonly excludeDirs: ReadonlySet<string>;
+  readonly excludePatterns: readonly string[];
+  /** Folder names left out of the patches; `undefined` when the request asked for none. */
+  readonly patchIgnoreDirs?: ReadonlySet<string>;
   readonly timeoutMs: number;
   readonly maxOutputBytes: number;
 }
 
 /** Checks a one-shot request and resolves what it runs on, without touching the disk but to read it. */
 export function planOneShotRun(request: RunnerExecRequest, settings: OneShotSettings, rules: OneShotRules): OneShotPlan {
-  if (typeof request.command !== 'string' || request.command.trim().length === 0) {
+  const command = request.command;
+  if (typeof command !== 'string' || command.trim().length === 0) {
     throw new Error(`${rules.name} exec command must be a non-empty string.`);
   }
-  if (request.workspace !== undefined && request.baseDir !== undefined) {
+  const workspaceName = request.workspace;
+  const requestBaseDir = request.baseDir;
+  if (workspaceName !== undefined && requestBaseDir !== undefined) {
     throw new Error('Runner exec request cannot specify both "workspace" and "baseDir".');
   }
-  if (request.cwd !== undefined) {
-    assertSafeRelativePath(request.cwd);
+  const cwd = request.cwd;
+  if (cwd !== undefined) {
+    assertSafeRelativePath(cwd);
   }
 
-  const files = request.files ?? {};
-  for (const relPath of Object.keys(files)) {
+  const files = Object.entries(request.files ?? {});
+  for (const [relPath] of files) {
     assertSafeRelativePath(relPath);
   }
 
@@ -388,24 +424,24 @@ export function planOneShotRun(request: RunnerExecRequest, settings: OneShotSett
 
   let workspace: RunnerWorkspaceSpec | undefined;
   let baseDir: string | undefined;
-  if (request.workspace !== undefined) {
-    assertSafeWorkspaceName(request.workspace);
-    workspace = settings.workspaces[request.workspace];
+  if (workspaceName !== undefined) {
+    assertSafeWorkspaceName(workspaceName);
+    workspace = Object.hasOwn(settings.workspaces, workspaceName) ? settings.workspaces[workspaceName] : undefined;
     if (!workspace) {
-      throw Object.assign(new Error(`Unknown sandbox workspace "${request.workspace}".`), {
+      throw Object.assign(new Error(`Unknown sandbox workspace "${workspaceName}".`), {
         code: CODE_UNKNOWN_RUNNER_WORKSPACE,
       });
     }
     baseDir = resolveAllowedHostDir(workspace.baseDir, allowedRealRoots, false);
-  } else if (request.baseDir !== undefined) {
-    baseDir = resolveAllowedHostDir(request.baseDir, allowedRealRoots, true);
+  } else if (requestBaseDir !== undefined) {
+    baseDir = resolveAllowedHostDir(requestBaseDir, allowedRealRoots, true);
   }
 
   const mounts: OneShotMount[] = [];
   const relativeMountTargets = new Set<string>();
   const seenTargets = new Set<string>();
-  const registerMounts = (list: readonly RunnerMountSpec[] | undefined, requireRootCheck: boolean): void => {
-    for (const m of list ?? []) {
+  const registerMounts = (list: readonly RunnerMountSpec[], requireRootCheck: boolean): void => {
+    for (const m of list) {
       assertSafeMountTarget(m.target);
       if (m.strategy !== undefined && m.strategy !== 'copy' && m.strategy !== 'link') {
         throw new Error(`Invalid sandbox mount strategy "${String(m.strategy)}".`);
@@ -423,15 +459,43 @@ export function planOneShotRun(request: RunnerExecRequest, settings: OneShotSett
       if (!m.target.startsWith('/')) relativeMountTargets.add(m.target);
     }
   };
-  registerMounts(workspace?.mounts, false);
-  registerMounts(request.mounts, true);
+  registerMounts(readMountSpecs(workspace?.mounts), false);
+  registerMounts(readMountSpecs(request.mounts), true);
+
+  const useBaseExcludes = request.replaceDefaultExcludes !== true && workspace?.replaceDefaultExcludes !== true;
+  const excludeDirs = new Set<string>([
+    ...(useBaseExcludes ? settings.defaultExcludeDirs : []),
+    ...(workspace?.excludeDirs ?? []),
+    ...(request.excludeDirs ?? []),
+  ]);
+  const useBasePatchIgnores =
+    request.replaceDefaultPatchIgnores !== true && workspace?.replaceDefaultPatchIgnores !== true;
+  const patchIgnoreDirs =
+    request.extractPatch === true
+      ? new Set<string>([
+          ...(useBasePatchIgnores ? settings.defaultPatchIgnoreDirs : []),
+          ...(workspace?.patchIgnoreDirs ?? []),
+          ...excludeDirs,
+          ...(request.patchIgnoreDirs ?? []),
+        ])
+      : undefined;
+  const env = request.env;
+  const image = request.image;
 
   return {
+    command,
+    args: [...(request.args ?? [])],
+    ...(cwd !== undefined ? { cwd } : {}),
+    ...(env !== undefined ? { env: { ...env } } : {}),
+    ...(image !== undefined ? { image } : {}),
     ...(workspace !== undefined ? { workspace } : {}),
     ...(baseDir !== undefined ? { baseDir } : {}),
     files,
     mounts,
     relativeMountTargets,
+    excludeDirs,
+    excludePatterns: [...settings.extraSecretFilePatterns, ...(workspace?.excludePatterns ?? [])],
+    ...(patchIgnoreDirs !== undefined ? { patchIgnoreDirs } : {}),
     timeoutMs: commandTimeoutMs(request.timeoutMs, settings.maxTimeoutMs),
     maxOutputBytes: commandMaxOutputBytes(request.maxOutputBytes),
   };
@@ -454,36 +518,27 @@ export interface OneShotWorkDir {
  * through. Removes the folder again when any step fails.
  */
 export function prepareOneShotWorkDir(
-  request: RunnerExecRequest,
   plan: OneShotPlan,
   settings: OneShotSettings,
   options: { readonly prefix: string; readonly relativeMounts: 'mount-points' | 'private-copies' }
 ): OneShotWorkDir {
   const workDir = mkdtempSync(join(tmpdir(), options.prefix));
   const startedMs = Date.now();
-  const workspace = plan.workspace;
   const baselineHashes = new Map<string, string>();
-  const useBaseExcludes = request.replaceDefaultExcludes !== true && workspace?.replaceDefaultExcludes !== true;
-  const excludeDirs = new Set<string>([
-    ...(useBaseExcludes ? settings.defaultExcludeDirs : []),
-    ...(workspace?.excludeDirs ?? []),
-    ...(request.excludeDirs ?? []),
-  ]);
-  const excludePatterns = [...settings.extraSecretFilePatterns, ...(workspace?.excludePatterns ?? [])];
 
   try {
     if (plan.baseDir !== undefined) {
       snapshotDirectory({
         srcRoot: plan.baseDir,
         destRoot: workDir,
-        excludeDirs,
-        excludePatterns,
+        excludeDirs: plan.excludeDirs,
+        excludePatterns: plan.excludePatterns,
         relativeMountTargets: plan.relativeMountTargets,
         baselineHashes,
       });
     }
 
-    for (const [relPath, content] of Object.entries(plan.files)) {
+    for (const [relPath, content] of plan.files) {
       const full = join(workDir, relPath);
       mkdirSync(dirname(full), { recursive: true });
       const buf = Buffer.from(content, 'utf8');
@@ -521,10 +576,10 @@ export function prepareOneShotWorkDir(
       }
     }
 
-    if (request.cwd !== undefined) {
-      const cwdPath = join(workDir, request.cwd);
+    if (plan.cwd !== undefined) {
+      const cwdPath = join(workDir, plan.cwd);
       if (!existsSync(cwdPath) || !statSync(cwdPath).isDirectory()) {
-        throw new Error(`Sandbox cwd "${request.cwd}" does not exist as a directory.`);
+        throw new Error(`Sandbox cwd "${plan.cwd}" does not exist as a directory.`);
       }
     }
   } catch (err) {
@@ -538,19 +593,12 @@ export function prepareOneShotWorkDir(
       // A timed-out run's tree is not trusted for patches: a container may have been stopped
       // mid-write, or not at all if its removal failed, and descendants of a killed process may
       // still be writing to it (review #35, #38).
-      const useBasePatchIgnores =
-        request.replaceDefaultPatchIgnores !== true && workspace?.replaceDefaultPatchIgnores !== true;
       const patchResult =
-        request.extractPatch && !outcome.timedOut
+        plan.patchIgnoreDirs !== undefined && !outcome.timedOut
           ? collectPatchDiff({
               workDir,
               baselineHashes,
-              ignoreDirs: new Set([
-                ...(useBasePatchIgnores ? settings.defaultPatchIgnoreDirs : []),
-                ...(workspace?.patchIgnoreDirs ?? []),
-                ...excludeDirs,
-                ...(request.patchIgnoreDirs ?? []),
-              ]),
+              ignoreDirs: plan.patchIgnoreDirs,
               relativeMountTargets: plan.relativeMountTargets,
               maxPatchFileBytes: settings.maxPatchFileBytes,
               maxPatchTotalBytes: settings.maxPatchTotalBytes,

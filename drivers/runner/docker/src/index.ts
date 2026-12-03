@@ -845,14 +845,14 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
         },
       });
 
-      const effectiveImage = request.image?.trim() || plan.workspace?.image?.trim() || defaultImage;
+      const effectiveImage = plan.image?.trim() || plan.workspace?.image?.trim() || defaultImage;
       assertSafeImageRef(effectiveImage, 'Docker');
       if (allowedImages && !allowedImages.has(effectiveImage)) {
         throw new Error(`Docker image "${effectiveImage}" is not on the allowedImages list.`);
       }
 
       // Relative mount targets are empty folders in the work tree; docker binds the host folders there.
-      const work = prepareOneShotWorkDir(request, plan, oneShot, {
+      const work = prepareOneShotWorkDir(plan, oneShot, {
         prefix: 'neusym-docker-run-',
         relativeMounts: 'mount-points',
       });
@@ -860,7 +860,7 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
       try {
         const containerName = newContainerName('run');
         const runAs = await runAsUser();
-        const envFile = writeDockerEnvFile(request.env);
+        const envFile = writeDockerEnvFile(plan.env);
         let outcome: DockerSpawnResult;
         try {
           const dockerArgs = buildDockerRunArgs({
@@ -869,14 +869,14 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
             containerName,
             ...(runtime !== undefined ? { runtime } : {}),
             image: effectiveImage,
-            command: request.command,
-            args: request.args ?? [],
+            command: plan.command,
+            args: plan.args,
             ...(envFile.path !== undefined ? { envFile: envFile.path } : {}),
             memory,
             cpus,
             pidsLimit,
             tmpfsSize,
-            ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
+            ...(plan.cwd !== undefined ? { cwd: plan.cwd } : {}),
             ...(plan.mounts.length > 0 ? { mounts: plan.mounts } : {}),
             ...(runAs !== undefined ? { user: runAs } : {}),
           });

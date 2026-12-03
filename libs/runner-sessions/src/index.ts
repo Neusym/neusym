@@ -59,6 +59,7 @@ export {
   finiteOr,
   planOneShotRun,
   prepareOneShotWorkDir,
+  readMountSpecs,
   resolveAllowedHostDir,
   resolveMountRoots,
   snapshotDirectory,
