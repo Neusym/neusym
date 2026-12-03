@@ -6,6 +6,7 @@ import { detectColorDepth, processTerminal } from '@neusym/lib-tui-primitives';
 import { BuilderAgent } from './agent.js';
 import { BuilderApp } from './app.js';
 import { folderLabel, loadKitCatalog } from './catalog.js';
+import { packageRoot } from './package-root.js';
 import { DraftSession } from './session.js';
 import { tryInEnvironment } from './try.js';
 
@@ -125,9 +126,11 @@ export async function main(argv: readonly string[]): Promise<void> {
 
   const dir = resolve(args.dir);
   if (existsSync(dir) && !statSync(dir).isDirectory()) die(`${dir} is not a folder.`);
-  // In a checkout the repository root resolves the kits; installed, the workspace's own node_modules do.
-  const fallbackRoot = fileURLToPath(new URL('../../../..', import.meta.url));
-  const envRoot = fileURLToPath(new URL('../../env', import.meta.url));
+  // Kits the folder's own node_modules lack resolve as this package's imports do: in a checkout
+  // through the repository's node_modules; installed, through the builder's own dependencies and
+  // every node_modules folder above it.
+  const fallbackRoot = packageRoot(import.meta.url, '@neusym/builder');
+  const envRoot = join(fallbackRoot, 'env');
   const catalog = loadKitCatalog(dir, [fallbackRoot]);
   if (catalog.kits.length === 0) die(`No Neusym kits are installed where ${dir} resolves packages (node_modules/@neusym/kit-*).`);
   const session = new DraftSession(dir, catalog, fallbackRoot);
