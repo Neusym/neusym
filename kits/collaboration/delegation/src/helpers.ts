@@ -1,24 +1,10 @@
 import type { DelegationBarrierOutcome, DelegationRecord } from '@neusym/contract-delegation';
 import { findUnsafeDeclassificationSchema } from '@neusym/contract-tools';
-import { stableHash, StoreError, type JsonSchema } from '@neusym/sdk';
+import type { JsonSchema } from '@neusym/sdk';
 import type { BatchItem, ExtractorSpec } from './types.js';
-
-export async function casRetryDelay(attempt: number, seed: string): Promise<void> {
-  const capMs = Math.min(150, 25 * Math.pow(1.5, Math.min(attempt, 6)));
-  const bucket = parseInt(stableHash([seed, attempt]).slice(0, 8), 16) / 0x1_0000_0000;
-  const delayMs = 2 + Math.floor(bucket * Math.max(1, capMs - 1));
-  await new Promise<void>((resolve) => {
-    setTimeout(resolve, delayMs);
-  });
-}
 
 export function codedError(code: string, message: string): Error & { code: string } {
   return Object.assign(new Error(message), { code });
-}
-
-export function isCasConflict(err: unknown): boolean {
-  if (err instanceof StoreError && err.code === 'CAS_CONFLICT') return true;
-  return (err as { code?: unknown } | null)?.code === 'CAS_CONFLICT';
 }
 
 export function requireNonEmptyString(value: unknown, field: string, code = 'INVALID_DELEGATION_INPUT'): string {

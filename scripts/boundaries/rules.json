@@ -41,7 +41,8 @@
         "@neusym/sdk",
         "@neusym/kernel",
         "@neusym/loader",
-        "declared:@neusym/contract-*"
+        "declared:@neusym/contract-*",
+        "declared:@neusym/lib-*"
       ],
       "allowNetwork": false,
       "allowNonDeterminism": false,
@@ -72,6 +73,17 @@
       "allowNonDeterminism": false,
       "description": "A contract imports @neusym/sdk, and other contract packages only as declared, type-only (`import type`) dependencies with no cycle between contracts: contracts share types, never code."
     },
+    "libs/*": {
+      "allowImports": [
+        "@neusym/sdk",
+        "declared-type:@neusym/contract-*",
+        "declared:@neusym/lib-*"
+      ],
+      "dynamicImport": false,
+      "allowNetwork": false,
+      "allowNonDeterminism": false,
+      "description": "Shared code that kits, drivers, apps and core/operator import as declared dependencies: engines, catalogs, scorers and helpers that are too much for a contract and that more than one package needs. A lib is held to a contract's rules: no node: modules (no file, process or network I/O), no runtime module loading, no clock or randomness. It imports @neusym/sdk, contract types (declared, `import type`) and other declared libs. A contract never imports a lib: contracts are the vocabulary, libs are code written against it. A lib that needs I/O gets its own entry here (\"libs/<name>\"), and only drivers and apps may depend on it."
+    },
     "drivers/*/*": {
       "allowImports": [
         "@neusym/sdk",
@@ -92,12 +104,13 @@
     "kits/*/*": {
       "allowImports": [
         "@neusym/sdk",
-        "declared:@neusym/contract-*"
+        "declared:@neusym/contract-*",
+        "declared:@neusym/lib-*"
       ],
       "dynamicImport": false,
       "allowNetwork": false,
       "allowNonDeterminism": false,
-      "description": "A kit imports only @neusym/sdk and its declared @neusym/contract-* packages (ports, points, events). It never imports another kit: kits meet through ports, extension points and events."
+      "description": "A kit imports only @neusym/sdk, its declared @neusym/contract-* packages (ports, points, events) and the declared libs it uses (shared code with no I/O, libs/*). It never imports another kit: kits meet through ports, extension points and events."
     },
     "apps/*": {
       "allowImports": [
@@ -106,6 +119,7 @@
         "@neusym/loader",
         "@neusym/operator",
         "declared:@neusym/contract-*",
+        "declared:@neusym/lib-*",
         "node:fs",
         "node:path",
         "node:url",
@@ -122,6 +136,7 @@
     "apps/tui": {
       "allowImports": [
         "@neusym/server",
+        "declared:@neusym/lib-*",
         "node:fs",
         "node:path",
         "node:url",
@@ -129,7 +144,7 @@
       ],
       "allowNetwork": "from-manifest",
       "allowNonDeterminism": true,
-      "description": "The terminal UI is a client of @neusym/server: it reaches a workspace only through the server's Bearer HTTP API. Its one import of the server is the launcher (main.ts), which opens a workspace and a loopback-only server for a one-process session; every other module imports nothing from neusym."
+      "description": "The terminal UI is a client of @neusym/server: it reaches a workspace only through the server's Bearer HTTP API. Its one import of the server is the launcher (main.ts), which opens a workspace and a loopback-only server for a one-process session; every other module imports nothing from neusym but the declared libs it uses (libs/*)."
     },
     "apps/builder": {
       "allowImports": [
@@ -138,6 +153,7 @@
         "@neusym/loader",
         "@neusym/sdk",
         "declared:@neusym/contract-*",
+        "declared:@neusym/lib-*",
         "node:fs",
         "node:path",
         "node:url",

@@ -213,6 +213,7 @@ const DRIVERS = DRIVER_PORTS.flatMap((port) =>
     manifest: readJson(`drivers/${port}/${dir}/driver.json`),
   }))
 );
+const LIBS = PACKAGES.filter((p) => p.rel.startsWith('libs/'));
 const CORE_VOCABULARIES = ['levels', 'points', 'events'];
 const CONTRACTS = listDirs('contracts')
   .filter((c) => existsSync(join(ROOT, 'contracts', c, 'contract.json')))
@@ -294,6 +295,7 @@ function buildContractsCatalog() {
 const LAYERS = [
   { name: 'Core (`core/*`)', match: (rel) => rel.startsWith('core/') },
   { name: 'Contracts (`contracts/*`)', match: (rel) => rel.startsWith('contracts/') },
+  { name: 'Libs (`libs/*`)', match: (rel) => rel.startsWith('libs/') },
   { name: 'Apps (`apps/*`)', match: (rel) => rel.startsWith('apps/') },
   { name: 'Profiles (`profiles*`)', match: (rel) => rel.startsWith('profiles') },
   { name: 'Drivers (`drivers/*/*`)', match: (rel) => rel.startsWith('drivers/') },
@@ -334,6 +336,7 @@ function buildOssSummary() {
   const lines = [
     `- **Core:** ${ossOf('core/').map((p) => `\`${p.rel}\``).join(', ')}`,
     `- **Contracts:** every package in \`contracts/*\``,
+    `- **Libs:** ${ossOf('libs/').map((p) => `\`${p.rel}\` (\`${p.pkg.name}\`)`).join(', ')}`,
     `- **Apps:** ${ossOf('apps/').map((p) => `\`${p.rel}\` (\`${p.pkg.name}\`)`).join(', ')}`,
     `- **Profiles:** ${ossOf('profiles').map((p) => `\`${p.rel}\` (\`${p.pkg.name}\`)`).join(', ')}`,
     `- **Drivers:** ${driversByPort.join(', ')}`,
@@ -348,11 +351,12 @@ function buildOssSummary() {
   return lines.join('\n');
 }
 
-// README.md repository tree: the counts in the contracts, drivers, kits and scenarios lines.
+// README.md repository tree: the counts in the contracts, libs, drivers, kits and scenarios lines.
 function syncReadmeTree(text) {
   const catalog = readJson('scenarios/catalog.json');
   const edits = [
     [/^(├── contracts\/.*?)\d+ open contract packages[^\n]*$/m, `$1${CONTRACTS.length} open contract packages (Apache-2.0)`],
+    [/^(├── libs\/.*?)\d+ shared librar(?:y|ies)\b/m, `$1${LIBS.length} shared ${LIBS.length === 1 ? 'library' : 'libraries'}`],
     [/^(├── drivers\/.*?)\d+ (built )?drivers across \d+ [a-z ]*ports[^\n]*$/m, `$1${DRIVERS.length} drivers across ${DRIVER_PORTS.length} driver ports`],
     [/^(├── kits\/.*?)\d+ kits[^\n]*? in \d+ sections:$/m, `$1${KITS.length} kits in ${USED_SECTIONS.length} sections:`],
     [

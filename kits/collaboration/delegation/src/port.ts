@@ -17,6 +17,7 @@ import {
   type SpawnDelegationResult,
 } from '@neusym/contract-delegation';
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
+import { casRetryDelay, isCasConflict } from '@neusym/lib-kit-helpers';
 import { compareText, stableHash, type RuntimeContext } from '@neusym/sdk';
 import { finishDispatchingBatchesForParent, loadDelegationsInOrder, spawnBatchInternal } from './batches.js';
 import {
@@ -29,7 +30,7 @@ import {
   MAX_CAS_RETRIES,
   SIGNAL_WAITING,
 } from './constants.js';
-import { casRetryDelay, codedError, evaluateBarrier, isCasConflict, requireNonEmptyString } from './helpers.js';
+import { codedError, evaluateBarrier, requireNonEmptyString } from './helpers.js';
 import { haltSiblingBestEffort } from './lifecycle.js';
 import { resolveWaitTimeoutMs, scheduleDeadline } from './timeouts.js';
 import type { DelegationRuntime } from './types.js';

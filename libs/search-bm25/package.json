@@ -1,0 +1,31 @@
+{
+  "name": "@neusym/lib-search-bm25",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "description": "BM25 full-text ranking for search-index@1 drivers: a Unicode word tokenizer, title-weighted term frequencies and the BM25 score.",
+  "dependencies": {},
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "libs/search-bm25"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/libs/search-bm25#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
+  "files": [
+    "dist/src"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "name": "@neusym/lib-server-protocol",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "description": "The shapes of the neusym-server HTTP API (task, approval, release and snapshot rows, stream events) that the server and its clients share.",
+  "dependencies": {},
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "libs/server-protocol"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/libs/server-protocol#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
+  "files": [
+    "dist/src"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

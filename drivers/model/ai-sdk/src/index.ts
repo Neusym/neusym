@@ -17,29 +17,31 @@ import {
   type LanguageModelV4Usage,
 } from '@ai-sdk/provider';
 import {
-  buildModelDescriptor,
-  estimateTokenCostUsd,
   isRetryableHttpStatus,
-  lookupModelCatalog,
   MODEL_CONTRACT,
   ModelError,
-  parseModelIdentifier,
   parseRetryAfterMs,
-  pricingToPerToken,
-  resolveModelPricing,
   stripJsonCodeFence,
   type ModelDescriptor,
   type ModelDriver,
   type ModelErrorCode,
   type ModelMessage,
   type ModelPrices,
-  type ModelPricing,
   type ModelRequest,
   type ModelResponse,
   type ModelStreamChunk,
   type ModelToolCallProposal,
   type ModelUsage,
 } from '@neusym/contract-model';
+import {
+  buildModelDescriptor,
+  estimateTokenCostUsd,
+  lookupModelCatalog,
+  parseModelIdentifier,
+  pricingToPerToken,
+  resolveModelPricing,
+  type ModelPricing,
+} from '@neusym/lib-model-catalog';
 import type { DriverDefinition, DriverManifest, RuntimeContext } from '@neusym/sdk';
 import driverJson from '../driver.json' with { type: 'json' };
 

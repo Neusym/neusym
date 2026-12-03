@@ -4,13 +4,13 @@ import {
   assertSafeRelativePath,
   assertSafeWorkspaceName,
   CODE_SESSION_ARCHIVE_CONFLICT,
-  diffExportedSymbols,
   validateSessionArchive,
   type ArchiveConflictStrategy,
   type RunnerSessionArchive,
 } from '@neusym/contract-runner';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import type { ToolsPort } from '@neusym/contract-tools';
+import { diffExportedSymbols } from '@neusym/lib-workspace-merge';
 import { captureAllows } from '@neusym/sdk';
 import {
   CODE_ARCHIVE_ARTIFACT_NOT_FOUND,

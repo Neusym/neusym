@@ -400,6 +400,9 @@
     },
     {
       "path": "../contracts/browser-agent"
+    },
+    {
+      "path": "../libs/workspace-merge"
     }
   ],
   "include": [

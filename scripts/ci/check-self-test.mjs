@@ -47,6 +47,14 @@ const contract = {
   netAllowed: false,
   knownLiterals: null,
 };
+// A lib is held to a contract's rules (no I/O, no code loading, no clock), and builds on contracts.
+const lib = {
+  pkgRel: 'libs/l',
+  rule: rules.layers['libs/*'],
+  pkgDeps: new Set(['@neusym/sdk', '@neusym/contract-tasks', '@neusym/lib-other']),
+  netAllowed: false,
+  knownLiterals: null,
+};
 
 const fixtures = [
   {
@@ -410,6 +418,44 @@ const f = fetch;
       '3: runtime module loading (import())',
       '4: network usage (fetch)',
     ],
+  },
+  {
+    name: 'libs: no node: modules, network, clock or code loading; contracts as types; declared libs',
+    layer: lib,
+    code: `import { readFileSync } from 'node:fs';
+import type { T } from '@neusym/contract-tasks';
+import { V } from '@neusym/contract-tasks';
+import { merge } from '@neusym/lib-other';
+import { x } from '@neusym/lib-undeclared';
+import { sha256Hex } from '@neusym/sdk';
+export const now = () => Date.now();
+const f = fetch;
+const m = await import('@neusym/lib-other');
+`,
+    expect: [
+      '1: disallowed import "node:fs"',
+      '3: disallowed import "@neusym/contract-tasks"',
+      '5: disallowed import "@neusym/lib-undeclared"',
+      '7: "Date.now"',
+      '8: network usage (fetch)',
+      '9: runtime module loading (import())',
+    ],
+  },
+  {
+    name: 'contracts: a contract never imports a lib, even declared or for types',
+    layer: { ...contract, pkgDeps: new Set(['@neusym/sdk', '@neusym/lib-other']) },
+    code: `import { merge } from '@neusym/lib-other';
+import type { Merge } from '@neusym/lib-other';
+`,
+    expect: ['1: disallowed import "@neusym/lib-other"', '2: disallowed import "@neusym/lib-other"'],
+  },
+  {
+    name: 'kits: a declared lib is importable, an undeclared one is not',
+    layer: { ...kit, pkgDeps: new Set([...kit.pkgDeps, '@neusym/lib-other']) },
+    code: `import { merge } from '@neusym/lib-other';
+import { x } from '@neusym/lib-undeclared';
+`,
+    expect: ['2: disallowed import "@neusym/lib-undeclared"'],
   },
   {
     name: 'a manifest network declaration allows network globals',

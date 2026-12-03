@@ -7,10 +7,11 @@ import {
   type DelegationBarrierTimedOutPayload,
 } from '@neusym/contract-delegation';
 import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
+import { withCasRetry } from '@neusym/lib-kit-helpers';
 import type { RuntimeContext } from '@neusym/sdk';
 import { loadDelegationsInOrder } from './batches.js';
 import { BARRIERS_COLLECTION, DELEGATION_KIT, MAX_CAS_RETRIES } from './constants.js';
-import { casRetryDelay, codedError, isCasConflict } from './helpers.js';
+import { codedError } from './helpers.js';
 import { haltChildBestEffort } from './lifecycle.js';
 import type { DelegationRuntime } from './types.js';
 
@@ -60,20 +61,18 @@ export async function scheduleDeadline(
  */
 export async function expireBarrier(rt: DelegationRuntime, ctx: RuntimeContext, barrierId: string): Promise<void> {
   const store = rt.handles.storeFor(ctx);
-  let barrier: DelegationBarrierRecord | undefined;
-  for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
-    const doc = await store.get<DelegationBarrierRecord>(BARRIERS_COLLECTION, barrierId);
-    if (!doc) return;
-    const b = doc.data;
-    if (b.status !== 'waiting' || b.expiresAtMs === undefined || ctx.nowMs() < b.expiresAtMs) return;
-    const running = (await loadDelegationsInOrder(rt, ctx, b.delegationIds)).filter((r) => r.status === 'active');
-    if (running.length === 0) return;
-    if (b.timedOut === true) {
-      barrier = b;
-      break;
-    }
-    const marked: DelegationBarrierRecord = { ...b, timedOut: true };
-    try {
+  const seed = `${ctx.runId ?? ctx.taskId ?? ctx.traceId}:${barrierId}`;
+  const barrier = await withCasRetry(
+    { attempts: MAX_CAS_RETRIES, seed },
+    async (): Promise<DelegationBarrierRecord | undefined> => {
+      const doc = await store.get<DelegationBarrierRecord>(BARRIERS_COLLECTION, barrierId);
+      if (!doc) return undefined;
+      const b = doc.data;
+      if (b.status !== 'waiting' || b.expiresAtMs === undefined || ctx.nowMs() < b.expiresAtMs) return undefined;
+      const running = (await loadDelegationsInOrder(rt, ctx, b.delegationIds)).filter((r) => r.status === 'active');
+      if (running.length === 0) return undefined;
+      if (b.timedOut === true) return b;
+      const marked: DelegationBarrierRecord = { ...b, timedOut: true };
       await store.commit({
         writes: [
           {
@@ -98,13 +97,9 @@ export async function expireBarrier(rt: DelegationRuntime, ctx: RuntimeContext, 
           },
         ],
       });
-      barrier = marked;
-      break;
-    } catch (err) {
-      if (!isCasConflict(err) || attempt + 1 >= MAX_CAS_RETRIES) throw err;
-      await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}:${barrierId}`);
+      return marked;
     }
-  }
+  );
   if (!barrier) return;
   for (const rec of await loadDelegationsInOrder(rt, ctx, barrier.delegationIds)) {
     if (rec.status !== 'active') continue;

@@ -30,6 +30,9 @@
       "path": "../../../contracts/tools"
     },
     {
+      "path": "../../../libs/workspace-merge"
+    },
+    {
       "path": "../../../core/testkit"
     },
     {

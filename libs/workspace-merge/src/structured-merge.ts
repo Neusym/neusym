@@ -1,5 +1,5 @@
 import { sha256Hex } from '@neusym/sdk';
-import { mergeText3Way, type TextMergeConflict } from './index.js';
+import { mergeText3Way, type TextMergeConflict } from './text-merge.js';
 import {
   BUILTIN_POLYGLOT_DRIVERS,
   GO_LANGUAGE_DRIVER,

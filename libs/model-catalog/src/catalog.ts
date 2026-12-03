@@ -1,4 +1,4 @@
-import type { ModelCapabilities, ModelDescriptor, ModelPrices } from './index.js';
+import type { ModelCapabilities, ModelDescriptor, ModelPrices } from '@neusym/contract-model';
 
 /** USD pricing per 1,000,000 tokens for a model. */
 export interface ModelPricing {
@@ -679,39 +679,4 @@ export function buildModelDescriptor(
     ...(pricing !== undefined ? { pricing } : {}),
     ...(entry?.capabilities !== undefined ? { capabilities: { ...entry.capabilities } } : {}),
   };
-}
-
-/**
- * HTTP status classification for model calls: 4xx responses (except 408 Request Timeout and 429 Too
- * Many Requests) are provider decisions, not transient faults, and must not be retried blindly.
- */
-export function isRetryableHttpStatus(status: number): boolean {
-  return status === 408 || status === 429 || status >= 500;
-}
-
-/**
- * Parses an HTTP `Retry-After` header (delta seconds or HTTP-date) into milliseconds relative to `nowMs`.
- * Returns `undefined` when absent or invalid. Deterministic (takes `nowMs` explicitly).
- */
-export function parseRetryAfterMs(headerValue: string | null | undefined, nowMs: number): number | undefined {
-  if (typeof headerValue !== 'string') return undefined;
-  const trimmed = headerValue.trim();
-  if (trimmed.length === 0) return undefined;
-  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
-    const secs = Number(trimmed);
-    return Number.isFinite(secs) && secs >= 0 ? Math.round(secs * 1_000) : undefined;
-  }
-  const targetMs = Date.parse(trimmed);
-  if (!Number.isFinite(targetMs)) return undefined;
-  return Math.max(0, targetMs - nowMs);
-}
-
-/**
- * Strips leading/trailing markdown code fences (````json ... ```` or ```` ... ````) so structured
- * JSON returned by non-strict providers still parses cleanly.
- */
-export function stripJsonCodeFence(text: string): string {
-  const trimmed = text.trim();
-  const match = /^```(?:json)?\s*\n?([\s\S]*?)\n?\s*```$/i.exec(trimmed);
-  return match ? match[1]!.trim() : trimmed;
 }

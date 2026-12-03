@@ -10,6 +10,9 @@
     },
     {
       "path": "../../../contracts/runner"
+    },
+    {
+      "path": "../../../libs/workspace-merge"
     }
   ],
   "include": [

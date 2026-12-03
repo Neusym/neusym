@@ -657,6 +657,22 @@ for (const port of ['store', 'bus', 'vault', 'blobs', 'runner', 'queue', 'search
 }
 
 // Verify allow-list package dependencies
+const boundaryRules = readJson('scripts/boundaries/rules.json');
+// A lib whose layer rule allows no I/O, no clock or randomness and no code loading. Only these may be
+// used by the layers held to the same rules (kits, other pure libs, core/operator); a lib with its own
+// rules.json entry that allows I/O is for drivers and apps.
+const isPureRule = (rule) =>
+  rule.allowNonDeterminism === false &&
+  rule.dynamicImport === false &&
+  rule.allowNetwork === false &&
+  !rule.allowImports.some((p) => p.startsWith('node:') || p === 'declared:deps');
+const pureLibs = new Set(
+  [...allPackages].filter(([, { rel }]) => rel.startsWith('libs/') && isPureRule(matchLayerRule(rel))).map(([name]) => name)
+);
+const libDepProblem = (d) =>
+  d.startsWith('@neusym/lib-') && allPackages.has(d) && !pureLibs.has(d)
+    ? `"${d}" is a lib that does I/O (its rules.json entry allows it); only drivers and apps may depend on it`
+    : undefined;
 for (const [, { rel, pkg }] of allPackages) {
   const deps = Object.keys(pkg.dependencies || {});
   if (rel === 'core/sdk' && deps.length > 0) fail(`core/sdk must have zero dependencies, got: ${deps.join(', ')}`);
@@ -668,20 +684,46 @@ for (const [, { rel, pkg }] of allPackages) {
   }
   if (
     rel === 'core/operator' &&
-    deps.some((d) => !['@neusym/sdk', '@neusym/kernel', '@neusym/loader'].includes(d) && !d.startsWith('@neusym/contract-'))
+    deps.some(
+      (d) =>
+        !['@neusym/sdk', '@neusym/kernel', '@neusym/loader'].includes(d) &&
+        !d.startsWith('@neusym/contract-') &&
+        !pureLibs.has(d)
+    )
   ) {
-    fail(`core/operator may only depend on @neusym/sdk, @neusym/kernel, @neusym/loader and contracts, got: ${deps.join(', ')}`);
+    fail(`core/operator may only depend on @neusym/sdk, @neusym/kernel, @neusym/loader, contracts and libs without I/O, got: ${deps.join(', ')}`);
   }
   if (rel.startsWith('contracts/')) {
     for (const d of deps) {
       if (d !== '@neusym/sdk' && !d.startsWith('@neusym/contract-')) {
-        fail(`${rel} violates allow-list: a contract depends only on @neusym/sdk and other contracts, got "${d}"`);
+        fail(
+          `${rel} violates allow-list: a contract depends only on @neusym/sdk and other contracts, got "${d}"` +
+            (d.startsWith('@neusym/lib-') ? ' (contracts are the vocabulary; a lib builds on a contract, never the other way round)' : '')
+        );
+      }
+    }
+  }
+  // A lib is named after its folder, is no kit, driver or contract, and depends only on the SDK,
+  // contracts (for their types) and other libs without I/O.
+  if (rel.startsWith('libs/')) {
+    const expected = `@neusym/lib-${rel.slice('libs/'.length)}`;
+    if (pkg.name !== expected) fail(`${rel}/package.json name "${pkg.name}" must be "${expected}"`);
+    for (const manifest of ['kit.json', 'driver.json', 'contract.json', 'manifest.json']) {
+      if (existsSync(join(ROOT, rel, manifest))) fail(`${rel} has a ${manifest}: a lib is plain code, never loaded by the loader`);
+    }
+    for (const d of deps) {
+      const problem = libDepProblem(d);
+      if (problem) fail(`${rel} violates allow-list: ${problem}`);
+      else if (d !== '@neusym/sdk' && !d.startsWith('@neusym/contract-') && !d.startsWith('@neusym/lib-')) {
+        fail(`${rel} violates allow-list: a lib depends only on @neusym/sdk, contracts and other libs, got "${d}"`);
       }
     }
   }
   if (rel.startsWith('kits/')) {
     for (const d of deps) {
-      if (d !== '@neusym/sdk' && !d.startsWith('@neusym/contract-')) {
+      const problem = libDepProblem(d);
+      if (problem) fail(`${rel} violates allow-list: ${problem}`);
+      else if (d !== '@neusym/sdk' && !d.startsWith('@neusym/contract-') && !d.startsWith('@neusym/lib-')) {
         fail(`${rel} violates allow-list: forbidden dependency "${d}"`);
       }
     }
@@ -757,7 +799,6 @@ if (!sqlitePragmas.pragmas.some((p) => /synchronous\s*=\s*FULL/i.test(p))) {
 // -------------------------------------------------------------------------
 // Every check reads tokens from scripts/ci/source-scan.mjs (comments skipped, strings, templates and
 // escapes understood), never raw text; scripts/ci/check-self-test.mjs pins the evasions it catches.
-const boundaryRules = readJson('scripts/boundaries/rules.json');
 const CODE_EXT = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const DET_GLOBALS = parseForbiddenGlobals(boundaryRules.forbiddenGlobalsInDeterministicLayers);
 
@@ -774,6 +815,7 @@ function matchLayerRule(pkgRel) {
   if (pkgRel === 'core/operator') return boundaryRules.layers['core/operator'];
   if (pkgRel === 'core/testkit') return boundaryRules.layers['core/testkit'];
   if (pkgRel.startsWith('contracts/')) return boundaryRules.layers['contracts/*'];
+  if (pkgRel.startsWith('libs/')) return boundaryRules.layers[pkgRel] ?? boundaryRules.layers['libs/*'];
   if (pkgRel.startsWith('drivers/')) return boundaryRules.layers['drivers/*/*'];
   if (pkgRel.startsWith('kits/')) return boundaryRules.layers['kits/*/*'];
   if (pkgRel.startsWith('apps/')) return boundaryRules.layers[pkgRel] ?? boundaryRules.layers['apps/*'];

@@ -444,6 +444,24 @@
     },
     {
       "path": "./contracts/browser-agent"
+    },
+    {
+      "path": "./libs/tui-primitives"
+    },
+    {
+      "path": "./libs/server-protocol"
+    },
+    {
+      "path": "./libs/workspace-merge"
+    },
+    {
+      "path": "./libs/model-catalog"
+    },
+    {
+      "path": "./libs/search-bm25"
+    },
+    {
+      "path": "./libs/kit-helpers"
     }
   ]
 }

@@ -5,12 +5,11 @@ import {
   lookupModelCatalog,
   lookupModelPricing,
   MODEL_CATALOG,
-  modelErrorCodeOf,
   pricingToPerToken,
   resolveModelPricing,
 } from '../src/index.js';
 
-describe('@neusym/contract-model catalog', () => {
+describe('@neusym/lib-model-catalog', () => {
   it('contract review #10: a dated or tagged snapshot resolves to its model, a sibling model does not', () => {
     for (const [id, base] of [
       ['gpt-4o-2024-11-20', 'gpt-4o'],
@@ -100,19 +99,5 @@ describe('@neusym/contract-model catalog', () => {
       outputUsdPerToken: 10 / 1_000_000,
       cachedInputUsdPerToken: 1.25 / 1_000_000,
     });
-  });
-
-  it('contract review #13: error codes outside the MODEL_* vocabulary become MODEL_CALL_FAILED', () => {
-    const coded = (code: unknown) => Object.assign(new Error('x'), { code });
-    assert.equal(modelErrorCodeOf(coded('MODEL_RATE_LIMITED')), 'MODEL_RATE_LIMITED');
-    assert.equal(modelErrorCodeOf(coded('MODEL_SOMETHING_NEW_2')), 'MODEL_SOMETHING_NEW_2');
-    assert.equal(modelErrorCodeOf(coded('ECONNRESET')), 'MODEL_CALL_FAILED');
-    assert.equal(modelErrorCodeOf(coded('context_length_exceeded')), 'MODEL_CALL_FAILED');
-    assert.equal(modelErrorCodeOf(coded('MODEL_')), 'MODEL_CALL_FAILED');
-    assert.equal(modelErrorCodeOf(coded(42)), 'MODEL_CALL_FAILED');
-    assert.equal(modelErrorCodeOf(Object.assign(new Error('t'), { name: 'TimeoutError' })), 'MODEL_TIMEOUT');
-    // A DOMException's numeric `code` is not a MODEL_* code; its name still marks a timeout.
-    assert.equal(modelErrorCodeOf(new DOMException('aborted', 'AbortError')), 'MODEL_TIMEOUT');
-    assert.equal(modelErrorCodeOf('plain string'), 'MODEL_CALL_FAILED');
   });
 });

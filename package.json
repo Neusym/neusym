@@ -18,6 +18,7 @@
   "workspaces": [
     "core/*",
     "contracts/*",
+    "libs/*",
     "drivers/*/*",
     "kits/*/*",
     "profiles",

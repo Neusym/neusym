@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
-import { SEARCH_INDEX_PORT, isDocumentVisibleToScope, tokenizeSearchIndexText, type SearchIndexDriver, type SearchIndexKitPort } from '@neusym/contract-search-index';
+import { SEARCH_INDEX_PORT, isDocumentVisibleToScope, type SearchIndexDriver, type SearchIndexKitPort } from '@neusym/contract-search-index';
 import { EVENT_SOURCE_CHANGED } from '@neusym/contract-ingestion';
 import { EVENT_DERIVED_INVALIDATED } from '@neusym/contract-lineage';
 import { EVENT_MEMORY_CHANGED, memoryIndexDocId } from '@neusym/contract-memory';
@@ -19,6 +19,7 @@ import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } f
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memorySearchIndexDriver from '@neusym/driver-search-index-memory';
 import memoryStoreDriver from '@neusym/driver-store-memory';
+import { tokenizeSearchIndexText } from '@neusym/lib-search-bm25';
 import type { CommitRequest, DriverDefinition, KitDefinition, QueryByIndex, StoreSlot, WriteOp } from '@neusym/sdk';
 import { EMPTY_CONFIG_SCHEMA, StoreError } from '@neusym/sdk';
 import { FakeClock, bootKitInIsolation } from '@neusym/testkit';

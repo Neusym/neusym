@@ -10,6 +10,9 @@
     },
     {
       "path": "../../../contracts/model"
+    },
+    {
+      "path": "../../../libs/model-catalog"
     }
   ],
   "include": [

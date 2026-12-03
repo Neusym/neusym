@@ -1,5 +1,5 @@
 import { sha256Hex } from '@neusym/sdk';
-import { mergeText3Way } from './index.js';
+import { mergeText3Way } from './text-merge.js';
 import type {
   ExportedSymbolDescriptor,
   StructuredLanguageDriver,
