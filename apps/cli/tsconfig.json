@@ -21,9 +21,6 @@
       "path": "../../contracts/levels"
     },
     {
-      "path": "../../contracts/intake"
-    },
-    {
       "path": "../../contracts/tasks"
     },
     {
@@ -75,13 +72,7 @@
       "path": "../../contracts/memory"
     },
     {
-      "path": "../../contracts/model-router"
-    },
-    {
       "path": "../../contracts/planner"
-    },
-    {
-      "path": "../../contracts/policy"
     },
     {
       "path": "../../contracts/proposals"
@@ -96,19 +87,10 @@
       "path": "../../contracts/review"
     },
     {
-      "path": "../../contracts/rules"
-    },
-    {
       "path": "../../contracts/saga"
     },
     {
       "path": "../../contracts/scheduler"
-    },
-    {
-      "path": "../../contracts/scopes"
-    },
-    {
-      "path": "../../contracts/skills"
     },
     {
       "path": "../../contracts/supply-chain"
@@ -118,9 +100,6 @@
     },
     {
       "path": "../../contracts/workers"
-    },
-    {
-      "path": "../../contracts/working-state"
     },
     {
       "path": "../../contracts/telemetry"
