@@ -24,7 +24,7 @@ function writeOddMcpServer(dir: string): string {
   writeFileSync(
     scriptPath,
     `import { spawn } from 'node:child_process';
-import { appendFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 
 const mode = process.env.ODD_MODE ?? '';
 const initDelayMs = Number(process.env.ODD_INIT_DELAY_MS ?? '0');
@@ -53,9 +53,14 @@ process.stdin.on('data', (chunk) => {
       continue;
     }
     if (msg.method === 'tools/list') {
-      setTimeout(() => {
+      const answer = () => setTimeout(() => {
         reply({ result: { tools: [{ name: 'odd.tool', inputSchema: { type: 'object', properties: {} } }] } });
       }, listDelayMs);
+      // ODD_LIST_HOLD_FILE: the call stays in flight until the test creates that file.
+      const hold = process.env.ODD_LIST_HOLD_FILE;
+      const waitForRelease = () => (existsSync(hold) ? answer() : setTimeout(waitForRelease, 10));
+      if (hold) waitForRelease();
+      else answer();
       continue;
     }
     reply({ error: { code: -32601, message: 'Method not found' } });
@@ -302,11 +307,14 @@ describe('@neusym/driver-mcp-transport-stdio (mcp-transport@1 contract & live pr
       'IFS= read -r line',
       'exec 0<&-',
       `printf '%s\\n' '${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'odd', version: '1' } } })}'`,
-      'sleep 5',
+      'sleep 600',
     ].join('; ');
+    // Only EPIPE can fail these calls: the server outlives the test (the session's close kills it)
+    // and the request timeout is far away. With both at 5s, a loaded machine that stalled this
+    // process for 5s ran the timer before the write's EPIPE and the call timed out instead.
     const transport = createStdioMcpTransportDriver({
       hostEnv: { PATH: process.env.PATH },
-      servers: { odd: { command: '/bin/sh', args: ['-c', script], requestTimeoutMs: 5_000 } },
+      servers: { odd: { command: '/bin/sh', args: ['-c', script], requestTimeoutMs: 120_000, startupTimeoutMs: 120_000 } },
     });
     try {
       // Each call meets a server that stopped reading. The session it broke must be gone, so
@@ -372,25 +380,39 @@ describe('@neusym/driver-mcp-transport-stdio (mcp-transport@1 contract & live pr
     }
   });
 
-  it('keeps at most maxSessions server processes, closing the least recently used idle one, and closes idle ones', async () => {
+  // Neither test below depends on how long a step takes: a loaded machine (load average 100+) can
+  // take seconds to start a server process. A call is held in flight by a file, not by a delay, and
+  // a process is waited for until it is gone, for as long as it takes.
+  const pidsIn = (pidLog: string) => (): number[] =>
+    existsSync(pidLog) ? readFileSync(pidLog, 'utf8').trim().split('\n').filter(Boolean).map(Number) : [];
+  const waitDead = async (pid: number): Promise<boolean> => {
+    const deadline = Date.now() + 120_000;
+    while (isAlive(pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+    return !isAlive(pid);
+  };
+
+  it('keeps at most maxSessions server processes, closing the least recently used idle one', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'neusym-mcp-stdio-cap-'));
     const serverScript = writeOddMcpServer(dir);
     const pidLog = join(dir, 'pids.log');
-    const pids = (): number[] =>
-      existsSync(pidLog) ? readFileSync(pidLog, 'utf8').trim().split('\n').filter(Boolean).map(Number) : [];
-    const waitDead = async (pid: number): Promise<boolean> => {
-      for (let i = 0; i < 240 && isAlive(pid); i++) await new Promise((r) => setTimeout(r, 25));
-      return !isAlive(pid);
-    };
+    const pids = pidsIn(pidLog);
+    const release = join(dir, 'release');
     const transport = createStdioMcpTransportDriver({
-      hostEnv: { PATH: process.env.PATH, ODD_PID_LOG: pidLog, ODD_LIST_DELAY_MS: '0' },
+      hostEnv: { PATH: process.env.PATH, ODD_PID_LOG: pidLog },
       servers: {
-        odd: { command: process.execPath, args: [serverScript], envAllowlist: ['ODD_PID_LOG'] },
-        slow: { command: process.execPath, args: [serverScript], envAllowlist: ['ODD_PID_LOG', 'ODD_LIST_DELAY_MS'], staticEnv: { ODD_LIST_DELAY_MS: '400' } },
+        odd: { command: process.execPath, args: [serverScript], envAllowlist: ['ODD_PID_LOG'], startupTimeoutMs: 120_000 },
+        held: {
+          command: process.execPath,
+          args: [serverScript],
+          envAllowlist: ['ODD_PID_LOG'],
+          staticEnv: { ODD_LIST_HOLD_FILE: release },
+          startupTimeoutMs: 120_000,
+          requestTimeoutMs: 120_000,
+        },
       },
       maxSessions: 2,
-      // Long enough that no session idles out between the calls below, even on a loaded machine.
-      sessionIdleMs: 1_500,
+      // No session idles out during this test; closing idle ones is the next test's.
+      sessionIdleMs: 3_600_000,
     });
     try {
       await transport.listTools({ tenantId: 't1', server: 'odd' });
@@ -403,22 +425,48 @@ describe('@neusym/driver-mcp-transport-stdio (mcp-transport@1 contract & live pr
       assert.equal(isAlive(p1!), true);
       assert.equal(isAlive(p3!), true);
 
-      // Both sessions busy: a third tenant is refused instead of starting a third process.
-      const busy1 = transport.listTools({ tenantId: 't1', server: 'slow' });
-      await new Promise((r) => setTimeout(r, 100));
-      const busy2 = transport.listTools({ tenantId: 't2', server: 'slow' });
-      await new Promise((r) => setTimeout(r, 100));
+      // Both sessions busy: a third tenant is refused instead of starting a third process. A call
+      // holds its session from the moment it is made, so these two are busy until the release.
+      const busy1 = transport.listTools({ tenantId: 't1', server: 'held' });
+      const busy2 = transport.listTools({ tenantId: 't2', server: 'held' });
       await assert.rejects(
         () => transport.listTools({ tenantId: 't9', server: 'odd' }),
         (err: unknown) => (err as { code?: unknown })?.code === CODE_MCP_SESSION_LIMIT
       );
-      await Promise.all([busy1, busy2]);
+      writeFileSync(release, '');
+      const [held1, held2] = await Promise.all([busy1, busy2]);
+      assert.equal(held1[0]?.name, 'odd.tool');
+      assert.equal(held2[0]?.name, 'odd.tool');
+      // Starting those two closed the odd sessions they replaced; no third process was started.
+      assert.equal(pids().length, 5);
+      for (const pid of [p1!, p3!]) assert.equal(await waitDead(pid), true, `evicted server ${pid} was not closed`);
+    } finally {
+      await transport.close();
+      for (const pid of pids()) if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
-      // With no call for sessionIdleMs, both remaining server processes are closed.
-      const live = pids().slice(-2);
+  it('closes a server process with no call for sessionIdleMs, and starts a new one for the next call', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-mcp-stdio-idle-'));
+    const serverScript = writeOddMcpServer(dir);
+    const pidLog = join(dir, 'pids.log');
+    const pids = pidsIn(pidLog);
+    const transport = createStdioMcpTransportDriver({
+      hostEnv: { PATH: process.env.PATH, ODD_PID_LOG: pidLog },
+      servers: { odd: { command: process.execPath, args: [serverScript], envAllowlist: ['ODD_PID_LOG'], startupTimeoutMs: 120_000 } },
+      maxSessions: 2,
+      sessionIdleMs: 200,
+    });
+    try {
+      await transport.listTools({ tenantId: 't1', server: 'odd' });
+      await transport.listTools({ tenantId: 't2', server: 'odd' });
+      const live = pids();
+      assert.equal(live.length, 2);
       for (const pid of live) assert.equal(await waitDead(pid), true, `idle server ${pid} was not closed`);
-      const again = await transport.listTools({ tenantId: 't1', server: 'slow' });
+      const again = await transport.listTools({ tenantId: 't1', server: 'odd' });
       assert.equal(again[0]?.name, 'odd.tool');
+      assert.equal(pids().length, 3, 'the next call starts a new server process');
     } finally {
       await transport.close();
       for (const pid of pids()) if (isAlive(pid)) process.kill(pid, 'SIGKILL');
