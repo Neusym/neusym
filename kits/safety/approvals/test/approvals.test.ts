@@ -173,6 +173,44 @@ describe('@neusym/kit-approvals (standalone isolation & approvals@1 contract)', 
       await h.stop();
     }
   });
+
+  it('an approval asked for by one actor is not used by a call with no actor, nor by another actor', async () => {
+    const h = await bootKitInIsolation(approvalsKit, {
+      level: 'commit',
+      driverDefinitions: drivers(),
+      stubPorts: { [GRANTS_PORT]: stubGrants() },
+    });
+    try {
+      const requester = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1', taskId: 'task-9' });
+      const anonymous = h.kernel.createContext({ tenantId: 'tenant-a', taskId: 'task-9' });
+      const otherActor = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-2', taskId: 'task-9' });
+      const approver = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+      const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const wire = { toolName: 'bank.wire', effect: 'commit' as const, args: { to: 'acct-1', amount: 1000 } };
+
+      const pending = await approvals.requestApproval(requester, { toolName: wire.toolName, args: wire.args });
+      assert.equal(pending.requestedBy, 'agent-1');
+      // While it is pending, the pending request is not anyone else's either.
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, anonymous, wire)).code, 'APPROVAL_REQUIRED');
+      await approvals.decideApproval(approver, pending.id, { decision: 'approved' });
+
+      // A call that names no actor (same task, same arguments) cannot spend the requester's approval.
+      const byAnonymous = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, anonymous, wire);
+      assert.equal(byAnonymous.decision, 'require_approval');
+      assert.equal(byAnonymous.code, 'APPROVAL_REQUIRED');
+      const byOther = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, otherActor, wire);
+      assert.equal(byOther.decision, 'require_approval');
+      assert.equal(byOther.code, 'APPROVAL_REQUIRED');
+      assert.equal((await approvals.getApproval(requester, pending.id))?.usedCount ?? 0, 0);
+
+      // The requester still has it, once.
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, requester, wire)).decision, 'allow');
+      assert.equal((await approvals.getApproval(requester, pending.id))?.usedCount, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('expires a request after expireAfterMs: deciding it then wakes its task, and the same task\'s call is refused', async () => {
     const h = await bootKitInIsolation(approvalsKit, {
       level: 'commit',

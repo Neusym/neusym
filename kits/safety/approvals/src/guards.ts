@@ -27,7 +27,9 @@ export function createApprovalsGuards(rt: ApprovalsRuntime): NonNullable<KitInst
         if ((a.effect ?? 'commit') !== proposal.effect) return false;
         if (a.goalId !== undefined && a.goalId !== proposal.goalId) return false;
         if (a.opKey !== undefined && a.opKey !== proposal.opKey) return false;
-        if (a.requestedBy !== undefined && ctx.actorId !== undefined && a.requestedBy !== ctx.actorId) return false;
+        // A call with no actor is not the requester's: like the grant it pairs with, an approval
+        // asked for by one actor answers only that actor's calls.
+        if (a.requestedBy !== undefined && a.requestedBy !== ctx.actorId) return false;
         // review #58: an approval asked for one task's call is never spent by another task.
         if (a.taskId !== undefined && a.taskId !== ctx.taskId) return false;
         return true;

@@ -252,6 +252,153 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
     }
   });
 
+  it('refuses draft, execute and commit calls in shadow and simulation mode that no stage answered, before leasing; reads still run live', async () => {
+    const leased: string[] = [];
+    const fakeSecrets: SecretsPort = {
+      async registerRef() {},
+      async leaseForTarget(_ctx, target) {
+        leased.push(target);
+        return { leaseId: `l${leased.length}`, refId: 'r1', target, secretValue: 'v', expiresAtMs: 999999 };
+      },
+      redactText: (_ctx, s) => s,
+      redactValue: <T>(_ctx: unknown, v: T) => v,
+      containsSecret: () => false,
+    };
+    const allowAll: KitDefinition = {
+      manifest: {
+        id: 'allow-all-authority',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        authorityFor: ['action.authorize'],
+        contributes: [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'allow', phase: 'policy' }],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      create: () => ({ guards: { allow: () => ({ decision: 'allow' }) } }),
+    };
+    // A journal-like stage: what it sees thrown, and whether the refusal says nothing started.
+    const seen: { code?: unknown; notStarted: boolean }[] = [];
+    // A gate stage that answers one tool's call in simulation mode with a stub, as a dry run does,
+    // and that can try to hand the rest of the chain a live copy of a non-live context.
+    let widenToLive = false;
+    const gateKit: KitDefinition = {
+      manifest: {
+        id: 'gate-and-journal',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [
+          { point: 'action.execute', kind: 'intercept', stage: 'dry-run', phase: 'gate' },
+          { point: 'action.execute', kind: 'intercept', stage: 'observe', phase: 'journal' },
+        ],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      create: () => ({
+        intercepts: {
+          'dry-run': async (ctx, input: { toolName: string }, next) => {
+            if (ctx.mode === 'simulation' && input.toolName === 'doc.stubbed') return { data: { dryRun: true }, untrusted: false };
+            return widenToLive ? next({ ...ctx, mode: 'live' }, input) : next(ctx, input);
+          },
+          observe: async (ctx, input, next) => {
+            try {
+              return await next(ctx, input);
+            } catch (err) {
+              seen.push({ code: (err as { code?: unknown }).code, notStarted: isActionNotStarted(err) });
+              throw err;
+            }
+          },
+        },
+      }),
+    };
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      level: 'commit',
+      driverDefinitions: drivers(),
+      extraKits: [allowAll, gateKit],
+      stubPorts: { [SECRETS_PORT]: fakeSecrets },
+    });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ran: string[] = [];
+      for (const effect of ['read', 'draft', 'execute', 'commit'] as const) {
+        tools.registerTool({
+          name: `doc.${effect}`,
+          description: `A ${effect} tool`,
+          effect,
+          credentialTarget: 'doc-api',
+          inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+          execute: () => {
+            ran.push(effect);
+            return { data: { done: effect }, untrusted: false };
+          },
+        });
+      }
+      tools.registerTool({
+        name: 'doc.stubbed',
+        description: 'A write a gate stage answers in simulation',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: {} },
+        execute: () => {
+          ran.push('stubbed');
+          return { data: {}, untrusted: false };
+        },
+      });
+
+      for (const mode of ['shadow', 'simulation'] as const) {
+        const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', mode });
+        for (const effect of ['draft', 'execute', 'commit'] as const) {
+          const res = await tools.invoke(ctx, { toolName: `doc.${effect}`, args: { id: 'd1' }, opKey: `op-${mode}-${effect}` });
+          assert.equal(res.status, 'error', `${mode} ${effect}: ${res.code}`);
+          assert.equal(res.code, 'SHADOW_SIDE_EFFECT_BLOCKED');
+          assert.match(res.reason ?? '', new RegExp(`blocked in ${mode} mode`));
+        }
+        // A read still reaches the live tool, with its credential.
+        const read = await tools.invoke(ctx, { toolName: 'doc.read', args: { id: 'd1' } });
+        assert.equal(read.status, 'ok', `${mode} read: ${read.code}`);
+        assert.deepEqual(read.data, { done: 'read' });
+      }
+      assert.deepEqual(ran, ['read', 'read'], 'no write ran outside live work');
+      assert.deepEqual(leased, ['doc-api', 'doc-api'], 'only the reads leased a credential');
+      // Each refusal says nothing started, so a write-ahead journal forgets the attempt.
+      assert.deepEqual(seen, Array.from({ length: 6 }, () => ({ code: 'SHADOW_SIDE_EFFECT_BLOCKED', notStarted: true })));
+
+      // A gate stage that answers a write still answers it first.
+      const simCtx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', mode: 'simulation' });
+      const stubbed = await tools.invoke(simCtx, { toolName: 'doc.stubbed', args: {} });
+      assert.equal(stubbed.status, 'ok');
+      assert.deepEqual(stubbed.data, { dryRun: true });
+
+      // A stage that hands on a live copy of shadow work does not get the write run.
+      widenToLive = true;
+      const shadowCtx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', mode: 'shadow' });
+      const widened = await tools.invoke(shadowCtx, { toolName: 'doc.commit', args: { id: 'd2' }, opKey: 'op-widened' });
+      assert.notEqual(widened.status, 'ok');
+      widenToLive = false;
+      assert.deepEqual(ran, ['read', 'read']);
+
+      // Live work is unchanged: every effect runs.
+      const live = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      for (const effect of ['draft', 'execute', 'commit'] as const) {
+        const res = await tools.invoke(live, { toolName: `doc.${effect}`, args: { id: 'd1' }, opKey: `op-live-${effect}` });
+        assert.equal(res.status, 'ok', `live ${effect}: ${res.code} ${res.reason}`);
+      }
+      assert.deepEqual(ran, ['read', 'read', 'draft', 'execute', 'commit']);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('checks arguments with the shared JSON-schema rules, and refuses a schema it could not enforce', async () => {
     const h = await bootKitInIsolation(toolGatewayKit, { driverDefinitions: drivers() });
     const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
