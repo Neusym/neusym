@@ -18,7 +18,6 @@ import { HALT_LEASE_LOST } from '@neusym/contract-executor';
 import {
   CODE_SESSION_NOT_FOUND,
   RUNNER_PORT,
-  type RunnerArchiveEntry,
   type RunnerDriver,
   type RunnerOpenSessionRequest,
   type RunnerSessionHandle,
@@ -36,14 +35,7 @@ import {
   type ToolObservation,
 } from '@neusym/contract-tasks';
 import { getRunManifest, pinAgentDefForRun } from '@neusym/lib-kit-helpers';
-import { checkSymbolWriteScope } from '@neusym/lib-workspace-merge';
-import {
-  captureAllows,
-  compareText,
-  sha256Hex,
-  type KitDriverPort,
-  type RuntimeContext,
-} from '@neusym/sdk';
+import { captureAllows, sha256Hex, type KitDriverPort, type RuntimeContext } from '@neusym/sdk';
 import { loadPreApplyArchives } from './archives.js';
 import { snapshot, type CliRun } from './cli-run.js';
 import {
@@ -61,15 +53,13 @@ import {
 } from './constants.js';
 import { createEventHandler } from './events.js';
 import { acquireRunLease } from './lease.js';
+import { leaseScopeViolations } from './lease-scope.js';
 import {
-  decodeBase64Utf8,
   deterministicSessionRefusal,
   errorCodeOf,
-  isPathCoveredByLeases,
   parseLeaseSpec,
   parseSessionSource,
   readState,
-  sameArchiveEntry,
   sessionSourceNamesImage,
   structuredOutputOf,
   truncateUtf8Bytes,
@@ -419,58 +409,13 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
         claimEpoch,
       });
       if (cliRun.heldLease !== undefined && enforceLeasePaths) {
-        // When the session started from pre-applied archive(s), only paths actually changed or
-        // reverted relative to that pre-applied starting tree count as mutations by this run.
-        const exportedByPath = new Map<string, RunnerArchiveEntry>(archive.entries.map((e) => [e.path, e]));
-        const mutatedPaths = new Set<string>();
-        for (const entry of archive.entries) {
-          const pre = preAppliedEntries.get(entry.path);
-          if (pre === undefined || !sameArchiveEntry(entry, pre)) {
-            mutatedPaths.add(entry.path);
-          }
-        }
-        for (const prePath of preAppliedEntries.keys()) {
-          if (!exportedByPath.has(prePath) && !preAppliedMayBeAbsent.has(prePath)) {
-            mutatedPaths.add(prePath);
-          }
-        }
-        if (cliRun.heldLease.mode === 'symbol-write') {
-          const allowedSymbolsByFile = new Map<string, Set<string>>();
-          for (const rawTarget of cliRun.heldLease.paths) {
-            const parsed = parseLeaseTarget(rawTarget);
-            if (!parsed.symbol) continue;
-            let set = allowedSymbolsByFile.get(parsed.path);
-            if (!set) {
-              set = new Set<string>();
-              allowedSymbolsByFile.set(parsed.path, set);
-            }
-            set.add(parsed.symbol);
-          }
-          const violations: string[] = [];
-          for (const entryPath of [...mutatedPaths].sort(compareText)) {
-            const allowedSymbols = allowedSymbolsByFile.get(entryPath);
-            if (!allowedSymbols) {
-              violations.push(entryPath);
-              continue;
-            }
-            const afterEntry = exportedByPath.get(entryPath);
-            const deleted = !afterEntry || afterEntry.kind === 'deleted';
-            const beforeText = preRunSymbolLeaseFiles[entryPath] ?? '';
-            const afterText =
-              afterEntry && afterEntry.kind === 'file' && afterEntry.contentBase64 !== undefined
-                ? (decodeBase64Utf8(afterEntry.contentBase64) ?? '')
-                : '';
-            const scopeViolations = checkSymbolWriteScope(entryPath, beforeText, afterText, allowedSymbols, {
-              deleted,
-            });
-            violations.push(...scopeViolations);
-          }
-          leaseViolations = violations;
-        } else {
-          leaseViolations = [...mutatedPaths]
-            .sort(compareText)
-            .filter((entryPath) => !isPathCoveredByLeases(entryPath, cliRun.heldLease!.paths));
-        }
+        leaseViolations = leaseScopeViolations(
+          cliRun.heldLease,
+          archive,
+          preAppliedEntries,
+          preAppliedMayBeAbsent,
+          preRunSymbolLeaseFiles
+        );
       }
       await artifacts.saveArtifact(ctx, {
         key: `session/${run.id}`,
