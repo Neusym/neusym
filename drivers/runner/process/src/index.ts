@@ -353,18 +353,18 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
           }
         },
       });
-      const work = prepareOneShotWorkDir(request, plan, oneShot, {
+      const work = prepareOneShotWorkDir(plan, oneShot, {
         prefix: 'neusym-proc-run-',
         relativeMounts: 'private-copies',
       });
 
       try {
-        const execCwd = request.cwd !== undefined ? join(work.workDir, request.cwd) : work.workDir;
+        const execCwd = plan.cwd !== undefined ? join(work.workDir, plan.cwd) : work.workDir;
 
         // Clean allow-listed env only — NEVER inherit host process.env secrets
         const cleanEnv: Record<string, string> = {
           PATH: process.env.PATH ?? '/usr/bin:/bin',
-          ...(request.env ?? {}),
+          ...(plan.env ?? {}),
         };
 
         const outcome = await new Promise<CommandOutcome>((resolvePromise, reject) => {
@@ -372,7 +372,7 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
           // everything it started; killing the direct child alone left grandchildren holding the
           // output pipes open, and the result waited for them.
           const groupKill = process.platform !== 'win32';
-          const child = spawn(request.command, [...(request.args ?? [])], {
+          const child = spawn(plan.command, [...plan.args], {
             cwd: execCwd,
             env: cleanEnv,
             shell: false,
