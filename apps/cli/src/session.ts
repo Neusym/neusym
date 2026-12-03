@@ -1,5 +1,5 @@
+import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
-import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import {
   SUPPLY_CHAIN_PORT,
   supplyChainInstallCheck,
@@ -16,7 +16,7 @@ import {
   type SecretRefreshSettings,
   type VerifyPackageFn,
 } from '@neusym/loader';
-import { applyDomainSeeds, hasDomainSeeds } from '@neusym/operator';
+import { applyDomainSeeds, createTrustedProducerTokens, hasDomainSeeds, type TaskProducer } from '@neusym/operator';
 import {
   type BusDeliveryFailure,
   type BusDeliveryReport,
@@ -121,8 +121,12 @@ export interface WorkspaceSession {
    * can read (`read` capability); otherwise only the spans recorded while this session was open.
    */
   readSpans(query: Omit<SpanQuery, 'tenantId'>): Promise<readonly SpanRecord[]>;
-  /** Stable per-session producer token registered once for `cli` on `intake@1`, if loaded. */
-  readonly cliProducerToken?: string;
+  /**
+   * The `cli` intake source the session's tasks come from (`admitOrCreateTask`): its token is made
+   * from a CSPRNG and registered on `intake@1` in a tenant the first time a task is admitted there,
+   * so a command that admits nothing writes no registration.
+   */
+  readonly taskProducer: TaskProducer;
   /** Drains and returns any dead-lettered failures collected by automatic background delivery. */
   takeDeliveryFailures?(): readonly BusDeliveryFailure[];
   /**
@@ -162,7 +166,6 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
 
   // Listeners run as events are committed, not only when a command remembers to drain.
   const deliveryIssues: DeliveryIssue[] = [];
-  let cliProducerToken: string | undefined;
   // The loader opens the workspace (lock, kits, packs, drivers with the packs' ports, kernel,
   // connectors) and closes it again on any failure; the CLI chooses the kernel options and wires
   // what only a host knows: supply-chain@1 for the connectors, its producer token, tools and seeds.
@@ -201,13 +204,6 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
     },
     async prepare(session) {
       const { kernel } = session;
-      const intake = kernel.getPort<IntakePort>(INTAKE_PORT);
-      // The registration is kept in the tenant's store, which a session that skips its migrations
-      // must not write: such a session registers when it first admits a task, if ever.
-      if (intake && !options.skipBootMigrations) {
-        cliProducerToken = `cli-${ids.next('token')}`;
-        await intake.registerTrustedProducer(kernel.createContext({ tenantId, actorId: 'cli' }), 'cli', cliProducerToken);
-      }
       const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
       for (const tool of session.connectorItems) {
         tools?.registerTool(tool);
@@ -237,7 +233,9 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
     kitConfigs: loaded.kitConfigs,
     seeds: loaded.seeds,
     spans,
-    ...(cliProducerToken !== undefined ? { cliProducerToken } : {}),
+    // The registration is kept in the tenant's store, so it waits for the first task admitted: a
+    // session that skips its migrations (`neusym migrate`, `neusym db migrate`) never writes it.
+    taskProducer: createTrustedProducerTokens({ newToken: () => randomBytes(24).toString('hex') }).producer('cli'),
     newContext: (opts = {}) =>
       kernel.createContext({
         tenantId,
