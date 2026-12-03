@@ -1128,3 +1128,193 @@ export default {
     });
   });
 });
+
+describe('worker-isolated kits: functions a kit passes to a port reach the provider as functions', () => {
+  const PROBE_SOURCE = `
+let held;
+let releaseHeld;
+export default {
+  manifest,
+  create(handles) {
+    const hub = handles.requirePort('hub@1');
+    const write = (ctx, id) =>
+      handles.storeFor(ctx).commit({ writes: [{ kind: 'put', collection: 'probe_notes', id, data: {} }] }).then(
+        () => 'written',
+        (err) => err.code ?? String(err)
+      );
+    return {
+      ports: {
+        'probe@1': {
+          async wire(ctx) {
+            // A function as an argument of a call without a context...
+            await hub.subscribe(async (first, value) => {
+              if (typeof first === 'string') {
+                if (first === 'in-guard') return write(held, 'from-guard');
+                return { bare: first, caller: handles.callerKitId() };
+              }
+              // ...called with a context, which is issued to this kit: its store takes it.
+              return { value, tenantId: first.tenantId, wrote: await write(first, 'from-callback-' + value), caller: handles.callerKitId() };
+            });
+            // ...and one inside a plain object, of a call with a context.
+            await hub.register(ctx, { name: 'nested', options: { run: async (c, name) => 'ran ' + name + ' for ' + c.tenantId } });
+            return true;
+          },
+          async fireVia(ctx) {
+            const before = handles.callerKitId();
+            const fired = await hub.fire(ctx, 'via');
+            return { before, fired, after: handles.callerKitId() };
+          },
+          async hold(ctx) {
+            held = ctx;
+            await new Promise((resolve) => { releaseHeld = resolve; });
+            return true;
+          },
+          async release() {
+            releaseHeld?.();
+            return true;
+          },
+          async has(ctx, id) {
+            return (await handles.storeFor(ctx).get('probe_notes', id)) != null;
+          },
+          async echo(ctx, value) {
+            return value;
+          },
+        },
+      },
+    };
+  },
+};
+`;
+  type Listener = (...args: unknown[]) => Promise<unknown>;
+  interface Hub {
+    subscribe(listener: Listener): void;
+    register(ctx: RuntimeContext, spec: { name: string; options: { run: Listener } }): boolean;
+    fire(ctx: RuntimeContext, value: string): Promise<unknown[]>;
+    fireBare(ctx: RuntimeContext, value: string): Promise<unknown[]>;
+    runNested(ctx: RuntimeContext): Promise<unknown>;
+    fireWithFunction(ctx: RuntimeContext): Promise<string>;
+  }
+  interface CallbackProbe {
+    wire(ctx: RuntimeContext): Promise<boolean>;
+    fireVia(ctx: RuntimeContext): Promise<{ before: unknown; fired: unknown[]; after: unknown }>;
+    hold(ctx: RuntimeContext): Promise<boolean>;
+    release(ctx: RuntimeContext): Promise<boolean>;
+    has(ctx: RuntimeContext, id: string): Promise<boolean>;
+    echo(ctx: RuntimeContext, value: string): Promise<string>;
+  }
+  const guardSaw: unknown[] = [];
+  /** In process: keeps the functions kits pass it, calls them, and calls them from its guard on `probe.check`. */
+  const hubKit: KitDefinition = {
+    manifest: kitManifest({
+      id: 'hub',
+      provides: ['hub@1'],
+      contributes: [{ point: 'probe.check', kind: 'guard', stage: 'hub-check', phase: 'verify' }],
+    }),
+    contracts: { ports: [{ port: 'hub@1', kind: 'kit', capabilities: [] }] },
+    create() {
+      const listeners: Listener[] = [];
+      let nested: Listener | undefined;
+      const hub: Hub = {
+        subscribe(listener) {
+          assert.equal(typeof listener, 'function');
+          listeners.push(listener);
+        },
+        register(_ctx, spec) {
+          assert.equal(spec.name, 'nested');
+          nested = spec.options.run;
+          return true;
+        },
+        fire: (ctx, value) => Promise.all(listeners.map((l) => l(ctx, value))),
+        fireBare: (_ctx, value) => Promise.all(listeners.map((l) => l(value))),
+        runNested: async (ctx) => nested!(ctx, 'nested'),
+        fireWithFunction: async (ctx) =>
+          listeners[0]!(ctx, () => 'not data').then(
+            () => 'called',
+            (err: unknown) => (err as Error).name
+          ),
+      };
+      return {
+        ports: { 'hub@1': hub },
+        guards: {
+          'hub-check': async () => {
+            for (const listener of listeners) guardSaw.push(await listener('in-guard'));
+            return { decision: 'allow' };
+          },
+        },
+      };
+    },
+  };
+  let a!: RuntimeHandles;
+  const kitA: KitDefinition = {
+    manifest: kitManifest({ id: 'kit-a', requires: ['probe@1'] }),
+    create(handles) {
+      a = handles;
+      return {};
+    },
+  };
+  const callTimeoutMs = 2_000;
+  let fx: IsolateFixture;
+  let probe: CallbackProbe;
+  let hub: Hub;
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE, {
+      manifest: kitManifest({
+        id: 'probe',
+        provides: ['probe@1'],
+        requires: ['hub@1'],
+        collections: [{ name: 'probe_notes', indexes: [] }],
+      }),
+      extraKits: [hubKit, kitA],
+      isolate: { callTimeoutMs },
+    });
+    probe = fx.kernel.requirePort<CallbackProbe>('probe@1');
+    hub = fx.kernel.requirePort<Hub>('hub@1');
+    await probe.wire(fx.ctx());
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it('a function called with a context runs in the isolate with that context issued to the kit', async () => {
+    const ctx = fx.ctx();
+    assert.deepEqual(await hub.fire(ctx, 'v1'), [{ value: 'v1', tenantId: 'tenant-a', wrote: 'written', caller: undefined }]);
+    assert.equal(await probe.has(ctx, 'from-callback-v1'), true);
+    assert.equal(await hub.runNested(ctx), 'ran nested for tenant-a', 'a function inside a plain object crosses too');
+  });
+
+  it('a function called without a context gets its arguments, and its value comes back', async () => {
+    assert.deepEqual(await hub.fireBare(fx.ctx(), 'v2'), [{ bare: 'v2', caller: undefined }]);
+  });
+
+  it('a function the provider calls while handling a call from the kit is not a call to its port', async () => {
+    const seen = await a.requirePort<CallbackProbe>('probe@1').fireVia(fx.ctx());
+    assert.deepEqual(seen, {
+      before: 'kit-a',
+      fired: [{ value: 'via', tenantId: 'tenant-a', wrote: 'written', caller: undefined }],
+      after: 'kit-a',
+    });
+  });
+
+  it("a function called during a guard's Phase 1 cannot write, even through a context held from another call", async () => {
+    const ctx = fx.ctx();
+    const holding = probe.hold(ctx);
+    try {
+      assert.equal((await fx.kernel.runGuards('probe.check', ctx, {})).decision, 'allow');
+      assert.deepEqual(guardSaw, ['PHASE1_WRITE_FORBIDDEN']);
+      assert.equal(await probe.has(ctx, 'from-guard'), false);
+      // Outside the guard, the same function writes through that context.
+      assert.deepEqual(await hub.fireBare(ctx, 'in-guard'), ['written']);
+      assert.equal(await probe.has(ctx, 'from-guard'), true);
+    } finally {
+      await probe.release(ctx);
+      await holding;
+    }
+  });
+
+  it('a call whose arguments cannot be copied to the isolate fails at once, and the isolate keeps running', async () => {
+    assert.equal(await hub.fireWithFunction(fx.ctx()), 'DataCloneError');
+    // Its timer would have stopped the isolate after the call timeout had it been left running.
+    await new Promise((resolve) => setTimeout(resolve, callTimeoutMs + 300));
+    assert.equal(await probe.echo(fx.ctx(), 'still here'), 'still here');
+  });
+});
