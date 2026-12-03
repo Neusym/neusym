@@ -39,6 +39,7 @@ import {
   verifyPackageDigestLockSignature,
   verifyWorkspaceDomainLock,
   verifyWorkspacePackPackages,
+  workspacePackPorts,
   type VerifyPackageFn,
 } from '@neusym/loader';
 import {
@@ -117,6 +118,11 @@ export async function planWorkspaceDir(
     return manifest;
   });
 
+  // The packs come before the drivers: the ports they and their connectors ask for load drivers too,
+  // as they do when the workspace boots.
+  const packManifests = loadWorkspacePackManifests(wsDir, ws.packs, fallbackDirs);
+  await verifyWorkspacePackPackages(packManifests, packageVerifier);
+
   const drivers = selectNeededDriverPorts({
     profile,
     level: ws.level,
@@ -124,6 +130,7 @@ export async function planWorkspaceDir(
     kits,
     bindingOverrides: ws.bindingOverrides,
     ...(ws.observe ? { observe: ws.observe } : {}),
+    packPorts: workspacePackPorts(wsDir, packManifests, fallbackDirs),
     getDriverManifest: (_port, driverSpec) =>
       loadDriverManifestByPackage(driverSpec, wsDir, fallbackDirs),
   });
@@ -163,13 +170,12 @@ export async function planWorkspaceDir(
     ...(packageVerifier ? { verifyPackage: packageVerifier } : {}),
   });
 
-  const packManifests = loadWorkspacePackManifests(wsDir, ws.packs, fallbackDirs);
-  await verifyWorkspacePackPackages(packManifests, packageVerifier);
+  // Each domain section goes to the kits whose manifests say they take it.
   const resolvedDomain = resolveWorkspaceDomain({
     workspaceDir: wsDir,
     workspace: ws,
     packs: packManifests,
-    loadedKitIds: new Set(kits.map((k) => k.id)),
+    kits,
   });
   if (parsedLock) {
     verifyWorkspaceDomainLock(

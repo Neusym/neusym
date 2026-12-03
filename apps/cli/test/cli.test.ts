@@ -158,6 +158,39 @@ describe('@neusym/cli plan command (package-name loading & kernel socket rules)'
     }
   });
 
+  it('lists the drivers a pack and its connectors ask for, as boot loads them', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-cli-pack-ports-'));
+    try {
+      mkdirSync(join(dir, 'packs', 'archive', 'conn'), { recursive: true });
+      writeFileSync(
+        join(dir, 'packs', 'archive', 'pack.json'),
+        JSON.stringify({ id: 'archive', version: '1.0.0', needsPorts: ['blobs@1'], connectors: { store: './conn/index.mjs' }, line: [] })
+      );
+      writeFileSync(
+        join(dir, 'packs', 'archive', 'conn', 'manifest.json'),
+        JSON.stringify({
+          id: 'archive-store',
+          version: '1.0.0',
+          requires: [],
+          optional: ['search-index@1'],
+          network: false,
+          configSchema: { type: 'object', additionalProperties: false, properties: {} },
+        })
+      );
+      writeFileSync(join(dir, 'packs', 'archive', 'conn', 'index.mjs'), 'export default {};\n');
+      writeFileSync(
+        join(dir, 'workspace.json'),
+        JSON.stringify({ level: 'empty', profile: 'test', kits: [], packs: ['./packs/archive/pack.json'] })
+      );
+      const summary = await planWorkspaceDir(dir, repoRoot);
+      // No kit asks for either port: the pack does, and its connector optionally.
+      assert.equal(summary.drivers.blobs, 'blobs-memory');
+      assert.equal(summary.drivers['search-index'], 'search-index-memory');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('Rule 11: rejects misspelled config keys or config for an unloaded kit in workspace.json', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'neusym-cli-cfg-'));
     try {
