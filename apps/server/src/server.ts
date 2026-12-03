@@ -15,16 +15,11 @@ import {
   OPERATIONS_PORT,
   type OperationsPort,
 } from '@neusym/contract-operations';
-import { QUEUE_PORT, type QueueDriver } from '@neusym/contract-queue';
 import {
   type TaskRecord,
   type TasksPort,
 } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import {
-  TASK_QUEUE,
-  taskQueueForRole,
-} from '@neusym/contract-workers';
 import type { Kernel, KernelReadiness } from '@neusym/kernel';
 import {
   isValidSessionId,
@@ -40,10 +35,6 @@ import {
 import {
   createTrustedProducerTokens,
   onboardTenant,
-  runWorkerSweepTick,
-  WorkerSweepState,
-  type WorkerSweepKernel,
-  type WorkerSweepReport,
 } from '@neusym/operator';
 import {
   headerValue,
@@ -69,6 +60,7 @@ import { createKnowledgeRoutes } from './routes/knowledge.js';
 import { createReleaseRoutes } from './routes/releases.js';
 import { createEventRoutes, createEventStreams } from './routes/events.js';
 import { createWebhookReceiver } from './webhooks.js';
+import { createWorkerLoop } from './worker-loop.js';
 import { createClientAddressResolver } from './client-address.js';
 import { PROMETHEUS_CONTENT_TYPE, ServerMetrics } from './metrics.js';
 import { createMemoryRateLimiter, type RateLimitDecision, type ServerRateLimiter } from './rate-limit.js';
@@ -76,31 +68,8 @@ import { createServerIds, serverSystemClock } from './workspace.js';
 
 export { mapDomainError } from './http.js';
 export { signWebhookPayload } from './webhooks.js';
+export { runServerWorkerTick } from './worker-loop.js';
 export * from './options.js';
-
-/**
- * Runs one server worker pass: drains pending cross-process events, fires due timers, sweeps unknown
- * ops & stalled sagas, then runs queued worker jobs. `runWorkerSweepTick` from `@neusym/operator`,
- * which the CLI's `work` runs too; `tasksLeased` is its `jobsLeased` under the name this had.
- */
-export async function runServerWorkerTick(
-  kernel: WorkerSweepKernel,
-  options?: {
-    readonly limit?: number;
-    readonly refill?: boolean;
-    readonly tenantIds?: readonly string[];
-    /** Told when one tenant's sweep fails; the other tenants are still swept. */
-    readonly onTenantError?: (tenantId: string, err: unknown) => void;
-  }
-): Promise<WorkerSweepReport & { readonly tasksLeased: number }> {
-  const report = await runWorkerSweepTick(kernel, {
-    ...(options?.limit !== undefined ? { limit: options.limit } : {}),
-    ...(options?.refill !== undefined ? { refill: options.refill } : {}),
-    ...(options?.tenantIds !== undefined ? { tenantIds: options.tenantIds } : {}),
-    ...(options?.onTenantError !== undefined ? { onTenantError: options.onTenantError } : {}),
-  });
-  return { ...report, tasksLeased: report.jobsLeased };
-}
 
 const DEFAULT_MAX_BODY_BYTES = 1_048_576;
 const DEFAULT_MAX_PROMPT_CHARS = 32_768;
@@ -182,15 +151,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     1,
     options.maxArtifactResponseBytes ?? DEFAULT_MAX_ARTIFACT_RESPONSE_BYTES
   );
-  /** Moves the worker loop's queue wakeups to the current kernel (set while the loop runs). */
-  let followQueues: (() => void) | undefined;
   const useKernel = (next: Kernel): void => {
     if (next === activeKernel) return;
     activeKernel = next;
     // The last /readyz answer was the old kernel's.
     readinessReuse = undefined;
     eventStreams.followCurrentKernel();
-    followQueues?.();
+    workerLoop.followQueues();
   };
   // A reload made outside any request (SIGHUP) moves the streams and queue wakeups at the swap.
   const stopFollowingSwaps = options.workspace?.onSwap?.((next) => useKernel(next.kernel));
@@ -207,6 +174,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const clientAddress = createClientAddressResolver(options.trustedProxies ?? []);
   let inFlightRequests = 0;
   const metrics = new ServerMetrics();
+  const workerLoop = createWorkerLoop({
+    options,
+    leaseKernel: () => leaseKernel(),
+    currentKernel: () => activeKernel,
+    isClosing: () => closing,
+    metrics,
+  });
   const metricsTokenHash =
     options.metricsToken !== undefined && options.metricsToken.trim().length > 0 ? sha256Buf(options.metricsToken.trim()) : undefined;
   /** The route each request matched, for the request counter. */
@@ -217,9 +191,6 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const tenantOf = new WeakMap<IncomingMessage, string>();
   /** Work a request left running past its response (a run past `syncRunWaitMs`): its lease waits for it. */
   const outlivedBy = new WeakMap<IncomingMessage, Promise<unknown>[]>();
-  /** The worker loop: whether it runs, and whether its latest tick failed. */
-  let workerLoopRunning = false;
-  let lastWorkerTickFailed = false;
 
   const checkRateLimit = async (bucketKey: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (!rateLimiter) return;
@@ -280,25 +251,6 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   // ever released.
   const sessionOwners = new Map<string, Map<string, { readonly actorId: string; confirmed: boolean }>>();
 
-  /**
-   * The tenants the worker loop sweeps every tick: configured ones, those of the static tokens and
-   * webhooks, and every tenant seen authenticating since the server started. Every minute (and on
-   * the first tick after the kernel changed, as a reload changes it) the store is scanned for
-   * tenants with events too (the whole log first, then what came since, which other replicas add
-   * too), and that tick sweeps every tenant found so far. So an UNKNOWN operation or a stalled saga
-   * left by a crash is settled after a restart without waiting for its tenant to make a request (an
-   * OIDC-only deployment names none at start), and a tenant no request names costs one sweep a
-   * minute. The state also times the worker loop's queue prunes (`workerLoop.pruneCompleted`).
-   */
-  const sweepState = new WorkerSweepState({
-    clock: { nowMs: () => performance.now() },
-    tenantIds: [
-      ...Object.values(options.tokens ?? {}).map((p) => p.tenantId),
-      ...Object.values(options.webhooks ?? {}).map((w) => w.tenantId),
-      ...(options.workerLoop?.tenantIds ?? []),
-    ],
-    ...(options.workerLoop?.pruneCompleted ? { pruneCompleted: options.workerLoop.pruneCompleted } : {}),
-  });
 
   // ---- readiness (`GET /readyz`) and metrics (`GET /metrics`) ----
   const readinessTimeoutMs = Math.max(1, options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS);
@@ -332,8 +284,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       fail('kernel', 'KERNEL_NOT_RUNNING', 'The kernel is not booted, or is stopping.');
     }
     if (options.workerLoop?.enabled) {
-      if (!workerLoopRunning) fail('worker', 'WORKER_LOOP_STOPPED', 'The worker loop is not running.');
-      else if (lastWorkerTickFailed) fail('worker', 'WORKER_TICK_FAILED', 'The latest worker loop tick failed.');
+      if (!workerLoop.running) fail('worker', 'WORKER_LOOP_STOPPED', 'The worker loop is not running.');
+      else if (workerLoop.lastTickFailed) fail('worker', 'WORKER_TICK_FAILED', 'The latest worker loop tick failed.');
       else checks.worker = 'ok';
     }
     const answer: ReadinessAnswer = { ready: failures.length === 0, checks, failures };
@@ -371,7 +323,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       const operations = kernel.getPort<OperationsPort>(OPERATIONS_PORT);
       if (!operations) return undefined;
       let total = 0;
-      for (const tenantId of sweepState.activeTenantIds().slice(0, OPERATIONS_UNKNOWN_MAX_TENANTS)) {
+      for (const tenantId of workerLoop.sweepState.activeTenantIds().slice(0, OPERATIONS_UNKNOWN_MAX_TENANTS)) {
         try {
           const ctx = kernel.createContext({ tenantId, actorId: 'system:metrics' });
           total += (await operations.listOperations(ctx, { status: 'UNKNOWN' })).length;
@@ -436,7 +388,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     if (!matched) {
       throw new HttpError(401, 'UNAUTHORIZED', 'Invalid Bearer token.');
     }
-    sweepState.addTenant(matched.tenantId);
+    workerLoop.sweepState.addTenant(matched.tenantId);
     tenantOf.set(req, matched.tenantId);
     return matched;
   };
@@ -922,9 +874,6 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   server.requestTimeout = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   server.keepAliveTimeout = options.keepAliveTimeoutMs ?? DEFAULT_KEEP_ALIVE_TIMEOUT_MS;
 
-  let workerTimer: ReturnType<typeof setTimeout> | undefined;
-  let workerTickInFlight: Promise<void> | undefined;
-  const queueUnsubscribes: (() => void)[] = [];
 
   return {
     server,
@@ -933,141 +882,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         server.once('error', reject);
         server.listen(port, host, () => {
           server.removeListener('error', reject);
-          if (options.workerLoop?.enabled && !closing && workerTimer === undefined) {
-            const explicitInterval = options.workerLoop.intervalMs;
-            const minIntervalMs = Math.max(
-              10,
-              Math.floor(options.workerLoop.minIntervalMs ?? (explicitInterval !== undefined ? Math.min(50, explicitInterval) : 50))
-            );
-            const maxIntervalMs = Math.max(
-              minIntervalMs,
-              Math.floor(options.workerLoop.maxIntervalMs ?? (explicitInterval ?? 2000))
-            );
-            const refill = options.workerLoop.refill ?? true;
-            const limit = options.workerLoop.limit;
-            const onError = options.workerLoop.onError;
-
-            let currentBackoffMs = minIntervalMs;
-            let wakeRequested = false;
-
-            const scheduleNext = (delayMs: number) => {
-              if (closing) return;
-              if (workerTimer !== undefined) clearTimeout(workerTimer);
-              workerTimer = setTimeout(runTick, delayMs);
-              workerTimer.unref?.();
-            };
-
-            const runTick = () => {
-              if (closing) return;
-              if (workerTickInFlight) {
-                wakeRequested = true;
-                return;
-              }
-              // The tick runs on one kernel to its end, which a reload closes only after it.
-              let tickLease: { readonly kernel: Kernel; release(): void };
-              try {
-                tickLease = leaseKernel();
-              } catch (err) {
-                // No kernel to lease (the workspace was closed before the server): try again later.
-                lastWorkerTickFailed = true;
-                onError?.(err);
-                currentBackoffMs = Math.min(maxIntervalMs, currentBackoffMs * 2);
-                scheduleNext(currentBackoffMs);
-                return;
-              }
-              wakeRequested = false;
-              const tickStartedMs = performance.now();
-              const tickEnded = (failed: boolean): void => {
-                lastWorkerTickFailed = failed;
-                metrics.observeWorkerTick((performance.now() - tickStartedMs) / 1000, failed);
-              };
-              workerTickInFlight = runWorkerSweepTick(tickLease.kernel, {
-                state: sweepState,
-                refill,
-                ...(limit !== undefined ? { limit } : {}),
-                ...(onError !== undefined
-                  ? {
-                      onTenantError: (tenantId: string, err: unknown) =>
-                        onError(Object.assign(new Error(`sweep of tenant "${tenantId}" failed: ${err instanceof Error ? err.message : String(err)}`), { cause: err, tenantId })),
-                      // The tick sweeps the tenants it knows; the next one scans again.
-                      onTenantScanError: (err: unknown) => {
-                        if (!closing) {
-                          onError(
-                            Object.assign(new Error(`finding the tenants in the store failed: ${err instanceof Error ? err.message : String(err)}`), { cause: err })
-                          );
-                        }
-                      },
-                    }
-                  : {}),
-              })
-                .then((res) => {
-                  tickEnded(false);
-                  if (res.pruned?.error !== undefined) {
-                    const err = res.pruned.error;
-                    onError?.(Object.assign(new Error(`pruning closed queue jobs failed: ${err instanceof Error ? err.message : String(err)}`), { cause: err }));
-                  } else if (res.pruned?.unsupported) {
-                    onError?.(new Error(`the bound ${QUEUE_PORT} driver cannot prune closed jobs (workerLoop.pruneCompleted).`));
-                  }
-                  if (res.didWork || wakeRequested) {
-                    currentBackoffMs = minIntervalMs;
-                    scheduleNext(wakeRequested ? 0 : minIntervalMs);
-                  } else {
-                    currentBackoffMs = Math.min(maxIntervalMs, currentBackoffMs * 2);
-                    scheduleNext(currentBackoffMs);
-                  }
-                })
-                .catch((err) => {
-                  tickEnded(true);
-                  onError?.(err);
-                  currentBackoffMs = Math.min(maxIntervalMs, currentBackoffMs * 2);
-                  scheduleNext(currentBackoffMs);
-                })
-                .finally(() => {
-                  tickLease.release();
-                  workerTickInFlight = undefined;
-                });
-            };
-
-            // Queue notifications wake the loop at once. A reload swaps the kernel and closes the
-            // old one's queue, so the subscriptions follow whichever kernel is current.
-            let subscribedQueue: QueueDriver | undefined;
-            followQueues = () => {
-              const queueDriver = activeKernel.getPort<QueueDriver>(QUEUE_PORT);
-              if (closing || queueDriver === subscribedQueue) return;
-              for (const unsub of queueUnsubscribes.splice(0)) {
-                try {
-                  unsub();
-                } catch {
-                  // The retired kernel's queue may already be closed.
-                }
-              }
-              subscribedQueue = queueDriver;
-              if (!queueDriver?.subscribe) return;
-              const watchedQueues = [
-                TASK_QUEUE,
-                ...new Set((options.queueRoles ?? []).filter((r) => r.length > 0)).values(),
-              ].map((q, idx) => (idx === 0 ? q : taskQueueForRole(q)));
-              for (const qName of watchedQueues) {
-                queueUnsubscribes.push(
-                  queueDriver.subscribe(qName, () => {
-                    if (closing) return;
-                    currentBackoffMs = minIntervalMs;
-                    if (workerTickInFlight) {
-                      wakeRequested = true;
-                    } else {
-                      scheduleNext(0);
-                    }
-                  })
-                );
-              }
-              // Work queued while no subscription listened is picked up now.
-              if (subscribedQueue !== undefined && !workerTickInFlight) scheduleNext(0);
-            };
-            followQueues();
-
-            workerLoopRunning = true;
-            scheduleNext(minIntervalMs);
-          }
+          workerLoop.start();
           const addr = server.address() as { address: string; port: number };
           resolvePromise({
             host: addr.address,
@@ -1085,25 +900,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     },
     async close() {
       closing = true;
-      workerLoopRunning = false;
       // From now on /readyz says so, not the answer it gave a moment ago.
       readinessReuse = undefined;
       stopFollowingSwaps?.();
-      for (const unsub of queueUnsubscribes.splice(0)) {
-        try {
-          unsub();
-        } catch {
-          // Ignore unsubscribe errors on shutdown.
-        }
-      }
       eventStreams.closeAll();
-      if (workerTimer !== undefined) {
-        clearTimeout(workerTimer);
-        workerTimer = undefined;
-      }
-      if (workerTickInFlight !== undefined) {
-        await workerTickInFlight;
-      }
+      await workerLoop.stop();
       return new Promise<void>((resolvePromise, reject) => {
         if (!server.listening) {
           resolvePromise();
