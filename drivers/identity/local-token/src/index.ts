@@ -16,6 +16,11 @@ export const LOCAL_TOKEN_IDENTITY_MANIFEST: DriverManifest = driverJson as Drive
 
 const DEFAULT_REPLAY_WINDOW_MS = 300_000;
 const MAX_REPLAY_ENTRIES = 10_000;
+/**
+ * Longer bearer tokens are refused before any comparison: each one is hashed once per registered
+ * token, so the length a caller sends would otherwise set the work. The same bound as identity-oidc.
+ */
+const MAX_TOKEN_CHARS = 16_384;
 
 function sha256Buf(text: string): Buffer {
   return createHash('sha256').update(text, 'utf8').digest();
@@ -70,6 +75,9 @@ export function createLocalTokenIdentityDriver(options: LocalTokenIdentityOption
     async verifyBearer(token: string): Promise<BearerAuthResult> {
       if (typeof token !== 'string' || token.length === 0) {
         return { authenticated: false, code: 'UNAUTHORIZED', reason: 'Missing Bearer token.' };
+      }
+      if (token.length > MAX_TOKEN_CHARS) {
+        return { authenticated: false, code: 'UNAUTHORIZED', reason: 'Bearer token is too long.' };
       }
       // Scan every registered token so comparison timing does not leak which position matched.
       let matched: IdentityPrincipal | undefined;

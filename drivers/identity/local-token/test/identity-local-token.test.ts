@@ -136,4 +136,13 @@ describe('@neusym/driver-identity-local-token (identity@1 contract + secrets wir
     // Signing helpers refuse to produce an ambiguous signature.
     assert.throws(() => signLocalWebhookPayload('k', ts, body, { source: 'crm', eventId: 'a.b' }), /must not contain/);
   });
+
+  it('refuses a bearer token longer than 16 384 characters before comparing it', async () => {
+    const long = 'x'.repeat(16_385);
+    const identity = createLocalTokenIdentityDriver({ tokens: { [long]: { tenantId: 't1', actorId: 'a', roles: [] } } });
+    assert.deepEqual(await identity.verifyBearer(long), { authenticated: false, code: 'UNAUTHORIZED', reason: 'Bearer token is too long.' });
+    const atBound = 'y'.repeat(16_384);
+    const bounded = createLocalTokenIdentityDriver({ tokens: { [atBound]: { tenantId: 't1', actorId: 'a', roles: [] } } });
+    assert.equal((await bounded.verifyBearer(atBound)).authenticated, true);
+  });
 });
