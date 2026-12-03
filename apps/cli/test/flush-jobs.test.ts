@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -8,9 +8,11 @@ import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { openWorkspace } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
+// memory-consolidation, the kit whose handler defers a job here, is Enterprise: the open-source tree has none.
+const hasMemoryConsolidation = existsSync(join(repoRoot, 'kits/knowledge/memory-consolidation/src'));
 
 describe('@neusym/cli flushEvents (work handlers deferred)', () => {
-  it('runs the kit jobs handlers deferred before a command returns, and never a task', async () => {
+  it('runs the kit jobs handlers deferred before a command returns, and never a task', { skip: !hasMemoryConsolidation && 'EE memory-consolidation kit not present in OSS checkout' }, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'neusym-cli-flush-jobs-'));
     const kits = [
       'intake',

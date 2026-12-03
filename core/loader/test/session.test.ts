@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -16,6 +16,9 @@ import {
 } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
+// supply-chain is Enterprise: the open-source tree has none, so there the workspace loads without it
+// and no connector is vetted.
+const hasSupplyChain = existsSync(join(repoRoot, 'kits/safety/supply-chain/src'));
 
 interface ConnectorItem {
   readonly name: string;
@@ -24,7 +27,7 @@ interface ConnectorItem {
 
 /**
  * A workspace on the `test` profile with two kits from this repository (ontology, which takes the
- * workspace's domain.ontology, and supply-chain, which provides supply-chain@1), a kit whose start
+ * workspace's domain.ontology, and supply-chain, which provides supply-chain@1, where the tree has it), a kit whose start
  * throws when its config says so, a driver on an extra port that counts how often it is closed, and a
  * pack with one connector.
  */
@@ -94,7 +97,7 @@ function workspaceFixture(kitConfigs: Record<string, Record<string, unknown>> = 
     JSON.stringify({
       level: 'review',
       profile: 'test',
-      kits: ['@neusym/kit-ontology', '@neusym/kit-supply-chain', '@test/kit-boom'],
+      kits: ['@neusym/kit-ontology', ...(hasSupplyChain ? ['@neusym/kit-supply-chain'] : []), '@test/kit-boom'],
       packs: ['./packs/p/pack.json'],
       domain: { ontology: { terms: [{ canonical: 'Invoice' }] } },
       bindingOverrides: { counter: { driver: '@test/driver-counter', config: {}, secrets: {} } },
@@ -147,8 +150,9 @@ describe('openWorkspaceSession: one way for a host to open a workspace', () => {
       assert.equal(prepared, 1);
       // The workspace's domain section reached the kit that takes it.
       assert.deepEqual(session.kitConfigs.ontology, { terms: [{ canonical: 'Invoice' }] });
-      // The connector was vetted through the booted kernel (supply-chain@1) and got its runtime values.
-      assert.deepEqual(vetted.map((pkg) => `${pkg.kind}:${pkg.packageName}`), ['connector:echo']);
+      // The connector was vetted through the booted kernel (supply-chain@1, where it is loaded) and got
+      // its runtime values.
+      assert.deepEqual(vetted.map((pkg) => `${pkg.kind}:${pkg.packageName}`), hasSupplyChain ? ['connector:echo'] : []);
       assert.deepEqual(session.connectorItems, [{ name: 'echo', runtimeKeys: ['fixed', 'level', 'workspaceDir'] }]);
       assert.ok(session.drivers.drivers.has('counter'));
 

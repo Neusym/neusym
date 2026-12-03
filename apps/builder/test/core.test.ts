@@ -33,7 +33,8 @@ describe('kit catalog', () => {
     // EE kits are not in the open-source checkout; there, every kit must read as open source.
     const policyEngine = catalog.byId('policy-engine');
     if (policyEngine) assert.equal(policyEngine.edition, 'ee');
-    else assert.deepEqual(catalog.kits.filter((k) => k.edition !== 'oss').map((k) => k.id), []);
+    // (The example kit is no edition's package: it is checked above.)
+    else assert.deepEqual(catalog.kits.filter((k) => kitDirs.includes(k.id) && k.edition !== 'oss').map((k) => k.id), []);
     assert.deepEqual(catalog.byId('worker-pool')!.grants, ['contextIssuer']);
     assert.deepEqual(catalog.byId('tenancy')!.grants, ['systemStore']);
     assert.equal(catalog.bySpec('@neusym/kit-budget@0.1.0')?.id, 'budget');
