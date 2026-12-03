@@ -85,6 +85,19 @@ export const HALT_TOKENS_RESERVED = 'TOKENS_RESERVED' as const;
 export const BUDGET_HALT_CODE_PREFIX = 'BUDGET_' as const;
 export const HALT_BUDGET_DURATION_EXCEEDED = 'BUDGET_DURATION_EXCEEDED' as const;
 export const HALT_BUDGET_VELOCITY_EXCEEDED = 'BUDGET_VELOCITY_EXCEEDED' as const;
+export const HALT_BUDGET_STEPS_EXCEEDED = 'BUDGET_STEPS_EXCEEDED' as const;
+export const HALT_BUDGET_ACTIONS_EXCEEDED = 'BUDGET_ACTIONS_EXCEEDED' as const;
+export const HALT_BUDGET_TOKENS_EXCEEDED = 'BUDGET_TOKENS_EXCEEDED' as const;
+export const HALT_BUDGET_COST_EXCEEDED = 'BUDGET_COST_EXCEEDED' as const;
+/** A model call whose price the provider cannot tell, on a scope with a cost limit: refused, never run unmetered. */
+export const HALT_BUDGET_COST_UNPRICED = 'BUDGET_COST_UNPRICED' as const;
+/**
+ * A `delegation.spawn` refused because the parent's scope has spent one of its limits: no sub-task
+ * starts on an exhausted budget.
+ */
+export const CODE_BUDGET_EXCEEDED = 'BUDGET_EXCEEDED' as const;
+/** A reservation naming a run claim the provider cannot check (no `tasks@1`): refused, never skipped. */
+export const CODE_FENCE_UNVERIFIABLE = 'FENCE_UNVERIFIABLE' as const;
 
 export interface BudgetLimits {
   maxSteps?: number;
