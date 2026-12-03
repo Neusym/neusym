@@ -3,7 +3,7 @@
 Every built extension point and event is owned by its contract package.
 
 <!-- BEGIN:AUTO:CONTRACTS_CATALOG -->
-> **Inventory:** **66** contract packages (all `Apache-2.0`): **15** driver port contracts, **48** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`.
+> **Inventory:** **67** contract packages (all `Apache-2.0`): **15** driver port contracts, **49** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`.
 
 | Contract | Port | Kind | Rules | Owned Points | Owned Events | Suite |
 |---|---|---|---|---|---|---|
@@ -50,6 +50,7 @@ Every built extension point and event is owned by its contract package.
 | [`proposals`](./proposals/README.md) | `proposals@1` | `kit` | — | — | `proposal.changed` | Yes |
 | [`queue`](./queue/README.md) | `queue@1` | `driver` | — | — | — | Yes |
 | [`reasoner`](./reasoner/README.md) | `reasoner@1` | `kit` | — | — | — | Yes |
+| [`redactor`](./redactor/README.md) | `redactor@1` | `kit` | — | — | — | Yes |
 | [`releases`](./releases/README.md) | `releases@1` | `kit` | — | — | `release.changed` | Yes |
 | [`retrieval`](./retrieval/README.md) | `retrieval@1` | `kit` | `Z11`, `Z12` | `retrieval.search` | — | Yes |
 | [`reversibility`](./reversibility/README.md) | `reversibility@1` | `kit` | — | — | `reversibility.evaluated` | Yes |

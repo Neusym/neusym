@@ -91,7 +91,7 @@ Then the concepts ([Architecture](./docs/concepts/architecture.md) · [Authority
 ```text
 neusym/
 ├── core/        sdk · kernel · loader · operator · testkit   thin runtime; names no kit or product
-├── contracts/   <port>/ · levels/ · points/ · events/        66 open contract packages (Apache-2.0)
+├── contracts/   <port>/ · levels/ · points/ · events/        67 open contract packages (Apache-2.0)
 ├── libs/        <name>/ (@neusym/lib-<name>)                 7 shared libraries: code that kits, drivers and apps import (contracts never do)
 ├── drivers/     <port>/<driver>/                             27 drivers across 15 driver ports
 ├── kits/        <section>/<kit-id>/                          43 kits in 8 sections:
@@ -150,7 +150,7 @@ An environment for a real domain lives in its own repository and uses Neusym as 
 
 ## Licensing & Open-Core Editions
 
-Every package is either open source or Enterprise: **154** open source (`Apache-2.0`) and **30** Enterprise (`LICENSE-EE`), besides 3 private examples and test scenarios that are not published. CI keeps the line clean: no open-source package depends on an Enterprise one (`npm run check:licensing`). [Open-Core Editions](./docs/guides/open-core-editions.md) lists every package.
+Every package is either open source or Enterprise: **155** open source (`Apache-2.0`) and **30** Enterprise (`LICENSE-EE`), besides 3 private examples and test scenarios that are not published. CI keeps the line clean: no open-source package depends on an Enterprise one (`npm run check:licensing`). [Open-Core Editions](./docs/guides/open-core-editions.md) lists every package.
 
 - **Open source (`Apache-2.0`, [LICENSE](./LICENSE)):** the core packages, every contract, the shared libraries, the schemas, the CLI, the server, the terminal UI, the environment builder, the `test` and `local` profiles with their drivers, the kits for every level from `review` to `commit`, and both examples.
 - **Enterprise Edition (commercial, `LICENSE-EE`):** the `self-host` profile and its production drivers (Postgres, S3, OpenBao, OIDC, OpenTelemetry, webhook notifier, A2A over HTTP, and Firecracker in preview: its launcher does not start VMs yet), and kits for automated improvement (`proposals`, `release-manager`, `memory-consolidation`), governance and cross-system work (`policy-engine`, `supply-chain`, `saga`, `a2a-bridge`, `event-router`), richer knowledge (`knowledge-graph`, `search-graph`, `lineage`, `digital-twin`), reasoning (`reasoner`, `solver`, `simulation`), models (`model-router`, `model-registry`) and `browser-agent` (which runs a browser driver you provide, such as the Playwright one in `deploy/browser-driver`; its bundled driver is a stand-in that loads no page).

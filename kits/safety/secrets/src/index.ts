@@ -1,4 +1,5 @@
 import { EXECUTOR_POINTS } from '@neusym/contract-executor';
+import { REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
   SECRETS_CONTRACT,
   SECRETS_PORT,
@@ -67,7 +68,7 @@ const BUILT_IN_SECRET_PATTERNS: readonly RegExp[] = [
 export const secretsKit: KitDefinition = {
   manifest: SECRETS_KIT,
   contracts: {
-    ports: [SECRETS_CONTRACT, VAULT_CONTRACT],
+    ports: [SECRETS_CONTRACT, REDACTOR_CONTRACT, VAULT_CONTRACT],
     points: [...EXECUTOR_POINTS, ...TASKS_POINTS],
   },
   create(handles, config) {
@@ -429,8 +430,19 @@ export const secretsKit: KitDefinition = {
       containsSecret: (ctx, text) => containsSecretFor(ctx, handles.storeFor(ctx).tenantId, text),
     };
 
+    /**
+     * The redaction members alone, over the same values: what a kit that only scrubs or checks text
+     * gets, without the members that lease, release or register credentials.
+     */
+    const redactorPort: RedactorPort = {
+      warmTenant: (ctx) => warmTenant(ctx),
+      redactText: secretsPort.redactText,
+      redactValue: secretsPort.redactValue,
+      containsSecret: secretsPort.containsSecret,
+    };
+
     return {
-      ports: { [SECRETS_PORT]: secretsPort },
+      ports: { [SECRETS_PORT]: secretsPort, [REDACTOR_PORT]: redactorPort },
       filters: {
         'secret-redact': async (ctx, _input, items: readonly ContextItem[]) => {
           await warmTenant(ctx);

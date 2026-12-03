@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_OUTPUT_RELEASE } from '@neusym/contract-tasks';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { buildRedactorContractCases, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { buildSecretsContractCases, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
@@ -35,6 +36,25 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     };
   })) {
     it(`contract: ${tc.name}`, () => tc.run());
+  }
+
+  for (const tc of buildRedactorContractCases(async () => {
+    const h = await bootKitInIsolation(secretsKit, {
+      driverDefinitions: drivers(),
+      runtimeOverrides: { vault: { env: { API_TOKEN: 'sk-test-999' } } },
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    // A static ref the tenant registered: warming the tenant leases it, so the redactor knows its value.
+    await h.kernel.requirePort<SecretsPort>(SECRETS_PORT).registerRef(ctx, { id: 'ref-1', target: 'api-a', vaultKey: 'API_TOKEN' });
+    return {
+      redactor: h.kernel.requirePort<RedactorPort>(REDACTOR_PORT),
+      ctx,
+      otherTenantCtx: h.kernel.createContext({ tenantId: 't2' }),
+      expectedSecret: 'sk-test-999',
+      cleanup: () => h.stop(),
+    };
+  })) {
+    it(`redactor@1 contract: ${tc.name}`, () => tc.run());
   }
 
   it('review #11: with allowedVaultKeys set, refs may name only those vault keys', async () => {

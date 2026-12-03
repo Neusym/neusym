@@ -44,14 +44,14 @@ Package names are `@neusym/driver-<id>` for drivers, `@neusym/kit-<id>` for kits
 | Layer | Total | Open Source (`Apache-2.0`) | Enterprise Edition (Commercial) | Private |
 |---|---:|---:|---:|---:|
 | **Core (`core/*`)** | **5** | **5** (`@neusym/kernel`, `@neusym/loader`, `@neusym/operator`, `@neusym/sdk`, `@neusym/testkit`) | 0 | 0 |
-| **Contracts (`contracts/*`)** | **66** | **66** | 0 | 0 |
+| **Contracts (`contracts/*`)** | **67** | **67** | 0 | 0 |
 | **Libs (`libs/*`)** | **7** | **7** | 0 | 0 |
 | **Apps (`apps/*`)** | **5** | **5** (`@neusym/builder`, `@neusym/cli`, `neusym`, `@neusym/server`, `@neusym/tui`) | 0 | 0 |
 | **Profiles (`profiles*`)** | **2** | **1** (`@neusym/profiles`) | **1** (`@neusym/profiles-ee`) | 0 |
 | **Drivers (`drivers/*/*`)** | **38** | **27** | **11** | 0 |
 | **Kits (`kits/*/*`)** | **61** | **43** | **18** | 0 |
 | **Examples & Scenarios** | **3** | 0 | 0 | **3** (`@neusym/example-connector-demo`, `@neusym/example-status-report`, `@neusym/scenarios`) |
-| **Total** | **187** | **154** | **30** | **3** |
+| **Total** | **188** | **155** | **30** | **3** |
 <!-- END:AUTO:EDITIONS_BREAKDOWN -->
 
 ## What the open-source edition contains
