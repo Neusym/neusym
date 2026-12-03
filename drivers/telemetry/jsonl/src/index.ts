@@ -1,7 +1,8 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readSync } from 'node:fs';
+import { appendFileSync, mkdirSync, promises as fsp } from 'node:fs';
 import { dirname } from 'node:path';
 import {
   selectSpans,
+  spanMatches,
   TELEMETRY_CONTRACT,
   type CostRecord,
   type SpanQuery,
@@ -18,9 +19,16 @@ export interface JsonlTelemetryOptions {
   file: string;
   /** Bytes read at a time when reading spans back (default 1 MiB). */
   readChunkBytes?: number;
+  /** A line longer than this many characters is skipped when reading back, unread (default 4 Mi). */
+  maxLineChars?: number;
 }
 
 const DEFAULT_READ_CHUNK_BYTES = 1_048_576;
+const DEFAULT_MAX_LINE_CHARS = 4 * 1_048_576;
+
+function isMissing(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === 'ENOENT';
+}
 
 export class JsonlTelemetry implements TelemetryDriver {
   constructor(private readonly options: JsonlTelemetryOptions) {
@@ -39,10 +47,22 @@ export class JsonlTelemetry implements TelemetryDriver {
     this.append({ kind: 'cost', ...cost });
   }
 
-  /** Reads the spans this file holds (written by any process) back; a torn or foreign line is skipped. */
-  readSpans(query: SpanQuery): readonly TelemetrySpan[] {
-    if (!existsSync(this.options.file)) return [];
-    const spans: TelemetrySpan[] = [];
+  /**
+   * Reads the spans this file holds (written by any process) back; a torn or foreign line is
+   * skipped, and so is a line longer than `maxLineChars`. Only the spans the query matches are kept
+   * while reading (with a limit, about twice that many), so memory follows the answer, not the file.
+   */
+  async readSpans(query: SpanQuery): Promise<readonly TelemetrySpan[]> {
+    let handle: Awaited<ReturnType<typeof fsp.open>>;
+    try {
+      handle = await fsp.open(this.options.file, 'r');
+    } catch (err) {
+      if (isMissing(err)) return [];
+      throw err;
+    }
+    const limit = query.limit === undefined ? undefined : Math.max(0, query.limit);
+    const maxLineChars = Math.max(1, this.options.maxLineChars ?? DEFAULT_MAX_LINE_CHARS);
+    let spans: TelemetrySpan[] = [];
     const take = (line: string): void => {
       if (line.trim() === '') return;
       let record: unknown;
@@ -54,24 +74,45 @@ export class JsonlTelemetry implements TelemetryDriver {
       if (record === null || typeof record !== 'object' || (record as { kind?: unknown }).kind !== 'span') return;
       const { kind: _kind, ...span } = record as { kind: string } & TelemetrySpan;
       if (typeof span.spanId !== 'string' || typeof span.tenantId !== 'string') return;
+      if (!spanMatches(span, query)) return;
       spans.push(span);
+      // The earliest `limit` by start time: past twice that, keep those (in order, so ties still
+      // fall in file order) and drop the rest.
+      if (limit !== undefined && spans.length > Math.max(64, 2 * limit)) spans = selectSpans(spans, query);
     };
     // review #42: read line by line in chunks, never the whole file as one string (V8 caps a string
     // near 512 MiB, which a long-lived local log reaches). The decoder keeps a UTF-8 character split
-    // across two chunks whole.
-    const fd = openSync(this.options.file, 'r');
+    // across two chunks whole. A line that grows past maxLineChars without ending (a corrupt or
+    // foreign file) is dropped as it is read, up to its newline, so it never fills memory either.
     try {
       const decoder = new TextDecoder('utf-8');
       const chunk = Buffer.allocUnsafe(Math.max(1, this.options.readChunkBytes ?? DEFAULT_READ_CHUNK_BYTES));
       let carry = '';
-      for (let n = readSync(fd, chunk, 0, chunk.length, null); n > 0; n = readSync(fd, chunk, 0, chunk.length, null)) {
-        const lines = (carry + decoder.decode(chunk.subarray(0, n), { stream: true })).split('\n');
-        carry = lines.pop() ?? '';
-        for (const line of lines) take(line);
+      let skipping = false;
+      const feed = (text: string): void => {
+        let start = 0;
+        for (let nl = text.indexOf('\n'); nl !== -1; nl = text.indexOf('\n', start)) {
+          if (!skipping && carry.length + (nl - start) <= maxLineChars) take(carry + text.slice(start, nl));
+          carry = '';
+          skipping = false;
+          start = nl + 1;
+        }
+        if (skipping) return;
+        carry += text.slice(start);
+        if (carry.length > maxLineChars) {
+          carry = '';
+          skipping = true;
+        }
+      };
+      for (;;) {
+        const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+        if (bytesRead === 0) break;
+        feed(decoder.decode(chunk.subarray(0, bytesRead), { stream: true }));
       }
-      take(carry + decoder.decode());
+      feed(decoder.decode());
+      if (!skipping) take(carry); // a last line without its newline (feed bounded its length)
     } finally {
-      closeSync(fd);
+      await handle.close();
     }
     return selectSpans(spans, query);
   }
