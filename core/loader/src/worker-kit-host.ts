@@ -44,7 +44,12 @@ export interface WorkerKitIsolateOptions {
 }
 
 interface ActiveCallFrame {
-  readonly ctx: RuntimeContext;
+  /**
+   * The context the host issued for the call. Absent for a call that hands the kit none (a function
+   * the kit passed to a port, called back without a context first): its token then names the call's
+   * frame only, never a context, so no work can be done in its name.
+   */
+  readonly ctx?: RuntimeContext;
   readonly guardStore?: ReadOnlyTenantStoreView;
   /**
    * The guard being evaluated when the call went out to the isolate, and the delivery depth it went
@@ -139,6 +144,75 @@ function narrowedContext(issued: RuntimeContext, passed: PassedContextFields | u
 
 function contextNotIssued(message: string): Error {
   return Object.assign(new Error(message), { code: 'CONTEXT_NOT_ISSUED' });
+}
+
+/**
+ * Whether a function's first argument is a context, so the call back to the isolate issues it to the
+ * kit as one. Only the shape is read here: the kernel checks the context's binding wherever the kit
+ * uses it (its store, a port, a span).
+ */
+function isRuntimeContext(value: unknown): value is RuntimeContext {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as Partial<RuntimeContext>).tenantId === 'string' &&
+    typeof (value as Partial<RuntimeContext>).traceId === 'string' &&
+    typeof (value as Partial<RuntimeContext>).nowMs === 'function'
+  );
+}
+
+/** Whether `value` is an array or a plain object, as a structured clone makes them. */
+function isPlainContainer(value: unknown): value is Record<PropertyKey, unknown> {
+  if (Array.isArray(value)) return true;
+  if (value === null || typeof value !== 'object') return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/** The most functions one call from the isolate may pass. */
+const MAX_CALLBACKS_PER_CALL = 64;
+/** The longest path to one: the argument, then up to 8 levels of plain objects or arrays (`MAX_CALLBACK_DEPTH` in worker-kit-entry.ts). */
+const MAX_CALLBACK_PATH = 9;
+
+/**
+ * Puts a stand-in function (`standIn(id)`) where the kit passed a function in `args`. `args` is the
+ * copy the isolate sent, holding `null` there, and `refs` names each place by its path. Every step of
+ * a path must be an own property of a plain object or an array in that copy, and the place must hold
+ * `null`, so a reference reaches nothing but the copy itself (no prototype, no object of the host's).
+ */
+function placeCallbacks(
+  args: unknown[],
+  refs: unknown,
+  standIn: (id: number) => (...a: unknown[]) => unknown,
+  kitId: string
+): unknown[] {
+  if (refs === undefined) return args;
+  const malformed = () => new Error(`Isolated kit "${kitId}" sent a malformed reference to a function it passed.`);
+  if (!Array.isArray(refs)) throw malformed();
+  if (refs.length > MAX_CALLBACKS_PER_CALL) {
+    throw new Error(`Isolated kit "${kitId}" passed ${refs.length} functions in one call; at most ${MAX_CALLBACKS_PER_CALL} cross.`);
+  }
+  for (const ref of refs as unknown[]) {
+    const path: unknown = (ref as { path?: unknown } | null)?.path;
+    const id: unknown = (ref as { id?: unknown } | null)?.id;
+    if (!Array.isArray(path) || path.length === 0 || path.length > MAX_CALLBACK_PATH) throw malformed();
+    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) throw malformed();
+    let node: unknown = args;
+    for (let i = 0; i < path.length; i++) {
+      const key: unknown = path[i];
+      if (typeof key !== 'string' && !(typeof key === 'number' && Number.isSafeInteger(key) && key >= 0)) throw malformed();
+      if (!isPlainContainer(node) || !Object.hasOwn(node, key)) throw malformed();
+      const slot = Object.getOwnPropertyDescriptor(node, key);
+      if (slot === undefined || !('value' in slot)) throw malformed();
+      if (i < path.length - 1) {
+        node = slot.value;
+      } else {
+        if (slot.value !== null) throw malformed();
+        Object.defineProperty(node, key, { value: standIn(id), writable: true, enumerable: true, configurable: true });
+      }
+    }
+  }
+  return args;
 }
 
 interface WorkerInitShape {
@@ -352,10 +426,11 @@ export function createWorkerIsolatedKitDefinition(
             scope = activeCalls.get(String(msg.scopeToken));
             if (!scope) throw contextNotIssued('Invalid or expired isolate call token: the call this work belongs to has ended.');
           }
-          const issuedFrame = (): ActiveCallFrame => {
+          const issuedFrame = (): ActiveCallFrame & { readonly ctx: RuntimeContext } => {
             const frame = activeCalls.get(String(msg.callToken ?? ''));
-            if (!frame) throw contextNotIssued('Invalid or expired isolate call token.');
-            return frame;
+            // A frame without a context names no context: its token is never one a context carries.
+            if (!frame || frame.ctx === undefined) throw contextNotIssued('Invalid or expired isolate call token.');
+            return frame as ActiveCallFrame & { readonly ctx: RuntimeContext };
           };
           let result: unknown;
 
@@ -396,14 +471,16 @@ export function createWorkerIsolatedKitDefinition(
             if (typeof fn !== 'function') {
               throw new Error(`Port "${String(msg.port)}" has no method "${String(msg.member)}".`);
             }
+            // A function the kit passed reaches the provider as a stand-in that calls it back.
+            const args = placeCallbacks(msg.args as unknown[], msg.callbacks, callbackStandIn, manifest.id);
             // The port facades refuse a non-read member while a guard is evaluated (Phase 1); they see
             // the guard only when the call runs inside it, as it would for an in-process kit.
             if (msg.hasCtxFirst) {
               const frame = issuedFrame();
               const ctx = narrowedContext(frame.ctx, msg.ctxFields as PassedContextFields | undefined, manifest.id);
-              result = await withinCallFrames([scope, frame], async () => fn.call(targetPort, ctx, ...(msg.args as unknown[])));
+              result = await withinCallFrames([scope, frame], async () => fn.call(targetPort, ctx, ...args));
             } else {
-              result = await withinCallFrames([scope], async () => fn.call(targetPort, ...(msg.args as unknown[])));
+              result = await withinCallFrames([scope], async () => fn.call(targetPort, ...args));
             }
           } else if (op === 'span.open') {
             // `withSpan` runs the kit's work in the worker: the host opens the span and holds it open
@@ -464,6 +541,12 @@ export function createWorkerIsolatedKitDefinition(
         }
       });
 
+      /**
+       * Sends a call to the isolate. With a `frame`, the call gets a token: its calls back run in the
+       * guard phase and delivery depth it went out in, and when the frame has a context, the kit gets
+       * that context issued to it under the token (`ctxMeta`). A frame without one sends the token
+       * alone (`scopeToken`), which names the frame and never a context.
+       */
       const callWorker = <T>(
         payload: Record<string, unknown>,
         frame?: Pick<ActiveCallFrame, 'ctx' | 'guardStore'>
@@ -481,7 +564,13 @@ export function createWorkerIsolatedKitDefinition(
           const guard = currentGuardPhase();
           activeCalls.set(callToken, { ...frame, ...(guard !== undefined ? { guard } : {}), depth: currentDeliveryDepth() });
         }
-        const ctxMeta = callToken && frame ? contextMeta(frame.ctx, callToken) : undefined;
+        let ctxMeta: Record<string, unknown> | undefined;
+        try {
+          ctxMeta = callToken && frame?.ctx ? contextMeta(frame.ctx, callToken) : undefined;
+        } catch (err) {
+          if (callToken) activeCalls.delete(callToken);
+          return Promise.reject(err);
+        }
 
         return new Promise<T>((resolvePromise, rejectPromise) => {
           const timer =
@@ -520,14 +609,50 @@ export function createWorkerIsolatedKitDefinition(
             },
           });
 
-          worker.postMessage({
-            dir: 'h2w',
-            rpcId,
-            ...(ctxMeta !== undefined ? { ctxMeta } : {}),
-            clock: clockReading(),
-            ...payload,
-          });
+          try {
+            worker.postMessage({
+              dir: 'h2w',
+              rpcId,
+              ...(ctxMeta !== undefined ? { ctxMeta } : callToken !== undefined ? { scopeToken: callToken } : {}),
+              clock: clockReading(),
+              ...payload,
+            });
+          } catch (err) {
+            // Nothing was sent (an argument that cannot be copied to the isolate, such as a function):
+            // the call fails now, and its timer must not stop the isolate later for a call it never got.
+            if (timer !== undefined) clearTimeout(timer);
+            pendingH2w.delete(rpcId);
+            if (callToken) activeCalls.delete(callToken);
+            rejectPromise(err instanceof Error ? err : new Error(String(err)));
+          }
         });
+      };
+
+      /**
+       * Tells the isolate to drop a function the kit passed once the host holds no stand-in for it, so
+       * a kit that passes a fresh function per call does not fill its isolate.
+       */
+      const callbackReleases = new FinalizationRegistry<number>((callbackId) => {
+        if (!terminated) worker.postMessage({ dir: 'h2w_release', callbackId });
+      });
+
+      /**
+       * The function a provider gets for one the kit passed (`placeCallbacks`): calling it calls the
+       * kit's function in the isolate and resolves to what that returns, so it is always async. A
+       * context first is issued to the kit as one, under a token of its own, as for a call to the kit's
+       * port. Without one, the call still gets a token for its frame, so what the function does runs in
+       * the guard phase and delivery depth the provider called it in. Its other arguments are copied to
+       * the isolate: a function among them fails the call.
+       */
+      const callbackStandIn = (callbackId: number): ((...args: unknown[]) => Promise<unknown>) => {
+        const standIn = (...args: unknown[]): Promise<unknown> => {
+          const [first, ...rest] = args;
+          return isRuntimeContext(first)
+            ? callWorker({ kind: 'callback', callbackId, args: rest }, { ctx: first })
+            : callWorker({ kind: 'callback', callbackId, args }, {});
+        };
+        callbackReleases.register(standIn, callbackId);
+        return standIn;
       };
 
       try {
