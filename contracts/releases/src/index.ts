@@ -18,8 +18,6 @@ export const RELEASES_EVENTS: readonly EventContract[] = contractJson.events as 
 
 /** Halt code returned by `harness.step` when a run's pinned release is revoked or incompatible. */
 export const HALT_RELEASE_INCOMPATIBLE = 'RELEASE_INCOMPATIBLE' as const;
-/** Error code thrown in shadow/simulation mode when an unrecorded side-effecting tool executes. */
-export const CODE_SHADOW_SIDE_EFFECT_BLOCKED = 'SHADOW_SIDE_EFFECT_BLOCKED' as const;
 /** Error code thrown when `promote` refuses a candidate whose eval gate failed or is missing. */
 export const CODE_RELEASE_GATE_BLOCKED = 'RELEASE_GATE_BLOCKED' as const;
 export const CODE_EVAL_GATE_REQUIRED = 'EVAL_GATE_REQUIRED' as const;

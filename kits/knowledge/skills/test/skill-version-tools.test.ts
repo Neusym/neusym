@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
-import { CODE_SHADOW_SIDE_EFFECT_BLOCKED } from '@neusym/contract-releases';
 import { SKILLS_PORT, type SkillsPort } from '@neusym/contract-skills';
-import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { CODE_SHADOW_SIDE_EFFECT_BLOCKED, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import processRunnerDriver from '@neusym/driver-runner-process';
 import memoryStoreDriver from '@neusym/driver-store-memory';

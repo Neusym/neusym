@@ -44,6 +44,15 @@ export const POINT_ACTION_EXECUTE = 'action.execute' as const;
  */
 export const ACTION_OUTCOME_NOT_STARTED = 'not_started' as const;
 
+/**
+ * A `draft`, `execute` or `commit` call refused in `shadow` or `simulation` mode because it would
+ * reach the live tool: outside live work only a `read` does. Every stage that refuses one uses this
+ * code, so the refusal reads the same whichever stops the call: evals' replay (a call no recording
+ * answers), release-manager's shadow gate, operation-journal before journaling, and the `tools@1`
+ * provider at the end of the chain.
+ */
+export const CODE_SHADOW_SIDE_EFFECT_BLOCKED = 'SHADOW_SIDE_EFFECT_BLOCKED' as const;
+
 /** Whether an error thrown through `action.execute` says the call never started (`ACTION_OUTCOME_NOT_STARTED`). */
 export function isActionNotStarted(err: unknown): boolean {
   return (
