@@ -20,33 +20,90 @@ import {
 } from '@neusym/contract-jobs';
 import type { JobLease, QueueJob } from '@neusym/contract-queue';
 import type { JobOutcome } from '@neusym/contract-workers';
-import { stableHash, type RuntimeContext, type StoredDoc, type TenantStoreView } from '@neusym/sdk';
+import { sha256Hex, stableHash, type RuntimeContext, type TenantStoreView, type WriteOp } from '@neusym/sdk';
 import { newestDeathFirst, settledIn } from './abandoned.js';
 import {
+  DEFER_BIND_GRACE_MS,
   JOB_BEHIND_RUNNING_DELAY_MS,
   MAX_BACKOFF_DOUBLINGS,
   MAX_DEAD_JOBS_PER_SWEEP,
+  MAX_DEFER_TRIES,
   REQUEUE_MARKER,
   WORKER_KIT_JOBS_COLLECTION,
 } from './constants.js';
-import { isLeaseLost, messageOf } from './helpers.js';
+import { isCasConflict, isLeaseLost, messageOf } from './helpers.js';
 import { redact } from './job-runner.js';
-import type { RegisteredJobKind, StoredKitJob, WorkerPoolRuntime } from './types.js';
+import type { RegisteredJobKind, StoredKitJob, StoredKitSlots, WorkerPoolRuntime } from './types.js';
 
 const codedError = (code: string, message: string): Error => Object.assign(new Error(message), { code });
 
 /** Whether `queue` holds deferred kit jobs (`jobs:<kind>`) rather than tasks. */
 export const isJobQueue = (queue: string): boolean => queue.startsWith(JOB_QUEUE_PREFIX);
 
-/**
- * The queue key of one of a job key's two slots. A defer goes to slot 0 unless slot 0's job is
- * running, and then to slot 1; a job never runs while the other slot's job does. So a key has at most
- * two open jobs, and a change made while one runs is picked up by the one waiting behind it.
- */
-const slotKey = (slot: 0 | 1, key: string): string => `${slot}:${key}`;
-const otherSlotKey = (queueKey: string): string => `${queueKey.startsWith('0:') ? '1' : '0'}:${queueKey.slice(2)}`;
+/** A job's record, under the fresh key the job was put on the queue with. */
+const recordDocId = (queueKey: string): string => `kitjob:${queueKey}`;
+/** The open jobs of one kit key: at most two, one that may run and one that waits behind it. */
+const slotsDocId = (kind: string, key: string): string => `kitslots:${sha256Hex(`${kind}\n${key}`)}`;
 
-const kitJobDocId = (jobId: string): string => `kitjob:${jobId}`;
+type OpenJob = { readonly queueKey: string; readonly jobId?: string; readonly status: 'ready' | 'leased' };
+
+/**
+ * Whether the job a record stands for is still open, read from the record and from the queue's state
+ * of the job it is bound to (a forger can put jobs on the queue, never change ours). A record not yet
+ * bound is a defer in progress: it counts as waiting while fresh, and as gone after the grace.
+ */
+const openJobOf = async (
+  rt: WorkerPoolRuntime,
+  ctx: RuntimeContext,
+  store: TenantStoreView,
+  queueKey: string
+): Promise<OpenJob | undefined> => {
+  const record = (await store.get<StoredKitJob>(WORKER_KIT_JOBS_COLLECTION, recordDocId(queueKey)))?.data;
+  if (record === undefined) return undefined;
+  if (record.jobId === undefined) {
+    return ctx.nowMs() - record.createdAtMs < DEFER_BIND_GRACE_MS ? { queueKey, status: 'ready' } : undefined;
+  }
+  const job = await rt.queue.getJob(ctx, ctx.tenantId, record.jobId);
+  return job !== undefined && (job.status === 'ready' || job.status === 'leased')
+    ? { queueKey, jobId: job.id, status: job.status }
+    : undefined;
+};
+
+/**
+ * Takes a finished or dead job off its key: drops its record and its queue key from the key's open
+ * jobs (the slots document goes once empty). Best effort: what is left behind is read as gone later.
+ */
+const forgetJob = async (store: TenantStoreView, record: StoredKitJob): Promise<void> => {
+  const slotsId = slotsDocId(record.kind, record.key);
+  for (let attempt = 0; attempt < MAX_DEFER_TRIES; attempt++) {
+    try {
+      const writes: WriteOp[] = [];
+      const recordDoc = await store.get<StoredKitJob>(WORKER_KIT_JOBS_COLLECTION, recordDocId(record.queueKey));
+      if (recordDoc) {
+        writes.push({ kind: 'delete', collection: WORKER_KIT_JOBS_COLLECTION, id: recordDoc.id, expectedVersion: recordDoc.version });
+      }
+      const slots = await store.get<StoredKitSlots>(WORKER_KIT_JOBS_COLLECTION, slotsId);
+      if (slots?.data.queueKeys.includes(record.queueKey)) {
+        const queueKeys = slots.data.queueKeys.filter((k) => k !== record.queueKey);
+        writes.push(
+          queueKeys.length > 0
+            ? {
+                kind: 'put',
+                collection: WORKER_KIT_JOBS_COLLECTION,
+                id: slotsId,
+                data: { ...slots.data, queueKeys } as unknown as Record<string, unknown>,
+                expectedVersion: slots.version,
+              }
+            : { kind: 'delete', collection: WORKER_KIT_JOBS_COLLECTION, id: slotsId, expectedVersion: slots.version }
+        );
+      }
+      if (writes.length > 0) await store.commit({ writes });
+      return;
+    } catch (err) {
+      if (!isCasConflict(err)) return;
+    }
+  }
+};
 
 /**
  * The origin a job's runner continues, read from `ctx`: the copy the kernel's facade of this port
@@ -120,47 +177,96 @@ const deferJob = async (
   }
   const payload: unknown = JSON.parse(json);
   // `ctx` is the checked, pinned copy the kernel's facade handed in. It is copied once more, so the
-  // origin and the enqueue below read the same fields.
+  // origin and every call below read the same fields.
   const snap: RuntimeContext = { ...ctx };
   const origin = originOf(snap);
-  const queuePayload: KitJobPayload = { kind: entry.kind, key };
-  const enqueue = (slot: 0 | 1) =>
-    rt.queue.enqueue<KitJobPayload>(snap, {
-      tenantId: snap.tenantId,
-      queue: entry.queue,
-      key: slotKey(slot, key),
-      payload: queuePayload,
-      maxAttempts: rt.jobMaxAttempts,
-    });
-  let enq = await enqueue(0);
-  if (enq.deduplicated && enq.job.status === 'leased') enq = await enqueue(1);
-  if (!enq.deduplicated) {
-    // The job runs only with what is recorded here, where no other kit can write: a job put on the
-    // queue some other way has no record, and is never run.
+  const store = rt.handles.storeFor(snap);
+  const slotsId = slotsDocId(entry.kind, key);
+  for (let attempt = 0; attempt < MAX_DEFER_TRIES; attempt++) {
+    // Which job this defer joins comes from worker-pool's own records: the queue deduplicates per
+    // key, and any kit bound to queue@1 can put a job under any key, so a job someone else queued
+    // must never stand in for ours. Each job goes on the queue under a fresh key of its own.
+    const slots = await store.get<StoredKitSlots>(WORKER_KIT_JOBS_COLLECTION, slotsId);
+    const open: OpenJob[] = [];
+    for (const queueKey of slots?.data.queueKeys ?? []) {
+      const job = await openJobOf(rt, snap, store, queueKey);
+      if (job) open.push(job);
+    }
+    // A job of the key that has not started yet runs after this change, and so sees it.
+    const waiting = open.find((j) => j.status === 'ready') ?? (open.length >= 2 ? open[open.length - 1] : undefined);
+    if (waiting) return { jobId: waiting.jobId ?? waiting.queueKey, deduplicated: true };
+
+    const queueKey = snap.nextId('kjob');
     const record: StoredKitJob = {
-      id: kitJobDocId(enq.job.id),
+      id: recordDocId(queueKey),
       tenantId: snap.tenantId,
-      jobId: enq.job.id,
       queue: entry.queue,
+      queueKey,
       kind: entry.kind,
       key,
       payload,
       origin,
       createdAt: snap.nowIso(),
+      createdAtMs: snap.nowMs(),
     };
-    await rt.handles.storeFor(snap).commit({
-      writes: [
-        {
-          kind: 'put',
-          collection: WORKER_KIT_JOBS_COLLECTION,
-          id: record.id,
-          data: record as unknown as Record<string, unknown>,
-          expectedVersion: 0,
-        },
-      ],
+    const claimed: StoredKitSlots = {
+      id: slotsId,
+      tenantId: snap.tenantId,
+      kind: entry.kind,
+      key,
+      queueKeys: [...open.map((j) => j.queueKey), queueKey],
+    };
+    try {
+      // The record and the key's slot are written before the job is queued, so no job of ours is
+      // leased without its record, and a defer of the same key racing this one sees it (CAS).
+      await store.commit({
+        writes: [
+          { kind: 'put', collection: WORKER_KIT_JOBS_COLLECTION, id: record.id, data: record as unknown as Record<string, unknown>, expectedVersion: 0 },
+          {
+            kind: 'put',
+            collection: WORKER_KIT_JOBS_COLLECTION,
+            id: slotsId,
+            data: claimed as unknown as Record<string, unknown>,
+            expectedVersion: slots?.version ?? 0,
+          },
+        ],
+      });
+    } catch (err) {
+      if (isCasConflict(err)) continue;
+      throw err;
+    }
+    const queuePayload: KitJobPayload = { kind: entry.kind, key };
+    const enq = await rt.queue.enqueue<KitJobPayload>(snap, {
+      tenantId: snap.tenantId,
+      queue: entry.queue,
+      key: queueKey,
+      payload: queuePayload,
+      maxAttempts: rt.jobMaxAttempts,
     });
+    if (enq.deduplicated) {
+      // Someone queued a job under this fresh key first: it is not ours, and it never runs with this
+      // record. Give the key up and take another.
+      await forgetJob(store, record);
+      continue;
+    }
+    // Bind the record to the job the queue made: only that job runs with it.
+    const written = await store.get<StoredKitJob>(WORKER_KIT_JOBS_COLLECTION, record.id);
+    if (written && written.data.jobId === undefined) {
+      await store.commit({
+        writes: [
+          {
+            kind: 'put',
+            collection: WORKER_KIT_JOBS_COLLECTION,
+            id: record.id,
+            data: { ...written.data, jobId: enq.job.id } as unknown as Record<string, unknown>,
+            expectedVersion: written.version,
+          },
+        ],
+      });
+    }
+    return { jobId: enq.job.id, deduplicated: false };
   }
-  return { jobId: enq.job.id, deduplicated: enq.deduplicated };
+  throw codedError('JOB_DEFER_CONFLICT', `Deferring a job of "${entry.kind}" kept meeting other writes; the caller retries.`);
 };
 
 /** The registration a token stands for: only the token object `registerRunner` returned is one. */
@@ -229,16 +335,6 @@ export const stopJobs = (rt: WorkerPoolRuntime): void => {
 export const registeredJobQueues = (rt: WorkerPoolRuntime): string[] =>
   [...rt.jobKinds.values()].filter((e) => !e.released).map((e) => e.queue);
 
-const forget = async (store: TenantStoreView, doc: StoredDoc<StoredKitJob>): Promise<void> => {
-  try {
-    await store.commit({
-      writes: [{ kind: 'delete', collection: WORKER_KIT_JOBS_COLLECTION, id: doc.id, expectedVersion: doc.version }],
-    });
-  } catch {
-    // A record left behind is removed when its dead job is swept, or is never read again.
-  }
-};
-
 /** Runs one leased kit job with its kind's runner; never throws (every way it can end is an outcome). */
 export const runKitJob = async (
   rt: WorkerPoolRuntime,
@@ -248,7 +344,8 @@ export const runKitJob = async (
   const { leaseMs, queue } = rt;
   const job = lease.job;
   const entry = rt.jobKinds.get(job.queue);
-  let key = typeof job.payload?.key === 'string' ? job.payload.key : job.key.slice(2);
+  // From the queue until the record is read: shown in the outcome only.
+  let key = typeof job.payload?.key === 'string' ? job.payload.key : '';
   const base = () => ({
     tenantId: job.tenantId,
     kind: job.queue.slice(JOB_QUEUE_PREFIX.length),
@@ -284,46 +381,73 @@ export const runKitJob = async (
 
   let lookup: RuntimeContext | undefined;
   let store: TenantStoreView | undefined;
-  let doc: StoredDoc<StoredKitJob> | undefined;
+  let record: StoredKitJob | undefined;
+  /** Gives the job back without counting an attempt: it waits, it did not fail. */
+  const giveBack = async (why: string, retryAfterMs: number): Promise<JobOutcome> => {
+    await stopHeartbeat();
+    await queue.fail(sweep, held, { error: `${REQUEUE_MARKER}${why}`, retryAfterMs, requeue: true });
+    return { ...base(), outcome: 'requeued' };
+  };
   try {
     if (entry === undefined || entry.released) {
       // Released after the lease was taken: the kind's jobs wait for a process that has its runner.
-      await stopHeartbeat();
-      await queue.fail(sweep, held, {
-        error: `${REQUEUE_MARKER}no runner for this kind in this process`,
-        retryAfterMs: rt.jobRetryAfterMs,
-        requeue: true,
-      });
-      return { ...base(), outcome: 'requeued' };
+      return await giveBack('no runner for this kind in this process', rt.jobRetryAfterMs);
     }
     lookup = rt.issueContext({ tenantId: job.tenantId });
     store = rt.handles.storeFor(lookup);
-    doc = await store.get<StoredKitJob>(WORKER_KIT_JOBS_COLLECTION, kitJobDocId(job.id));
-    const record = doc?.data;
-    if (!record || record.jobId !== job.id || record.queue !== job.queue || record.tenantId !== job.tenantId) {
-      doc = undefined;
-      throw codedError('JOB_RECORD_MISSING', `Job "${job.id}" has no jobs@1 record: it was not deferred through jobs@1, and is not run.`);
-    }
-    key = record.key;
-    const running = await queue.listJobs(lookup, job.queue, { key: otherSlotKey(job.key), status: 'leased' });
-    if (running.length > 0) {
+    const recordDoc = await store.get<StoredKitJob>(WORKER_KIT_JOBS_COLLECTION, recordDocId(job.key));
+    const found = recordDoc?.data;
+    if (
+      !recordDoc ||
+      !found ||
+      found.queue !== job.queue ||
+      found.tenantId !== job.tenantId ||
+      (found.jobId !== undefined && found.jobId !== job.id)
+    ) {
+      // Not deferred through jobs@1 (put on the queue some other way, or under a key a defer had
+      // claimed): there is nothing it may run with, now or later. Done without running.
       await stopHeartbeat();
-      await queue.fail(sweep, held, {
-        error: `${REQUEUE_MARKER}the other job of its key is running`,
-        retryAfterMs: JOB_BEHIND_RUNNING_DELAY_MS,
-        requeue: true,
-      });
-      return { ...base(), outcome: 'requeued' };
+      await queue.complete(sweep, held);
+      return { ...base(), outcome: 'skipped', error: 'JOB_RECORD_MISSING' };
     }
-    const ctx = contextForJob(rt, job.tenantId, record.origin);
+    if (found.jobId === undefined) {
+      // Its defer has not bound the record to it yet: back for a moment. A defer that died before
+      // binding leaves the record unbound; after the grace, the job is ours to bind.
+      if (lookup.nowMs() - found.createdAtMs < DEFER_BIND_GRACE_MS) {
+        return await giveBack('its defer is still recording it', JOB_BEHIND_RUNNING_DELAY_MS);
+      }
+      await store.commit({
+        writes: [
+          {
+            kind: 'put',
+            collection: WORKER_KIT_JOBS_COLLECTION,
+            id: recordDoc.id,
+            data: { ...found, jobId: job.id } as unknown as Record<string, unknown>,
+            expectedVersion: recordDoc.version,
+          },
+        ],
+      });
+    }
+    record = found;
+    key = found.key;
+    // A job never runs beside another job of its key: the one behind waits for the one running, so
+    // it sees every change made while that one ran.
+    const slots = await store.get<StoredKitSlots>(WORKER_KIT_JOBS_COLLECTION, slotsDocId(found.kind, found.key));
+    for (const other of slots?.data.queueKeys ?? []) {
+      if (other === job.key) continue;
+      if ((await openJobOf(rt, lookup, store, other))?.status === 'leased') {
+        return await giveBack('the other job of its key is running', JOB_BEHIND_RUNNING_DELAY_MS);
+      }
+    }
+    const ctx = contextForJob(rt, job.tenantId, found.origin);
     await rt.handles.withSpan(
       ctx,
       `job ${entry.kind}`,
       (span) =>
         entry.runner(span.ctx, {
           kind: entry.kind,
-          key: record.key,
-          payload: record.payload,
+          key: found.key,
+          payload: found.payload,
           jobId: job.id,
           attempt: job.attempts,
           maxAttempts: job.maxAttempts,
@@ -332,7 +456,7 @@ export const runKitJob = async (
     );
     await stopHeartbeat();
     await queue.complete(sweep, held);
-    if (doc) await forget(store, doc);
+    await forgetJob(store, found);
     return { ...base(), outcome: 'done' };
   } catch (err) {
     await stopHeartbeat();
@@ -344,7 +468,7 @@ export const runKitJob = async (
       if (isLeaseLost(failErr)) return { ...base(), outcome: 'lease_lost' };
     }
     if (lastAttempt) {
-      if (store && doc) await forget(store, doc);
+      if (store && record) await forgetJob(store, record);
       return { ...base(), outcome: 'gave_up', error };
     }
     return { ...base(), outcome: 'retry', error };
@@ -375,11 +499,9 @@ export const settleDeadKitJobs = async (
     for (const job of dead) {
       try {
         const store = rt.handles.storeFor(rt.issueContext({ tenantId: job.tenantId }));
-        const doc = await store.get<StoredKitJob>(WORKER_KIT_JOBS_COLLECTION, kitJobDocId(job.id));
+        const doc = await store.get<StoredKitJob>(WORKER_KIT_JOBS_COLLECTION, recordDocId(job.key));
         if (doc && doc.data.jobId === job.id) {
-          await store.commit({
-            writes: [{ kind: 'delete', collection: WORKER_KIT_JOBS_COLLECTION, id: doc.id, expectedVersion: doc.version }],
-          });
+          await forgetJob(store, doc.data);
           out.push({
             tenantId: job.tenantId,
             kind: entry.kind,
