@@ -1,30 +1,12 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, join, relative, resolve } from 'node:path';
 import {
-  orderDriversByDependencies,
-  type BoundDriverEntry,
-} from '@neusym/kernel';
-import {
-  compareWorkspaceLevel,
   sha256Hex,
-  validateConfig,
-  validateConfigSchemaDefaults,
-  type AuthorityLevel,
-  type Clock,
   type ConnectorManifest,
-  type DriverCreateEnv,
-  type DriverDefinition,
-  type DriverInstance,
   type DriverManifest,
-  type IdGenerator,
   type KitManifest,
   type LevelPolicy,
-  type ObserveSettings,
-  type ProfileBinding,
-  type ProfileManifest,
   type WorkspaceConfig,
-  type WorkspaceLevel,
 } from '@neusym/sdk';
 import {
   readConfigFile,
@@ -47,12 +29,6 @@ import {
   type ResolvedDomainSeeds,
   type ResolvedWorkspaceDomain,
 } from './domain-packs.js';
-import {
-  startSecretRefresh,
-  type DriverSecretSet,
-  type LeasedDriverSecret,
-  type RefreshingVault,
-} from './secret-refresh.js';
 import {
   MAX_YAML_NODES,
   parseMarkdownFrontmatter,
@@ -105,7 +81,6 @@ import {
   type PackageSpec,
 } from './resolve.js';
 import {
-  assertManifestParity,
   CODE_PACKAGE_CONTRACT_MISMATCH,
   CODE_PACKAGE_DIGEST_MISMATCH,
   CODE_PACKAGE_ENTRY_OUTSIDE,
@@ -115,14 +90,12 @@ import {
   CODE_PACKAGE_UNSUPPORTED_FILE_TYPE,
   composePackageVerifiers,
   computePackageDigest,
-  runPackageVerification,
   type LoadPackageOptions,
   type PackageVerificationInput,
   type PackageVerificationVerdict,
   type VerifyPackageFn,
 } from './verify.js';
 import {
-  assertCarriedContractsMatch,
   loadWorkspaceContracts,
   verifyContractDependencies,
   type LoadWorkspaceContractsOptions,
@@ -146,8 +119,28 @@ import {
   type PlanWorkspacePacksOptions,
 } from './packs.js';
 import { loadKitDefinition } from './kits.js';
+import {
+  instantiateDriversFromProfile,
+  loadDriverDefinition,
+  loadDriversFromProfile,
+  mergeProfileBinding,
+  selectNeededDriverPorts,
+  type InstantiateDriversOptions,
+  type LoadDriversFromProfileOptions,
+  type LoadedDrivers,
+  type SecretRefreshSettings,
+} from './drivers.js';
 
 export {
+  instantiateDriversFromProfile,
+  loadDriverDefinition,
+  loadDriversFromProfile,
+  mergeProfileBinding,
+  selectNeededDriverPorts,
+  type InstantiateDriversOptions,
+  type LoadDriversFromProfileOptions,
+  type LoadedDrivers,
+  type SecretRefreshSettings,
   loadKitDefinition,
   loadConnectorDefinition,
   loadConnectorManifestByPackage,
@@ -429,552 +422,6 @@ export function createDigestLockVerifier(lock: PackageDigestLock): VerifyPackage
   };
 }
 
-export async function loadDriverDefinition(
-  spec: string,
-  fromDir: string,
-  fallbackDirs: readonly string[] = [],
-  options: LoadPackageOptions = {}
-): Promise<DriverDefinition> {
-  // Always read the JSON manifest and verify before importing so untrusted or mismatched code never executes.
-  const manifestPath = resolvePackagePath(spec, 'driver.json', fromDir, fallbackDirs);
-  const manifest = readJsonFile<DriverManifest>(manifestPath);
-  assertSpecVersion(spec, manifest.version, 'Driver');
-  const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Driver');
-  const pkgDir = dirname(manifestPath);
-  if (options.verifyPackage) {
-    await verifyContractDependencies(pkgDir, options.verifyPackage, options.verifiedContracts ?? new Set());
-    await runPackageVerification(options.verifyPackage, {
-      kind: 'driver',
-      packageName: parsePackageSpec(spec).name,
-      version: manifest.version,
-      digest: computePackageDigest(pkgDir, entry),
-      entryPath: entry,
-    });
-  }
-  const mod = (await import(pathToFileURL(entry).href)) as { default?: unknown };
-  const def = mod.default as Partial<DriverDefinition> | undefined;
-  if (!def || typeof def !== 'object' || !def.manifest || typeof def.create !== 'function') {
-    throw new Error(`Driver package "${spec}" must default-export a DriverDefinition ({ manifest, create }).`);
-  }
-  assertSpecVersion(spec, def.manifest.version, 'Driver');
-  assertManifestParity('Driver', spec, manifest, def.manifest);
-  await assertCarriedContractsMatch('Driver', spec, pkgDir, def.contract ? { ports: [def.contract] } : undefined, options);
-  return def as DriverDefinition;
-}
-
-/**
- * Combines a profile's base binding with a workspace `bindingOverrides` entry. When the override
- * switches to a different driver package, the base driver's `config` and `secrets` are discarded
- * rather than leaked into the new driver.
- */
-export function mergeProfileBinding(
-  base: ProfileBinding | undefined,
-  override: Partial<ProfileBinding> | undefined
-): { driver?: string; config: Record<string, unknown>; secrets: Record<string, string> } {
-  const switchedDriver = override?.driver !== undefined && override.driver !== base?.driver;
-  return {
-    driver: override?.driver ?? base?.driver,
-    config: switchedDriver ? { ...(override?.config ?? {}) } : { ...(base?.config ?? {}), ...(override?.config ?? {}) },
-    secrets: switchedDriver
-      ? { ...(override?.secrets ?? {}) }
-      : { ...(base?.secrets ?? {}), ...(override?.secrets ?? {}) },
-  };
-}
-
-/** Config keys in driver manifests that hold filesystem paths relative to the workspace directory. */
-const DRIVER_PATH_CONFIG_KEYS: readonly string[] = ['path', 'file', 'rootDir', 'sessionRootDir'];
-
-function resolveDriverConfigPaths(
-  config: Record<string, unknown>,
-  baseDir: string | undefined
-): Record<string, unknown> {
-  if (!baseDir) return config;
-  let changed = false;
-  const out: Record<string, unknown> = { ...config };
-  for (const key of DRIVER_PATH_CONFIG_KEYS) {
-    const val = out[key];
-    if (typeof val === 'string' && val.length > 0 && val !== ':memory:' && !isAbsolute(val)) {
-      out[key] = resolve(baseDir, val);
-      changed = true;
-    }
-  }
-  for (const arrayKey of ['allowedMountRoots', 'allowedRelaySocketDirs'] as const) {
-    const rawArr = out[arrayKey];
-    if (Array.isArray(rawArr)) {
-      let arrChanged = false;
-      const nextArr = rawArr.map((entry) => {
-        if (typeof entry === 'string' && entry.length > 0 && !isAbsolute(entry)) {
-          arrChanged = true;
-          return resolve(baseDir, entry);
-        }
-        return entry;
-      });
-      if (arrChanged) {
-        out[arrayKey] = nextArr;
-        changed = true;
-      }
-    }
-  }
-  if (isPlainObject(out.workspaces)) {
-    let workspacesChanged = false;
-    const nextWorkspaces: Record<string, unknown> = {};
-    for (const [wsName, rawSpec] of Object.entries(out.workspaces)) {
-      if (!isPlainObject(rawSpec)) {
-        nextWorkspaces[wsName] = rawSpec;
-        continue;
-      }
-      let specChanged = false;
-      const nextSpec: Record<string, unknown> = { ...rawSpec };
-      if (typeof nextSpec.baseDir === 'string' && nextSpec.baseDir.length > 0 && !isAbsolute(nextSpec.baseDir)) {
-        nextSpec.baseDir = resolve(baseDir, nextSpec.baseDir);
-        specChanged = true;
-      }
-      if (Array.isArray(nextSpec.mounts)) {
-        let mountsChanged = false;
-        const nextMounts = nextSpec.mounts.map((rawMount) => {
-          if (!isPlainObject(rawMount)) return rawMount;
-          if (typeof rawMount.hostPath === 'string' && rawMount.hostPath.length > 0 && !isAbsolute(rawMount.hostPath)) {
-            mountsChanged = true;
-            return { ...rawMount, hostPath: resolve(baseDir, rawMount.hostPath) };
-          }
-          return rawMount;
-        });
-        if (mountsChanged) {
-          nextSpec.mounts = nextMounts;
-          specChanged = true;
-        }
-      }
-      nextWorkspaces[wsName] = specChanged ? nextSpec : rawSpec;
-      if (specChanged) workspacesChanged = true;
-    }
-    if (workspacesChanged) {
-      out.workspaces = nextWorkspaces;
-      changed = true;
-    }
-  }
-  return changed ? out : config;
-}
-
-/**
- * Selects only the driver ports needed by a workspace (demand-driven):
- * - Always `store` and `bus` (kernel slots)
- * - Driver ports referenced by any loaded kit's `requires`, or `optional` (if bound in profile)
- * - Driver ports the workspace's packs and their connectors ask for (`packPorts`, see `workspacePackPorts`)
- * - Driver ports required by the workspace's authority level (from the level policy)
- * - `telemetry` when explicitly requested via `bindingOverrides.telemetry` or `observe.spans` (other than `'off'`)
- * - Transitive driver dependencies (`manifest.requires`)
- * - `vault` whenever any selected non-vault binding references a `vault:*` or `vault?:*` secret
- */
-export function selectNeededDriverPorts(options: {
-  profile: ProfileManifest;
-  level: WorkspaceLevel;
-  /** The level policy whose ports the workspace's level requires (for example `PLATFORM_LEVEL_POLICY`). */
-  levelPolicy: LevelPolicy;
-  kits: readonly KitManifest[];
-  getDriverManifest: (port: string, driverSpec: string) => DriverManifest;
-  bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
-  observe?: ObserveSettings;
-  /** Additional host-requested driver ports to load when bound in the profile (e.g. `['identity']`). */
-  extraPorts?: readonly string[];
-  /** The ports the workspace's packs and their connectors ask for (`workspacePackPorts`). */
-  packPorts?: readonly string[];
-}): ReadonlyMap<string, DriverManifest> {
-  const { profile, level, levelPolicy, kits, getDriverManifest, bindingOverrides, observe, extraPorts, packPorts } = options;
-  const boundPorts = new Set([
-    ...Object.keys(profile.bindings),
-    ...Object.keys(bindingOverrides ?? {}),
-  ]);
-
-  const queue: string[] = [];
-  const enqueueIfBound = (portName: string, required: boolean): void => {
-    if (boundPorts.has(portName)) {
-      queue.push(portName);
-    } else if (required) {
-      // Leave unbound so planner produces a clear diagnostic
-    }
-  };
-
-  enqueueIfBound('store', true);
-  enqueueIfBound('bus', true);
-
-  // Drivers are loaded on demand: telemetry comes in when a kit needs it, or when the workspace asks
-  // for spans explicitly. Without either, spans stay in memory for the invocation (the kernel's
-  // default 'stages' detail) and are not persisted across invocations.
-  if (bindingOverrides?.telemetry !== undefined || (observe?.spans !== undefined && observe.spans !== 'off')) {
-    enqueueIfBound('telemetry', false);
-  }
-
-  for (const l of ['review', 'draft', 'execute', 'commit'] as readonly AuthorityLevel[]) {
-    if (compareWorkspaceLevel(level, l) < 0) continue;
-    for (const portSpec of levelPolicy[l].ports) {
-      enqueueIfBound(portSpec.split('@')[0]!, false);
-    }
-  }
-
-  for (const kit of kits) {
-    for (const portSpec of [...kit.requires, ...kit.optional, ...Object.keys(kit.needs.capabilities ?? {})]) {
-      enqueueIfBound(portSpec.split('@')[0]!, false);
-    }
-  }
-
-  for (const portSpec of [...(packPorts ?? []), ...(extraPorts ?? [])]) {
-    enqueueIfBound(portSpec.split('@')[0]!, false);
-  }
-
-  const selected = new Map<string, DriverManifest>();
-  while (queue.length > 0) {
-    const port = queue.shift()!;
-    if (selected.has(port)) continue;
-    const merged = mergeProfileBinding(profile.bindings[port], bindingOverrides?.[port]);
-    const driver = merged.driver;
-    if (!driver) continue;
-
-    const manifest = getDriverManifest(port, driver);
-    selected.set(port, manifest);
-
-    // Transitive driver dependencies
-    for (const reqPortSpec of manifest.requires) {
-      const reqPort = reqPortSpec.split('@')[0]!;
-      if (!selected.has(reqPort) && boundPorts.has(reqPort)) {
-        queue.push(reqPort);
-      }
-    }
-
-    // Secret references like `vault:KEY` or `vault?:KEY` pull in `vault`
-    if (port !== 'vault' && Object.values(merged.secrets).some((v) => v.startsWith('vault:') || v.startsWith('vault?:'))) {
-      if (!selected.has('vault') && boundPorts.has('vault')) {
-        queue.push('vault');
-      }
-    }
-  }
-
-  return selected;
-}
-
-/** How long a driver's `vault:` secret lease is asked to last, at boot and at each refresh. */
-const DEFAULT_SECRET_TTL_SECONDS = 300;
-
-export interface InstantiateDriversOptions {
-  profile: ProfileManifest;
-  /** Driver definitions keyed by short port name (e.g. `store`, `bus`, `vault`, `model`). */
-  definitions: ReadonlyMap<string, DriverDefinition>;
-  bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
-  /** Workspace root used to resolve relative filesystem paths (`path`, `file`, `rootDir`) in driver configs. */
-  baseDir?: string;
-  clock: Clock;
-  ids: IdGenerator;
-  /** Bootstrap secret source for `vault` itself and `env:*` secret refs (defaults to `process.env`). */
-  bootstrapSecrets?: Readonly<Record<string, string | undefined>>;
-  /** Per-port non-serializable runtime/test injections (e.g. `{ model: { turns: [...] } }`). */
-  runtimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
-  /** Keeping drivers' `vault:` secrets alive after boot (see `startSecretRefresh`). */
-  secretRefresh?: SecretRefreshSettings;
-}
-
-export interface SecretRefreshSettings {
-  /** Default true: renew (or lease again) drivers' vault secrets before their leases run out. */
-  readonly enabled?: boolean;
-  /** Lease length asked for at boot and at each refresh (default 300 s). */
-  readonly ttlSeconds?: number;
-  /** Refresh once this share of a lease's remaining life has passed (default 0.7). */
-  readonly refreshAt?: number;
-  readonly onError?: (err: Error, portName: string) => void;
-}
-
-export interface LoadedDrivers {
-  readonly drivers: ReadonlyMap<string, BoundDriverEntry>;
-  readonly orderedPorts: readonly string[];
-  /**
-   * Stops keeping the drivers' vault secrets alive, and waits for a refresh in progress; the drivers
-   * stay open. For a host whose kernel closes the drivers (`kernel.stop()` with these drivers): call
-   * this first, then `kernel.stop()`, and not `stop()`, which would close them a second time.
-   */
-  stopSecretRefresh(): Promise<void>;
-  /**
-   * Stops the secret refresher, then flushes and closes every driver in reverse dependency order:
-   * for a host that closes the drivers itself (boot failed, or no kernel owns them). Runs once; a
-   * second call waits for the first and closes nothing again.
-   */
-  stop(): Promise<void>;
-}
-
-type VaultLike = RefreshingVault;
-
-/**
- * Instantiates drivers from a profile binding map in dependency order (Rule 9):
- * - Validates every driver's binding config against its own `driver.json` `configSchema` (Rule 11)
- * - Resolves `vault:*` secrets through the booted `vault` driver and `env:*` from bootstrap secrets
- * - Confines `env.requireDriver` to `manifest.requires`
- * - Stops all drivers (`flush?.()` then `close?.()`) in reverse dependency order
- */
-export async function instantiateDriversFromProfile(
-  options: InstantiateDriversOptions
-): Promise<LoadedDrivers> {
-  const manifests = new Map<string, DriverManifest>();
-  for (const [portName, def] of options.definitions) {
-    manifests.set(portName, def.manifest);
-  }
-
-  const orderedPorts = orderDriversByDependencies(manifests);
-  const bootstrapEnv = options.bootstrapSecrets ?? process.env;
-  const instancesByVersionedPort = new Map<string, unknown>();
-  const bound = new Map<string, BoundDriverEntry>();
-  const createdPorts: string[] = [];
-  const secretTtlSeconds = options.secretRefresh?.ttlSeconds ?? DEFAULT_SECRET_TTL_SECONDS;
-  const secretSets: DriverSecretSet[] = [];
-
-  try {
-    for (const portName of orderedPorts) {
-      const def = options.definitions.get(portName)!;
-      const merged = mergeProfileBinding(options.profile.bindings[portName], options.bindingOverrides?.[portName]);
-      const mergedConfig = merged.config;
-      const mergedSecretsSpec = merged.secrets;
-
-      // Validate configSchema defaults & merged config
-      const schemaDefaultErrors = validateConfigSchemaDefaults(
-        def.manifest.configSchema,
-        `${def.manifest.id}.configSchema`
-      );
-      if (schemaDefaultErrors.length > 0) {
-        throw new Error(`Invalid driver configSchema for "${def.manifest.id}": ${schemaDefaultErrors.join('; ')}`);
-      }
-      const cfgResult = validateConfig(
-        def.manifest.configSchema,
-        mergedConfig,
-        `profile.bindings.${portName}.config`
-      );
-      if (!cfgResult.ok) {
-        throw new Error(
-          `Invalid config for driver "${def.manifest.id}" (${portName}): ${cfgResult.errors.join('; ')}`
-        );
-      }
-      const resolvedConfig = resolveDriverConfigPaths(cfgResult.value, options.baseDir);
-
-      // Resolve declared secrets (`vault:KEY` required, `vault?:KEY` optional, `env:KEY` optional)
-      const resolvedSecrets: Record<string, string> = {};
-      const leasedSecrets: LeasedDriverSecret[] = [];
-      for (const [secretName, ref] of Object.entries(mergedSecretsSpec)) {
-        if (ref.startsWith('env:')) {
-          const envKey = ref.slice('env:'.length);
-          const val = bootstrapEnv[envKey];
-          if (val !== undefined && val.length > 0) resolvedSecrets[secretName] = val;
-        } else if (ref.startsWith('vault:') || ref.startsWith('vault?:')) {
-          const optional = ref.startsWith('vault?:');
-          const vaultKey = ref.slice(optional ? 'vault?:'.length : 'vault:'.length);
-          if (portName === 'vault') {
-            const val = bootstrapEnv[vaultKey];
-            if (val !== undefined && val.length > 0) {
-              resolvedSecrets[secretName] = val;
-            } else if (!optional) {
-              // review #27: the vault driver's own required bootstrap secret fails boot when absent.
-              throw new Error(
-                `Driver "${def.manifest.id}" requires bootstrap secret "${vaultKey}" (${ref}), which is not set.`
-              );
-            }
-          } else {
-            const vaultInstance = instancesByVersionedPort.get('vault@1') as VaultLike | undefined;
-            if (!vaultInstance) {
-              if (optional) continue;
-              throw new Error(
-                `Driver "${def.manifest.id}" references secret "${ref}", but no vault@1 driver is bound.`
-              );
-            }
-            try {
-              const leased = await vaultInstance.lease(vaultKey, secretTtlSeconds);
-              resolvedSecrets[secretName] = leased.value;
-              leasedSecrets.push({ secretName, vaultKey, lease: leased });
-            } catch (err) {
-              // `vault?:` tolerates only a missing key (the vault@1 contract reports one with code
-              // VAULT_KEY_NOT_FOUND); a broken or misconfigured vault still fails boot.
-              if (!optional || !isVaultKeyMissing(err)) throw err;
-            }
-          }
-        } else {
-          resolvedSecrets[secretName] = ref;
-        }
-      }
-
-      const declaredReqs = new Set(def.manifest.requires);
-      const env: DriverCreateEnv = {
-        clock: options.clock,
-        ids: options.ids,
-        requireDriver: <T = unknown>(reqPort: string): T => {
-          if (!declaredReqs.has(reqPort)) {
-            throw new Error(
-              `Driver "${def.manifest.id}" requested "${reqPort}" without declaring it in manifest.requires.`
-            );
-          }
-          if (!instancesByVersionedPort.has(reqPort)) {
-            throw new Error(
-              `Driver "${def.manifest.id}" requires "${reqPort}", which has not been instantiated.`
-            );
-          }
-          return instancesByVersionedPort.get(reqPort) as T;
-        },
-        getDriver: <T = unknown>(reqPort: string): T | undefined => {
-          if (!declaredReqs.has(reqPort)) {
-            throw new Error(
-              `Driver "${def.manifest.id}" requested "${reqPort}" without declaring it in manifest.requires.`
-            );
-          }
-          return instancesByVersionedPort.get(reqPort) as T | undefined;
-        },
-        secrets: Object.freeze(resolvedSecrets),
-        runtime: options.runtimeOverrides?.[portName],
-      };
-
-      const instance = await def.create(env, resolvedConfig);
-      instancesByVersionedPort.set(def.manifest.port, instance);
-      if (leasedSecrets.length > 0) {
-        secretSets.push({ portName, driverId: def.manifest.id, instance, secrets: { ...resolvedSecrets }, leased: leasedSecrets });
-      }
-      bound.set(portName, {
-        manifest: def.manifest,
-        instance,
-        contract: def.contract,
-      });
-      createdPorts.push(portName);
-    }
-  } catch (err) {
-    // Clean up any already-created drivers in reverse order if boot fails midway
-    for (const portName of [...createdPorts].reverse()) {
-      const inst = bound.get(portName)?.instance as DriverInstance | undefined;
-      // Best-effort cleanup on failed boot: a failed flush still closes the driver.
-      try {
-        await inst?.flush?.();
-      } catch {
-        // ignored
-      }
-      try {
-        await inst?.close?.();
-      } catch {
-        // ignored
-      }
-    }
-    throw err;
-  }
-
-  // Drivers' vault secrets are renewed (or leased again and handed over) before their leases run out.
-  const vaultForRefresh = instancesByVersionedPort.get('vault@1') as VaultLike | undefined;
-  const refresher =
-    options.secretRefresh?.enabled !== false && vaultForRefresh && secretSets.length > 0
-      ? startSecretRefresh(vaultForRefresh, secretSets, {
-          clock: options.clock,
-          ttlSeconds: secretTtlSeconds,
-          ...(options.secretRefresh?.refreshAt !== undefined ? { refreshAt: options.secretRefresh.refreshAt } : {}),
-          ...(options.secretRefresh?.onError !== undefined ? { onError: options.secretRefresh.onError } : {}),
-        })
-      : undefined;
-
-  let refresherStopped: Promise<void> | undefined;
-  const stopSecretRefresh = (): Promise<void> => (refresherStopped ??= refresher?.stop() ?? Promise.resolve());
-  // review #22: one driver failing to flush or close never keeps the others (the store, closed
-  // last) open; every failure is reported together once all drivers were asked to stop.
-  const stopDrivers = async (): Promise<void> => {
-    await stopSecretRefresh();
-    const errors: unknown[] = [];
-    for (const portName of [...orderedPorts].reverse()) {
-      const inst = bound.get(portName)?.instance as DriverInstance | undefined;
-      try {
-        await inst?.flush?.();
-      } catch (err) {
-        errors.push(err);
-      }
-      try {
-        await inst?.close?.();
-      } catch (err) {
-        errors.push(err);
-      }
-    }
-    if (errors.length === 1) throw errors[0];
-    if (errors.length > 1) throw new AggregateError(errors, `${errors.length} drivers failed to stop.`);
-  };
-  let stopped: Promise<void> | undefined;
-
-  return {
-    drivers: bound,
-    orderedPorts,
-    stopSecretRefresh,
-    // A second close is not safe for every driver (SQLite throws, a spooling notifier rewrites its
-    // spool empty), so the drivers are stopped once however often this is called.
-    stop: () => (stopped ??= stopDrivers()),
-  };
-}
-
-export interface LoadDriversFromProfileOptions {
-  profile: ProfileManifest;
-  level: WorkspaceLevel;
-  levelPolicy: LevelPolicy;
-  kits: readonly KitManifest[];
-  fromDir: string;
-  fallbackDirs?: readonly string[];
-  bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
-  observe?: ObserveSettings;
-  /** Additional host-requested driver ports to load when bound in the profile (e.g. `['identity']`). */
-  extraPorts?: readonly string[];
-  /** The workspace's packs (`loadWorkspacePackManifests`): the driver ports they and their connectors ask for load too. */
-  packs?: readonly LoadedWorkspacePackManifest[];
-  clock: Clock;
-  ids: IdGenerator;
-  bootstrapSecrets?: Readonly<Record<string, string | undefined>>;
-  runtimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
-  /** Optional pre-import verifier invoked before each driver package is imported. */
-  verifyPackage?: VerifyPackageFn;
-  /** Keeping drivers' `vault:` secrets alive after boot (renewed, or leased again and handed over). */
-  secretRefresh?: SecretRefreshSettings;
-  /**
-   * Shared set of verified `contract.json` paths so each contract is verified once per boot. A path
-   * joins it only after its check passed; loaders sharing the set wait on a check in progress.
-   */
-  verifiedContracts?: Set<string>;
-}
-
-/**
- * End-to-end profile driver loader: resolves needed driver packages by package name,
- * imports their default `DriverDefinition`s, validates configs, and builds them in dependency order.
- */
-export async function loadDriversFromProfile(
-  options: LoadDriversFromProfileOptions
-): Promise<LoadedDrivers> {
-  const fallbackDirs = options.fallbackDirs ?? [];
-  const selectedManifests = selectNeededDriverPorts({
-    profile: options.profile,
-    level: options.level,
-    levelPolicy: options.levelPolicy,
-    kits: options.kits,
-    bindingOverrides: options.bindingOverrides,
-    observe: options.observe,
-    ...(options.extraPorts ? { extraPorts: options.extraPorts } : {}),
-    ...(options.packs ? { packPorts: workspacePackPorts(options.fromDir, options.packs, fallbackDirs) } : {}),
-    getDriverManifest: (_port, driverSpec) =>
-      loadDriverManifestByPackage(driverSpec, options.fromDir, fallbackDirs),
-  });
-
-  const verifiedContracts = options.verifiedContracts ?? new Set<string>();
-  const definitions = new Map<string, DriverDefinition>();
-  for (const portName of selectedManifests.keys()) {
-    const driver =
-      options.bindingOverrides?.[portName]?.driver ?? options.profile.bindings[portName]!.driver;
-    const def = await loadDriverDefinition(driver, options.fromDir, fallbackDirs, {
-      ...(options.verifyPackage ? { verifyPackage: options.verifyPackage } : {}),
-      verifiedContracts,
-    });
-    definitions.set(portName, def);
-  }
-
-  return instantiateDriversFromProfile({
-    profile: options.profile,
-    definitions,
-    bindingOverrides: options.bindingOverrides,
-    baseDir: options.fromDir,
-    clock: options.clock,
-    ids: options.ids,
-    bootstrapSecrets: options.bootstrapSecrets,
-    runtimeOverrides: options.runtimeOverrides,
-    ...(options.secretRefresh !== undefined ? { secretRefresh: options.secretRefresh } : {}),
-  });
-}
-
 export interface ComputeWorkspaceDigestLockOptions {
   readonly workspaceDir: string;
   readonly levelPolicy: LevelPolicy;
@@ -1099,11 +546,3 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
   };
 }
 
-/**
- * Whether a vault lease failed only because the key is absent: the vault@1 contract's
- * VAULT_KEY_NOT_FOUND code, never a message that merely mentions "not found" or "missing" (a
- * "token missing" auth failure or an HTTP 404 from the vault endpoint still fails boot, review #23).
- */
-function isVaultKeyMissing(err: unknown): boolean {
-  return (err as { code?: unknown } | null)?.code === 'VAULT_KEY_NOT_FOUND';
-}
