@@ -2,7 +2,6 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  mergeContractBundles,
   orderDriversByDependencies,
   type BoundDriverEntry,
 } from '@neusym/kernel';
@@ -19,7 +18,6 @@ import {
   type DriverInstance,
   type DriverManifest,
   type IdGenerator,
-  type KitDefinition,
   type KitManifest,
   type LevelPolicy,
   type ObserveSettings,
@@ -125,7 +123,6 @@ import {
 } from './verify.js';
 import {
   assertCarriedContractsMatch,
-  dependencyContractSources,
   loadWorkspaceContracts,
   verifyContractDependencies,
   type LoadWorkspaceContractsOptions,
@@ -148,8 +145,10 @@ import {
   type PlannedWorkspacePacks,
   type PlanWorkspacePacksOptions,
 } from './packs.js';
+import { loadKitDefinition } from './kits.js';
 
 export {
+  loadKitDefinition,
   loadConnectorDefinition,
   loadConnectorManifestByPackage,
   loadPackManifest,
@@ -428,53 +427,6 @@ export function createDigestLockVerifier(lock: PackageDigestLock): VerifyPackage
     }
     return { allowed: true };
   };
-}
-
-export async function loadKitDefinition(
-  spec: string,
-  fromDir: string,
-  fallbackDirs: readonly string[] = [],
-  options: LoadPackageOptions = {}
-): Promise<KitDefinition> {
-  // Always read the JSON manifest and verify before importing so untrusted or mismatched code never executes.
-  const manifestPath = resolvePackagePath(spec, 'kit.json', fromDir, fallbackDirs);
-  const manifest = readJsonFile<KitManifest>(manifestPath);
-  assertSpecVersion(spec, manifest.version, 'Kit');
-  const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Kit');
-  const pkgDir = dirname(manifestPath);
-  const verifiedContracts = options.verifiedContracts ?? new Set<string>();
-  if (options.verifyPackage) {
-    await verifyContractDependencies(pkgDir, options.verifyPackage, verifiedContracts);
-    await runPackageVerification(options.verifyPackage, {
-      kind: 'kit',
-      packageName: parsePackageSpec(spec).name,
-      version: manifest.version,
-      digest: computePackageDigest(pkgDir, entry),
-      entryPath: entry,
-    });
-  }
-  const effectiveIsolation = options.isolationMode ?? options.isolation?.[manifest.id] ?? 'inproc';
-  if (effectiveIsolation === 'worker') {
-    const contractSources = await dependencyContractSources(pkgDir, options.verifyPackage, verifiedContracts);
-    const merged = mergeContractBundles(contractSources);
-    return createWorkerIsolatedKitDefinition(entry, manifest, {
-      ...options.isolateOptions,
-      contracts: {
-        ports: [...merged.portContracts.values()],
-        points: [...merged.points.values()],
-        events: [...merged.events.values()],
-      },
-    });
-  }
-  const mod = (await import(pathToFileURL(entry).href)) as { default?: unknown };
-  const def = mod.default as Partial<KitDefinition> | undefined;
-  if (!def || typeof def !== 'object' || !def.manifest || typeof def.create !== 'function') {
-    throw new Error(`Kit package "${spec}" must default-export a KitDefinition ({ manifest, create }).`);
-  }
-  assertSpecVersion(spec, def.manifest.version, 'Kit');
-  assertManifestParity('Kit', spec, manifest, def.manifest);
-  await assertCarriedContractsMatch('Kit', spec, pkgDir, def.contracts, { ...options, verifiedContracts });
-  return def as KitDefinition;
 }
 
 export async function loadDriverDefinition(
