@@ -160,6 +160,19 @@ Review contracts carefully and cite clause numbers.
     assert.equal(parsed.body, 'Review contracts carefully and cite clause numbers.');
   });
 
+  it('ends frontmatter at a line that is "---" alone, and reads empty frontmatter as no fields', () => {
+    assert.deepEqual(parseMarkdownFrontmatter('---\n---\nJust a body.\n'), { frontmatter: {}, body: 'Just a body.' });
+    assert.deepEqual(parseMarkdownFrontmatter('---\n# nothing yet\n\n---\nBody'), { frontmatter: {}, body: 'Body' });
+    // A block scalar may hold "---" (indented, so it never ends the frontmatter); a closing line may have trailing spaces.
+    const doc = parseMarkdownFrontmatter('---\nname: notes\ntemplate: |\n  ---\n  title: x\n  ---\n--- \n# Body\n');
+    assert.deepEqual(doc.frontmatter, { name: 'notes', template: '---\ntitle: x\n---\n' });
+    assert.equal(doc.body, '# Body');
+    assert.deepEqual(parseMarkdownFrontmatter('---\nname: x\n---').frontmatter, { name: 'x' });
+    assert.throws(() => parseMarkdownFrontmatter('---\nname: x\n'), /missing closing YAML frontmatter delimiter/);
+    assert.throws(() => parseMarkdownFrontmatter('---\n- a\n---\n'), /must be a mapping object/);
+    assert.throws(() => parseMarkdownFrontmatter('---\nnull\n---\n'), /must be a mapping object/);
+  });
+
   it('loads workspace.yaml, refuses ambiguous json+yaml directories, and rejects escaping/duplicate/dead domain assets', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'neusym-yaml-ws-'));
     try {
