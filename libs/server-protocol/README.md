@@ -11,6 +11,7 @@ The shapes of the `neusym-server` HTTP API that the server and its clients share
 | `OperationRow` | `GET /operations` |
 | `ReleaseRow` | `GET /releases` |
 | `AgentDefRow` | `GET /agent-defs`, `POST /agent-defs` |
+| `ActiveAgentDefView` | `GET /agent-defs`, `POST /agent-defs` (`active`) |
 | `SnapshotView`, `ActivityRow` | `GET /workspace` |
 | `LedgerView` | `GET /budget/scopes/:scopeId` |
 | `StreamEvent` | each `data:` frame of `GET /events/stream` |
