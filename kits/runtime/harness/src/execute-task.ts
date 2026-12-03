@@ -1,19 +1,11 @@
 import { BLOBS_PORT, type BlobsKitPort } from '@neusym/contract-blobs';
+import { BUDGET_PORT, budgetScopeFor, type BudgetPort } from '@neusym/contract-budget';
 import {
-  BUDGET_PORT,
-  budgetScopeFor,
-  HALT_TOKENS_RESERVED,
-  type BudgetPort,
-} from '@neusym/contract-budget';
-import {
-  GUARD_COMMIT_CONFLICT,
   HALT_LEASE_LOST,
   HALT_LOOP_DETECTED,
   HALT_MAX_STEPS_EXCEEDED,
   POINT_CONTEXT_BUILD,
-  POINT_HARNESS_STEP,
   type AgentDefRecord,
-  type HarnessStepInput,
 } from '@neusym/contract-executor';
 import {
   MODEL_PORT,
@@ -43,13 +35,12 @@ import { getRunManifest, pinAgentDefForRun } from '@neusym/lib-kit-helpers';
 import {
   isEffectAllowedAtLevel,
   stableJson,
-  StoreError,
   validateJsonValue,
   type ActiveSpan,
   type RuntimeContext,
 } from '@neusym/sdk';
 import { hydrateMessagesForModel } from './attachments.js';
-import { HALT_REQUEUE_LIMIT_EXCEEDED, STATE_FORMAT, STEP_SPAN } from './constants.js';
+import { STATE_FORMAT, STEP_SPAN } from './constants.js';
 import { estimateInputTokens, resolveInputTokenEstimate } from './estimate.js';
 import { callModel } from './model-call.js';
 import { buildInitialContext, deliverSignal } from './run-context.js';
@@ -63,6 +54,7 @@ import {
   readState,
   signalKeyOf,
 } from './state.js';
+import { checkStep, failStep, persistUsageCheckpointBestEffort } from './step-guard.js';
 import {
   calibrateInputEstimate,
   pricingForStep,
@@ -74,7 +66,7 @@ import {
 import { buildSynthesisMessages } from './synthesis.js';
 import { answerCalls } from './tool-calls.js';
 import { compactMessagesForBudget } from './trim.js';
-import type { HarnessRuntime, StepPricing, TurnCall } from './types.js';
+import type { HarnessRuntime, TurnCall } from './types.js';
 
 export const executeTask = async (
   rt: HarnessRuntime,
@@ -228,112 +220,14 @@ export const executeTask = async (
 
   // What the run's model costs per token when no `model-router@1` is bound (see `pricingForStep`).
   loop.defaultModelPrices = !modelRouter && model.pricing ? await model.pricing(ctx, pinnedAgentDef?.model) : undefined;
-  const persistUsageCheckpointBestEffort = async (saveCtx: RuntimeContext): Promise<void> => {
-    if (loop.totalModelCalls === 0) return;
-    try {
-      await tasks.saveCheckpoint(saveCtx, run.id, snapshot(loop));
-    } catch (err) {
-      if (err instanceof StoreError && err.code === 'FENCE_STALE') throw err;
-    }
-  };
-
-  const stepGuardInput = (
-    currentStep: number,
-    estimatedInputTokens: number,
-    pricing: StepPricing
-  ): HarnessStepInput => ({
-    taskId: task.id,
-    goalId: task.goalId,
-    ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
-    step: currentStep,
-    ...(run.claimEpoch !== undefined ? { claimEpoch: run.claimEpoch } : {}),
-    ...(loop.manifestId !== undefined ? { manifestId: loop.manifestId } : {}),
-    ...(pinnedAgentDef !== undefined ? { agentDefId: pinnedAgentDef.id, agentDefVersion: pinnedAgentDef.version } : {}),
-    ...(pinnedReleaseId !== undefined ? { releaseId: pinnedReleaseId } : {}),
-    estimatedInputTokens,
-    ...(pricing.prices !== undefined ? { modelPrices: pricing.prices } : {}),
-    ...(pricing.unpriced ? { modelUnpriced: true } : {}),
-    ...(externalProxyBilling ? { skipReservation: true } : {}),
-  });
 
   /**
    * Runs one step inside `span`. Returns the task when the run ended in this step, or nothing
    * when the loop should take another step.
    */
-  /** Fails the task with `haltCode`, keeping the run's usage. */
-  const failStep = async (span: ActiveSpan, haltCode: string, haltReason: string): Promise<TaskRecord> => {
-    await persistUsageCheckpointBestEffort(span.ctx);
-    span.setAttributes({ outcome: 'failed' });
-    span.setError(haltCode);
-    return tasks.transitionTask(span.ctx, task.id, 'failed', { haltCode, haltReason });
-  };
-
-  /**
-   * Runs the `harness.step` guards (step budget, kill switch, release compat, plan progress) for a
-   * step, including the synthesis step (review #48). Returns `undefined` when the step may go ahead,
-   * otherwise what the task became: requeued on transient token contention, halted otherwise.
-   * `estimatedInputTokens` is what the step's model call is expected to read (§7 #13).
-   */
-  const checkStep = async (
-    span: ActiveSpan,
-    estimatedInputTokens: number,
-    pricing: StepPricing
-  ): Promise<TaskRecord | undefined> => {
-    const stepCtx = span.ctx;
-    const stepGuard = await handles.runGuards(
-      POINT_HARNESS_STEP,
-      stepCtx,
-      stepGuardInput(loop.step, estimatedInputTokens, pricing)
-    );
-    if (stepGuard.decision === 'allow') {
-      // The step went ahead: contention before it no longer counts toward the requeue limit.
-      // review #51: saved now, so a model call that throws does not leave the old count behind.
-      if (loop.tokenRequeues !== undefined) {
-        loop.tokenRequeues = undefined;
-        await tasks.saveCheckpoint(stepCtx, run.id, snapshot(loop));
-      }
-      return undefined;
-    }
-    const haltCode = stepGuard.code ?? 'STEP_DENIED';
-    if (haltCode === HALT_LEASE_LOST) {
-      span.setAttributes({ outcome: 'lease_lost', code: HALT_LEASE_LOST });
-      span.setError(HALT_LEASE_LOST);
-      throw Object.assign(new Error(stepGuard.reason ?? 'Run lease lost.'), { code: HALT_LEASE_LOST });
-    }
-    // Transient contention from concurrent sibling runs (tokens they reserved, or a guard commit
-    // that kept losing compare-and-set races on a shared ledger): requeue with the current
-    // checkpoint intact instead of permanently halting the task, counting the requeues in the
-    // checkpoint (the worker backs off longer each time) up to `maxTokenRequeues`.
-    if (haltCode === HALT_TOKENS_RESERVED || haltCode === GUARD_COMMIT_CONFLICT) {
-      const requeues = (loop.tokenRequeues?.step === loop.step ? loop.tokenRequeues.count : 0) + 1;
-      if (requeues > maxTokenRequeues) {
-        span.setAttributes({ outcome: 'halted' });
-        span.setError(HALT_REQUEUE_LIMIT_EXCEEDED);
-        return tasks.transitionTask(stepCtx, task.id, 'halted', {
-          haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
-          haltReason: `Step ${loop.step} was refused ${requeues} times in a row because other runs held the tokens or cost its model call needed (limit ${maxTokenRequeues} requeues): ${stepGuard.reason ?? haltCode}`,
-        });
-      }
-      loop.tokenRequeues = { step: loop.step, count: requeues };
-      await tasks.saveCheckpoint(stepCtx, run.id, snapshot(loop));
-      span.setAttributes({ outcome: 'requeued', haltCode, requeues });
-      return tasks.transitionTask(stepCtx, task.id, 'queued', {
-        haltCode,
-        haltReason: stepGuard.reason,
-        requeues,
-      });
-    }
-    span.setAttributes({ outcome: 'halted', code: haltCode });
-    span.setError(haltCode);
-    return tasks.transitionTask(stepCtx, task.id, 'halted', {
-      haltCode,
-      haltReason: stepGuard.reason,
-    });
-  };
-
   const runStep = async (span: ActiveSpan): Promise<TaskRecord | undefined> => {
     const stepCtx = span.ctx;
-    const fail = (haltCode: string, haltReason: string): Promise<TaskRecord> => failStep(span, haltCode, haltReason);
+    const fail = (haltCode: string, haltReason: string): Promise<TaskRecord> => failStep(loop, span, haltCode, haltReason);
 
     // 1. Run `harness.step` guards, telling them what the step's model call will read (§7 #13)
     const maxContextTokens = await resolveContextTokenBudget(loop, stepCtx);
@@ -424,7 +318,7 @@ export const executeTask = async (
     // A route whose candidates all miss the call's needs is not an unconfigured route: never fall back.
     if (stepRoute?.unmetRequirements?.length) return fail(CODE_MODEL_ROUTE_REQUIREMENTS_UNMET, unmetReason(stepRoute));
     const stepPrices = await pricingForStep(loop, stepCtx, stepRoute);
-    const refused = await checkStep(span, estimatedInputTokens, stepPrices);
+    const refused = await checkStep(loop, span, estimatedInputTokens, stepPrices);
     if (refused) return refused;
 
     // 2. Ask the proposal-only model driver for the next proposal (recorded in `callModel`)
@@ -449,7 +343,7 @@ export const executeTask = async (
       if (wKind === 'kill_switch' || wKind === 'budget') {
         const haltCode = (err as { code?: string }).code ?? 'WATCHDOG_ABORT';
         const haltReason = err instanceof Error ? err.message : String(err);
-        await persistUsageCheckpointBestEffort(stepCtx);
+        await persistUsageCheckpointBestEffort(loop, stepCtx);
         span.setAttributes({ outcome: 'halted', code: haltCode });
         span.setError(haltCode);
         return tasks.transitionTask(stepCtx, task.id, 'halted', { haltCode, haltReason });
@@ -607,7 +501,7 @@ export const executeTask = async (
           })
         );
         if (!hydratedSynth.ok) {
-          return failStep(span, hydratedSynth.haltCode, hydratedSynth.haltReason);
+          return failStep(loop, span, hydratedSynth.haltCode, hydratedSynth.haltReason);
         }
         const request: ModelRequest = {
           messages: hydratedSynth.messages,
@@ -621,11 +515,11 @@ export const executeTask = async (
           estimatedInputTokens: synthEstimate,
         });
         if (synthRoute?.unmetRequirements?.length) {
-          return failStep(span, CODE_MODEL_ROUTE_REQUIREMENTS_UNMET, unmetReason(synthRoute));
+          return failStep(loop, span, CODE_MODEL_ROUTE_REQUIREMENTS_UNMET, unmetReason(synthRoute));
         }
         const synthPrices = await pricingForStep(loop, stepCtx, synthRoute);
         // review #48: the synthesis step is a step: token contention requeues it like any other.
-        const refused = await checkStep(span, synthEstimate, synthPrices);
+        const refused = await checkStep(loop, span, synthEstimate, synthPrices);
         if (refused) return refused;
         const maxTokens = await remainingTokenAllowance(loop, stepCtx);
         let response: ModelResponse;
@@ -648,7 +542,7 @@ export const executeTask = async (
           if (wKind === 'kill_switch' || wKind === 'budget') {
             const haltCode = (err as { code?: string }).code ?? 'WATCHDOG_ABORT';
             const haltReason = err instanceof Error ? err.message : String(err);
-            await persistUsageCheckpointBestEffort(stepCtx);
+            await persistUsageCheckpointBestEffort(loop, stepCtx);
             span.setAttributes({ outcome: 'halted', code: haltCode });
             span.setError(haltCode);
             return tasks.transitionTask(stepCtx, task.id, 'halted', { haltCode, haltReason });
@@ -657,7 +551,7 @@ export const executeTask = async (
         }
         // review #48: a summary cut off at the token limit is a truncated answer, as in any step.
         if (response.finishReason === 'length') {
-          return failStep(
+          return failStep(loop, 
             span,
             'MODEL_OUTPUT_TRUNCATED',
             `Model "${response.modelId}" stopped at its token limit while synthesizing the final answer; the truncated summary was discarded.`
@@ -713,7 +607,7 @@ export const executeTask = async (
     if (synthesized) return synthesized;
   }
 
-  await persistUsageCheckpointBestEffort(ctx);
+  await persistUsageCheckpointBestEffort(loop, ctx);
   return tasks.transitionTask(ctx, task.id, 'halted', {
     haltCode: HALT_MAX_STEPS_EXCEEDED,
     haltReason: `Task reached harness maxSteps (${effectiveMaxSteps}).`,
