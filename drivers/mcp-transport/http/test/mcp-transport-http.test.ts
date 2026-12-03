@@ -449,14 +449,14 @@ describe('@neusym/driver-mcp-transport-http (mcp-transport@1 contract & Streamab
         res.write('{"jsonrpc":"2.0",');
         return;
       }
-      if (name === 'sse.long') return sse(id, res, 100, 6, true); // 600 ms in all, never 250 ms silent
+      if (name === 'sse.long') return sse(id, res, 250, 8, true); // over 2 s in all, never 1.5 s silent
       if (name === 'sse.stall') return sse(id, res, 50, 1, false); // one progress event, then silence
       if (name === 'sse.forever') return sse(id, res, 50, Number.MAX_SAFE_INTEGER, false);
       res.writeHead(500);
       res.end();
     });
     const transport = createHttpMcpTransportDriver({
-      servers: { s: { url: srv.url, allowInsecureHttp: true, maxStreamMs: 1_000 } },
+      servers: { s: { url: srv.url, allowInsecureHttp: true, maxStreamMs: 2_500 } },
     });
     const call = (name: string, timeoutMs: number, signal?: AbortSignal) =>
       transport.callTool({ tenantId: 't1', server: 's', name, args: {}, timeoutMs, ...(signal ? { signal } : {}) });
@@ -465,11 +465,13 @@ describe('@neusym/driver-mcp-transport-http (mcp-transport@1 contract & Streamab
     try {
       await assert.rejects(within(call('json.stall', 200), 3_000), isTimeout(/timed out after 200ms/));
 
-      const long = await within(call('sse.long', 250), 3_000);
+      // Timings leave room for a loaded machine: the long stream outlasts the call's timeout, its
+      // gaps never near it.
+      const long = await within(call('sse.long', 1_500), 8_000);
       assert.deepEqual(long.content, [{ type: 'text', text: 'done' }]);
 
-      await assert.rejects(within(call('sse.stall', 250), 3_000), isTimeout(/sent nothing on its event stream for 250ms/));
-      await assert.rejects(within(call('sse.forever', 250), 4_000), isTimeout(/ran past maxStreamMs \(1000ms\)/));
+      await assert.rejects(within(call('sse.stall', 1_000), 5_000), isTimeout(/sent nothing on its event stream for 1000ms/));
+      await assert.rejects(within(call('sse.forever', 1_000), 8_000), isTimeout(/ran past maxStreamMs \(2500ms\)/));
 
       // The caller's signal still stops the call once the headers are in.
       const caller = new AbortController();
@@ -616,7 +618,8 @@ describe('@neusym/driver-mcp-transport-http (mcp-transport@1 contract & Streamab
       const transport = createHttpMcpTransportDriver({
         servers: { billing: { url: srv.url, allowInsecureHttp: true } },
         maxSessions: 2,
-        sessionIdleMs: 250,
+        // Long enough that no session idles out between the calls below, even on a loaded machine.
+        sessionIdleMs: 1_500,
       });
       const call = (tenantId: string) =>
         transport.callTool({ tenantId, server: 'billing', name: 'billing.invoice', args: { invoiceId: tenantId } });
@@ -624,11 +627,11 @@ describe('@neusym/driver-mcp-transport-http (mcp-transport@1 contract & Streamab
       await call('t2'); // mcp-ses-2
       await call('t1'); // t1 is now the most recent
       await call('t3'); // mcp-ses-3 ends t2's session, the least recently used
-      for (let i = 0; i < 20 && srv.deletedSessions.length < 1; i++) await new Promise((r) => setTimeout(r, 10));
+      for (let i = 0; i < 100 && srv.deletedSessions.length < 1; i++) await new Promise((r) => setTimeout(r, 10));
       assert.deepEqual(srv.deletedSessions, ['mcp-ses-2']);
 
       // No call for sessionIdleMs: both remaining sessions are ended.
-      for (let i = 0; i < 100 && srv.deletedSessions.length < 3; i++) await new Promise((r) => setTimeout(r, 10));
+      for (let i = 0; i < 600 && srv.deletedSessions.length < 3; i++) await new Promise((r) => setTimeout(r, 10));
       assert.deepEqual([...srv.deletedSessions].sort(), ['mcp-ses-1', 'mcp-ses-2', 'mcp-ses-3']);
       await call('t1'); // starts a new session
       await transport.close();

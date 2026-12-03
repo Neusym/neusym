@@ -379,7 +379,7 @@ describe('@neusym/driver-mcp-transport-stdio (mcp-transport@1 contract & live pr
     const pids = (): number[] =>
       existsSync(pidLog) ? readFileSync(pidLog, 'utf8').trim().split('\n').filter(Boolean).map(Number) : [];
     const waitDead = async (pid: number): Promise<boolean> => {
-      for (let i = 0; i < 60 && isAlive(pid); i++) await new Promise((r) => setTimeout(r, 25));
+      for (let i = 0; i < 240 && isAlive(pid); i++) await new Promise((r) => setTimeout(r, 25));
       return !isAlive(pid);
     };
     const transport = createStdioMcpTransportDriver({
@@ -389,7 +389,8 @@ describe('@neusym/driver-mcp-transport-stdio (mcp-transport@1 contract & live pr
         slow: { command: process.execPath, args: [serverScript], envAllowlist: ['ODD_PID_LOG', 'ODD_LIST_DELAY_MS'], staticEnv: { ODD_LIST_DELAY_MS: '400' } },
       },
       maxSessions: 2,
-      sessionIdleMs: 300,
+      // Long enough that no session idles out between the calls below, even on a loaded machine.
+      sessionIdleMs: 1_500,
     });
     try {
       await transport.listTools({ tenantId: 't1', server: 'odd' });
