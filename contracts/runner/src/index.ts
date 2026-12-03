@@ -32,7 +32,13 @@ export interface RunnerMountSpec {
   readonly hostPath: string;
   readonly target: string;
   readonly readOnly?: boolean;
-  /** How a process runner materializes a read-only mount ('copy' default, or zero-copy 'link'). */
+  /**
+   * How a runner whose command may run on the host (runner-process, runner-firecracker) puts a
+   * read-only, workspace-relative mount in the work tree: as a private copy either way, never a
+   * link to the host folder. 'link' keeps the symlinks that stay inside the mount; 'copy' (the
+   * default) need not (a one-shot run leaves them out). A container runner bind-mounts the folder
+   * read-only whatever the strategy. 'link' requires `readOnly`.
+   */
   readonly strategy?: RunnerMountStrategy;
 }
 
@@ -280,6 +286,11 @@ export interface RunnerReadSessionFilesRequest {
 }
 
 export interface RunnerDriver extends DriverInstance {
+  /**
+   * Runs one command in a fresh copy of its workspace and returns its output (and patches). Kits
+   * call it context-first, `exec(ctx, request)`, and it binds no tenant (`tenantBinding` "none"):
+   * a run keeps nothing once it returns, and the workspaces it may copy are the operator's.
+   */
   exec(request: RunnerExecRequest): Promise<RunnerExecResult>;
   openSession?(request: RunnerOpenSessionRequest): Promise<RunnerSessionHandle>;
   execInSession?(request: RunnerSessionExecRequest): Promise<RunnerExecResult>;
