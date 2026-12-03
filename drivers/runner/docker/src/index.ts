@@ -292,7 +292,12 @@ export function writeDockerEnvFile(env: Readonly<Record<string, string>> | undef
   }
   const dir = mkdtempSync(join(tmpdir(), 'neusym-env-'));
   const path = join(dir, 'env');
-  writeFileSync(path, `${lines.join('\n')}\n`, { mode: 0o600 });
+  try {
+    writeFileSync(path, `${lines.join('\n')}\n`, { mode: 0o600 });
+  } catch (err) {
+    rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
   return { path, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
@@ -972,7 +977,11 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
         const runAs = await runAsUser();
         assertStillHeld();
         const envFile = writeDockerEnvFile(request.env);
-        const dockerArgs = buildDockerRunArgs({
+        // Until the CLI child runs, nothing else removes the env file: a refusal here (bad limits,
+        // an argument spawn rejects) removes it before it propagates.
+        const child = (() => {
+          try {
+            const dockerArgs = buildDockerRunArgs({
           workDir,
           network,
           containerName,
@@ -994,11 +1003,16 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
           },
           ...(meta.relaySocketPath !== undefined ? { relaySocketPath: meta.relaySocketPath } : {}),
           ...(runAs !== undefined ? { user: runAs } : {}),
-        });
-        const child = spawn('docker', [...dockerArgs], {
-          shell: false,
-          stdio: ['pipe', 'pipe', 'pipe'],
-        });
+            });
+            return spawn('docker', [...dockerArgs], {
+              shell: false,
+              stdio: ['pipe', 'pipe', 'pipe'],
+            });
+          } catch (err) {
+            envFile.cleanup();
+            throw err;
+          }
+        })();
         const outChunks: Buffer[] = [];
         const errChunks: Buffer[] = [];
         let outBytes = 0;
