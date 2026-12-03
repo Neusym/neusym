@@ -20,6 +20,8 @@ import { openServerWorkspace } from './workspace.js';
 export * from './workspace.js';
 export * from './server.js';
 export * from './route-policy.js';
+export * from './error-codes.js';
+export * from './event-stream-fields.js';
 export * from './metrics.js';
 export * from './client-address.js';
 export * from './rate-limit.js';
