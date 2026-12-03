@@ -587,4 +587,26 @@ describe('@neusym/driver-mcp-transport-http (mcp-transport@1 contract & Streamab
       await srv.close();
     }
   });
+
+  it('sends a rotated auth secret from updateSecrets on, and refuses an empty one', async () => {
+    const srv = await startFakeMcpHttpServer();
+    try {
+      const transport = createHttpMcpTransportDriver({
+        secrets: { token: 'tok-v1' },
+        servers: { billing: { url: srv.url, allowInsecureHttp: true, authSecret: 'token' } },
+      });
+      await transport.listTools({ tenantId: 't1', server: 'billing' });
+      transport.updateSecrets({ token: 'tok-v2' });
+      await transport.callTool({ tenantId: 't1', server: 'billing', name: 'billing.invoice', args: { invoiceId: 'INV-9' } });
+      assert.throws(() => transport.updateSecrets({ token: '' }), { code: CODE_MCP_SECRET_MISSING });
+      assert.throws(() => transport.updateSecrets({}), { code: CODE_MCP_SECRET_MISSING });
+      await transport.callTool({ tenantId: 't1', server: 'billing', name: 'billing.invoice', args: { invoiceId: 'INV-10' } });
+      assert.equal(srv.authHeaders.at(-1), 'Bearer tok-v2');
+      assert.ok(srv.authHeaders.includes('Bearer tok-v1'));
+      assert.equal(srv.authHeaders.filter((h) => h === 'Bearer tok-v2').length, 2);
+      await transport.close();
+    } finally {
+      await srv.close();
+    }
+  });
 });
