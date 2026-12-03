@@ -1,5 +1,16 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -7,7 +18,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CODE_RUNNER_VCS_UNAVAILABLE, computeTreeDigest, type RunnerExecResult } from '@neusym/contract-runner';
 import { scanTree } from '../src/session-tree.js';
-import { materializeFromSnapshotPool } from '../src/snapshot-pool.js';
+import { materializeFromSnapshotPool, sweepSnapshotPool } from '../src/snapshot-pool.js';
 import { createSessionManager, type SessionVcsExecFn } from '../src/sessions.js';
 
 const okResult = (): RunnerExecResult => ({
@@ -346,6 +357,107 @@ describe('snapshot pool shared by several processes', () => {
     } finally {
       writeFileSync(stopFile, '', 'utf8');
       evictor?.kill('SIGKILL');
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it('sweeps what stopped processes left: old builds and half-done evictions, never a build still running', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-pool-sweep-'));
+    try {
+      const sessionRootDir = join(root, 'sessions');
+      const poolDir = join(sessionRootDir, '.snapshot-pool');
+      const leftovers = () => readdirSync(poolDir).sort();
+      const leave = () => {
+        const crashed = join(poolDir, '.tmp-4242-aaaaaaaaaaaa');
+        mkdirSync(join(crashed, 'tree'), { recursive: true });
+        writeFileSync(join(crashed, 'tree', 'half.txt'), 'half', 'utf8');
+        const twoHoursAgo = new Date(Date.now() - 2 * 3_600_000);
+        utimesSync(crashed, twoHoursAgo, twoHoursAgo);
+        mkdirSync(join(poolDir, '.tmp-4343-bbbbbbbbbbbb', 'tree'), { recursive: true });
+        mkdirSync(join(poolDir, '.evicting-4444-cccccccccccc', 'tree'), { recursive: true });
+      };
+
+      // On its own: the old build and the eviction go, the fresh build stays.
+      leave();
+      sweepSnapshotPool(poolDir);
+      assert.deepEqual(leftovers(), ['.tmp-4343-bbbbbbbbbbbb']);
+
+      // The session reaper sweeps the pool too (here at its default place under the session root).
+      rmSync(poolDir, { recursive: true, force: true });
+      leave();
+      const mgr = createSessionManager(
+        {
+          sessionRootDir,
+          sessionTtlMs: 3_600_000,
+          maxSessionArchiveBytes: 1 << 20,
+          maxSessionFiles: 1000,
+          defaultImage: 'node:22-alpine',
+          allowWritableMounts: false,
+          workspaces: {},
+          clock: { nowMs: () => Date.now(), nowIso: () => new Date().toISOString() },
+        },
+        { stopSession: async () => {}, execCommand: async () => okResult() }
+      );
+      await mgr.reapExpiredSessions();
+      assert.deepEqual(leftovers(), ['.tmp-4343-bbbbbbbbbbbb']);
+
+      // And so does a new pool entry.
+      rmSync(poolDir, { recursive: true, force: true });
+      leave();
+      const base = join(root, 'base');
+      mkdirSync(base);
+      writeFileSync(join(base, 'a.txt'), 'a', 'utf8');
+      const dest = join(root, 'dest');
+      mkdirSync(dest);
+      const made = materializeFromSnapshotPool(base, dest, {
+        strategy: 'auto',
+        poolDir,
+        maxEntries: 4,
+        excludeDirs: new Set(),
+        excludePatterns: [],
+      });
+      assert.deepEqual(leftovers(), ['.tmp-4343-bbbbbbbbbbbb', made.cacheKey]);
+      assert.deepEqual(readdirSync(join(poolDir, made.cacheKey)).sort(), ['base-entries.json', 'digest.txt', 'tree']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('never publishes a build that a sweep moved away while it was being copied', () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-pool-swept-build-'));
+    try {
+      const poolDir = join(root, 'pool');
+      const base = join(root, 'base');
+      mkdirSync(join(base, 'src'), { recursive: true });
+      writeFileSync(join(base, 'a.txt'), 'a', 'utf8');
+      writeFileSync(join(base, 'src', 'b.txt'), 'b', 'utf8');
+      const expected = scanTree(base);
+      const dest = join(root, 'dest');
+      mkdirSync(dest);
+      const result = materializeFromSnapshotPool(base, dest, {
+        strategy: 'auto',
+        poolDir,
+        maxEntries: 4,
+        excludeDirs: new Set(),
+        excludePatterns: [],
+        // What a sweep does to a build it takes for a crashed one, and what the copy then does: the
+        // folder is moved away, and the copy recreates part of it (without the files already copied).
+        beforePublish: (buildDir) => {
+          renameSync(buildDir, join(poolDir, '.evicting-swept'));
+          mkdirSync(join(buildDir, 'tree', 'src'), { recursive: true });
+          writeFileSync(join(buildDir, 'tree', 'src', 'b.txt'), 'b', 'utf8');
+          writeFileSync(join(buildDir, 'base-entries.json'), JSON.stringify(expected), 'utf8');
+          writeFileSync(join(buildDir, 'digest.txt'), `${computeTreeDigest(expected)}\n`, 'utf8');
+        },
+      });
+      assert.equal(result.poolHit, false);
+      assert.equal(result.digestSha256, computeTreeDigest(expected));
+      assert.equal(computeTreeDigest(scanTree(dest)), computeTreeDigest(expected), 'the session still gets the whole base');
+      assert.deepEqual(
+        readdirSync(poolDir).filter((n) => !n.startsWith('.')),
+        [],
+        'the partial tree was published as a pool entry'
+      );
+    } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });

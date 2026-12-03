@@ -36,6 +36,8 @@ export interface SnapshotPoolOptions {
   readonly excludePatterns: readonly string[];
   readonly relativeMountTargets?: ReadonlySet<string>;
   readonly maxFiles?: number;
+  /** Test seam: runs once a new entry has been copied, just before it is published. */
+  readonly beforePublish?: (buildDir: string) => void;
 }
 
 const COW_FALLBACK_CODES = new Set(['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'EINVAL', 'ENOSYS', 'EPERM']);
@@ -129,6 +131,17 @@ function cloneTreeWithStrategy(srcRoot: string, destRoot: string, strategy: Runn
 
 /** An evicted entry is renamed to `<prefix><pid>-<random>` in the pool, then deleted. */
 const EVICTING_PREFIX = '.evicting-';
+/** A new entry is copied into `<prefix><pid>-<random>` in the pool, then renamed into place. */
+const BUILDING_PREFIX = '.tmp-';
+/** The file in a folder being built that names its builder, who publishes the folder only while it is there. */
+const BUILD_MARKER = '.builder';
+/**
+ * How old a folder being built may get before a sweep takes it as left by a crashed process. A
+ * build is one synchronous copy of the base folder (at most maxSessionFiles files), so a live one
+ * is far younger. One that is not loses only its pool entry: the sweep moves it away, the builder
+ * finds its marker gone, and copies the base folder for its session directly.
+ */
+const STALE_BUILD_MS = 3_600_000;
 
 /**
  * Removes a pool entry without ever pulling files out from under a clone in another process: the
@@ -151,20 +164,38 @@ function removePoolEntry(poolDir: string, name: string): void {
   }
 }
 
-function evictLruEntries(poolDir: string, keepKey: string, maxEntries: number): void {
+/**
+ * Removes what stopped processes left in the pool: an eviction that stopped between its rename and
+ * its delete, and a build older than STALE_BUILD_MS (moved away first, like an eviction, so a
+ * builder that is still copying never publishes a tree with files missing).
+ */
+export function sweepSnapshotPool(poolDir: string): void {
   if (!existsSync(poolDir)) return;
-  const entries: Array<{ readonly name: string; readonly mtimeMs: number }> = [];
   for (const name of readdirSync(poolDir)) {
     if (name.startsWith(EVICTING_PREFIX)) {
-      // Left by an eviction that stopped between its rename and its delete.
       try {
         rmSync(join(poolDir, name), { recursive: true, force: true });
       } catch {
         // being deleted by its evictor right now
       }
-      continue;
+    } else if (name.startsWith(BUILDING_PREFIX)) {
+      let startedMs: number;
+      try {
+        startedMs = statSync(join(poolDir, name)).mtimeMs;
+      } catch {
+        continue; // published or removed meanwhile
+      }
+      if (Date.now() - startedMs > STALE_BUILD_MS) removePoolEntry(poolDir, name);
     }
-    if (name === keepKey || name.startsWith('.tmp-')) continue;
+  }
+}
+
+function evictLruEntries(poolDir: string, keepKey: string, maxEntries: number): void {
+  if (!existsSync(poolDir)) return;
+  sweepSnapshotPool(poolDir);
+  const entries: Array<{ readonly name: string; readonly mtimeMs: number }> = [];
+  for (const name of readdirSync(poolDir)) {
+    if (name === keepKey || name.startsWith(EVICTING_PREFIX) || name.startsWith(BUILDING_PREFIX)) continue;
     const entryDir = join(poolDir, name);
     try {
       const marker = join(entryDir, 'digest.txt');
@@ -248,9 +279,12 @@ export function materializeFromSnapshotPool(
         // best-effort LRU touch
       }
     } else {
-      const tmpDir = join(options.poolDir, `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`);
+      const tmpDir = join(options.poolDir, `${BUILDING_PREFIX}${process.pid}-${randomBytes(6).toString('hex')}`);
       const tmpTree = join(tmpDir, 'tree');
+      const markerPath = join(tmpDir, BUILD_MARKER);
+      const builder = randomBytes(8).toString('hex');
       mkdirSync(tmpTree, { recursive: true });
+      writeFileSync(markerPath, builder, 'utf8');
       try {
         entries = snapshotTree(baseDir, tmpTree, {
           excludeDirs: options.excludeDirs,
@@ -261,6 +295,21 @@ export function materializeFromSnapshotPool(
         digestSha256 = computeTreeDigest(entries);
         writeFileSync(join(tmpDir, 'base-entries.json'), JSON.stringify(entries), 'utf8');
         writeFileSync(join(tmpDir, 'digest.txt'), `${digestSha256}\n`, 'utf8');
+        options.beforePublish?.(tmpDir);
+        // A sweep takes a build older than STALE_BUILD_MS for a crashed one and moves it away. If
+        // this copy took that long, it went on writing into a folder it recreated, without the
+        // marker and without the files written before: such a tree is never published.
+        let stillOurs = false;
+        try {
+          stillOurs = readFileSync(markerPath, 'utf8') === builder;
+        } catch {
+          // gone with the folder
+        }
+        if (!stillOurs) {
+          rmSync(tmpDir, { recursive: true, force: true });
+          return snapshotWithoutPool();
+        }
+        rmSync(markerPath, { force: true });
         try {
           renameSync(tmpDir, entryDir);
         } catch {

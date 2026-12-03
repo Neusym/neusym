@@ -32,6 +32,7 @@ export {
   CODE_COW_UNSUPPORTED,
   computeBaseTreeFingerprint,
   materializeFromSnapshotPool,
+  sweepSnapshotPool,
   type SnapshotPoolOptions,
 } from './snapshot-pool.js';
 export {
