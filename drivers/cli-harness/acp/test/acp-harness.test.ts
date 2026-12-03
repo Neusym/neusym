@@ -10,6 +10,7 @@ import {
   buildCliHarnessContractCases,
   type CliHarnessEvent,
 } from '@neusym/contract-cli-harness';
+import type { RunnerDriver } from '@neusym/contract-runner';
 import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import memoryBlobsDriver from '@neusym/driver-blobs-memory';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
@@ -168,6 +169,181 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         assert.ok(resV1.output?.includes('acp(v1-only)'));
         assert.ok(resV1.output?.includes('with-v1-instructions'));
 
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('sends a prompt far past the stdin pipe high-water mark (backpressure is not a failed write)', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-big-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({
+        testOnly: true,
+        sessionRootDir: join(tmpRoot, 'sessions'),
+        allowedMountRoots: [tmpRoot],
+      });
+      try {
+        const driver = createAcpCliHarness({
+          runner,
+          adapters: { big: { command: process.execPath, args: [MOCK_AGENT_PATH] } },
+        });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-big', claimEpoch: 1, baseDir });
+        // 512 KiB: a single stdin write this large returns false from the pipe.
+        const prompt = 'p'.repeat(512 * 1024);
+        const instructions = 'Large prompt.';
+        const res = await driver.run({
+          tenantId: 't1',
+          adapter: 'big',
+          sessionId: ses.sessionId,
+          claimEpoch: 1,
+          prompt,
+          instructions,
+          instructionsSha256: sha256Hex(instructions),
+          timeoutMs: 15_000,
+        });
+        assert.equal(res.status, 'ok', res.output ?? '');
+        assert.ok(res.output?.includes(`promptChars=${prompt.length}`), res.output ?? '');
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps output within maxOutputBytes and fails a run whose agent sends a line over maxLineBytes', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-caps-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({
+        testOnly: true,
+        sessionRootDir: join(tmpRoot, 'sessions'),
+        allowedMountRoots: [tmpRoot],
+      });
+      try {
+        const driver = createAcpCliHarness({
+          runner,
+          adapters: {
+            capped: { command: process.execPath, args: [MOCK_AGENT_PATH], maxLineBytes: 65_536 },
+          },
+        });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-caps', claimEpoch: 1, baseDir });
+        const instructions = 'Caps.';
+        const base = {
+          tenantId: 't1',
+          adapter: 'capped',
+          sessionId: ses.sessionId,
+          claimEpoch: 1,
+          prompt: 'caps',
+          instructions,
+          instructionsSha256: sha256Hex(instructions),
+          timeoutMs: 15_000,
+        };
+
+        // 20 000 characters of assistant text against a 4 096-byte output cap.
+        const capped = await driver.run({ ...base, maxOutputBytes: 4_096, env: { MOCK_ACP_BIG_TEXT_CHARS: '20000' } });
+        assert.equal(capped.status, 'ok', capped.output ?? '');
+        assert.equal(capped.streamStatus, 'truncated');
+        assert.ok(Buffer.byteLength(capped.output ?? '', 'utf8') <= 4_096, `output was ${capped.output?.length} chars`);
+        assert.ok(capped.output?.includes('yyyy'), capped.output?.slice(0, 80) ?? '');
+
+        // One 200 KB line against a 64 KiB line cap: the message it held is lost, so the run fails.
+        const events: CliHarnessEvent[] = [];
+        const overLong = await driver.run({
+          ...base,
+          env: { MOCK_ACP_GARBAGE_LINE_BYTES: String(200 * 1024) },
+          onEvent: (ev) => {
+            events.push(ev);
+          },
+        });
+        assert.equal(overLong.status, 'failed');
+        assert.equal(overLong.streamStatus, 'truncated');
+        assert.ok(
+          events.some((e) => e.kind === 'error' && /line over 65536 bytes/.test(e.message)),
+          JSON.stringify(events.filter((e) => e.kind === 'error'))
+        );
+
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('takes stdout a runner delivers before spawnInSession resolves, and never kills an agent that already exited', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-early-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({
+        testOnly: true,
+        sessionRootDir: join(tmpRoot, 'sessions'),
+        allowedMountRoots: [tmpRoot],
+      });
+      try {
+        let killsAfterExit = 0;
+        let exitObserved = false;
+        // A runner that hands over a first line of stdout before spawnInSession resolves, and
+        // records kill() calls that arrive after the process exited.
+        const earlyRunner: RunnerDriver = {
+          ...runner,
+          spawnInSession: async (req) => {
+            req.onStdout?.(
+              `${JSON.stringify({
+                jsonrpc: '2.0',
+                method: 'session/update',
+                params: { update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'early-banner;' } } },
+              })}\n`
+            );
+            await new Promise((r) => setTimeout(r, 20));
+            const proc = await runner.spawnInSession!(req);
+            void proc.done.finally(() => {
+              exitObserved = true;
+            });
+            return {
+              writeStdin: (chunk) => proc.writeStdin(chunk),
+              endStdin: () => proc.endStdin(),
+              kill: () => {
+                if (exitObserved) killsAfterExit++;
+                proc.kill();
+              },
+              done: proc.done,
+            };
+          },
+        };
+        const driver = createAcpCliHarness({
+          runner: earlyRunner,
+          adapters: { early: { command: process.execPath, args: [MOCK_AGENT_PATH], cancelGraceMs: 300 } },
+        });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-early', claimEpoch: 1, baseDir });
+        const instructions = 'Early.';
+        const res = await driver.run({
+          tenantId: 't1',
+          adapter: 'early',
+          sessionId: ses.sessionId,
+          claimEpoch: 1,
+          prompt: 'early',
+          instructions,
+          instructionsSha256: sha256Hex(instructions),
+          timeoutMs: 15_000,
+        });
+        assert.equal(res.status, 'ok', res.output ?? '');
+        assert.ok(res.output?.startsWith('early-banner;'), res.output ?? '');
+        assert.ok(res.rawStreamLog?.includes('early-banner;'));
+        // The agent exits on stdin EOF well within cancelGraceMs; wait past the grace period.
+        await new Promise((r) => setTimeout(r, 450));
+        assert.equal(exitObserved, true);
+        assert.equal(killsAfterExit, 0, 'kill() reached a process that had already exited');
         await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
       } finally {
         await runner.close?.();

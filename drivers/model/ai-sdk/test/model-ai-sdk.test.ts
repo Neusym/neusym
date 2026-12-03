@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createServer, type Server } from 'node:http';
 import { describe, it } from 'node:test';
 import {
   APICallError,
@@ -307,5 +308,115 @@ describe('@neusym/driver-model-ai-sdk (Vercel AI SDK LanguageModelV4 driver)', (
         err.retryAfterMs === 9_000 &&
         err.provider === 'openai'
     );
+  });
+
+  it('sends rotated API keys from updateSecrets on, and refuses an empty one', async () => {
+    const auth: Array<string | null> = [];
+    const stubFetch: typeof fetch = async (_input, init) => {
+      auth.push(new Headers(init?.headers).get('authorization'));
+      return new Response(
+        JSON.stringify({
+          id: 'or_1',
+          model: 'gpt-4o-mini',
+          choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }],
+          usage: { prompt_tokens: 1, completion_tokens: 1 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    };
+    const model = createAiSdkModel({
+      defaultModel: 'gw/gpt-4o-mini',
+      providers: { gw: { kind: 'openai-compatible', baseUrl: 'https://gw.local/v1', apiKeySecret: 'gwKey' } },
+      secrets: { gwKey: 'key-v1' },
+      fetchFn: stubFetch,
+    });
+    const ask = { messages: [{ role: 'user' as const, content: 'hi' }] };
+    await model.propose(ask, makeCtx());
+    model.updateSecrets({ gwKey: 'key-v2' });
+    await model.propose(ask, makeCtx());
+    assert.throws(() => model.updateSecrets({ gwKey: '' }), /keeps the current key/);
+    assert.throws(() => model.updateSecrets({}), /keeps the current key/);
+    await model.propose(ask, makeCtx());
+    assert.deepEqual(auth, ['Bearer key-v1', 'Bearer key-v2', 'Bearer key-v2']);
+
+    // A secret name Object.prototype also has is read from the map itself, never inherited.
+    const inherited = createAiSdkModel({
+      defaultModel: 'gw/gpt-4o-mini',
+      providers: { gw: { kind: 'openai-compatible', baseUrl: 'https://gw.local/v1', apiKeySecret: 'toString' } },
+      secrets: {},
+      fetchFn: stubFetch,
+    });
+    await inherited.propose(ask, makeCtx());
+    assert.equal(auth.at(-1), null, 'a header was made from Object.prototype.toString');
+  });
+
+  it('refuses redirects so the key never reaches another host, ends bodies past maxResponseBytes, and wants https off this machine', async () => {
+    const listen = (server: Server): Promise<number> =>
+      new Promise((r) => server.listen(0, '127.0.0.1', () => r((server.address() as { port: number }).port)));
+    const elsewhereKeys: string[] = [];
+    const elsewhere = createServer((req, res) => {
+      elsewhereKeys.push(String(req.headers['x-api-key'] ?? ''));
+      res.writeHead(500);
+      res.end();
+    });
+    const elsewherePort = await listen(elsewhere);
+    const front = createServer((req, res) => {
+      req.resume();
+      if (req.url?.endsWith('/messages')) {
+        res.writeHead(307, { location: `http://127.0.0.1:${elsewherePort}/v1/messages` });
+        res.end();
+        return;
+      }
+      // A chat completion of about 200 KB, sent in chunks with no Content-Length.
+      const body = JSON.stringify({
+        id: 'c1',
+        model: 'm',
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'y'.repeat(200_000) } }],
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
+      });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write(body.slice(0, 1000));
+      res.end(body.slice(1000));
+    });
+    const frontPort = await listen(front);
+    try {
+      const model = createAiSdkModel({
+        defaultModel: 'anthropic/claude-sonnet-4',
+        providers: {
+          anthropic: { kind: 'anthropic', baseUrl: `http://127.0.0.1:${frontPort}/v1`, apiKeySecret: 'k' },
+          gw: { kind: 'openai-compatible', baseUrl: `http://127.0.0.1:${frontPort}/v1`, apiKeySecret: 'k' },
+        },
+        secrets: { k: 'sk-secret' },
+        maxResponseBytes: 65_536,
+      });
+      const ask = { messages: [{ role: 'user' as const, content: 'hi' }] };
+      await assert.rejects(
+        () => model.propose(ask, makeCtx()),
+        (err: unknown) => isModelError(err) && err.code === 'MODEL_HTTP_CLIENT_ERROR' && err.statusCode === 307
+      );
+      assert.deepEqual(elsewhereKeys, [], 'the API key went to another host');
+      await assert.rejects(
+        () => model.propose({ ...ask, model: 'gw/m' }, makeCtx()),
+        (err: unknown) => isModelError(err) && err.code === 'MODEL_INVALID_RESPONSE' && /exceeded 65536 byte limit/.test(err.message)
+      );
+
+      assert.throws(
+        () =>
+          createAiSdkModel({
+            defaultModel: 'gw/m',
+            providers: { gw: { kind: 'openai-compatible', baseUrl: 'http://models.example.com/v1' } },
+          }),
+        /must use https/
+      );
+      createAiSdkModel({
+        defaultModel: 'gw/m',
+        providers: { gw: { kind: 'openai-compatible', baseUrl: 'http://models.example.com/v1', allowInsecureHttp: true } },
+      });
+    } finally {
+      front.closeAllConnections();
+      elsewhere.closeAllConnections();
+      await new Promise<void>((r) => front.close(() => r()));
+      await new Promise<void>((r) => elsewhere.close(() => r()));
+    }
   });
 });

@@ -70,6 +70,13 @@ export interface OpenAiCompatModelOptions {
   fetchFn?: typeof fetch;
   /** Aborts a request that has not answered in this time. Default 120 000 ms. */
   timeoutMs?: number;
+  /**
+   * For a streamed answer, once its headers are in: the longest gap between two chunks (default
+   * `timeoutMs`). The stream as a whole is limited by `maxStreamMs` instead of `timeoutMs`.
+   */
+  streamIdleTimeoutMs?: number;
+  /** The longest a streamed answer may run (default 1 800 000 ms). */
+  maxStreamMs?: number;
   /** Maximum response body size in bytes before aborting (default 8 MiB). */
   maxResponseBytes?: number;
   /** Allow plaintext `http://` to non-loopback model gateways (default false). */
@@ -83,6 +90,7 @@ export interface OpenAiCompatModelOptions {
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const DEFAULT_MAX_STREAM_MS = 1_800_000;
 
 function isLoopbackHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
@@ -489,8 +497,50 @@ export class OpenAiCompatModel implements ModelDriver {
       body.reasoning_effort = request.reasoningEffort;
     }
 
-    const timeoutSignal = AbortSignal.timeout(this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-    const signal = request.signal ? AbortSignal.any([request.signal, timeoutSignal]) : timeoutSignal;
+    // The request's own limit: timeoutMs until the answer is read. A streamed answer may run long
+    // while it keeps sending, so once its headers are in, the limit becomes the gap between chunks
+    // (streamIdleTimeoutMs) and maxStreamMs caps the whole stream.
+    const timeoutMs = this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const idleMs = this.options.streamIdleTimeoutMs ?? timeoutMs;
+    const maxStreamMs = Math.max(idleMs, this.options.maxStreamMs ?? DEFAULT_MAX_STREAM_MS);
+    const limit = new AbortController();
+    let stoppedBy: 'timeout' | 'idle' | 'max-stream' | undefined;
+    const stop = (why: 'timeout' | 'idle' | 'max-stream'): void => {
+      if (stoppedBy !== undefined) return;
+      stoppedBy = why;
+      limit.abort(new DOMException(`OpenAI-compat request stopped (${why}).`, 'TimeoutError'));
+    };
+    let limitTimer = setTimeout(() => stop('timeout'), timeoutMs);
+    limitTimer.unref?.();
+    const signal = request.signal ? AbortSignal.any([request.signal, limit.signal]) : limit.signal;
+    /** The ModelError for a body read that failed: one of the limits above, the caller, or the network. */
+    const readFailure = (err: unknown, modelId: string): ModelError => {
+      if (err instanceof ModelError) return err;
+      const detail =
+        stoppedBy === 'idle'
+          ? `sent nothing for ${idleMs}ms`
+          : stoppedBy === 'max-stream'
+            ? `ran past maxStreamMs (${maxStreamMs}ms)`
+            : stoppedBy === 'timeout'
+              ? `timed out after ${timeoutMs}ms`
+              : request.signal?.aborted
+                ? 'was aborted'
+                : `failed while reading: ${err instanceof Error ? err.message : String(err)}`;
+      return new ModelError(`OpenAI-compat response for model "${modelId}" ${detail}.`, {
+        code: stoppedBy !== undefined || request.signal?.aborted ? 'MODEL_TIMEOUT' : 'MODEL_NETWORK_ERROR',
+        retryable: !request.signal?.aborted,
+        provider,
+        modelId,
+        cause: err,
+      });
+    };
+    const readText = async (): Promise<string> => {
+      try {
+        return await readBoundedText(resp, this.maxResponseBytes, provider, model);
+      } catch (err) {
+        throw readFailure(err, model);
+      }
+    };
 
     let resp: Response;
     try {
@@ -533,7 +583,7 @@ export class OpenAiCompatModel implements ModelDriver {
     }
 
     if (!resp.ok) {
-      const errText = await readBoundedText(resp, this.maxResponseBytes, provider, model);
+      const errText = await readText();
       const retryable = isRetryableHttpStatus(resp.status);
       const code = classifyHttpErrorCode(resp.status);
       const retryAfterMs = parseRetryAfterMs(resp.headers?.get?.('retry-after'), ctx.nowMs());
@@ -647,7 +697,7 @@ export class OpenAiCompatModel implements ModelDriver {
       };
 
       if (!resp.body || typeof resp.body.getReader !== 'function') {
-        const fullText = await readBoundedText(resp, this.maxResponseBytes, provider, model);
+        const fullText = await readText();
         for (const line of fullText.split(/\r?\n/)) {
           if (processSseLine(line)) break;
         }
@@ -657,10 +707,26 @@ export class OpenAiCompatModel implements ModelDriver {
         let totalBytes = 0;
         let buffer = '';
         let doneSignal = false;
+        let ended = false;
+        clearTimeout(limitTimer);
+        limitTimer = setTimeout(() => stop('idle'), idleMs);
+        limitTimer.unref?.();
+        const maxTimer = setTimeout(() => stop('max-stream'), maxStreamMs);
+        maxTimer.unref?.();
         try {
           while (!doneSignal) {
-            const { done, value } = await reader.read();
-            if (done) break;
+            let next: Awaited<ReturnType<typeof reader.read>>;
+            try {
+              next = await reader.read();
+            } catch (err) {
+              throw readFailure(err, streamModel ?? model);
+            }
+            const { done, value } = next;
+            if (done) {
+              ended = true;
+              break;
+            }
+            limitTimer.refresh();
             totalBytes += value.byteLength;
             if (totalBytes > this.maxResponseBytes) {
               await reader.cancel().catch(() => undefined);
@@ -687,6 +753,11 @@ export class OpenAiCompatModel implements ModelDriver {
             processSseLine(buffer);
           }
         } finally {
+          clearTimeout(limitTimer);
+          clearTimeout(maxTimer);
+          // A stream left before its end (a [DONE] frame, an error frame, a failed read) is
+          // cancelled, which ends the HTTP response instead of leaving it open and unread.
+          if (!ended) await reader.cancel().catch(() => undefined);
           reader.releaseLock();
         }
       }
@@ -764,7 +835,7 @@ export class OpenAiCompatModel implements ModelDriver {
       };
     }
 
-    const rawText = await readBoundedText(resp, this.maxResponseBytes, provider, model);
+    const rawText = await readText();
     let json: OpenAiChatResponse & { error?: unknown };
     try {
       json = JSON.parse(rawText) as OpenAiChatResponse & { error?: unknown };
@@ -901,6 +972,8 @@ export const openAiCompatModelDriver: DriverDefinition<OpenAiCompatModel> = {
       modelPricing: config.modelPricing as Readonly<Record<string, ModelPricing>> | undefined,
       defaultHeaders: config.defaultHeaders as Readonly<Record<string, string>> | undefined,
       timeoutMs: config.timeoutMs as number | undefined,
+      ...(typeof config.streamIdleTimeoutMs === 'number' ? { streamIdleTimeoutMs: config.streamIdleTimeoutMs } : {}),
+      ...(typeof config.maxStreamMs === 'number' ? { maxStreamMs: config.maxStreamMs } : {}),
       maxResponseBytes: config.maxResponseBytes as number | undefined,
       allowInsecureHttp: config.allowInsecureHttp as boolean | undefined,
       forwardRunIdentity: config.forwardRunIdentity as boolean | undefined,

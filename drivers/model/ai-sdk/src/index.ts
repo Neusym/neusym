@@ -56,6 +56,8 @@ export interface AiSdkProviderConfig {
   readonly apiKeySecret?: string;
   readonly apiKey?: string;
   readonly headers?: Readonly<Record<string, string>>;
+  /** Allow a plaintext `http://` baseUrl to a host other than this machine (default false). */
+  readonly allowInsecureHttp?: boolean;
 }
 
 export interface AiSdkModelOptions {
@@ -71,6 +73,8 @@ export interface AiSdkModelOptions {
   readonly modelPricing?: Readonly<Record<string, ModelPricing>>;
   /** Aborts a request that has not answered in this time. Default 120 000 ms. */
   readonly timeoutMs?: number;
+  /** Largest response body taken from a provider, streamed bodies included (default 8 MiB). */
+  readonly maxResponseBytes?: number;
   /** Injectable fetch forwarded to provider builders for offline tests. */
   readonly fetchFn?: typeof fetch;
   /** Optional custom resolver returning a `LanguageModelV4` directly (useful for tests or custom providers). */
@@ -78,7 +82,85 @@ export interface AiSdkModelOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
+const DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MALFORMED_TOOL_NAME = 'malformed_tool_call';
+
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
+}
+
+/** A configured baseUrl must be https, or http to this machine, unless the provider opts out. */
+function checkBaseUrl(providerName: string, cfg: AiSdkProviderConfig): void {
+  if (cfg.baseUrl === undefined) return;
+  let parsed: URL;
+  try {
+    parsed = new URL(cfg.baseUrl);
+  } catch {
+    throw new Error(`model-ai-sdk provider "${providerName}" baseUrl "${cfg.baseUrl}" is not a valid URL.`);
+  }
+  if (parsed.protocol === 'https:') return;
+  if (parsed.protocol === 'http:' && (isLoopbackHost(parsed.hostname) || cfg.allowInsecureHttp === true)) return;
+  throw new Error(
+    `model-ai-sdk provider "${providerName}" baseUrl "${cfg.baseUrl}" must use https:// for hosts other than this machine (set allowInsecureHttp: true to opt out).`
+  );
+}
+
+/**
+ * The fetch the providers get. It never follows a redirect: fetch would send the API key to
+ * wherever Location points (it strips Authorization across origins, but not `x-api-key` or
+ * `x-goog-api-key`), so a redirect fails the call. And it ends a response body past `maxBytes`,
+ * streamed ones included, so a provider cannot fill memory.
+ */
+function guardedFetch(inner: typeof fetch, providerName: string, maxBytes: number): typeof fetch {
+  const tooLarge = (status: number): ModelError =>
+    new ModelError(`AI SDK response from provider "${providerName}" exceeded ${maxBytes} byte limit.`, {
+      code: 'MODEL_INVALID_RESPONSE',
+      statusCode: status,
+      retryable: false,
+      provider: providerName,
+    });
+  return async (input, init) => {
+    const resp = await inner(input, { ...init, redirect: 'manual' });
+    if (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400)) {
+      await resp.body?.cancel().catch(() => undefined);
+      throw new ModelError(
+        `AI SDK request to provider "${providerName}" received redirect (${resp.status}), which is refused to protect credentials.`,
+        { code: 'MODEL_HTTP_CLIENT_ERROR', statusCode: resp.status, retryable: false, provider: providerName }
+      );
+    }
+    const declared = resp.headers.get('content-length');
+    if (declared !== null && /^\d+$/.test(declared.trim()) && Number(declared.trim()) > maxBytes) {
+      await resp.body?.cancel().catch(() => undefined);
+      throw tooLarge(resp.status);
+    }
+    if (!resp.body) return resp;
+    let total = 0;
+    const bounded = resp.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          total += chunk.byteLength;
+          if (total > maxBytes) {
+            controller.error(tooLarge(resp.status));
+            return;
+          }
+          controller.enqueue(chunk);
+        },
+      })
+    );
+    return new Response(bounded, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+  };
+}
+
+/** The ModelError behind an error the AI SDK wrapped (as an APICallError's cause, say), if any. */
+function modelErrorIn(err: unknown): ModelError | undefined {
+  let current: unknown = err;
+  for (let depth = 0; depth < 5 && current !== null && typeof current === 'object'; depth++) {
+    if (current instanceof ModelError) return current;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return undefined;
+}
 
 function fallbackCallId(prefix: string, index: number): string {
   return `${prefix}_${index}_${randomUUID().slice(0, 8)}`;
@@ -224,8 +306,31 @@ type ProviderBuilder = (modelId: string) => LanguageModelV4;
 export class AiSdkModel implements ModelDriver {
   readonly id = 'model-ai-sdk';
   private readonly builders = new Map<string, ProviderBuilder>();
+  /** The leased API keys; replaced by `updateSecrets` when the vault rotates them. */
+  private secrets: Readonly<Record<string, string | undefined>> | undefined;
 
-  constructor(private readonly options: AiSdkModelOptions) {}
+  constructor(private readonly options: AiSdkModelOptions) {
+    this.secrets = options.secrets;
+    for (const [providerName, cfg] of Object.entries(options.providers ?? {})) checkBaseUrl(providerName, cfg);
+  }
+
+  /**
+   * Takes rotated API keys (the loader calls this when the vault hands out new ones). Providers are
+   * built again with them for every request from now on; a request already sent finishes with the
+   * key it went out with. A key that is set now but missing or empty in `secrets` would turn later
+   * requests anonymous, so it is refused and nothing changes.
+   */
+  updateSecrets(secrets: Readonly<Record<string, string>>): void {
+    for (const [name, value] of Object.entries(this.secrets ?? {})) {
+      if (typeof value !== 'string' || value.length === 0) continue;
+      const next = Object.hasOwn(secrets, name) ? secrets[name] : undefined;
+      if (typeof next !== 'string' || next.length === 0) {
+        throw new Error(`model-ai-sdk was given no "${name}" to rotate to; it keeps the current key.`);
+      }
+    }
+    this.secrets = Object.freeze({ ...secrets });
+    this.builders.clear();
+  }
 
   private resolveTarget(rawModelId?: string): { readonly providerName: string; readonly modelId: string; readonly fullId: string } {
     const fullId = rawModelId ?? this.options.defaultModel;
@@ -238,16 +343,21 @@ export class AiSdkModel implements ModelDriver {
 
   private secretFor(providerName: string, cfg?: AiSdkProviderConfig): string | undefined {
     if (cfg?.apiKey !== undefined) return cfg.apiKey;
-    const secrets = this.options.secrets;
+    const secrets = this.secrets;
     if (!secrets) return undefined;
-    if (cfg?.apiKeySecret && secrets[cfg.apiKeySecret]) return secrets[cfg.apiKeySecret];
+    // Own keys only: a name such as "toString" must not pick up Object.prototype's function.
+    const read = (key: string): string | undefined => {
+      const value = Object.hasOwn(secrets, key) ? secrets[key] : undefined;
+      return typeof value === 'string' && value.length > 0 ? value : undefined;
+    };
+    if (cfg?.apiKeySecret && read(cfg.apiKeySecret)) return read(cfg.apiKeySecret);
     const candidates = [
       `${providerName}ApiKey`,
       `${providerName}_api_key`,
       'apiKey',
     ];
     for (const key of candidates) {
-      if (secrets[key]) return secrets[key];
+      if (read(key)) return read(key);
     }
     return undefined;
   }
@@ -266,7 +376,11 @@ export class AiSdkModel implements ModelDriver {
           : 'openai-compatible');
       const apiKey = this.secretFor(providerName, cfg);
       const headers = cfg?.headers ? { ...cfg.headers } : undefined;
-      const fetchFn = this.options.fetchFn;
+      const fetchFn = guardedFetch(
+        this.options.fetchFn ?? globalThis.fetch,
+        providerName,
+        Math.max(1024, Math.floor(this.options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES))
+      );
 
       if (kind === 'openai') {
         const provider = createOpenAI({
@@ -380,7 +494,8 @@ export class AiSdkModel implements ModelDriver {
     };
 
     const mapProviderError = (err: unknown): never => {
-      if (err instanceof ModelError) throw err;
+      const own = modelErrorIn(err);
+      if (own) throw own;
       if (APICallError.isInstance(err)) {
         const status = err.statusCode;
         const code = classifyHttpErrorCode(status);
@@ -537,10 +652,14 @@ export class AiSdkModel implements ModelDriver {
         const streamResult = await languageModel.doStream(callOptions);
         requestId = headerLookup(streamResult.response?.headers, 'x-request-id');
         const reader = streamResult.stream.getReader();
+        let drained = false;
         try {
           for (;;) {
             const { done, value } = await reader.read();
-            if (done) break;
+            if (done) {
+              drained = true;
+              break;
+            }
             const part: LanguageModelV4StreamPart = value;
             if (part.type === 'response-metadata') {
               if (typeof part.modelId === 'string' && part.modelId.length > 0) resolvedModelId = part.modelId;
@@ -592,6 +711,9 @@ export class AiSdkModel implements ModelDriver {
             }
           }
         } finally {
+          // Leaving early (an error part, a failed read) cancels the stream, which ends the
+          // provider's HTTP response instead of leaving it open and unread.
+          if (!drained) await reader.cancel().catch(() => undefined);
           reader.releaseLock();
         }
       } catch (err) {
@@ -690,6 +812,7 @@ export const aiSdkModelDriver: DriverDefinition<AiSdkModel> = {
       secrets: env.secrets,
       modelPricing: config.modelPricing as Readonly<Record<string, ModelPricing>> | undefined,
       timeoutMs: config.timeoutMs as number | undefined,
+      ...(typeof config.maxResponseBytes === 'number' ? { maxResponseBytes: config.maxResponseBytes } : {}),
       fetchFn: env.runtime?.fetchFn as typeof fetch | undefined,
       resolveModel: env.runtime?.resolveModel as ((providerName: string, modelId: string) => LanguageModelV4) | undefined,
     });

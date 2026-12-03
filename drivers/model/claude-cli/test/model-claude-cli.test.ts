@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
-import { buildModelContractCases, type ModelRequest } from '@neusym/contract-model';
+import { buildModelContractCases, isModelError, type ModelRequest } from '@neusym/contract-model';
 import type { RuntimeContext } from '@neusym/sdk';
 import { cliEnv, createClaudeCliModel, replySchema, transcript } from '../src/index.js';
 
@@ -18,6 +18,7 @@ const FAKE = join(scratch, 'fake-claude.mjs');
 writeFileSync(
   FAKE,
   `#!${process.execPath}
+import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 let input = '';
 process.stdin.on('data', (d) => (input += d));
@@ -34,6 +35,14 @@ process.stdin.on('end', () => {
   else if (mode === 'result-only') console.log(JSON.stringify({ ...base, result: '\`\`\`json\\n{"kind":"answer","text":"from result"}\\n\`\`\`' }));
   else if (mode === 'error') console.log(JSON.stringify({ ...base, subtype: 'error_during_execution', is_error: true, api_error_status: 429, result: 'Usage limit reached.' }));
   else if (mode === 'hang') setTimeout(() => {}, 60000);
+  else if (mode === 'flood') process.stdout.write('x'.repeat(200 * 1024), () => process.exit(0));
+  else if (mode === 'spawn-and-hang' || mode === 'ignore-term') {
+    // Like a CLI running a helper process: both must stop when the call is stopped.
+    if (mode === 'ignore-term') process.on('SIGTERM', () => {});
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    writeFileSync(process.env.FAKE_RECORD + '.pids', JSON.stringify([process.pid, child.pid]));
+    setInterval(() => {}, 1000);
+  }
   else { process.stderr.write('boom'); process.exit(3); }
 });
 `
@@ -53,15 +62,43 @@ function ctx(): RuntimeContext {
   };
 }
 
-function model(mode: string, extra: Record<string, string> = {}, timeoutMs?: number) {
+function model(mode: string, extra: Record<string, string> = {}, timeoutMs?: number, maxOutputBytes?: number) {
   const record = join(scratch, `${mode}-${Math.random().toString(36).slice(2)}.json`);
   const m = createClaudeCliModel({
     command: FAKE,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    ...(maxOutputBytes !== undefined ? { maxOutputBytes } : {}),
     baseEnv: { PATH: process.env.PATH, HOME: process.env.HOME, FAKE_MODE: mode, FAKE_RECORD: record, ...extra },
+    passEnv: ['FAKE_*'],
   });
   const seen = () => JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; input: string; cwd: string; env: Record<string, string>; system: string };
-  return { m, seen };
+  // The stand-in writes the file with writeFileSync, so it can exist before it holds the list.
+  const pids = async (): Promise<number[]> => {
+    for (let i = 0; ; i++) {
+      try {
+        if (existsSync(`${record}.pids`)) return JSON.parse(readFileSync(`${record}.pids`, 'utf8')) as number[];
+      } catch (err) {
+        if (i >= 500) throw err;
+      }
+      if (i >= 500) throw new Error('the stand-in CLI never wrote its pids');
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+  return { m, seen, pids };
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function allDead(pids: readonly number[], withinMs: number): Promise<boolean> {
+  for (let waited = 0; waited < withinMs && pids.some(isAlive); waited += 50) await new Promise((r) => setTimeout(r, 50));
+  return !pids.some(isAlive);
 }
 
 const tools = [{ name: 'read_item', description: 'Reads an item.', inputSchema: { type: 'object', properties: { id: { type: 'string' } } } }];
@@ -134,13 +171,58 @@ describe('@neusym/driver-model-claude-cli', () => {
 
   it('passes effort and a per-call budget, and keeps API keys only when asked', async () => {
     const record = join(scratch, 'effort.json');
-    const m = createClaudeCliModel({ command: FAKE, effort: 'high', maxBudgetUsdPerCall: 0.5, useApiKey: true, baseEnv: { PATH: process.env.PATH, FAKE_MODE: 'answer', FAKE_RECORD: record, ANTHROPIC_API_KEY: 'sk-x' } });
+    const m = createClaudeCliModel({ command: FAKE, effort: 'high', maxBudgetUsdPerCall: 0.5, useApiKey: true, baseEnv: { PATH: process.env.PATH, FAKE_MODE: 'answer', FAKE_RECORD: record, ANTHROPIC_API_KEY: 'sk-x' }, passEnv: ['FAKE_MODE', 'FAKE_RECORD'] });
     await m.propose({ messages: [{ role: 'user', content: 'hi' }] }, ctx());
     const { argv, env } = JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; env: Record<string, string> };
     assert.equal(argv[argv.indexOf('--effort') + 1], 'high');
     assert.equal(argv[argv.indexOf('--max-budget-usd') + 1], '0.5');
     assert.equal(env.ANTHROPIC_API_KEY, 'sk-x');
-    assert.deepEqual(cliEnv({ A: '1', CLAUDE_X: '2', ANTHROPIC_API_KEY: 'k' }, false), { A: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+    assert.deepEqual(cliEnv({ PATH: '/bin', A: '1', CLAUDE_X: '2', ANTHROPIC_API_KEY: 'k' }, false), { PATH: '/bin', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+  });
+
+  it('passes the CLI only the host variables it needs, provider credentials only for the selected provider, and what passEnv names', () => {
+    const host = {
+      PATH: '/bin',
+      HOME: '/home/op',
+      LC_ALL: 'C.UTF-8',
+      HTTPS_PROXY: 'http://proxy:3128',
+      NO_PROXY: 'localhost',
+      NODE_EXTRA_CA_CERTS: '/etc/ca.pem',
+      ANTHROPIC_BASE_URL: 'https://gateway.example',
+      CLAUDE_CODE_CLIENT_CERT: '/etc/client.pem',
+      CLAUDE_CODE_ENTRYPOINT: 'cli',
+      DATABASE_URL: 'postgres://secret',
+      NODE_OPTIONS: '--require /tmp/hook.js',
+      GITHUB_TOKEN: 'ghp_x',
+      AWS_SECRET_ACCESS_KEY: 'aws-secret',
+      GOOGLE_APPLICATION_CREDENTIALS: '/etc/gcp.json',
+      MY_TEAM_FLAG: 'on',
+      MAX_THINKING_TOKENS: '2048',
+    };
+    const plain = cliEnv(host, false);
+    assert.deepEqual(Object.keys(plain).sort(), [
+      'ANTHROPIC_BASE_URL',
+      'CLAUDE_CODE_CLIENT_CERT',
+      'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
+      'HOME',
+      'HTTPS_PROXY',
+      'LC_ALL',
+      'NODE_EXTRA_CA_CERTS',
+      'NO_PROXY',
+      'PATH',
+    ]);
+    // Bedrock selected: the AWS credentials go too, the Google ones still do not.
+    const bedrock = cliEnv({ ...host, CLAUDE_CODE_USE_BEDROCK: '1' }, false);
+    assert.equal(bedrock.AWS_SECRET_ACCESS_KEY, 'aws-secret');
+    assert.equal(bedrock.CLAUDE_CODE_USE_BEDROCK, '1');
+    assert.equal(bedrock.GOOGLE_APPLICATION_CREDENTIALS, undefined);
+    assert.equal(cliEnv({ ...host, CLAUDE_CODE_USE_BEDROCK: '0' }, false).AWS_SECRET_ACCESS_KEY, undefined);
+    assert.equal(cliEnv({ ...host, CLAUDE_CODE_USE_VERTEX: '1' }, false).GOOGLE_APPLICATION_CREDENTIALS, '/etc/gcp.json');
+    // passEnv adds exact names and prefixes.
+    const extra = cliEnv(host, false, ['MAX_THINKING_TOKENS', 'MY_TEAM_*']);
+    assert.equal(extra.MAX_THINKING_TOKENS, '2048');
+    assert.equal(extra.MY_TEAM_FLAG, 'on');
+    assert.equal(extra.DATABASE_URL, undefined);
   });
 
   it('reports CLI failures, crashes, a missing CLI and time-outs as errors', async () => {
@@ -161,5 +243,65 @@ describe('@neusym/driver-model-claude-cli', () => {
   it('writes the conversation with one heading per turn', () => {
     const t = transcript({ messages: [{ role: 'system', content: 's' }, { role: 'user', content: 'u' }, { role: 'assistant', content: 'a' }] });
     assert.equal(t, '### Person\nu\n\n### You\na\n\nReply now through the structured output.');
+  });
+
+  it('stops a call that prints more than maxOutputBytes', async () => {
+    await assert.rejects(
+      model('flood', {}, undefined, 65_536).m.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx()),
+      /printed more than 65536 bytes/
+    );
+  });
+
+  it('stops the CLI and the processes it started on time-out, with SIGKILL when it ignores SIGTERM', { skip: process.platform === 'win32' }, async () => {
+    for (const mode of ['spawn-and-hang', 'ignore-term']) {
+      // Long enough for the stand-in to start its helper even on a loaded machine.
+      const { m, pids } = model(mode, {}, 3000);
+      const call = m.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx());
+      const rejected = assert.rejects(call, /did not answer within 3000ms/);
+      const started = await pids();
+      await rejected;
+      const dead = await allDead(started, 4_000);
+      for (const pid of started) if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+      assert.ok(dead, `${mode}: a process outlived the stopped call`);
+    }
+  });
+
+  it('close() stops calls still running and waits for their CLI to exit', { skip: process.platform === 'win32' }, async () => {
+    const { m, pids } = model('ignore-term', {}, 60_000);
+    const call = m.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx());
+    const started = await pids();
+    const rejected = assert.rejects(call, /model driver is closing/);
+    await m.close();
+    await rejected;
+    const dead = !started.some(isAlive);
+    for (const pid of started) if (isAlive(pid)) process.kill(pid, 'SIGKILL');
+    assert.ok(dead, 'a CLI process outlived close()');
+  });
+
+  it('fails with ModelError codes callers classify, and a failed call that spent tokens carries its usage', async () => {
+    const failure = async (p: Promise<unknown>) => {
+      try {
+        await p;
+      } catch (err) {
+        assert.ok(isModelError(err), `not a ModelError: ${String(err)}`);
+        return err;
+      }
+      assert.fail('the call did not fail');
+    };
+    const ask = { messages: [{ role: 'user' as const, content: 'x' }] };
+    const limited = await failure(model('error').m.propose(ask, ctx()));
+    assert.equal(limited.code, 'MODEL_RATE_LIMITED');
+    assert.equal(limited.retryable, true);
+    assert.equal(limited.statusCode, 429);
+    assert.equal(limited.provider, 'anthropic');
+    assert.equal(limited.usage?.costUsd, 0.0123);
+    assert.equal(limited.usage?.inputTokens, 1110);
+    assert.equal((await failure(model('crash').m.propose(ask, ctx()))).code, 'MODEL_CALL_FAILED');
+    const late = await failure(model('hang', {}, 1000).m.propose(ask, ctx()));
+    assert.equal(late.code, 'MODEL_TIMEOUT');
+    assert.equal(late.retryable, true);
+    assert.equal((await failure(model('flood', {}, undefined, 65_536).m.propose(ask, ctx()))).code, 'MODEL_INVALID_RESPONSE');
+    const missing = createClaudeCliModel({ command: join(scratch, 'no-such-cli'), baseEnv: {} });
+    assert.equal((await failure(missing.propose(ask, ctx()))).code, 'MODEL_UNAVAILABLE');
   });
 });

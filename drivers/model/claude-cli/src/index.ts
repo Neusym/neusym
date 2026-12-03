@@ -1,18 +1,21 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   MODEL_CONTRACT,
+  ModelError,
   stripJsonCodeFence,
   type ModelDescriptor,
   type ModelDriver,
+  type ModelErrorCode,
   type ModelMessage,
   type ModelPrices,
   type ModelRequest,
   type ModelResponse,
   type ModelToolCallProposal,
   type ModelToolSpec,
+  type ModelUsage,
 } from '@neusym/contract-model';
 import {
   buildModelDescriptor,
@@ -32,12 +35,16 @@ export interface ClaudeCliModelOptions {
   /** Model id for `--model` (default `claude-opus-5-5`). */
   readonly defaultModel?: string;
   readonly timeoutMs?: number;
+  /** The most a call may print before it is stopped (default 16 MiB): the JSON result, with the answer in it. */
+  readonly maxOutputBytes?: number;
   readonly effort?: Effort;
   readonly maxBudgetUsdPerCall?: number;
   /** Keep `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` in the CLI's environment (default false). */
   readonly useApiKey?: boolean;
-  /** The environment the CLI starts from (default `process.env`). */
+  /** The environment the CLI starts from (default `process.env`). Only the variables `cliEnv` lets through reach it. */
   readonly baseEnv?: Readonly<Record<string, string | undefined>>;
+  /** More variables of `baseEnv` to pass to the CLI: exact names, or a prefix ending in `*` (`MY_PROXY_*`). */
+  readonly passEnv?: readonly string[];
 }
 
 /** What `claude -p --output-format json` prints. */
@@ -67,6 +74,13 @@ interface ActionReply {
 
 const DEFAULT_MODEL = 'claude-opus-5-5';
 const DEFAULT_TIMEOUT_MS = 600_000;
+const DEFAULT_MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
+/** Of stderr only the start is kept, for the error message of a failed call. */
+const MAX_STDERR_BYTES = 64 * 1024;
+/** How long a stopped CLI gets to exit on SIGTERM before SIGKILL. */
+const KILL_GRACE_MS = 2_000;
+/** POSIX: the CLI starts its own process group, so stopping it also stops what it started. */
+const GROUP_KILL = process.platform !== 'win32';
 const EFFORT_OF_REASONING: Readonly<Record<string, Effort>> = { low: 'low', medium: 'medium', high: 'high' };
 
 /**
@@ -80,21 +94,118 @@ const CLI_CONFIG_VARS: ReadonlySet<string> = new Set([
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_VERTEX',
   'CLAUDE_CODE_USE_FOUNDRY',
+  'CLAUDE_CODE_USE_MANTLE',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+  'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
   'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
   'CLAUDE_CODE_SKIP_VERTEX_AUTH',
+  'CLAUDE_CODE_SKIP_FOUNDRY_AUTH',
+  'CLAUDE_CODE_SKIP_MANTLE_AUTH',
+  'CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH',
+  'CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH',
+  // Client certificates (mTLS) and the CA store the CLI trusts.
+  'CLAUDE_CODE_CLIENT_CERT',
+  'CLAUDE_CODE_CLIENT_KEY',
+  'CLAUDE_CODE_CLIENT_KEY_PASSPHRASE',
+  'CLAUDE_CODE_CERT_STORE',
+  'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
 ]);
 
 /**
- * The environment the CLI runs with: no session `CLAUDE*` variables, no auto-memory (it would carry
- * state from call to call), and, unless `useApiKey`, no API credentials, so it answers under its
- * logged-in account.
+ * What the CLI needs from the host to run at all: where its login lives (HOME, and on Windows the
+ * profile folders), the binaries it starts (PATH), temp folders, locale, and how it reaches the API
+ * (proxies and extra CA certificates). Everything else on the host (database URLs, cloud keys,
+ * NODE_OPTIONS, tokens of other tools) stays out unless `passEnv` names it.
  */
-export function cliEnv(base: Readonly<Record<string, string | undefined>>, useApiKey: boolean): Record<string, string> {
+const HOST_VARS: ReadonlySet<string> = new Set([
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'TMPDIR',
+  'TMP',
+  'TEMP',
+  'LANG',
+  'LANGUAGE',
+  'TZ',
+  'SYSTEMROOT',
+  'WINDIR',
+  'COMSPEC',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'HTTPS_PROXY',
+  'HTTP_PROXY',
+  'NO_PROXY',
+  'https_proxy',
+  'http_proxy',
+  'no_proxy',
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  // Opting out of telemetry, error reports and updates is the operator's choice, so it passes.
+  'DISABLE_TELEMETRY',
+  'DISABLE_ERROR_REPORTING',
+  'DISABLE_AUTOUPDATER',
+  'DO_NOT_TRACK',
+  'API_TIMEOUT_MS',
+]);
+const HOST_PREFIXES: readonly string[] = ['LC_', 'XDG_'];
+
+/**
+ * A cloud provider's own credentials, passed only while the CLI is switched to that provider:
+ * with no switch on, AWS, Google or Azure keys the host holds for other work stay out.
+ */
+const PROVIDER_VARS: readonly { readonly switches: readonly string[]; readonly names: readonly string[]; readonly prefixes: readonly string[] }[] = [
+  { switches: ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_ANTHROPIC_AWS'], names: [], prefixes: ['AWS_'] },
+  {
+    switches: ['CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD'],
+    names: ['CLOUD_ML_REGION', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT', 'GCLOUD_PROJECT', 'CLOUDSDK_CONFIG'],
+    prefixes: ['VERTEX_REGION_'],
+  },
+  { switches: ['CLAUDE_CODE_USE_FOUNDRY'], names: [], prefixes: ['AZURE_'] },
+];
+
+function switchedOn(value: string | undefined): boolean {
+  return value !== undefined && value !== '' && value !== '0' && value.toLowerCase() !== 'false';
+}
+
+/**
+ * The environment the CLI runs with, built from an allowlist: the host basics above, the CLI's own
+ * `ANTHROPIC_*` settings and the `CLAUDE*` variables that configure it, the selected provider's
+ * credentials, and whatever `passEnv` names (which wins over every rule here). No session `CLAUDE*`
+ * variables, no auto-memory (it would carry state from call to call), and, unless `useApiKey`, no
+ * API credentials, so it answers under its logged-in account.
+ */
+export function cliEnv(
+  base: Readonly<Record<string, string | undefined>>,
+  useApiKey: boolean,
+  passEnv: readonly string[] = []
+): Record<string, string> {
+  const listed = (k: string, names: ReadonlySet<string>, prefixes: readonly string[]): boolean =>
+    names.has(k) || prefixes.some((prefix) => k.startsWith(prefix));
+  const extraNames = new Set(passEnv.filter((entry) => entry.length > 0 && !entry.endsWith('*')));
+  const extraPrefixes = passEnv.filter((entry) => entry.length > 1 && entry.endsWith('*')).map((entry) => entry.slice(0, -1));
+  const providerNames = new Set<string>();
+  const providerPrefixes: string[] = [];
+  for (const provider of PROVIDER_VARS) {
+    if (!provider.switches.some((name) => switchedOn(base[name]))) continue;
+    for (const name of provider.names) providerNames.add(name);
+    providerPrefixes.push(...provider.prefixes);
+  }
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) {
-    if (v === undefined || (k.startsWith('CLAUDE') && !CLI_CONFIG_VARS.has(k))) continue;
+    if (v === undefined) continue;
     if (!useApiKey && (k === 'ANTHROPIC_API_KEY' || k === 'ANTHROPIC_AUTH_TOKEN')) continue;
-    out[k] = v;
+    const allowed =
+      listed(k, extraNames, extraPrefixes) ||
+      (k.startsWith('CLAUDE')
+        ? CLI_CONFIG_VARS.has(k)
+        : k.startsWith('ANTHROPIC_') || listed(k, HOST_VARS, HOST_PREFIXES) || listed(k, providerNames, providerPrefixes));
+    if (allowed) out[k] = v;
   }
   out.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
   return out;
@@ -166,6 +277,27 @@ function count(n: unknown): number {
   return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
+/** Tokens and cost of a call as the CLI reports them, cache reads and writes counted as input. */
+function usageOf(result: CliResult): ModelUsage {
+  const u = result.usage ?? {};
+  const cached = count(u.cache_read_input_tokens);
+  const inputTokens = count(u.input_tokens) + count(u.cache_creation_input_tokens) + cached;
+  const outputTokens = count(u.output_tokens);
+  const cost = typeof result.total_cost_usd === 'number' && Number.isFinite(result.total_cost_usd) && result.total_cost_usd >= 0 ? result.total_cost_usd : 0;
+  return { inputTokens, outputTokens, costUsd: cost, ...(cached > 0 ? { cachedInputTokens: cached } : {}) };
+}
+
+/** The `model@1` error code and retryability of an HTTP status the CLI reports from the API. */
+function classifyApiStatus(status: number | undefined): { readonly code: ModelErrorCode; readonly retryable: boolean } {
+  if (status === undefined) return { code: 'MODEL_CALL_FAILED', retryable: false };
+  if (status === 429) return { code: 'MODEL_RATE_LIMITED', retryable: true };
+  if (status === 408) return { code: 'MODEL_TIMEOUT', retryable: true };
+  if (status === 401 || status === 403) return { code: 'MODEL_AUTH_ERROR', retryable: false };
+  if (status >= 400 && status < 500) return { code: 'MODEL_HTTP_CLIENT_ERROR', retryable: false };
+  if (status >= 500) return { code: 'MODEL_HTTP_SERVER_ERROR', retryable: true };
+  return { code: 'MODEL_CALL_FAILED', retryable: false };
+}
+
 /**
  * A `model@1` driver over the claude CLI in print mode. Each `propose` is one stateless
  * `claude -p` run: its built-in tools, settings, MCP servers and session saving are off, the system
@@ -177,6 +309,8 @@ export class ClaudeCliModel implements ModelDriver {
   private readonly o: ClaudeCliModelOptions;
   private workDir: string | undefined;
   private calls = 0;
+  /** Calls whose CLI is running: close() stops each one and waits for it to exit. */
+  private readonly active = new Set<{ readonly cancel: (err: Error) => void; readonly exited: Promise<void> }>();
 
   constructor(options: ClaudeCliModelOptions = {}) {
     this.o = options;
@@ -214,21 +348,66 @@ export class ClaudeCliModel implements ModelDriver {
     ];
   }
 
-  private run(args: readonly string[], input: string, signal?: AbortSignal): Promise<string> {
+  /**
+   * Stops a CLI: SIGTERM, then SIGKILL after KILL_GRACE_MS unless every process holding its output
+   * is gone by then. On POSIX both go to its process group, so the processes it started stop too.
+   */
+  private stop(child: ChildProcess, isClosed: () => boolean): void {
+    const send = (sig: NodeJS.Signals): void => {
+      if (GROUP_KILL && child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, sig);
+          return;
+        } catch {
+          // the group is gone; fall back to the process itself
+        }
+      }
+      try {
+        child.kill(sig);
+      } catch {
+        // already exited
+      }
+    };
+    send('SIGTERM');
+    const force = setTimeout(() => {
+      if (!isClosed()) send('SIGKILL');
+    }, KILL_GRACE_MS);
+    force.unref();
+  }
+
+  private run(args: readonly string[], input: string, modelId: string, signal?: AbortSignal): Promise<string> {
     const timeoutMs = this.o.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const maxOutputBytes = Math.max(1024, this.o.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES);
+    const fail = (message: string, code: ModelErrorCode, retryable: boolean, cause?: unknown): ModelError =>
+      new ModelError(message, { code, retryable, provider: 'anthropic', modelId, ...(cause !== undefined ? { cause } : {}) });
     return new Promise((resolvePromise, reject) => {
       if (signal?.aborted) {
-        reject(new Error('The model call was aborted.'));
+        reject(fail('The model call was aborted.', 'MODEL_TIMEOUT', false));
         return;
       }
       const child = spawn(this.o.command ?? 'claude', [...args], {
         cwd: this.dir(),
-        env: cliEnv(this.o.baseEnv ?? process.env, this.o.useApiKey === true),
+        env: cliEnv(this.o.baseEnv ?? process.env, this.o.useApiKey === true, this.o.passEnv ?? []),
         stdio: ['pipe', 'pipe', 'pipe'],
+        detached: GROUP_KILL,
       });
       const out: Buffer[] = [];
       const err: Buffer[] = [];
+      let outBytes = 0;
+      let errBytes = 0;
       let settled = false;
+      let closed = false;
+      let markExited!: () => void;
+      const entry = {
+        cancel: (e: Error) => {
+          this.stop(child, () => closed);
+          finish(() => reject(e));
+        },
+        exited: new Promise<void>((r) => {
+          markExited = r;
+        }),
+      };
+      this.active.add(entry);
       const finish = (fn: () => void) => {
         if (settled) return;
         settled = true;
@@ -237,22 +416,46 @@ export class ClaudeCliModel implements ModelDriver {
         fn();
       };
       const timer = setTimeout(() => {
-        child.kill('SIGTERM');
-        finish(() => reject(new Error(`The claude CLI did not answer within ${timeoutMs}ms.`)));
+        entry.cancel(fail(`The claude CLI did not answer within ${timeoutMs}ms.`, 'MODEL_TIMEOUT', true));
       }, timeoutMs);
       const onAbort = () => {
-        child.kill('SIGTERM');
-        finish(() => reject(new Error('The model call was aborted.')));
+        entry.cancel(fail('The model call was aborted.', 'MODEL_TIMEOUT', false));
       };
       signal?.addEventListener('abort', onAbort, { once: true });
-      child.stdout.on('data', (d: Buffer) => out.push(d));
-      child.stderr.on('data', (d: Buffer) => err.push(d));
-      child.on('error', (e) => finish(() => reject(new Error(`Could not start the claude CLI ("${this.o.command ?? 'claude'}"): ${e.message}`))));
+      child.stdout.on('data', (d: Buffer) => {
+        outBytes += d.length;
+        if (outBytes > maxOutputBytes) {
+          entry.cancel(
+            fail(`The claude CLI printed more than ${maxOutputBytes} bytes; the call was stopped.`, 'MODEL_INVALID_RESPONSE', false)
+          );
+          return;
+        }
+        out.push(d);
+      });
+      child.stderr.on('data', (d: Buffer) => {
+        if (errBytes >= MAX_STDERR_BYTES) return;
+        const kept = d.subarray(0, MAX_STDERR_BYTES - errBytes);
+        err.push(kept);
+        errBytes += kept.length;
+      });
+      child.on('error', (e) => {
+        closed = true;
+        this.active.delete(entry);
+        markExited();
+        finish(() =>
+          reject(fail(`Could not start the claude CLI ("${this.o.command ?? 'claude'}"): ${e.message}`, 'MODEL_UNAVAILABLE', false, e))
+        );
+      });
       child.on('close', (code) => {
+        closed = true;
+        this.active.delete(entry);
+        markExited();
         const stdout = Buffer.concat(out).toString('utf8');
         if (code !== 0 && stdout.trim().length === 0) {
           const stderr = Buffer.concat(err).toString('utf8').trim();
-          finish(() => reject(new Error(`The claude CLI exited with code ${code}${stderr ? `: ${stderr.slice(0, 500)}` : '.'}`)));
+          finish(() =>
+            reject(fail(`The claude CLI exited with code ${code}${stderr ? `: ${stderr.slice(0, 500)}` : '.'}`, 'MODEL_CALL_FAILED', false))
+          );
           return;
         }
         finish(() => resolvePromise(stdout));
@@ -267,19 +470,38 @@ export class ClaudeCliModel implements ModelDriver {
     writeFileSync(promptFile, systemPrompt(request));
     let stdout: string;
     try {
-      stdout = await this.run(this.args(request, promptFile), transcript(request), request.signal);
+      stdout = await this.run(this.args(request, promptFile), transcript(request), request.model ?? this.model, request.signal);
     } finally {
       rmSync(promptFile, { force: true });
     }
     let result: CliResult;
     try {
       result = JSON.parse(stdout.trim().split('\n').filter(Boolean).at(-1) ?? '') as CliResult;
-    } catch {
-      throw new Error(`The claude CLI did not print a JSON result: ${stdout.slice(0, 300)}`);
+    } catch (err) {
+      throw new ModelError(`The claude CLI did not print a JSON result: ${stdout.slice(0, 300)}`, {
+        code: 'MODEL_INVALID_RESPONSE',
+        retryable: true,
+        provider: 'anthropic',
+        modelId: request.model ?? this.model,
+        cause: err,
+      });
     }
     if (result.is_error === true || (result.subtype !== undefined && result.subtype !== 'success')) {
       const status = result.api_error_status ? `, status ${result.api_error_status}` : '';
-      throw new Error(`The claude CLI failed (${result.subtype ?? 'error'}${status}): ${(result.result ?? '').slice(0, 500)}`);
+      const numericStatus = Number(result.api_error_status);
+      const { code, retryable } = classifyApiStatus(
+        result.api_error_status !== null && result.api_error_status !== undefined && Number.isInteger(numericStatus) ? numericStatus : undefined
+      );
+      // The tokens a failed call spent travel with the error, so the caller can still charge them.
+      const spent = usageOf(result);
+      throw new ModelError(`The claude CLI failed (${result.subtype ?? 'error'}${status}): ${(result.result ?? '').slice(0, 500)}`, {
+        code,
+        retryable,
+        ...(Number.isInteger(numericStatus) && numericStatus > 0 ? { statusCode: numericStatus } : {}),
+        provider: 'anthropic',
+        modelId: Object.keys(result.modelUsage ?? {})[0] ?? request.model ?? this.model,
+        ...(spent.inputTokens + spent.outputTokens + spent.costUsd > 0 ? { usage: spent } : {}),
+      });
     }
     let reply = result.structured_output as ActionReply | undefined;
     if (reply === undefined && typeof result.result === 'string') {
@@ -305,12 +527,7 @@ export class ClaudeCliModel implements ModelDriver {
               };
             })
         : [];
-    const u = result.usage ?? {};
-    const cached = count(u.cache_read_input_tokens);
-    const inputTokens = count(u.input_tokens) + count(u.cache_creation_input_tokens) + cached;
-    const outputTokens = count(u.output_tokens);
     const modelId = Object.keys(result.modelUsage ?? {})[0] ?? request.model ?? this.model;
-    const cost = typeof result.total_cost_usd === 'number' && Number.isFinite(result.total_cost_usd) && result.total_cost_usd >= 0 ? result.total_cost_usd : 0;
     const text = typeof reply?.text === 'string' ? reply.text : '';
     return {
       modelId,
@@ -318,7 +535,7 @@ export class ClaudeCliModel implements ModelDriver {
       ...(text.length > 0 || toolCalls.length === 0 ? { text } : {}),
       ...(reply?.structured !== undefined ? { structured: reply.structured } : {}),
       toolCalls,
-      usage: { inputTokens, outputTokens, costUsd: cost, ...(cached > 0 ? { cachedInputTokens: cached } : {}) },
+      usage: usageOf(result),
       finishReason: toolCalls.length > 0 ? 'tool_calls' : 'stop',
     };
   }
@@ -332,7 +549,22 @@ export class ClaudeCliModel implements ModelDriver {
     return buildModelDescriptor(modelId ?? this.model, undefined, 'anthropic');
   }
 
+  /** Stops every CLI still running (its call fails), waits for them to exit, then removes the work folder. */
   async close(): Promise<void> {
+    const running = [...this.active];
+    for (const entry of running) {
+      entry.cancel(
+        new ModelError('The claude CLI call was stopped: the model driver is closing.', {
+          code: 'MODEL_UNAVAILABLE',
+          retryable: false,
+          provider: 'anthropic',
+        })
+      );
+    }
+    await Promise.race([
+      Promise.all(running.map((entry) => entry.exited)),
+      new Promise<void>((r) => setTimeout(r, KILL_GRACE_MS + 1_000).unref()),
+    ]);
     if (this.workDir !== undefined) rmSync(this.workDir, { recursive: true, force: true });
     this.workDir = undefined;
   }
@@ -350,7 +582,9 @@ export const claudeCliModelDriver: DriverDefinition<ClaudeCliModel> = {
       command: config.command as string,
       defaultModel: config.defaultModel as string,
       timeoutMs: config.timeoutMs as number,
+      ...(typeof config.maxOutputBytes === 'number' ? { maxOutputBytes: config.maxOutputBytes } : {}),
       useApiKey: config.useApiKey === true,
+      ...(Array.isArray(config.passEnv) ? { passEnv: (config.passEnv as unknown[]).filter((v): v is string => typeof v === 'string') } : {}),
       ...(typeof config.effort === 'string' ? { effort: config.effort as Effort } : {}),
       ...(typeof config.maxBudgetUsdPerCall === 'number' ? { maxBudgetUsdPerCall: config.maxBudgetUsdPerCall } : {}),
       ...(env.runtime?.baseEnv !== undefined ? { baseEnv: env.runtime.baseEnv as Readonly<Record<string, string | undefined>> } : {}),
