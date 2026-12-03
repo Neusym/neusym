@@ -70,7 +70,8 @@ export class TaskAdmissionRejectedError extends Error {
 
   constructor(decision: IntakeDecision) {
     const code = decision.code ?? 'INTAKE_REJECTED';
-    super(`Intake did not admit the task (${code}): ${decision.reason ?? decision.status}.`);
+    // A reason that ends its own sentence does not get a second period.
+    super(`Intake did not admit the task (${code}): ${(decision.reason ?? decision.status).replace(/\.+$/, '')}.`);
     this.name = 'TaskAdmissionRejectedError';
     this.code = code;
     this.status = decision.status;
