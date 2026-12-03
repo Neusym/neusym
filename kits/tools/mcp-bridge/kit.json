@@ -32,7 +32,7 @@
         "default": 30000
       },
       "schemaPinCacheMs": {
-        "description": "How long in milliseconds a verified remote schema hash is cached per (tenant, server, tool). 0 (default) re-verifies before every call.",
+        "description": "How long in milliseconds a verified remote schema hash is cached per (tenant, server, tool). 0 (default) re-verifies before every call. A process caches at most 10,000 pins and drops the oldest first.",
         "type": "integer",
         "minimum": 0,
         "maximum": 3600000,
