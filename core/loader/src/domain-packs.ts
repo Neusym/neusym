@@ -1,6 +1,14 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { extname, isAbsolute, resolve, sep } from 'node:path';
-import type { DomainConfigManifest, PackManifest, WorkspaceConfig } from '@neusym/sdk';
+import type { DomainConfigManifest, KitManifest, PackManifest, WorkspaceConfig } from '@neusym/sdk';
+import {
+  DOMAIN_SECTION_ANNOTATION,
+  domainSectionConsumers,
+  mergeDomainSections,
+  TRANSITIONAL_DOMAIN_SECTION_CONSUMERS,
+  type DomainSectionName,
+  type DomainSectionSource,
+} from './domain-sections.js';
 import { FORBIDDEN_CONFIG_KEYS, parseMarkdownFrontmatter, parseYaml } from './yaml.js';
 import {
   emptyResolvedDomainSeeds,
@@ -512,14 +520,26 @@ export interface ResolveWorkspaceDomainOptions {
   readonly workspaceDir: string;
   readonly workspace: WorkspaceConfig;
   readonly packs?: readonly { readonly manifest: PackManifest; readonly packDir: string }[];
-  /** Loaded kit ids in the workspace; when provided, rejects domain sections whose target kit is not loaded. */
+  /**
+   * Loaded kit ids in the workspace; when provided, rejects domain sections whose target kit is not
+   * loaded. Transitional: with ids alone the sections go to the kits a fixed table names
+   * (`TRANSITIONAL_DOMAIN_SECTION_CONSUMERS`); pass `kits` instead.
+   */
   readonly loadedKitIds?: ReadonlySet<string>;
+  /**
+   * The loaded kits' manifests. Each domain section goes to the config keys the kits mark as taking it
+   * (`"x-domainSection"` in their configSchema), so no kit is known here by id: a section no loaded
+   * kit takes is refused, and each pack's or the workspace's values are checked against the taking
+   * key's schema before they are merged. When given, `loadedKitIds` is not read.
+   */
+  readonly kits?: readonly Pick<KitManifest, 'id' | 'configSchema'>[];
 }
 
 /**
  * Resolves all declarative `domain` sections across workspace packs and `workspace.domain`,
- * detects duplicate ids across sources, verifies target kits are loaded (no dead domain config),
- * and merges the resulting config entries deterministically into `workspace.kitConfigs`.
+ * detects duplicate ids across sources, verifies the kits that take each section are loaded (no dead
+ * domain config), and merges the resulting config entries deterministically into
+ * `workspace.kitConfigs`, by the kits' own declarations when `kits` is given.
  */
 export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): ResolvedWorkspaceDomain {
   const bundles: { readonly label: string; readonly bundle: ResolvedDomainBundle }[] = [];
@@ -552,22 +572,14 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
   }
 
   const allFiles: string[] = [];
-  let hasOntology = false;
-  let strictEntityTypes: boolean | undefined;
-  const ontologyTerms: Record<string, unknown>[] = [];
-  const seenCanonicals = new Set<string>();
-
-  const ruleTables: Record<string, unknown>[] = [];
-  const seenRuleTableIds = new Set<string>();
-
-  const skillPackages: Record<string, unknown>[] = [];
-  const seenSkillIds = new Set<string>();
-  const skillMarkdownPackages: string[] = [];
-
-  const triggers: Record<string, unknown>[] = [];
-  const seenTriggerIds = new Set<string>();
-  const eventRoutes: Record<string, unknown>[] = [];
-  const seenEventRouteIds = new Set<string>();
+  // What each source gives each section kits take into their config (see domain-sections.ts).
+  const sectionSources: Record<DomainSectionName, DomainSectionSource[]> = {
+    ontology: [],
+    rules: [],
+    skills: [],
+    triggers: [],
+    eventRoutes: [],
+  };
 
   const agentDefs: DomainAgentDefSeed[] = [];
   const seenAgentDefNames = new Set<string>();
@@ -599,67 +611,22 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
   for (const { label, bundle } of bundles) {
     allFiles.push(...bundle.files);
 
-    if (bundle.ontology) {
-      hasOntology = true;
-      if (bundle.ontology.strictEntityTypes !== undefined) {
-        strictEntityTypes = strictEntityTypes === true || bundle.ontology.strictEntityTypes;
-      }
-      for (const term of bundle.ontology.terms) {
-        const canonical = typeof term.canonical === 'string' ? term.canonical.trim().toLowerCase() : '';
-        if (canonical.length > 0) {
-          if (seenCanonicals.has(canonical)) {
-            throw new Error(`Duplicate ontology term "${String(term.canonical)}" declared in ${label}.`);
-          }
-          seenCanonicals.add(canonical);
-        }
-        ontologyTerms.push(structuredClone(term));
-      }
-    }
-
-    for (const table of bundle.ruleTables) {
-      const id = typeof table.id === 'string' ? table.id.trim() : '';
-      if (id.length > 0) {
-        if (seenRuleTableIds.has(id)) {
-          throw new Error(`Duplicate declarative rule table id "${id}" declared in ${label}.`);
-        }
-        seenRuleTableIds.add(id);
-      }
-      ruleTables.push(structuredClone(table));
-    }
-
-    for (const pkg of bundle.skillPackages) {
-      const id = typeof pkg.id === 'string' ? pkg.id.trim() : '';
-      if (id.length > 0) {
-        if (seenSkillIds.has(id)) {
-          throw new Error(`Duplicate skill package id "${id}" declared in ${label}.`);
-        }
-        seenSkillIds.add(id);
-      }
-      skillPackages.push(structuredClone(pkg));
-    }
-    skillMarkdownPackages.push(...bundle.skillMarkdownPackages);
-
-    for (const trig of bundle.triggers) {
-      const id = typeof trig.id === 'string' ? trig.id.trim() : '';
-      if (id.length > 0) {
-        if (seenTriggerIds.has(id)) {
-          throw new Error(`Duplicate intake trigger id "${id}" declared in ${label}.`);
-        }
-        seenTriggerIds.add(id);
-      }
-      triggers.push(structuredClone(trig));
-    }
-
-    for (const route of bundle.eventRoutes) {
-      const id = typeof route.id === 'string' ? route.id.trim() : '';
-      if (id.length > 0) {
-        if (seenEventRouteIds.has(id)) {
-          throw new Error(`Duplicate event-router route id "${id}" declared in ${label}.`);
-        }
-        seenEventRouteIds.add(id);
-      }
-      eventRoutes.push(structuredClone(route));
-    }
+    sectionSources.ontology.push({
+      label,
+      present: bundle.ontology !== undefined,
+      items: bundle.ontology?.terms ?? [],
+      markdown: [],
+      ...(bundle.ontology?.strictEntityTypes !== undefined ? { strictEntityTypes: bundle.ontology.strictEntityTypes } : {}),
+    });
+    sectionSources.rules.push({ label, present: bundle.ruleTables.length > 0, items: bundle.ruleTables, markdown: [] });
+    sectionSources.skills.push({
+      label,
+      present: bundle.skillPackages.length > 0 || bundle.skillMarkdownPackages.length > 0,
+      items: bundle.skillPackages,
+      markdown: bundle.skillMarkdownPackages,
+    });
+    sectionSources.triggers.push({ label, present: bundle.triggers.length > 0, items: bundle.triggers, markdown: [] });
+    sectionSources.eventRoutes.push({ label, present: bundle.eventRoutes.length > 0, items: bundle.eventRoutes, markdown: [] });
 
     for (const def of bundle.seeds.agentDefs) {
       if (seenAgentDefNames.has(def.name)) {
@@ -770,71 +737,33 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
     }
   }
 
-  const requireKit = (kitId: string, section: string): void => {
-    if (options.loadedKitIds && !options.loadedKitIds.has(kitId)) {
-      throw new Error(
-        `Declarative domain.${section} is configured, but this workspace does not load kit "${kitId}".`
-      );
-    }
-  };
-
-  if (hasOntology) {
-    requireKit('ontology', 'ontology');
-    const prev = mergedConfigs.ontology ?? {};
-    const prevTerms = Array.isArray(prev.terms) ? (prev.terms as unknown[]) : [];
-    mergedConfigs.ontology = {
-      ...prev,
-      ...(prev.strictEntityTypes === undefined && strictEntityTypes !== undefined
-        ? { strictEntityTypes }
-        : {}),
-      terms: [...ontologyTerms, ...prevTerms],
-    };
-  }
-
-  if (ruleTables.length > 0) {
-    requireKit('rules', 'rules');
-    const prev = mergedConfigs.rules ?? {};
-    const prevTables = Array.isArray(prev.tables) ? (prev.tables as unknown[]) : [];
-    mergedConfigs.rules = {
-      ...prev,
-      tables: [...ruleTables, ...prevTables],
-    };
-  }
-
-  if (skillPackages.length > 0 || skillMarkdownPackages.length > 0) {
-    requireKit('skills', 'skills');
-    const prev = mergedConfigs.skills ?? {};
-    const prevPackages = Array.isArray(prev.packages) ? (prev.packages as unknown[]) : [];
-    const prevMarkdown = Array.isArray(prev.markdownPackages) ? (prev.markdownPackages as unknown[]) : [];
-    mergedConfigs.skills = {
-      ...prev,
-      ...(skillPackages.length > 0 || prevPackages.length > 0
-        ? { packages: [...skillPackages, ...prevPackages] }
-        : {}),
-      ...(skillMarkdownPackages.length > 0 || prevMarkdown.length > 0
-        ? { markdownPackages: [...skillMarkdownPackages, ...prevMarkdown] }
-        : {}),
-    };
-  }
-
-  if (triggers.length > 0) {
-    requireKit('intake', 'triggers');
-    const prev = mergedConfigs.intake ?? {};
-    const prevTriggers = Array.isArray(prev.triggers) ? (prev.triggers as unknown[]) : [];
-    mergedConfigs.intake = {
-      ...prev,
-      triggers: [...triggers, ...prevTriggers],
-    };
-  }
-
-  if (eventRoutes.length > 0) {
-    requireKit('event-router', 'eventRoutes');
-    const prev = mergedConfigs['event-router'] ?? {};
-    const prevRoutes = Array.isArray(prev.routes) ? (prev.routes as unknown[]) : [];
-    mergedConfigs['event-router'] = {
-      ...prev,
-      routes: [...eventRoutes, ...prevRoutes],
-    };
+  // Each section goes to the kits that take it. Given the loaded kits' manifests, those are the kits
+  // whose configSchema says so (`x-domainSection`), a section none of them takes is refused, and each
+  // source's values are checked against the taking config key's schema. Given only kit ids, or nothing,
+  // the transitional table stands in for the kits' declarations.
+  if (options.kits !== undefined) {
+    mergeDomainSections(sectionSources, domainSectionConsumers(options.kits), mergedConfigs, {
+      missing: (section) =>
+        new Error(
+          `Declarative domain.${section} is configured, but no kit this workspace loads takes it (a kit takes a domain section with "${DOMAIN_SECTION_ANNOTATION}" on one of its config keys).`
+        ),
+      checkSchemas: true,
+    });
+  } else {
+    const loaded = options.loadedKitIds;
+    mergeDomainSections(
+      sectionSources,
+      loaded ? TRANSITIONAL_DOMAIN_SECTION_CONSUMERS.filter((c) => loaded.has(c.kitId)) : TRANSITIONAL_DOMAIN_SECTION_CONSUMERS,
+      mergedConfigs,
+      loaded
+        ? {
+            missing: (section) =>
+              new Error(
+                `Declarative domain.${section} is configured, but this workspace does not load kit "${TRANSITIONAL_DOMAIN_SECTION_CONSUMERS.find((c) => c.section === section)!.kitId}".`
+              ),
+          }
+        : {}
+    );
   }
 
   return {

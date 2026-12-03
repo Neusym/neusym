@@ -50,10 +50,20 @@
     "properties": {
       "strictEntityTypes": {
         "type": "boolean",
+        "x-domainSection": {
+          "section": "ontology",
+          "part": "strictEntityTypes"
+        },
         "default": false
       },
       "terms": {
         "type": "array",
+        "x-domainSection": {
+          "section": "ontology",
+          "label": "ontology term",
+          "idField": "canonical",
+          "idIgnoresCase": true
+        },
         "default": [],
         "items": {
           "type": "object",
