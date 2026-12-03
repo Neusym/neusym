@@ -34,7 +34,9 @@ export interface ParseYamlOptions {
   /** A lower cap on the values the document may hold (default `MAX_YAML_NODES`). */
   readonly maxNodes?: number;
 }
-const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+/** Keys a config may not use in YAML or JSON (`readConfigFile`): merged into objects, they could reach a prototype. */
+export const FORBIDDEN_CONFIG_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_KEYS = FORBIDDEN_CONFIG_KEYS;
 
 interface SourceLine {
   readonly lineNo: number;

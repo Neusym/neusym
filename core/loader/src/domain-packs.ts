@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { extname, isAbsolute, resolve, sep } from 'node:path';
 import type { DomainConfigManifest, PackManifest, WorkspaceConfig } from '@neusym/sdk';
-import { parseMarkdownFrontmatter, parseYaml } from './yaml.js';
+import { FORBIDDEN_CONFIG_KEYS, parseMarkdownFrontmatter, parseYaml } from './yaml.js';
 
 export interface DomainAgentDefSeed {
   readonly name: string;
@@ -217,14 +217,24 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-/** Reads a JSON (`.json`) or YAML (`.yaml` / `.yml`) config file into a plain object/value. */
+/**
+ * Reads a JSON (`.json`) or YAML (`.yaml` / `.yml`) config file into a plain object/value. Either way a
+ * key named `__proto__`, `constructor` or `prototype` is refused: `JSON.parse` keeps `__proto__` as an
+ * own key, but a later merge that assigns it (`Object.assign`, `target[key] = value`) would set the
+ * target's prototype instead.
+ */
 export function readConfigFile<T = unknown>(filePath: string): T {
   const raw = readFileSync(filePath, 'utf8');
   const ext = extname(filePath).toLowerCase();
   if (ext === '.yaml' || ext === '.yml') {
     return parseYaml(raw, filePath) as T;
   }
-  return JSON.parse(raw) as T;
+  return JSON.parse(raw, (key, value: unknown) => {
+    if (FORBIDDEN_CONFIG_KEYS.has(key)) {
+      throw new Error(`${filePath}: forbidden key "${key}".`);
+    }
+    return value;
+  }) as T;
 }
 
 /**
