@@ -6,7 +6,7 @@ import {
   type ArtifactsPort,
 } from '@neusym/contract-artifacts';
 import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsDriver, type BlobsKitPort } from '@neusym/contract-blobs';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { TASKS_PORT } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
 import memoryBlobsDriver from '@neusym/driver-blobs-memory';
@@ -114,13 +114,8 @@ describe('@neusym/kit-artifacts (standalone isolation & artifacts@1 contract)', 
 
   it('creates a new version when promoting kind for identical content and redacts leased secrets before blob storage', async () => {
     const secret = 'sk-artifact-secret-999';
-    const stubSecrets: SecretsPort = {
-      async registerRef() {
-        throw new Error('unused');
-      },
-      async leaseForTarget() {
-        throw new Error('unused');
-      },
+    const stubSecrets: RedactorPort = {
+      async warmTenant() {},
       redactText(_ctx, text) {
         return text.replaceAll(secret, '[REDACTED]');
       },
@@ -134,7 +129,7 @@ describe('@neusym/kit-artifacts (standalone isolation & artifacts@1 contract)', 
     const h = await bootKitInIsolation(artifactsKit, {
       level: 'draft',
       driverDefinitions: drivers(),
-      stubPorts: { [SECRETS_PORT]: stubSecrets },
+      stubPorts: { [REDACTOR_PORT]: stubSecrets },
     });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });

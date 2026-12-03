@@ -14,7 +14,7 @@ Core task and run state machine (`tasks@1`) enforcing run fencing, actor ownersh
 | **Minimum Level** | `review` |
 | **Provides Ports** | `tasks@1` |
 | **Requires Ports** | — |
-| **Optional Ports** | `executor@1`, `operations@1`, `secrets@1` |
+| **Optional Ports** | `executor@1`, `operations@1`, `redactor@1` |
 
 ## Extension Points
 

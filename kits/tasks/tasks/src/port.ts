@@ -1,5 +1,5 @@
 import { EXECUTOR_PORT } from '@neusym/contract-executor';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
   COMPLETION_NEEDS_RECONCILIATION,
   EVENT_TASK_CHANGED,
@@ -308,7 +308,7 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
       // 4. Release guards (secret leak, taint, tenant DLP) run here, so no executor can skip them.
       //    Warm tenant static secrets outside Phase 1 before running output.release so cold or
       //    stale processes always have up-to-date redaction sets while keeping Phase 1 read-only.
-      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
       if (secrets?.warmTenant) {
         await secrets.warmTenant(ctx);
       }

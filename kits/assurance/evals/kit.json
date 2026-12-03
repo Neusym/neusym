@@ -11,7 +11,7 @@
     "tasks@1"
   ],
   "optional": [
-    "secrets@1",
+    "redactor@1",
     "diagnostics@1",
     "model@1",
     "budget@1",

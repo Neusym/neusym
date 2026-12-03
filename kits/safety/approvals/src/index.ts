@@ -10,7 +10,7 @@ import { GRANTS_CONTRACT } from '@neusym/contract-grants';
 import { NOTIFIER_CONTRACT } from '@neusym/contract-notifier';
 import { SCHEDULER_CONTRACT } from '@neusym/contract-scheduler';
 import { SCOPES_CONTRACT } from '@neusym/contract-scopes';
-import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { TASKS_EVENTS } from '@neusym/contract-tasks';
 import { TOOLS_POINTS } from '@neusym/contract-tools';
 import type { KitDefinition } from '@neusym/sdk';
@@ -52,7 +52,7 @@ export const approvalsKit: KitDefinition = {
       DIAGNOSTICS_CONTRACT,
       SCHEDULER_CONTRACT,
       SCOPES_CONTRACT,
-      SECRETS_CONTRACT,
+      REDACTOR_CONTRACT,
     ],
     points: [...TOOLS_POINTS],
     events: [...APPROVALS_EVENTS, ...GOALS_EVENTS, ...TASKS_EVENTS],

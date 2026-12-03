@@ -9,7 +9,7 @@ import {
   type SweepUnknownOptions,
   type SweepUnknownResult,
 } from '@neusym/contract-operations';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import type { RuntimeContext } from '@neusym/sdk';
@@ -68,7 +68,7 @@ export function createOperationsPort(rt: OperationJournalRuntime): OperationsPor
         );
       }
       const store = handles.storeFor(ctx);
-      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
       const redactedResult =
         input.result !== undefined && secrets
           ? (secrets.redactValue(ctx, input.result) as Readonly<Record<string, unknown>>)

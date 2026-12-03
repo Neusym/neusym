@@ -7,7 +7,7 @@ import { EXECUTOR_POINTS } from '@neusym/contract-executor';
 import { GOALS_CONTRACT, GOALS_EVENTS, GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { PLANNER_CONTRACT, PLANNER_EVENTS, PLANNER_PORT } from '@neusym/contract-planner';
 import { SCHEDULER_CONTRACT, SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
-import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { TASKS_CONTRACT, TASKS_EVENTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT } from '@neusym/contract-tools';
 import type { KitDefinition } from '@neusym/sdk';
@@ -29,7 +29,7 @@ export const plannerKit: KitDefinition = {
       TASKS_CONTRACT,
       BUDGET_CONTRACT,
       SCHEDULER_CONTRACT,
-      SECRETS_CONTRACT,
+      REDACTOR_CONTRACT,
       TOOLS_CONTRACT,
       ARTIFACTS_CONTRACT,
       BLACKBOARD_CONTRACT,

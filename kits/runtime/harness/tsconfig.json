@@ -27,7 +27,7 @@
       "path": "../../../contracts/releases"
     },
     {
-      "path": "../../../contracts/secrets"
+      "path": "../../../contracts/redactor"
     },
     {
       "path": "../../../contracts/tasks"

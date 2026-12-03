@@ -16,7 +16,7 @@
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-jobs": "^0.1.0",
     "@neusym/contract-queue": "^0.1.0",
-    "@neusym/contract-secrets": "^0.1.0",
+    "@neusym/contract-redactor": "^0.1.0",
     "@neusym/contract-tasks": "^0.1.0",
     "@neusym/contract-workers": "^0.1.0"
   },

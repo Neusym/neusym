@@ -10,7 +10,7 @@ import {
   type HarnessStepInput,
 } from '@neusym/contract-executor';
 import { OPERATIONS_CONTRACT, OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
   TASKS_CONTRACT,
   TASKS_PORT,
@@ -52,7 +52,7 @@ export const procedureExecutorKit: KitDefinition = {
       TOOLS_CONTRACT,
       OPERATIONS_CONTRACT,
       ARTIFACTS_CONTRACT,
-      SECRETS_CONTRACT,
+      REDACTOR_CONTRACT,
       EXECUTOR_CONTRACT,
     ],
     points: EXECUTOR_POINTS,
@@ -66,7 +66,7 @@ export const procedureExecutorKit: KitDefinition = {
       const tools = handles.requirePort<ToolsPort>(TOOLS_PORT);
       const operations = handles.getPort<OperationsPort>(OPERATIONS_PORT);
       const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
-      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
 
       // Validate checkpoint executorState before doing anything else.
       const parsedState = parseState(run.checkpoint);

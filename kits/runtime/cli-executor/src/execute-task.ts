@@ -46,7 +46,7 @@ import {
   type RunnerSessionArchive,
   type RunnerSessionHandle,
 } from '@neusym/contract-runner';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
   TASK_PROMPT_CONTEXT_KIND,
   TASK_PROMPT_ITEM_ID_PREFIX,
@@ -129,7 +129,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
   const artifacts = handles.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
   const budget = handles.getPort<BudgetPort>(BUDGET_PORT);
   const blackboard = handles.getPort<BlackboardPort>(BLACKBOARD_PORT);
-  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
 
   // 1. State format check
   const resumed = readState(run.checkpoint);

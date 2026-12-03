@@ -14,7 +14,7 @@ Durable queued-task runner (`workers@1`, requiring `contextIssuer` grant) servin
 | **Minimum Level** | `review` |
 | **Provides Ports** | `workers@1`, `jobs@1` |
 | **Requires Ports** | `tasks@1`, `queue@1` |
-| **Optional Ports** | `secrets@1` |
+| **Optional Ports** | `redactor@1` |
 | **Required Capabilities** | `queue@1`: `lease`, `fencing` |
 | **Special Grants Requested** | `contextIssuer` |
 

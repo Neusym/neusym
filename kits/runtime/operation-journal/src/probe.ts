@@ -1,7 +1,7 @@
 import { NOTIFIER_PORT, type NotifierKitPort } from '@neusym/contract-notifier';
 import { EVENT_OPERATION_CHANGED, type OperationChangedPayload, type OperationRecord } from '@neusym/contract-operations';
 import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import type { RuntimeContext, StoredDoc } from '@neusym/sdk';
@@ -28,7 +28,7 @@ export async function probeOperationOnce(
   const tools = handles.getPort<ToolsPort>(TOOLS_PORT);
   const notifier = handles.getPort<NotifierKitPort>(NOTIFIER_PORT);
   const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
-  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
   if (!tools?.probeOperation) return 'pending';
   const op = candidate.data;
   let probeOutcome:

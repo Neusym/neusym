@@ -7,7 +7,7 @@ import {
   type ArchiveConflictStrategy,
   type RunnerSessionArchive,
 } from '@neusym/contract-runner';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import type { ToolsPort } from '@neusym/contract-tools';
 import { captureAllows } from '@neusym/sdk';
 import {
@@ -164,7 +164,7 @@ export function registerVerifyArchiveTool(rt: SandboxRuntime, tools: ToolsPort, 
           throw new Error(`Sandbox timeoutMs (${timeoutMs}) exceeds configured maxTimeoutMs (${maxTimeoutMs}).`);
         }
 
-        const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+        const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
         assertZeroSecretSandboxInputs({
           command,
           args: cmdArgs,

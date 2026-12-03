@@ -14,7 +14,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | **Minimum Level** | `draft` |
 | **Provides Ports** | `executor@1` |
 | **Requires Ports** | `cli-harness@1`, `runner@1`, `tasks@1`, `artifacts@1` |
-| **Optional Ports** | `blackboard@1`, `budget@1`, `secrets@1` |
+| **Optional Ports** | `blackboard@1`, `budget@1`, `redactor@1` |
 | **Required Capabilities** | `runner@1`: `sessions` |
 
 ## Extension Points

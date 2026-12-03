@@ -42,7 +42,7 @@ import {
   type ModelRouterPort,
 } from '@neusym/contract-model-router';
 import { RELEASES_PORT, type ReleasesPort } from '@neusym/contract-releases';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
   TASK_PROMPT_CONTEXT_KIND,
   TASK_PROMPT_ITEM_ID_PREFIX,
@@ -102,7 +102,7 @@ export const executeTask = async (
   const tools = handles.requirePort<ToolsPort>(TOOLS_PORT);
   const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
   const budget = handles.getPort<BudgetPort>(BUDGET_PORT);
-  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
   // The scope `budget` charges this task to (the same one its step guard checks).
   const budgetScopeId = budgetScopeFor({ goalId: task.goalId, scopeId: task.scopeId, taskId: task.id })!;
 
@@ -794,7 +794,7 @@ export const executeTask = async (
               budgetScopeId,
             }
           : effectiveRequest.callerMetadata;
-        // When `secrets@1` is bound, buffer a rolling lookbehind window per stream channel so
+        // When `redactor@1` is bound, buffer a rolling lookbehind window per stream channel so
         // secrets split across consecutive token deltas are redacted before any prefix emits.
         const STREAM_REDACT_LOOKBEHIND = 128;
         const channelRaw = new Map<string, string>();

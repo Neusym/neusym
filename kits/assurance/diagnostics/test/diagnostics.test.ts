@@ -13,7 +13,7 @@ import {
   EVENT_FEEDBACK_RECORDED,
   type FeedbackRecordedPayload,
 } from '@neusym/contract-diagnostics';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver, { createMemoryStore } from '@neusym/driver-store-memory';
 import {
@@ -164,11 +164,8 @@ describe('@neusym/kit-diagnostics (standalone + diagnostics@1 contract suite)', 
     }) as StoreSlot;
 
     const SECRET = 'sk-feedback-1';
-    const fakeSecrets: SecretsPort = {
-      async registerRef() {},
-      async leaseForTarget() {
-        throw new Error('unused');
-      },
+    const fakeSecrets: RedactorPort = {
+      warmTenant: async () => {},
       redactText: (_ctx, s) => s.split(SECRET).join('[REDACTED]'),
       redactValue: <T>(_ctx: unknown, v: T) => v,
       containsSecret: (_ctx, s) => s.includes(SECRET),
@@ -180,7 +177,7 @@ describe('@neusym/kit-diagnostics (standalone + diagnostics@1 contract suite)', 
         ['bus', inprocBusDriver],
       ]),
       extraKits: [emitterKit((x) => (emitter = x))],
-      stubPorts: { [SECRETS_PORT]: fakeSecrets },
+      stubPorts: { [REDACTOR_PORT]: fakeSecrets },
       clock,
       ids,
     });
@@ -414,7 +411,8 @@ describe('@neusym/kit-diagnostics (standalone + diagnostics@1 contract suite)', 
 
   it('registers defect definitions, tags runs idempotently with capture/redaction/clipping, and reports by defect & release', async () => {
     const secretValue = 'SUPER_SECRET_DEFECT_TOKEN_777';
-    const stubSecrets: Partial<SecretsPort> = {
+    const stubSecrets: Partial<RedactorPort> = {
+      warmTenant: async () => {},
       redactText: (_ctx, text) => text.replaceAll(secretValue, '[REDACTED]'),
     };
     let emitter!: RuntimeHandles;
@@ -425,7 +423,7 @@ describe('@neusym/kit-diagnostics (standalone + diagnostics@1 contract suite)', 
         ['bus', inprocBusDriver],
       ]),
       extraKits: [emitterKit((eh) => { emitter = eh; })],
-      stubPorts: { [SECRETS_PORT]: stubSecrets },
+      stubPorts: { [REDACTOR_PORT]: stubSecrets },
     });
     try {
       const diagnostics = h.kernel.requirePort<DiagnosticsPort>(DIAGNOSTICS_PORT);
@@ -609,7 +607,7 @@ describe('@neusym/kit-diagnostics (standalone + diagnostics@1 contract suite)', 
   });
 
   /** Boots diagnostics on a store and clock the test holds, and records one completed run. */
-  async function bootWithRun(options: { secrets?: SecretsPort } = {}) {
+  async function bootWithRun(options: { secrets?: RedactorPort } = {}) {
     const clock = new FakeClock(1_767_225_600_000);
     const ids = new SeqIdGenerator();
     const store = createMemoryStore({ clock, ids });
@@ -621,7 +619,7 @@ describe('@neusym/kit-diagnostics (standalone + diagnostics@1 contract suite)', 
         ['bus', inprocBusDriver],
       ]),
       extraKits: [emitterKit((x) => (emitter = x))],
-      ...(options.secrets ? { stubPorts: { [SECRETS_PORT]: options.secrets } } : {}),
+      ...(options.secrets ? { stubPorts: { [REDACTOR_PORT]: options.secrets } } : {}),
       clock,
       ids,
     });
@@ -747,11 +745,7 @@ describe('@neusym/kit-diagnostics (standalone + diagnostics@1 contract suite)', 
     const SECRET = 'sk-cold-start-42';
     // Like the secrets kit after a restart: it knows no leased value until the tenant is warmed.
     const warmed = new Set<string>();
-    const coldSecrets: SecretsPort = {
-      async registerRef() {},
-      async leaseForTarget() {
-        throw new Error('unused');
-      },
+    const coldSecrets: RedactorPort = {
       async warmTenant(c) {
         warmed.add(c.tenantId);
       },

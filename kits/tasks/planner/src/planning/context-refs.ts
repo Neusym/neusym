@@ -13,7 +13,7 @@ import {
   type StepContextRef,
   type StepForEachItem,
 } from '@neusym/contract-planner';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { captureAllows, compareText, readOwnDottedPath, type ContextItem, type RuntimeContext } from '@neusym/sdk';
 import { MAX_RETRY_ARTIFACT_BYTES, MAX_RETRY_DETAIL_CHARS, MAX_RETRY_REASON_CHARS, PLANNER_KIT } from '../constants.js';
 import { codedError } from '../helpers.js';
@@ -54,7 +54,7 @@ export const loadRetryFailureDetail = async (rt: PlannerRuntime, ctx: RuntimeCon
         ? loaded.text
         : new TextDecoder('utf-8', { fatal: false }).decode(loaded.content);
     if (rawText.trim().length === 0) return undefined;
-    const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+    const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
     const safeText = secrets ? secrets.redactText(ctx, rawText) : rawText;
     return boundRetryPayload(safeText, candidate.contentType, MAX_RETRY_DETAIL_CHARS);
   } catch {
@@ -219,7 +219,7 @@ export const resolveStepContextItems = async (
   refs: readonly StepContextRef[]
 ): Promise<ContextItem[]> => {
   const { handles, tasks } = rt;
-  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
   const redact = (text: string): string => (secrets ? secrets.redactText(ctx, text) : text);
   const items: ContextItem[] = [];
   for (let idx = 0; idx < refs.length; idx++) {
@@ -362,7 +362,7 @@ export const forEachItemContextItem = (
   item: StepForEachItem,
   value: unknown
 ): ContextItem => {
-  const secrets = rt.handles.getPort<SecretsPort>(SECRETS_PORT);
+  const secrets = rt.handles.getPort<RedactorPort>(REDACTOR_PORT);
   const raw = typeof value === 'string' ? value : JSON.stringify(value ?? null);
   const contentType = typeof value === 'string' ? 'text/plain' : 'application/json';
   return {

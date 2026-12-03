@@ -1,5 +1,5 @@
 import type { JobLease } from '@neusym/contract-queue';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { isTerminalTaskStatus, TASKS_PORT, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
 import {
   CODE_WORKER_ROLE_MISMATCH,
@@ -35,7 +35,7 @@ export const tasks = (rt: WorkerPoolRuntime): TasksPort => rt.handles.requirePor
 export const redact = (rt: WorkerPoolRuntime, ctx: RuntimeContext | undefined, text: string): string => {
   const { handles } = rt;
   if (!ctx) return text;
-  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
   return secrets ? secrets.redactText(ctx, text) : text;
 };
 

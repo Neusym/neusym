@@ -39,7 +39,7 @@
       "path": "../../../contracts/scheduler"
     },
     {
-      "path": "../../../contracts/secrets"
+      "path": "../../../contracts/redactor"
     },
     {
       "path": "../../../contracts/skills"

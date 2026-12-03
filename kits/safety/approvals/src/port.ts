@@ -15,7 +15,7 @@ import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@neusym/contract-diagnos
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
 import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
 import type { IndexScalar, RuntimeContext, StoredDoc } from '@neusym/sdk';
 import { APPROVAL_STATUSES, APPROVALS_COLLECTION, APPROVALS_KIT } from './constants.js';
@@ -86,7 +86,7 @@ export function createApprovalsPort(rt: ApprovalsRuntime): ApprovalsPort {
       const grants = handles.requirePort<GrantsPort>(GRANTS_PORT);
       const goals = handles.getPort<GoalsPort>(GOALS_PORT);
       const diagnostics = handles.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
-      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
 
       const existingDoc = await store.get<ApprovalRecord>(APPROVALS_COLLECTION, approvalId);
       if (!existingDoc) {

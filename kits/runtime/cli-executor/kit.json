@@ -22,7 +22,7 @@
     "blackboard@1",
     "budget@1",
     "releases@1",
-    "secrets@1"
+    "redactor@1"
   ],
   "owns": [
     "agent_def",

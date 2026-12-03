@@ -15,7 +15,7 @@
       "path": "../../../contracts/blobs"
     },
     {
-      "path": "../../../contracts/secrets"
+      "path": "../../../contracts/redactor"
     },
     {
       "path": "../../../contracts/tasks"
