@@ -15,7 +15,6 @@ import {
   realpathSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
   type Stats,
 } from 'node:fs';
@@ -403,16 +402,13 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
             if (mount.target.startsWith('/')) continue;
             const destRoot = join(workDir, mount.target);
             rmSync(destRoot, { recursive: true, force: true });
-            if (mount.strategy === 'link') {
-              mkdirSync(dirname(destRoot), { recursive: true });
-              symlinkSync(mount.hostPath, destRoot);
-            } else {
-              mkdirSync(destRoot, { recursive: true });
-              snapshotTree(mount.hostPath, destRoot, {
-                excludeDirs: new Set(),
-                excludePatterns: [],
-              });
-            }
+            // 'copy' and 'link' alike: a symlink to the host folder would let the command, which
+            // runs as this host user, write through it into a mount that is read-only.
+            mkdirSync(destRoot, { recursive: true });
+            snapshotTree(mount.hostPath, destRoot, {
+              excludeDirs: new Set(),
+              excludePatterns: [],
+            });
           }
         },
         execCommand: async (meta, workDir, request, assertStillHeld) => {
@@ -845,13 +841,15 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
           }
         }
 
-        // Materialize read-only relative mounts (either isolated copies or zero-copy links)
+        // Materialize read-only relative mounts as private copies the command cannot write
+        // through to the host: 'copy' leaves symlinks out, 'link' keeps those that stay inside
+        // the mount (a symlink to the host folder itself would make the mount writable).
         for (const mount of validatedMounts) {
           const destRoot = join(workDir, mount.target);
           rmSync(destRoot, { recursive: true, force: true });
           if (mount.strategy === 'link') {
-            mkdirSync(dirname(destRoot), { recursive: true });
-            symlinkSync(mount.realHost, destRoot);
+            mkdirSync(destRoot, { recursive: true });
+            snapshotTree(mount.realHost, destRoot, { excludeDirs: new Set(), excludePatterns: [] });
           } else {
             mkdirSync(destRoot, { recursive: true });
             snapshotDirectory({
