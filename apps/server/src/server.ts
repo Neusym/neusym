@@ -17,6 +17,7 @@ import {
 } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import type { Kernel, KernelReadiness } from '@neusym/kernel';
+import type { ErrorBody } from '@neusym/lib-server-protocol';
 import {
   type RuntimeContext,
 } from '@neusym/sdk';
@@ -603,7 +604,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         }
       }
       if (!res.headersSent) {
-        sendJson(res, httpErr.status, { error: httpErr.code, message: httpErr.message });
+        sendJson(res, httpErr.status, { error: httpErr.code, message: httpErr.message } satisfies ErrorBody);
       } else {
         res.end();
       }

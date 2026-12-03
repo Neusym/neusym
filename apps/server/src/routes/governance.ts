@@ -21,6 +21,7 @@ import {
 import { REVIEW_PORT, type ReviewPort, type ReviewStatus, type ReviewSubjectKind } from '@neusym/contract-review';
 import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
 import { type TargetStateReading, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import type { ApprovalListResponse, KillSwitchResponse, LedgerResponse, TargetStateResponse } from '@neusym/lib-server-protocol';
 import type { ActionEffectKind, RuntimeContext } from '@neusym/sdk';
 import { HttpError, parseJsonBody, readRawBody, sendJson } from '../http.js';
 import type { RouteHandlers, RouteScope } from './scope.js';
@@ -74,7 +75,7 @@ export function createGovernanceRoutes(scope: RouteScope) {
         ...(goalId ? { goalId } : {}),
         ...(taskId ? { taskId } : {}),
       });
-      sendJson(res, 200, { approvals: list });
+      sendJson(res, 200, { approvals: list } satisfies ApprovalListResponse);
       return;
     },
 
@@ -139,7 +140,7 @@ export function createGovernanceRoutes(scope: RouteScope) {
               changed: approval.targetStateHash !== undefined ? reading.hash !== approval.targetStateHash : false,
             }
           : null,
-      });
+      } satisfies TargetStateResponse);
       return;
     },
 
@@ -167,7 +168,7 @@ export function createGovernanceRoutes(scope: RouteScope) {
       const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
       if (!budget) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" is not loaded.`);
       const enabled = await budget.isKillSwitchEnabled(makeContext(principal, req));
-      sendJson(res, 200, { tenantId: principal.tenantId, enabled });
+      sendJson(res, 200, { tenantId: principal.tenantId, enabled } satisfies KillSwitchResponse);
       return;
     },
 
@@ -185,7 +186,7 @@ export function createGovernanceRoutes(scope: RouteScope) {
         tenantId: principal.tenantId,
         enabled: body.enabled,
         ...(reason !== undefined ? { reason } : {}),
-      });
+      } satisfies KillSwitchResponse);
       return;
     },
 
@@ -200,7 +201,7 @@ export function createGovernanceRoutes(scope: RouteScope) {
           `Budget scope "${params.scopeId}" was not found.`
         );
       }
-      sendJson(res, 200, { ledger });
+      sendJson(res, 200, { ledger } satisfies LedgerResponse);
       return;
     },
 
