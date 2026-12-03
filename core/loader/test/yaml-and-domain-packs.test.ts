@@ -22,6 +22,7 @@ import {
   verifyWorkspacePackPackages,
 } from '../src/index.js';
 import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
+import { eventRoutesTaker, repoKits } from './repo-kits.js';
 
 describe('@neusym/loader YAML parser & declarative Domain Packs', () => {
   it('parses block mappings, compact sequences, multiline flow collections, block scalars, and colons in values', () => {
@@ -321,7 +322,7 @@ Check mutual obligations and survival term.
         workspaceDir: wsDir,
         workspace: ws,
         packs,
-        loadedKitIds: new Set(['ontology', 'rules', 'skills']),
+        kits: repoKits('ontology', 'rules', 'skills'),
       });
       assert.equal((resolved.kitConfigs.ontology?.terms as unknown[]).length, 1);
       assert.equal((resolved.kitConfigs.rules?.tables as unknown[]).length, 1);
@@ -334,9 +335,9 @@ Check mutual obligations and survival term.
             workspaceDir: wsDir,
             workspace: ws,
             packs,
-            loadedKitIds: new Set(['ontology']),
+            kits: repoKits('ontology'),
           }),
-        /does not load kit "rules"/i
+        /domain\.rules is configured, but no kit this workspace loads takes it/i
       );
 
       // Path traversal outside packDir is refused
@@ -345,7 +346,7 @@ Check mutual obligations and survival term.
           resolveWorkspaceDomain({
             workspaceDir: wsDir,
             workspace: { ...ws, domain: { ontologyFiles: ['../outside.yaml'] } },
-            loadedKitIds: new Set(['ontology']),
+            kits: repoKits('ontology'),
           }),
         /escapes/i
       );
@@ -357,7 +358,7 @@ Check mutual obligations and survival term.
           resolveWorkspaceDomain({
             workspaceDir: wsDir,
             workspace: { ...ws, domain: { ontologyFiles: ['./escape-link.yaml'] } },
-            loadedKitIds: new Set(['ontology']),
+            kits: repoKits('ontology'),
           }),
         /points outside/i
       );
@@ -440,7 +441,9 @@ Verify ledger reconciliation.
 profile: test
 packs:
   - "@acme/pack-compliance@1.2.0"
-kits: []
+kits:
+  - "@neusym/kit-rules"
+  - "@neusym/kit-skills"
 domain:
   skillFiles:
     - ./local-skills/audit.md
@@ -472,7 +475,7 @@ domain:
         workspaceDir: wsDir,
         workspace: ws,
         packs: loadedPacks,
-        loadedKitIds: new Set(['rules', 'skills']),
+        kits: repoKits('rules', 'skills'),
       });
       assert.equal((resolved.kitConfigs.rules?.tables as unknown[]).length, 1);
       assert.equal((resolved.kitConfigs.skills?.markdownPackages as unknown[]).length, 1);
@@ -562,7 +565,7 @@ domain:
       const resolved = resolveWorkspaceDomain({
         workspaceDir: wsDir,
         workspace: ws,
-        loadedKitIds: new Set(['event-router']),
+        kits: [eventRoutesTaker()],
       });
       const routes = resolved.kitConfigs['event-router']?.routes as Array<{ id: string }>;
       assert.equal(routes.length, 2);
@@ -577,9 +580,9 @@ domain:
           resolveWorkspaceDomain({
             workspaceDir: wsDir,
             workspace: ws,
-            loadedKitIds: new Set(['intake']),
+            kits: repoKits('intake'),
           }),
-        /event-router/i
+        /domain\.eventRoutes is configured, but no kit this workspace loads takes it/i
       );
 
       // Duplicate route id across file + inline fails closed
@@ -603,7 +606,7 @@ domain:
           resolveWorkspaceDomain({
             workspaceDir: wsDir,
             workspace: dupWs,
-            loadedKitIds: new Set(['event-router']),
+            kits: [eventRoutesTaker()],
           }),
         /Duplicate event-router route id/i
       );
@@ -671,7 +674,7 @@ domain:
       );
 
       const ws = loadWorkspaceConfig(wsDir);
-      const resolved = resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: ws });
+      const resolved = resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: ws, kits: [] });
       assert.deepEqual(
         resolved.seeds.trialSuites.map((s) => s.suite),
         ['basics', 'inline-suite']
@@ -708,7 +711,7 @@ domain:
       const goodCase = { name: 'one', input: { prompt: 'p' }, check: { expect: { status: 'completed' } } };
       const refuses = (trialSuites: readonly Record<string, unknown>[], pattern: RegExp): void => {
         assert.throws(
-          () => resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: withSuites(trialSuites) }),
+          () => resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: withSuites(trialSuites), kits: [] }),
           pattern
         );
       };
@@ -737,6 +740,7 @@ domain:
                 },
               },
             },
+            kits: [],
           }),
         /Duplicate seeded trialSuite "basics"/
       );

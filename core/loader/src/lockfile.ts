@@ -351,6 +351,7 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     workspaceDir: wsDir,
     workspace: ws,
     packs: loadedPacks,
+    kits: kitManifests,
   });
   const localDomainFiles = computeLocalDomainFileDigests(
     wsDir,
