@@ -2,6 +2,8 @@
 
 In-memory leased work queue with rising fencing epochs for CI.
 
+- **Pruning:** it keeps every job until `pruneCompleted(olderThanMs)` deletes the `done` and `dead` ones last updated longer ago than that (on the injected clock) and returns how many went; open jobs are never touched.
+
 ## Manifest Overview
 
 | Field | Value |
