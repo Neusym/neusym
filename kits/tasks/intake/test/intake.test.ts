@@ -34,6 +34,8 @@ function makeFakeTasksPort(): { port: TasksPort; created: Map<string, TaskRecord
         prompt: input.prompt,
         contextItems: input.contextItems ?? [],
         goalId: input.goalId,
+        ...(input.scopeId !== undefined ? { scopeId: input.scopeId } : {}),
+        ...(input.acceptanceCriteria !== undefined ? { acceptanceCriteria: input.acceptanceCriteria } : {}),
         createdAt: ctx.nowIso(),
         updatedAt: ctx.nowIso(),
       };
@@ -201,6 +203,44 @@ describe('@neusym/kit-intake (standalone + intake@1 contract suite)', () => {
         await p.h.stop();
       }
     });
+  });
+
+  it('forwards scopeId and acceptanceCriteria to tasks@1, and lets tasks@1 refuse an invalid criteria list', async () => {
+    const fakeTasks = makeFakeTasksPort();
+    const checked: CreateTaskInput[] = [];
+    const h = await bootKitInIsolation(intakeKit, {
+      driverDefinitions: drivers(),
+      stubPorts: {
+        [TASKS_PORT]: {
+          ...fakeTasks.port,
+          async checkCreateTask(_ctx: unknown, input: CreateTaskInput) {
+            checked.push(input);
+            if (input.acceptanceCriteria?.some((c) => c.id === '')) {
+              throw Object.assign(new Error('acceptanceCriteria must have unique non-empty ids.'), { code: 'INVALID_TASK_INPUT' });
+            }
+          },
+        } satisfies TasksPort,
+      },
+    });
+    try {
+      const intake = h.kernel.requirePort<IntakePort>(INTAKE_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      await intake.registerTrustedProducer(ctx, 'api', 'tok');
+      const criteria = [{ id: 'c1', description: 'cites a source', minEvidenceCount: 1 }];
+      const base = { source: 'api', producerToken: 'tok', declaredTenantId: 't1', prompt: 'hi' };
+      const admitted = await intake.admit(ctx, { ...base, eventId: 'e1', scopeId: 'scope:ops', acceptanceCriteria: criteria });
+      assert.equal(admitted.status, 'accepted');
+      const task = fakeTasks.created.get(admitted.taskId!);
+      assert.equal(task?.scopeId, 'scope:ops');
+      assert.deepEqual(task?.acceptanceCriteria, criteria);
+      assert.equal(checked[0]?.scopeId, 'scope:ops');
+
+      const invalid = await intake.admit(ctx, { ...base, eventId: 'e2', acceptanceCriteria: [{ id: '', description: 'x' }] });
+      assert.equal(invalid.status, 'rejected_guard');
+      assert.equal(invalid.code, 'INVALID_TASK_INPUT');
+    } finally {
+      await h.stop();
+    }
   });
 
   it('stamps untrusted context items unless producer is in trustedContextProducers', async () => {

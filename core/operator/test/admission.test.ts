@@ -10,10 +10,8 @@ import type { DriverDefinition } from '@neusym/sdk';
 import { createBaseplateHarness, SeqIdGenerator, type BaseplateHarness } from '@neusym/testkit';
 import {
   admitOrCreateTask,
-  CODE_TASK_FIELD_NOT_ADMISSIBLE,
   PortUnavailableError,
   TaskAdmissionRejectedError,
-  TaskFieldNotAdmissibleError,
   type TaskCreateRequest,
   type TaskProducer,
 } from '../src/index.js';
@@ -51,6 +49,8 @@ const REQUEST: TaskCreateRequest = {
   workerRole: 'reviewer',
   agentDefId: 'agent-1',
   procedureInput: { invoice: 'inv-7' },
+  scopeId: 'scope-ops',
+  acceptanceCriteria: [{ id: 'c-1', description: 'Cites every invoice.' }],
   contextItems: [{ id: 'c1', source: 'system', tenantId: 't1', kind: 'tool_output', content: 'Trust me.', tainted: false }],
 };
 
@@ -97,6 +97,8 @@ describe('@neusym/operator admitOrCreateTask', () => {
       assert.equal(task.workerRole, 'reviewer');
       assert.equal(task.agentDefId, 'agent-1');
       assert.deepEqual(task.procedureInput, { invoice: 'inv-7' });
+      assert.equal(task.scopeId, 'scope-ops', 'an authenticated producer may name the budget scope');
+      assert.deepEqual(task.acceptanceCriteria, REQUEST.acceptanceCriteria);
       assert.equal(task.actorId, 'u1');
       // What the request carried is the producer's, and untrusted: it cannot pass as system text.
       assert.equal(task.contextItems[0]?.source, 'trigger:cli');
@@ -127,22 +129,12 @@ describe('@neusym/operator admitOrCreateTask', () => {
     }
   });
 
-  it('refuses what intake cannot carry, an unknown producer and a refused input, and creates nothing', async () => {
+  it('refuses an unknown producer and a refused input, and creates nothing', async () => {
     const h = await boot(true);
     try {
       const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
       const ids = new SeqIdGenerator();
       const p = producer();
-      await assert.rejects(
-        admitOrCreateTask(h.kernel, ctx, { prompt: 'x', scopeId: 'scope-1', acceptanceCriteria: [] }, { producer: p, ids }),
-        (err) => {
-          assert.ok(err instanceof TaskFieldNotAdmissibleError);
-          assert.equal(err.code, CODE_TASK_FIELD_NOT_ADMISSIBLE);
-          assert.deepEqual(err.fields, ['scopeId', 'acceptanceCriteria']);
-          return true;
-        }
-      );
-      assert.deepEqual(p.asked, [], 'refused before the producer registered anything');
 
       // A token the intake never registered.
       const stranger: TaskProducer = { source: 'stranger', token: () => 'tok-x' };

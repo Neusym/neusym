@@ -7,6 +7,7 @@ import type {
   PortContract,
   RuntimeContext,
 } from '@neusym/sdk';
+import type { TaskAcceptanceCriterion } from '@neusym/contract-tasks';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const INTAKE_PORT = 'intake@1' as const;
@@ -83,6 +84,18 @@ export interface TriggerInput {
   procedureInput?: Readonly<Record<string, unknown>>;
   /** Optional JSON Schema enforced by `tasks@1.completeTask` on the created task's structured output. */
   outputSchema?: JsonSchema;
+  /**
+   * The budget scope the task is charged to (`tasks@1` `scopeId`) instead of its goal's or its own.
+   * Privileged: accepted only from a producer that authenticated with its registered token, and
+   * refused from any other (`CODE_UNTRUSTED_SCOPE_ID`), the provider's own event trigger rules
+   * included. A blank one is malformed (`MALFORMED_TRIGGER`).
+   */
+  scopeId?: string;
+  /**
+   * Optional checks the task's completion must pass besides its goal's, forwarded to
+   * `tasks@1.createTask`, which refuses an invalid list before the event is claimed.
+   */
+  acceptanceCriteria?: readonly TaskAcceptanceCriterion[];
   meta?: Record<string, unknown>;
 }
 
@@ -101,6 +114,11 @@ export const CODE_TENANT_MISMATCH = 'TENANT_MISMATCH' as const;
  * (`event:<ruleId>`) and the event; only an admitted firing counts toward a rule's throttles.
  */
 export const CODE_TRIGGER_COOLDOWN = 'TRIGGER_COOLDOWN' as const;
+/**
+ * A trigger naming a `scopeId` from a producer that did not authenticate with its registered token:
+ * only a producer the host vouched for may choose the budget a task is charged to.
+ */
+export const CODE_UNTRUSTED_SCOPE_ID = 'UNTRUSTED_SCOPE_ID' as const;
 
 /** How `registerTrustedProducer` treats the producer's other live tokens. */
 export interface TrustedProducerOptions {
@@ -631,6 +649,34 @@ export function buildIntakeContractCases(
           await assert.rejects(() => intake.registerTrustedProducer(ctx, '', 'tok'));
           await assert.rejects(() => intake.registerTrustedProducer(ctx, 'hook', ''));
         }),
+    },
+    {
+      name: 'takes a scopeId only from a producer that authenticated with its registered token',
+      run: async () => {
+        await withFixture(async ({ intake, ctx }) => {
+          await intake.registerTrustedProducer(ctx, 'hook', 'tok-h');
+          const base = { source: 'hook', declaredTenantId: ctx.tenantId, prompt: 'hello' };
+          const accepted = await intake.admit(ctx, { ...base, eventId: 'scope-1', producerToken: 'tok-h', scopeId: 'scope:ops' });
+          assert.equal(accepted.status, 'accepted');
+          for (const scopeId of ['', '  ']) {
+            const blank = await intake.admit(ctx, { ...base, eventId: `scope-blank-${scopeId.length}`, producerToken: 'tok-h', scopeId });
+            assert.equal(blank.code, 'MALFORMED_TRIGGER');
+          }
+        });
+        // With unregistered producers admitted, one may still send work, but never choose its budget.
+        await withFixture(
+          async ({ intake, ctx }) => {
+            const base = { source: 'stranger', declaredTenantId: ctx.tenantId, prompt: 'hello' };
+            const refused = await intake.admit(ctx, { ...base, eventId: 'scope-2', scopeId: 'scope:ops' });
+            assert.equal(refused.status, 'rejected_guard');
+            assert.equal(refused.code, CODE_UNTRUSTED_SCOPE_ID);
+            assert.equal(refused.taskId, undefined);
+            // A refused envelope claims nothing: the same event without the scope is admitted.
+            assert.equal((await intake.admit(ctx, { ...base, eventId: 'scope-2' })).status, 'accepted');
+          },
+          { requireTrustedProducer: false }
+        );
+      },
     },
   ];
 }
