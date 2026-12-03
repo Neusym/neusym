@@ -19,6 +19,7 @@ import {
   type Clock,
   type CompositionRule,
   type ConnectorDefinition,
+  type ContractBundle,
   type ConnectorManifest,
   type DriverCreateEnv,
   type DriverDefinition,
@@ -66,9 +67,11 @@ import {
   type RefreshingVault,
 } from './secret-refresh.js';
 import {
+  MAX_YAML_NODES,
   parseMarkdownFrontmatter,
   parseYaml,
   type ParsedMarkdownDocument,
+  type ParseYamlOptions,
 } from './yaml.js';
 import {
   canonicalPackageDigestLockPayload,
@@ -103,6 +106,7 @@ export {
   CODE_PACKAGE_UNTRUSTED,
   deriveEd25519KeyId,
   generateEd25519SigningKeyPair,
+  MAX_YAML_NODES,
   parseMarkdownFrontmatter,
   parseTrustedPublicKeys,
   parseYaml,
@@ -133,6 +137,7 @@ export {
   type SupervisedWorkspaceHandle,
   type WorkerKitIsolateOptions,
   type ParsedMarkdownDocument,
+  type ParseYamlOptions,
   type ResolvedDomainBundle,
   type ResolvedDomainSeeds,
   type ResolvedWorkspaceDomain,
@@ -627,6 +632,64 @@ async function readContractPackage(
   };
 }
 
+/** The contracts the contract packages `pkgDir` depends on define, each package once. */
+async function dependencyContractSources(
+  pkgDir: string,
+  verifyPackage: VerifyPackageFn | undefined,
+  verifiedContracts: Set<string>
+): Promise<ContractSource[]> {
+  const pkgJsonPath = join(pkgDir, 'package.json');
+  if (!existsSync(pkgJsonPath)) return [];
+  const pkg = readJsonFile<{ dependencies?: Record<string, string> }>(pkgJsonPath);
+  const sources: ContractSource[] = [];
+  const seenPaths = new Set<string>();
+  for (const dep of Object.keys(pkg.dependencies ?? {})) {
+    const found = await readContractPackage(dep, pkgDir, verifyPackage, verifiedContracts);
+    if (!found || seenPaths.has(found.path)) continue;
+    seenPaths.add(found.path);
+    sources.push(found.source);
+  }
+  return sources;
+}
+
+/**
+ * Checks the contracts a kit or driver carries in its code (`contracts`, `contract`) against the
+ * `contract.json` of the contract packages it depends on. `neusym plan` reads those files; boot merges
+ * what the code carries. Every port, point and event the code carries must be one a contract package it
+ * depends on defines, the same way (by the merge's own rules), or boot would enforce a contract plan
+ * never showed: a port without its `hostMembers`, a point without `requiresAuthority`.
+ */
+async function assertCarriedContractsMatch(
+  kind: 'Kit' | 'Driver',
+  spec: string,
+  pkgDir: string,
+  carried: ContractBundle | undefined,
+  options: LoadPackageOptions
+): Promise<void> {
+  const carriedCount = (carried?.ports?.length ?? 0) + (carried?.points?.length ?? 0) + (carried?.events?.length ?? 0);
+  if (!carried || carriedCount === 0) return;
+  const refuse = (detail: string): Error =>
+    Object.assign(
+      new Error(`${kind} package "${spec}" carries contracts its contract packages do not define that way: ${detail}`),
+      { code: CODE_PACKAGE_CONTRACT_MISMATCH, spec }
+    );
+  const sources = await dependencyContractSources(pkgDir, options.verifyPackage, options.verifiedContracts ?? new Set());
+  const onDisk = mergeContractBundles(sources);
+  try {
+    mergeContractBundles([...sources, { source: `${kind.toLowerCase()}:${spec}`, bundle: carried }]);
+  } catch (err) {
+    throw refuse(err instanceof Error ? err.message : String(err));
+  }
+  const undefinedOnDisk = [
+    ...(carried.ports ?? []).filter((pc) => !onDisk.portContracts.has(pc.port)).map((pc) => `port "${pc.port}"`),
+    ...(carried.points ?? []).filter((pt) => !onDisk.points.has(pt.point)).map((pt) => `point "${pt.point}"`),
+    ...(carried.events ?? []).filter((ev) => !onDisk.events.has(ev.type)).map((ev) => `event "${ev.type}"`),
+  ];
+  if (undefinedOnDisk.length > 0) {
+    throw refuse(`${undefinedOnDisk.join(', ')} ${undefinedOnDisk.length === 1 ? 'is' : 'are'} in no contract.json of a package it depends on.`);
+  }
+}
+
 export interface LoadWorkspaceContractsOptions {
   /** Kit package specs, as `workspace.json` lists them. */
   kitSpecs: readonly string[];
@@ -669,6 +732,7 @@ export const CODE_PACKAGE_SYMLINK_FORBIDDEN = 'PACKAGE_SYMLINK_FORBIDDEN' as con
 export const CODE_PACKAGE_UNSUPPORTED_FILE_TYPE = 'PACKAGE_UNSUPPORTED_FILE_TYPE' as const;
 export const CODE_PACKAGE_ENTRY_OUTSIDE = 'PACKAGE_ENTRY_OUTSIDE' as const;
 export const CODE_PACKAGE_MANIFEST_MISMATCH = 'PACKAGE_MANIFEST_MISMATCH' as const;
+export const CODE_PACKAGE_CONTRACT_MISMATCH = 'PACKAGE_CONTRACT_MISMATCH' as const;
 export const CODE_PACKAGE_NOT_IN_LOCK = 'PACKAGE_NOT_IN_LOCK' as const;
 export const CODE_PACKAGE_DIGEST_MISMATCH = 'PACKAGE_DIGEST_MISMATCH' as const;
 export const CODE_DOMAIN_FILE_NOT_IN_LOCK = 'DOMAIN_FILE_NOT_IN_LOCK' as const;
@@ -797,8 +861,10 @@ export function computeLocalDomainFileDigests(
 }
 
 /**
- * Collects every local declarative domain file (external domain assets, local pack manifests that
- * declare `domain`, and the workspace config file when `workspace.domain` is set).
+ * Collects every local declarative domain file: external domain assets, local pack manifests that
+ * declare `domain`, and the workspace config file itself, always. The config says which kits load,
+ * at what level, with which grants, driver overrides and isolation; a lock that pins the packages
+ * but not the file that chooses among them would let that file change unnoticed.
  */
 export function collectWorkspaceDomainLockFiles(
   workspaceDir: string,
@@ -807,8 +873,9 @@ export function collectWorkspaceDomainLockFiles(
   resolvedFiles: readonly string[]
 ): readonly string[] {
   const out = new Set<string>(resolvedFiles);
-  if (workspace.domain) {
-    out.add(locateWorkspaceConfigFile(workspaceDir));
+  const configFile = locateWorkspaceConfigFile(workspaceDir);
+  if (workspace.domain || existsSync(configFile)) {
+    out.add(configFile);
   }
   for (const pack of packs) {
     if (pack.isPath && pack.manifest.domain) {
@@ -820,14 +887,29 @@ export function collectWorkspaceDomainLockFiles(
 
 /**
  * Verifies local declarative domain files against `lock.domainFiles` when present on the lock.
- * Locks without `domainFiles` (such as the platform-only `release/digests.json`) skip this check.
+ * Unsigned locks without `domainFiles` (such as the platform-only `release/digests.json`) skip this
+ * check. A signed lock vouches for one workspace, so it must pin its domain files: a signed lock
+ * without `domainFiles` is refused (`DOMAIN_FILE_NOT_IN_LOCK`) when the workspace has any (its config
+ * file, at least). `neusym lock` always writes them.
  */
 export function verifyWorkspaceDomainLock(
   lock: PackageDigestLock,
   workspaceDir: string,
   files: readonly string[]
 ): void {
-  if (!lock.domainFiles) return;
+  if (!lock.domainFiles) {
+    if (lock.signature === undefined) return;
+    const unpinned = Object.keys(computeLocalDomainFileDigests(workspaceDir, files));
+    if (unpinned.length > 0) {
+      throw Object.assign(
+        new Error(
+          `The signed workspace digest lock pins no domain files, but the workspace has ${unpinned.map((f) => `"${f}"`).join(', ')}. Sign a lock made by \`neusym lock\` for this workspace.`
+        ),
+        { code: CODE_DOMAIN_FILE_NOT_IN_LOCK, path: unpinned[0] }
+      );
+    }
+    return;
+  }
   const actual = computeLocalDomainFileDigests(workspaceDir, files);
   for (const [relPath, digest] of Object.entries(actual)) {
     const expected = Object.hasOwn(lock.domainFiles, relPath) ? lock.domainFiles[relPath] : undefined;
@@ -1028,18 +1110,7 @@ export async function loadKitDefinition(
   }
   const effectiveIsolation = options.isolationMode ?? options.isolation?.[manifest.id] ?? 'inproc';
   if (effectiveIsolation === 'worker') {
-    const pkgJsonPath = join(pkgDir, 'package.json');
-    const contractSources: ContractSource[] = [];
-    if (existsSync(pkgJsonPath)) {
-      const pkg = readJsonFile<{ dependencies?: Record<string, string> }>(pkgJsonPath);
-      const seenPaths = new Set<string>();
-      for (const dep of Object.keys(pkg.dependencies ?? {})) {
-        const found = await readContractPackage(dep, pkgDir, options.verifyPackage, verifiedContracts);
-        if (!found || seenPaths.has(found.path)) continue;
-        seenPaths.add(found.path);
-        contractSources.push(found.source);
-      }
-    }
+    const contractSources = await dependencyContractSources(pkgDir, options.verifyPackage, verifiedContracts);
     const merged = mergeContractBundles(contractSources);
     return createWorkerIsolatedKitDefinition(entry, manifest, {
       ...options.isolateOptions,
@@ -1057,6 +1128,7 @@ export async function loadKitDefinition(
   }
   assertSpecVersion(spec, def.manifest.version, 'Kit');
   assertManifestParity('Kit', spec, manifest, def.manifest);
+  await assertCarriedContractsMatch('Kit', spec, pkgDir, def.contracts, { ...options, verifiedContracts });
   return def as KitDefinition;
 }
 
@@ -1071,8 +1143,8 @@ export async function loadDriverDefinition(
   const manifest = readJsonFile<DriverManifest>(manifestPath);
   assertSpecVersion(spec, manifest.version, 'Driver');
   const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Driver');
+  const pkgDir = dirname(manifestPath);
   if (options.verifyPackage) {
-    const pkgDir = dirname(manifestPath);
     await verifyContractDependencies(pkgDir, options.verifyPackage, options.verifiedContracts ?? new Set());
     await runPackageVerification(options.verifyPackage, {
       kind: 'driver',
@@ -1089,6 +1161,7 @@ export async function loadDriverDefinition(
   }
   assertSpecVersion(spec, def.manifest.version, 'Driver');
   assertManifestParity('Driver', spec, manifest, def.manifest);
+  await assertCarriedContractsMatch('Driver', spec, pkgDir, def.contract ? { ports: [def.contract] } : undefined, options);
   return def as DriverDefinition;
 }
 
@@ -1448,9 +1521,32 @@ function resolveDriverConfigPaths(
 }
 
 /**
+ * The ports a workspace's packs ask for: each pack's `needsPorts`, and the `requires` and `optional`
+ * of each connector it declares (read from the connectors' manifests, no code run). A pack whose
+ * connector needs a driver port no kit requires would otherwise find that driver never loaded.
+ */
+export function workspacePackPorts(
+  workspaceDir: string,
+  packs: readonly LoadedWorkspacePackManifest[],
+  fallbackDirs: readonly string[] = []
+): readonly string[] {
+  const ports = new Set<string>();
+  const searchFallback = [resolve(workspaceDir), ...fallbackDirs];
+  for (const pack of packs) {
+    for (const port of pack.manifest.needsPorts ?? []) ports.add(port);
+    for (const spec of Object.values(pack.manifest.connectors ?? {})) {
+      const connector = readJsonFile<ConnectorManifest>(locateConnectorManifestPath(spec, pack.packDir, searchFallback).manifestPath);
+      for (const port of [...(connector.requires ?? []), ...(connector.optional ?? [])]) ports.add(port);
+    }
+  }
+  return [...ports];
+}
+
+/**
  * Selects only the driver ports needed by a workspace (demand-driven):
  * - Always `store` and `bus` (kernel slots)
  * - Driver ports referenced by any loaded kit's `requires`, or `optional` (if bound in profile)
+ * - Driver ports the workspace's packs and their connectors ask for (`packPorts`, see `workspacePackPorts`)
  * - Driver ports required by the workspace's authority level (from the level policy)
  * - `telemetry` when explicitly requested via `bindingOverrides.telemetry` or `observe.spans` (other than `'off'`)
  * - Transitive driver dependencies (`manifest.requires`)
@@ -1467,8 +1563,10 @@ export function selectNeededDriverPorts(options: {
   observe?: ObserveSettings;
   /** Additional host-requested driver ports to load when bound in the profile (e.g. `['identity']`). */
   extraPorts?: readonly string[];
+  /** The ports the workspace's packs and their connectors ask for (`workspacePackPorts`). */
+  packPorts?: readonly string[];
 }): ReadonlyMap<string, DriverManifest> {
-  const { profile, level, levelPolicy, kits, getDriverManifest, bindingOverrides, observe, extraPorts } = options;
+  const { profile, level, levelPolicy, kits, getDriverManifest, bindingOverrides, observe, extraPorts, packPorts } = options;
   const boundPorts = new Set([
     ...Object.keys(profile.bindings),
     ...Object.keys(bindingOverrides ?? {}),
@@ -1506,7 +1604,7 @@ export function selectNeededDriverPorts(options: {
     }
   }
 
-  for (const portSpec of extraPorts ?? []) {
+  for (const portSpec of [...(packPorts ?? []), ...(extraPorts ?? [])]) {
     enqueueIfBound(portSpec.split('@')[0]!, false);
   }
 
@@ -1573,6 +1671,17 @@ export interface SecretRefreshSettings {
 export interface LoadedDrivers {
   readonly drivers: ReadonlyMap<string, BoundDriverEntry>;
   readonly orderedPorts: readonly string[];
+  /**
+   * Stops keeping the drivers' vault secrets alive, and waits for a refresh in progress; the drivers
+   * stay open. For a host whose kernel closes the drivers (`kernel.stop()` with these drivers): call
+   * this first, then `kernel.stop()`, and not `stop()`, which would close them a second time.
+   */
+  stopSecretRefresh(): Promise<void>;
+  /**
+   * Stops the secret refresher, then flushes and closes every driver in reverse dependency order:
+   * for a host that closes the drivers itself (boot failed, or no kernel owns them). Runs once; a
+   * second call waits for the first and closes nothing again.
+   */
   stop(): Promise<void>;
 }
 
@@ -1744,30 +1853,38 @@ export async function instantiateDriversFromProfile(
         })
       : undefined;
 
+  let refresherStopped: Promise<void> | undefined;
+  const stopSecretRefresh = (): Promise<void> => (refresherStopped ??= refresher?.stop() ?? Promise.resolve());
+  // review #22: one driver failing to flush or close never keeps the others (the store, closed
+  // last) open; every failure is reported together once all drivers were asked to stop.
+  const stopDrivers = async (): Promise<void> => {
+    await stopSecretRefresh();
+    const errors: unknown[] = [];
+    for (const portName of [...orderedPorts].reverse()) {
+      const inst = bound.get(portName)?.instance as DriverInstance | undefined;
+      try {
+        await inst?.flush?.();
+      } catch (err) {
+        errors.push(err);
+      }
+      try {
+        await inst?.close?.();
+      } catch (err) {
+        errors.push(err);
+      }
+    }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, `${errors.length} drivers failed to stop.`);
+  };
+  let stopped: Promise<void> | undefined;
+
   return {
     drivers: bound,
     orderedPorts,
-    // review #22: one driver failing to flush or close never keeps the others (the store, closed
-    // last) open; every failure is reported together once all drivers were asked to stop.
-    async stop() {
-      await refresher?.stop();
-      const errors: unknown[] = [];
-      for (const portName of [...orderedPorts].reverse()) {
-        const inst = bound.get(portName)?.instance as DriverInstance | undefined;
-        try {
-          await inst?.flush?.();
-        } catch (err) {
-          errors.push(err);
-        }
-        try {
-          await inst?.close?.();
-        } catch (err) {
-          errors.push(err);
-        }
-      }
-      if (errors.length === 1) throw errors[0];
-      if (errors.length > 1) throw new AggregateError(errors, `${errors.length} drivers failed to stop.`);
-    },
+    stopSecretRefresh,
+    // A second close is not safe for every driver (SQLite throws, a spooling notifier rewrites its
+    // spool empty), so the drivers are stopped once however often this is called.
+    stop: () => (stopped ??= stopDrivers()),
   };
 }
 
@@ -1782,6 +1899,8 @@ export interface LoadDriversFromProfileOptions {
   observe?: ObserveSettings;
   /** Additional host-requested driver ports to load when bound in the profile (e.g. `['identity']`). */
   extraPorts?: readonly string[];
+  /** The workspace's packs (`loadWorkspacePackManifests`): the driver ports they and their connectors ask for load too. */
+  packs?: readonly LoadedWorkspacePackManifest[];
   clock: Clock;
   ids: IdGenerator;
   bootstrapSecrets?: Readonly<Record<string, string | undefined>>;
@@ -1813,6 +1932,7 @@ export async function loadDriversFromProfile(
     bindingOverrides: options.bindingOverrides,
     observe: options.observe,
     ...(options.extraPorts ? { extraPorts: options.extraPorts } : {}),
+    ...(options.packs ? { packPorts: workspacePackPorts(options.fromDir, options.packs, fallbackDirs) } : {}),
     getDriverManifest: (_port, driverSpec) =>
       loadDriverManifestByPackage(driverSpec, options.fromDir, fallbackDirs),
   });
@@ -1903,6 +2023,7 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     kitManifests.push(manifest);
   }
 
+  const loadedPacks = loadWorkspacePackManifests(wsDir, ws.packs, fallbackDirs);
   const selectedDrivers = selectNeededDriverPorts({
     profile,
     level: ws.level,
@@ -1911,6 +2032,7 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     bindingOverrides: ws.bindingOverrides,
     ...(ws.observe ? { observe: ws.observe } : {}),
     ...(options.extraPorts ? { extraPorts: options.extraPorts } : {}),
+    packPorts: workspacePackPorts(wsDir, loadedPacks, fallbackDirs),
     getDriverManifest: (_port, driverSpec) => loadDriverManifestByPackage(driverSpec, wsDir, fallbackDirs),
   });
 
@@ -1926,7 +2048,6 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     recordContractDeps(pkgDir);
   }
 
-  const loadedPacks = loadWorkspacePackManifests(wsDir, ws.packs, fallbackDirs);
   for (const loadedPack of loadedPacks) {
     if (!loadedPack.isPath) {
       const packPkgName = loadedPack.packageName ?? loadedPack.manifest.id;

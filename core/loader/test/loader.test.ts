@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import {
   assertSpecVersion,
   CODE_PACKAGE_DIGEST_MISMATCH,
+  CODE_PACKAGE_CONTRACT_MISMATCH,
   CODE_PACKAGE_ENTRY_OUTSIDE,
   CODE_PACKAGE_MANIFEST_MISMATCH,
   CODE_PACKAGE_NOT_IN_LOCK,
@@ -15,18 +16,23 @@ import {
   createDigestLockVerifier,
   instantiateDriversFromProfile,
   loadConnectorDefinition,
+  loadDriverDefinition,
+  loadDriversFromProfile,
   loadKitDefinition,
   loadKitManifestByPackage,
   loadProfileBySpec,
   loadWorkspaceContracts,
   loadWorkspacePackConnectors,
+  loadWorkspacePackManifests,
   mergeProfileBinding,
   parsePackageSpec,
   planWorkspacePacks,
   selectNeededDriverPorts,
   versionSatisfies,
+  workspacePackPorts,
 } from '../src/index.js';
 import type { DriverDefinition } from '@neusym/sdk';
+import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
@@ -182,6 +188,74 @@ describe('package specs and versions (loader)', () => {
     assert.ok(!select().some((p) => p.startsWith('telemetry')), 'no observe block and no kit need: not loaded');
     assert.ok(select({ spans: 'stages' }).some((p) => p.startsWith('telemetry')));
     assert.ok(!select({ spans: 'off' }).some((p) => p.startsWith('telemetry')), 'spans off: no telemetry driver');
+  });
+
+  it("loads the driver ports a workspace's packs and their connectors ask for, as it does for kits", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-pack-ports-'));
+    try {
+      mkdirSync(join(dir, 'packs', 'archive', 'conn'), { recursive: true });
+      writeFileSync(
+        join(dir, 'packs', 'archive', 'pack.json'),
+        JSON.stringify({ id: 'archive', version: '1.0.0', needsPorts: ['tools@1', 'model@1'], connectors: { store: './conn/index.mjs' }, line: [] })
+      );
+      writeFileSync(
+        join(dir, 'packs', 'archive', 'conn', 'manifest.json'),
+        JSON.stringify({
+          id: 'archive-store',
+          version: '1.0.0',
+          requires: ['blobs@1'],
+          optional: ['search-index@1'],
+          network: false,
+          configSchema: { type: 'object', additionalProperties: false, properties: {} },
+        })
+      );
+      writeFileSync(join(dir, 'packs', 'archive', 'conn', 'index.mjs'), 'export default {};\n');
+      const packs = loadWorkspacePackManifests(dir, ['./packs/archive/pack.json']);
+      const packPorts = workspacePackPorts(dir, packs);
+      assert.deepEqual([...packPorts].sort(), ['blobs@1', 'model@1', 'search-index@1', 'tools@1']);
+
+      const select = (ports?: readonly string[]) =>
+        [
+          ...selectNeededDriverPorts({
+            profile: {
+              id: 'p',
+              bindings: {
+                store: { driver: 'store' },
+                bus: { driver: 'bus' },
+                blobs: { driver: 'blobs' },
+                model: { driver: 'model' },
+                'search-index': { driver: 'search-index' },
+              },
+            } as never,
+            level: 'review',
+            levelPolicy: { review: { ports: [] }, draft: { ports: [] }, execute: { ports: [] }, commit: { ports: [] } } as never,
+            kits: [],
+            getDriverManifest: (port) => ({ id: port, port: `${port}@1`, requires: [], capabilities: [] }) as never,
+            ...(ports !== undefined ? { packPorts: ports } : {}),
+          }).keys(),
+        ].sort();
+      assert.deepEqual(select(), ['bus', 'store'], 'no kit asks for them');
+      assert.deepEqual(select(packPorts), ['blobs', 'bus', 'model', 'search-index', 'store']);
+
+      // A host that hands the loader its packs gets those drivers booted.
+      const loaded = await loadDriversFromProfile({
+        profile: loadProfileBySpec('test', repoRoot),
+        level: 'review',
+        levelPolicy: PLATFORM_LEVEL_POLICY,
+        kits: [],
+        packs,
+        fromDir: repoRoot,
+        clock,
+        ids,
+      });
+      try {
+        assert.ok(loaded.drivers.has('blobs'), 'the connector\'s blobs@1 driver is loaded');
+      } finally {
+        await loaded.stop();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('validates pack connectors and connectorConfigs at plan and boot, and resolves nested runner paths', async () => {
@@ -516,6 +590,59 @@ export default {
     assert.equal(calls.length, after, 'stop() ends the refreshing');
   });
 
+  it('stopSecretRefresh() ends the refreshing and leaves the drivers open; stop() closes each driver once', async () => {
+    let leases = 0;
+    const closed: string[] = [];
+    const vault = fakeDriver('counting-vault', 'vault@1', () => ({
+      lease: async (key: string, ttlSeconds: number) => ({
+        leaseId: `lease-${++leases}`,
+        value: `${key}-value`,
+        expiresAtMs: clock.nowMs() + ttlSeconds * 1000,
+      }),
+      close: async () => void closed.push('vault'),
+    }));
+    const model = fakeDriver('fake-model', 'model@1', () => ({
+      updateSecrets: () => undefined,
+      close: async () => {
+        // A driver whose close must not run twice (as SQLite's).
+        if (closed.includes('model')) throw new Error('closed twice');
+        closed.push('model');
+      },
+    }));
+    const loaded = await instantiateDriversFromProfile({
+      profile: {
+        id: 'test',
+        version: '0.1.0',
+        description: 'test',
+        bindings: {
+          vault: { driver: 'counting-vault', config: {}, secrets: {} },
+          model: { driver: 'fake-model', config: {}, secrets: { apiKey: 'vault:MODEL_API_KEY' } },
+        },
+      },
+      definitions: new Map([
+        ['vault', vault],
+        ['model', model],
+      ]),
+      clock,
+      ids,
+      secretRefresh: { ttlSeconds: 0.1 },
+    });
+    for (let waited = 0; leases < 3; waited += 20) {
+      assert.ok(waited < 3_000, 'the refresher never leased again');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await loaded.stopSecretRefresh();
+    await loaded.stopSecretRefresh();
+    const atStop = leases;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(leases, atStop, 'no lease after stopSecretRefresh()');
+    assert.deepEqual(closed, [], 'the drivers stay open');
+
+    await Promise.all([loaded.stop(), loaded.stop()]);
+    await loaded.stop();
+    assert.deepEqual(closed, ['model', 'vault'], 'each driver closed once, in reverse dependency order');
+  });
+
   it("review #23/#27: vault failures that are not a missing key fail boot, as does the vault's own missing secret", async () => {
     const vaultSchema = { type: 'object' as const, additionalProperties: false, properties: {} };
     // A vault that is misconfigured: its error mentions "missing" but is not VAULT_KEY_NOT_FOUND.
@@ -821,6 +948,111 @@ export default {
         loadKitDefinition('@acme/kit-a', dir, [], { verifyPackage, verifiedContracts }),
         (err: unknown) => (err as { code?: unknown }).code === 'CONTRACT_REFUSED'
       );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a kit or driver whose code carries contracts its contract packages do not define that way', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-contracts-'));
+    try {
+      const contractDir = join(dir, 'node_modules', '@acme', 'contract-ledger');
+      mkdirSync(contractDir, { recursive: true });
+      const contractJson = {
+        port: 'ledger@1',
+        kind: 'kit',
+        capabilities: [],
+        hostMembers: ['purge'],
+        description: 'A ledger.',
+        points: [{ point: 'ledger.check', phases: { guard: ['verify'] }, requiresAuthority: true }],
+        events: [{ type: 'ledger.posted' }],
+      };
+      writeFileSync(join(contractDir, 'contract.json'), JSON.stringify(contractJson));
+      writeFileSync(
+        join(contractDir, 'package.json'),
+        JSON.stringify({ name: '@acme/contract-ledger', version: '1.0.0', exports: { './contract.json': './contract.json' } })
+      );
+      const port = { port: 'ledger@1', kind: 'kit', capabilities: [], hostMembers: ['purge'], description: 'A ledger.' };
+      const writeKit = (name: string, contracts: unknown): string => {
+        const kitDir = join(dir, 'node_modules', '@acme', name);
+        mkdirSync(kitDir, { recursive: true });
+        const manifest = {
+          id: name,
+          version: '1.0.0',
+          needs: { minLevel: 'review' },
+          provides: [],
+          requires: [],
+          optional: [],
+          owns: [],
+          collections: [],
+          runs: [],
+          contributes: [],
+          events: { publishes: [], listens: [] },
+          configSchema: { type: 'object', additionalProperties: false, properties: {} },
+        };
+        writeFileSync(join(kitDir, 'kit.json'), JSON.stringify(manifest));
+        writeFileSync(
+          join(kitDir, 'package.json'),
+          JSON.stringify({
+            name: `@acme/${name}`,
+            version: '1.0.0',
+            type: 'module',
+            dependencies: { '@acme/contract-ledger': '1.0.0' },
+            exports: { '.': './index.mjs', './kit.json': './kit.json' },
+          })
+        );
+        writeFileSync(
+          join(kitDir, 'index.mjs'),
+          `export default { manifest: ${JSON.stringify(manifest)}, contracts: ${JSON.stringify(contracts)}, create: () => ({}) };\n`
+        );
+        return `@acme/${name}@1.0.0`;
+      };
+      const mismatch = (err: unknown) => (err as { code?: unknown }).code === CODE_PACKAGE_CONTRACT_MISMATCH;
+
+      // The same contracts as contract.json: loads.
+      const same = writeKit('kit-same', { ports: [port], points: contractJson.points, events: contractJson.events });
+      assert.equal((await loadKitDefinition(same, dir)).manifest.id, 'kit-same');
+      // A port without the hostMembers plan shows, a point without its authority, an event plan never saw.
+      await assert.rejects(loadKitDefinition(writeKit('kit-no-host', { ports: [{ ...port, hostMembers: [] }] }), dir), mismatch);
+      await assert.rejects(
+        loadKitDefinition(writeKit('kit-weak-point', { points: [{ ...contractJson.points[0], requiresAuthority: false }] }), dir),
+        mismatch
+      );
+      await assert.rejects(
+        loadKitDefinition(writeKit('kit-extra-event', { events: [{ type: 'ledger.posted' }, { type: 'ledger.secret' }] }), dir),
+        /event "ledger\.secret" is in no contract\.json/
+      );
+
+      // A driver's contract is checked the same way.
+      const driverDir = join(dir, 'node_modules', '@acme', 'driver-ledger');
+      mkdirSync(driverDir, { recursive: true });
+      const driverManifest = {
+        id: 'ledger-mem',
+        version: '1.0.0',
+        port: 'ledger@1',
+        profile: 'test',
+        network: false,
+        capabilities: [],
+        requires: [],
+        description: 'ledger',
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      };
+      writeFileSync(join(driverDir, 'driver.json'), JSON.stringify(driverManifest));
+      writeFileSync(
+        join(driverDir, 'package.json'),
+        JSON.stringify({
+          name: '@acme/driver-ledger',
+          version: '1.0.0',
+          type: 'module',
+          dependencies: { '@acme/contract-ledger': '1.0.0' },
+          exports: { '.': './index.mjs', './driver.json': './driver.json' },
+        })
+      );
+      writeFileSync(
+        join(driverDir, 'index.mjs'),
+        `export default { manifest: ${JSON.stringify(driverManifest)}, contract: ${JSON.stringify({ ...port, description: 'Changed.' })}, create: () => ({}) };\n`
+      );
+      await assert.rejects(loadDriverDefinition('@acme/driver-ledger@1.0.0', dir), mismatch);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

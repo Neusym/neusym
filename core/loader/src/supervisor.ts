@@ -35,10 +35,27 @@ export interface KernelSupervisorOptions<THandle extends SupervisedWorkspaceHand
    * anyway, in ms (default `30_000`). Work still holding it then fails as the kernel closes.
    */
   readonly retireTimeoutMs?: number;
+  /**
+   * Told when a retired generation (one a reload replaced) fails to close, with its generation number;
+   * a process warning by default. The reload itself has succeeded by then, so nothing else hears of it.
+   * The last generation's close error is thrown by `close()` instead.
+   */
+  readonly onRetireError?: (err: unknown, generation: number) => void;
 }
 
 const DEFAULT_DRAIN_TIMEOUT_MS = 10_000;
 const DEFAULT_RETIRE_TIMEOUT_MS = 30_000;
+
+function supervisorClosed(message = 'KernelSupervisor is closed.'): Error {
+  return Object.assign(new Error(message), { code: 'SUPERVISOR_CLOSED' });
+}
+
+function defaultRetireReport(err: unknown, generation: number): void {
+  const message = err instanceof Error ? err.message : String(err);
+  process.emitWarning(`retired workspace generation ${generation} failed to close: ${message}`, {
+    code: 'NEUSYM_RETIRE_CLOSE',
+  });
+}
 
 /**
  * Zero-downtime rolling workspace supervisor:
@@ -60,16 +77,48 @@ export class KernelSupervisor<THandle extends SupervisedWorkspaceHandle = Superv
   private readonly leaseWaiters = new Map<THandle, () => void>();
   private readonly swapListeners = new Set<(next: THandle, previous: THandle) => void>();
   private readonly retiring = new Set<Promise<void>>();
+  /** The first generation's boot while it runs: concurrent `start()` calls share it. */
+  private starting?: Promise<THandle>;
 
   constructor(private readonly options: KernelSupervisorOptions<THandle>) {}
 
+  /**
+   * Opens the first generation, once: concurrent calls share one boot, and a later call returns the
+   * generation that is serving. The boot takes its turn with reloads. A supervisor closed while the
+   * boot ran closes what it opened and refuses (`SUPERVISOR_CLOSED`).
+   */
   async start(): Promise<THandle> {
-    if (this.closed) throw new Error('KernelSupervisor is closed.');
+    if (this.closed) throw supervisorClosed();
     if (this.activeHandle) return this.activeHandle;
-    const initial = await this.options.openWorkspace();
-    this.activeHandle = initial;
-    this.generationCount = 1;
-    return initial;
+    if (!this.starting) {
+      const runStart = async (): Promise<THandle> => {
+        if (this.closed) throw supervisorClosed();
+        // A reload that ran first already opened a generation.
+        if (this.activeHandle) return this.activeHandle;
+        const initial = await this.options.openWorkspace();
+        if (this.closed) {
+          await initial.close();
+          throw supervisorClosed('KernelSupervisor was closed while its workspace was opening.');
+        }
+        this.activeHandle = initial;
+        this.generationCount = 1;
+        return initial;
+      };
+      const starting = this.reloadChain.then(runStart, runStart);
+      this.starting = starting;
+      this.reloadChain = starting.then(
+        () => undefined,
+        () => undefined
+      );
+      // A boot that failed may be tried again.
+      void starting.then(
+        () => undefined,
+        () => {
+          if (this.starting === starting) this.starting = undefined;
+        }
+      );
+    }
+    return this.starting;
   }
 
   get generation(): number {
@@ -130,10 +179,16 @@ export class KernelSupervisor<THandle extends SupervisedWorkspaceHandle = Superv
   async reload(): Promise<ReloadOutcome> {
     const runReload = async (): Promise<ReloadOutcome> => {
       if (this.closed) {
-        throw Object.assign(new Error('Cannot reload a closed KernelSupervisor.'), { code: 'SUPERVISOR_CLOSED' });
+        throw supervisorClosed('Cannot reload a closed KernelSupervisor.');
       }
       // 1. Boot shadow workspace first; any error aborts BEFORE touching `activeHandle`!
       const nextHandle = await this.options.openWorkspace();
+      // A supervisor closed while the new generation booted does not swap it in: `close()` retires
+      // the generation that was serving, and the new one is closed here.
+      if (this.closed) {
+        await nextHandle.close();
+        throw supervisorClosed('KernelSupervisor was closed while the reload was opening its workspace.');
+      }
       const prevHandle = this.activeHandle;
 
       // 2. Atomic pointer swap; long-lived work follows the new kernel before the old one closes.
@@ -151,7 +206,7 @@ export class KernelSupervisor<THandle extends SupervisedWorkspaceHandle = Superv
       }
 
       // 3. Retire the previous generation once the work that leased it has ended.
-      const retired = prevHandle ? this.retire(prevHandle, false) : Promise.resolve();
+      const retired = prevHandle ? this.retire(prevHandle, false, currentGen - 1) : Promise.resolve();
       return {
         generation: currentGen,
         kernel: nextHandle.kernel,
@@ -176,15 +231,15 @@ export class KernelSupervisor<THandle extends SupervisedWorkspaceHandle = Superv
     await Promise.all([...this.retiring]);
     const cur = this.activeHandle;
     this.activeHandle = undefined;
-    if (cur) await this.retire(cur, true);
+    if (cur) await this.retire(cur, true, this.generationCount);
   }
 
   /**
    * Waits for `handle`'s leases to end (at most `retireTimeoutMs`), drains its `workers@1`, settles
-   * its events and closes it. A retired generation's close error is swallowed; the last one's
-   * (`close()`) is thrown.
+   * its events and closes it. A retired generation's close error goes to `onRetireError`; the last
+   * one's (`close()`) is thrown.
    */
-  private retire(handle: THandle, rethrowClose: boolean): Promise<void> {
+  private retire(handle: THandle, rethrowClose: boolean, generation: number): Promise<void> {
     const run = async (): Promise<void> => {
       await this.leasesEnded(handle, this.options.retireTimeoutMs ?? DEFAULT_RETIRE_TIMEOUT_MS);
       const workers = handle.kernel.getPort<{ drain?(opts?: { timeoutMs?: number }): Promise<unknown> }>('workers@1');
@@ -193,7 +248,7 @@ export class KernelSupervisor<THandle extends SupervisedWorkspaceHandle = Superv
       }
       await handle.kernel.settleEvents().catch(() => undefined);
       if (rethrowClose) await handle.close();
-      else await handle.close().catch(() => undefined);
+      else await handle.close().catch((err: unknown) => this.reportRetireError(err, generation));
     };
     const done = run();
     if (rethrowClose) return done;
@@ -201,6 +256,14 @@ export class KernelSupervisor<THandle extends SupervisedWorkspaceHandle = Superv
     this.retiring.add(tracked);
     void tracked.then(() => this.retiring.delete(tracked));
     return tracked;
+  }
+
+  private reportRetireError(err: unknown, generation: number): void {
+    try {
+      (this.options.onRetireError ?? defaultRetireReport)(err, generation);
+    } catch {
+      // A reporter that throws never fails the retirement.
+    }
   }
 
   /**

@@ -1,4 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import Module, { register } from 'node:module';
+import { sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
 import { stableJson } from '@neusym/sdk';
@@ -14,6 +16,22 @@ import type {
   StoredEvent,
   TenantCommitRequest,
 } from '@neusym/sdk';
+import { errorForCrossing, errorFromCrossing } from './worker-kit-errors.js';
+
+interface WorkerInitData {
+  readonly entryPath: string;
+  readonly manifest: KitManifest;
+  readonly config: Record<string, unknown>;
+  readonly deployment: RuntimeHandles['deployment'];
+  /**
+   * Real paths of the directories the kit may load files from: its own package and the packages it
+   * depends on, transitively (computed by the host before the worker starts).
+   */
+  readonly packageRoots: readonly string[];
+  readonly idNonce: string;
+}
+
+const init = workerData as WorkerInitData;
 
 const FORBIDDEN_BARE_MODULES = [
   'fs',
@@ -31,6 +49,23 @@ const FORBIDDEN_BARE_MODULES = [
   'v8',
   'inspector',
   'undici',
+  // `createRequire` and `register` (loader hooks that resolve before this firewall), the host's
+  // process and system, files through SQLite and WASI preopens, and what a kit could watch or
+  // tamper with in this realm (async contexts, diagnostics channels, traces) or reach through a
+  // terminal. `test` runs test files in child processes.
+  'module',
+  'process',
+  'os',
+  'sqlite',
+  'wasi',
+  'diagnostics_channel',
+  'async_hooks',
+  'perf_hooks',
+  'trace_events',
+  'repl',
+  'readline',
+  'tty',
+  'test',
 ] as const;
 const FORBIDDEN_MODULE_ROOTS = new Set<string>(FORBIDDEN_BARE_MODULES);
 
@@ -39,38 +74,116 @@ function extractBuiltinRoot(specifier: string): string {
   return bare.split('/')[0] ?? bare;
 }
 
-// Register ESM module resolution firewall inside this Worker isolate BEFORE importing untrusted code
+function isInsidePackageRoots(path: string): boolean {
+  return init.packageRoots.some((root) => path === root || path.startsWith(root + sep));
+}
+
+function importForbidden(specifier: string, why: string): Error {
+  return Object.assign(new Error(`Worker isolate forbids loading "${specifier}": ${why}.`), {
+    code: 'ISOLATE_IMPORT_FORBIDDEN',
+  });
+}
+
+// Register ESM module resolution firewall inside this Worker isolate BEFORE importing untrusted code.
+// The specifier is checked, and so is what it resolves to: a `package.json` `imports` entry
+// (`#fs` -> `node:fs`), a symlink, or an absolute path can lead anywhere, so only an allowed built-in
+// or a file inside the kit's own package or a package it depends on loads (no `data:` code either).
 const RESOLVE_HOOK_SOURCE = `
-const BLOCKED = new Set(${JSON.stringify(FORBIDDEN_BARE_MODULES)});
+import { sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+let BLOCKED = new Set();
+let ROOTS = [];
+export function initialize(data) {
+  BLOCKED = new Set(data.blocked);
+  ROOTS = data.roots;
+}
+function refuse(specifier, why) {
+  const err = new Error('Worker isolate forbids loading "' + specifier + '": ' + why + '.');
+  err.code = 'ISOLATE_IMPORT_FORBIDDEN';
+  throw err;
+}
+function builtinRoot(name) {
+  const bare = name.startsWith('node:') ? name.slice(5) : name;
+  return bare.split('/')[0] || bare;
+}
 export async function resolve(specifier, context, nextResolve) {
-  const bare = specifier.startsWith('node:') ? specifier.slice(5) : specifier;
-  const root = bare.split('/')[0] || bare;
-  if (BLOCKED.has(root)) {
-    const err = new Error('Worker isolate forbids importing capability module "' + specifier + '".');
-    err.code = 'ISOLATE_IMPORT_FORBIDDEN';
-    throw err;
+  if (BLOCKED.has(builtinRoot(specifier))) refuse(specifier, 'it is a capability module');
+  const resolved = await nextResolve(specifier, context);
+  const url = resolved.url;
+  if (url.startsWith('node:')) {
+    if (BLOCKED.has(builtinRoot(url))) refuse(specifier, 'it resolves to the capability module ' + url);
+    return resolved;
   }
-  return nextResolve(specifier, context);
+  if (!url.startsWith('file:')) refuse(specifier, 'only files and built-in modules load in an isolate');
+  const path = fileURLToPath(url);
+  if (!ROOTS.some((root) => path === root || path.startsWith(root + sep))) {
+    refuse(specifier, 'it resolves outside the kit and the packages it depends on');
+  }
+  return resolved;
 }
 `;
-register(`data:text/javascript,${encodeURIComponent(RESOLVE_HOOK_SOURCE)}`);
+register(`data:text/javascript,${encodeURIComponent(RESOLVE_HOOK_SOURCE)}`, {
+  data: { blocked: [...FORBIDDEN_BARE_MODULES], roots: [...init.packageRoots] },
+});
 
-// Block CommonJS require() of forbidden capability modules as well
-const origLoad = (Module as unknown as { _load: (req: string, parent: unknown, isMain: boolean) => unknown })._load;
-(Module as unknown as { _load: (req: string, parent: unknown, isMain: boolean) => unknown })._load = function patchedLoad(
-  request: string,
-  parent: unknown,
-  isMain: boolean
-): unknown {
+// Block CommonJS require() of forbidden capability modules as well, by name and by what the name
+// resolves to, and confine the files CommonJS reads to the same package roots. The loader's own
+// functions are pinned, so kit code cannot swap in a resolver that answers this check one way and
+// the load another, register loader hooks of its own, or read a file through an extension handler.
+interface CjsLoader {
+  _load(request: string, parent: unknown, isMain: boolean): unknown;
+  _resolveFilename(request: string, parent: unknown, isMain: boolean): string;
+  _extensions: Record<string, (module: unknown, filename: string) => unknown>;
+  isBuiltin(name: string): boolean;
+}
+const cjs = Module as unknown as CjsLoader;
+const origLoad = cjs._load;
+const origResolveFilename = cjs._resolveFilename;
+const pin = (target: object, key: string, value: unknown): void => {
+  Object.defineProperty(target, key, { value, writable: false, configurable: false, enumerable: true });
+};
+function assertRequireAllowed(request: string, parent: unknown, isMain: boolean): void {
   if (FORBIDDEN_MODULE_ROOTS.has(extractBuiltinRoot(request))) {
     throw Object.assign(new Error(`Worker isolate forbids requiring capability module "${request}".`), {
       code: 'ISOLATE_IMPORT_FORBIDDEN',
     });
   }
+  const filename = origResolveFilename.call(Module, request, parent, isMain);
+  if (cjs.isBuiltin(filename)) {
+    if (FORBIDDEN_MODULE_ROOTS.has(extractBuiltinRoot(filename))) {
+      throw importForbidden(request, `it resolves to the capability module ${filename}`);
+    }
+    return;
+  }
+  if (!isInsidePackageRoots(filename)) {
+    throw importForbidden(request, 'it resolves outside the kit and the packages it depends on');
+  }
+}
+pin(Module, '_load', function patchedLoad(this: unknown, request: string, parent: unknown, isMain: boolean): unknown {
+  assertRequireAllowed(request, parent, isMain);
   return origLoad.call(this, request, parent, isMain);
-};
+});
+for (const key of ['_resolveFilename', '_findPath', '_nodeModulePaths', '_resolveLookupPaths']) {
+  pin(Module, key, (Module as unknown as Record<string, unknown>)[key]);
+}
+const confinedExtensions: Record<string, (module: unknown, filename: string) => unknown> = Object.create(null);
+for (const [ext, handler] of Object.entries(cjs._extensions)) {
+  confinedExtensions[ext] = (module: unknown, filename: string) => {
+    if (!isInsidePackageRoots(filename)) throw importForbidden(filename, 'it is outside the kit and the packages it depends on');
+    return handler(module, filename);
+  };
+}
+pin(Module, '_extensions', Object.freeze(confinedExtensions));
+for (const key of ['register', 'registerHooks']) {
+  if (key in Module) {
+    pin(Module, key, () => {
+      throw importForbidden('node:module', `${key}() would let kit code resolve modules before the isolate's checks`);
+    });
+  }
+}
 
-// Strip ambient environment secrets & network/process escape globals inside the isolate
+// Strip ambient environment secrets & network/process escape globals inside the isolate (the host
+// starts the worker with an empty environment too)
 for (const key of Object.keys(process.env)) {
   delete process.env[key];
 }
@@ -82,15 +195,43 @@ const denyCapability = (cap: string) => () => {
 for (const capName of ['fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest']) {
   Reflect.set(globalThis, capName, denyCapability(capName));
 }
-(process as unknown as Record<string, unknown>).dlopen = denyCapability('process.dlopen');
-(process as unknown as Record<string, unknown>).binding = denyCapability('process.binding');
-(process as unknown as Record<string, unknown>).getBuiltinModule = denyCapability('process.getBuiltinModule');
-
-interface WorkerInitData {
-  readonly entryPath: string;
-  readonly manifest: KitManifest;
-  readonly config: Record<string, unknown>;
-  readonly deployment: RuntimeHandles['deployment'];
+// The isolate may not signal or stop the host process (`kill` takes any pid; `abort` ends the whole
+// process), load native code or internal bindings, read a file into its environment (`loadEnvFile`),
+// or read the process's real environment and command line (`report`, which an empty `process.env`
+// does not cover).
+for (const key of [
+  'dlopen',
+  'binding',
+  '_linkedBinding',
+  'getBuiltinModule',
+  'kill',
+  '_kill',
+  'abort',
+  'chdir',
+  'loadEnvFile',
+  'execve',
+  '_debugProcess',
+  '_debugEnd',
+  '_startProfilerIdleNotifier',
+  '_stopProfilerIdleNotifier',
+]) {
+  if (key in process) pin(process, key, denyCapability(`process.${key}`));
+}
+Object.defineProperty(process, 'report', { get: denyCapability('process.report'), configurable: false, enumerable: true });
+// Kit code may not end its thread either (`exit` with code 0 would look like a clean stop). The thread's
+// own fatal-error path still may: an uncaught error ends the worker, which the host sees as a crash.
+let failingFatally = false;
+const fatalException = (process as unknown as { _fatalException: (...args: unknown[]) => unknown })._fatalException;
+pin(process, '_fatalException', function onFatalException(...args: unknown[]): unknown {
+  failingFatally = true;
+  return fatalException.apply(process, args);
+});
+for (const key of ['exit', 'reallyExit'] as const) {
+  const original = (process as unknown as Record<string, (...args: unknown[]) => unknown>)[key]!;
+  pin(process, key, function exitOnlyWhenFailing(...args: unknown[]): unknown {
+    if (failingFatally) return original.apply(process, args);
+    return denyCapability(`process.${key}`)();
+  });
 }
 
 interface SerializedCtxMeta {
@@ -101,15 +242,31 @@ interface SerializedCtxMeta {
   readonly taskId?: string;
   readonly runId?: string;
   readonly sessionId?: string;
+  readonly spanId?: string;
+  readonly parentSpanId?: string;
+  readonly causationId?: string;
+  readonly eventDepth?: number;
   readonly mode?: RuntimeContext['mode'];
   readonly capture?: RuntimeContext['capture'];
   readonly level: RuntimeContext['level'];
-  readonly nowMsVal: number;
-  readonly nowIsoVal: string;
 }
 
 const port = parentPort!;
-const init = workerData as WorkerInitData;
+
+/** The host clock as of the last message from the host (each one carries a reading). */
+let hostClock: { nowMs: number; nowIso: string } = { nowMs: 0, nowIso: '1970-01-01T00:00:00.000Z' };
+function takeClock(msg: Record<string, unknown>): void {
+  const reading = msg.clock as { nowMs?: unknown; nowIso?: unknown } | undefined;
+  if (typeof reading?.nowMs === 'number' && typeof reading.nowIso === 'string') {
+    hostClock = { nowMs: reading.nowMs, nowIso: reading.nowIso };
+  }
+}
+
+/** Ids made in this worker (`ids.next`, `ctx.nextId`): a nonce the host chose for it, then a counter. */
+let nextIdSeq = 0;
+function nextIsolateId(prefix: string): string {
+  return `${prefix}_${init.idNonce}${(++nextIdSeq).toString(36)}`;
+}
 
 let nextW2hId = 1;
 const pendingW2h = new Map<
@@ -117,19 +274,39 @@ const pendingW2h = new Map<
   { resolve: (val: unknown) => void; reject: (err: Error) => void }
 >();
 
+/**
+ * The token of the host call being handled, across awaits. Every call back to the host names it
+ * (`scopeToken`), so the host runs the call back in the guard phase and delivery depth that call came
+ * from, whichever context the kit passes. Work outside any call (create, start, stop, and timers they
+ * set) names none.
+ */
+const callScope = new AsyncLocalStorage<string>();
+
 function callHost(op: string, payload: Record<string, unknown>): Promise<unknown> {
   const rpcId = nextW2hId++;
+  const scopeToken = callScope.getStore();
   return new Promise((resolvePromise, rejectPromise) => {
     pendingW2h.set(rpcId, { resolve: resolvePromise, reject: rejectPromise });
-    port.postMessage({ dir: 'w2h', rpcId, op, ...payload });
+    port.postMessage({ dir: 'w2h', rpcId, op, ...(scopeToken !== undefined ? { scopeToken } : {}), ...payload });
   });
 }
 
-const TOKEN_SYM: unique symbol = Symbol('neusym.worker.callToken');
-type WorkerBoundCtx = RuntimeContext & { readonly [TOKEN_SYM]: string };
+/**
+ * A context the host issued for a call carries an opaque, empty handle under this symbol, so a copy of
+ * it (`{ ...ctx, runId }`) still names its call. The call token the handle stands for is kept in a
+ * WeakMap only this module holds (read through methods taken before kit code loads), never on the
+ * context: a kit cannot read a token off a context or make up a handle. What a token allows is
+ * decided on the host, which accepts it only from this isolate and only while its call is in flight.
+ */
+const ISSUED: unique symbol = Symbol('neusym.worker.issued');
+type WorkerBoundCtx = RuntimeContext & { readonly [ISSUED]: object };
+const tokensByHandle = new WeakMap<object, string>();
+const weakMapGet = Function.prototype.call.bind(WeakMap.prototype.get) as (map: WeakMap<object, string>, key: object) => string | undefined;
+const weakMapSet = Function.prototype.call.bind(WeakMap.prototype.set) as (map: WeakMap<object, string>, key: object, value: string) => void;
 
 function hydrateWorkerContext(meta: SerializedCtxMeta): WorkerBoundCtx {
-  let localSeq = 0;
+  const handle = Object.freeze(Object.create(null) as object);
+  weakMapSet(tokensByHandle, handle, meta.callToken);
   return {
     tenantId: meta.tenantId,
     traceId: meta.traceId,
@@ -137,19 +314,30 @@ function hydrateWorkerContext(meta: SerializedCtxMeta): WorkerBoundCtx {
     ...(meta.taskId !== undefined ? { taskId: meta.taskId } : {}),
     ...(meta.runId !== undefined ? { runId: meta.runId } : {}),
     ...(meta.sessionId !== undefined ? { sessionId: meta.sessionId } : {}),
+    ...(meta.spanId !== undefined ? { spanId: meta.spanId } : {}),
+    ...(meta.parentSpanId !== undefined ? { parentSpanId: meta.parentSpanId } : {}),
+    ...(meta.causationId !== undefined ? { causationId: meta.causationId } : {}),
+    ...(meta.eventDepth !== undefined ? { eventDepth: meta.eventDepth } : {}),
     mode: meta.mode ?? 'live',
     capture: meta.capture ?? 'content',
     level: meta.level,
-    nowMs: () => meta.nowMsVal,
-    nowIso: () => meta.nowIsoVal,
-    nextId: (prefix = 'wk') => `${prefix}_${meta.traceId}_${++localSeq}`,
+    nowMs: () => hostClock.nowMs,
+    nowIso: () => hostClock.nowIso,
+    nextId: (prefix = 'wk') => nextIsolateId(prefix),
     sleep: (ms: number) => new Promise((r) => setTimeout(r, ms)),
-    [TOKEN_SYM]: meta.callToken,
+    [ISSUED]: handle,
   };
 }
 
+/** The call token of a context the host issued (or a copy of one); `undefined` for anything else. */
+function issuedToken(ctx: unknown): string | undefined {
+  if (ctx === null || typeof ctx !== 'object') return undefined;
+  const handle = (ctx as Partial<WorkerBoundCtx>)[ISSUED];
+  return handle !== null && typeof handle === 'object' ? weakMapGet(tokensByHandle, handle) : undefined;
+}
+
 function tokenOf(ctx: RuntimeContext): string {
-  const tok = (ctx as Partial<WorkerBoundCtx> | null | undefined)?.[TOKEN_SYM];
+  const tok = issuedToken(ctx);
   if (!tok) {
     throw Object.assign(new Error('Worker kit passed an unissued context.'), { code: 'CONTEXT_NOT_ISSUED' });
   }
@@ -161,12 +349,13 @@ function createPortProxy(portSpec: string): unknown {
     get(_target, prop) {
       if (typeof prop !== 'string' || prop === 'then') return undefined;
       return async (firstArg: unknown, ...restArgs: unknown[]) => {
-        const maybeToken = (firstArg as Partial<WorkerBoundCtx> | null | undefined)?.[TOKEN_SYM];
-        if (typeof maybeToken === 'string') {
+        // A first argument that claims to be an issued context must be one; anything else is passed
+        // on as it is (the host's port facade still refuses a made-up context).
+        if (firstArg !== null && typeof firstArg === 'object' && ISSUED in firstArg) {
           return callHost('port.call', {
             port: portSpec,
             member: prop,
-            callToken: maybeToken,
+            callToken: tokenOf(firstArg as unknown as RuntimeContext),
             hasCtxFirst: true,
             args: restArgs,
           });
@@ -183,7 +372,6 @@ function createPortProxy(portSpec: string): unknown {
 }
 
 let kitInstance: KitInstance | undefined;
-let localIdCounter = 0;
 
 async function bootstrapWorkerKit(): Promise<{
   readonly portMethods: Readonly<Record<string, readonly string[]>>;
@@ -233,12 +421,12 @@ async function bootstrapWorkerKit(): Promise<{
     },
     systemStore: undefined,
     clock: {
-      nowMs: () => 0,
-      nowIso: () => '1970-01-01T00:00:00.000Z',
+      nowMs: () => hostClock.nowMs,
+      nowIso: () => hostClock.nowIso,
     },
     deployment: init.deployment,
     ids: {
-      next: (prefix = 'id') => `${prefix}_iso_${++localIdCounter}`,
+      next: (prefix = 'id') => nextIsolateId(prefix),
     },
     getPort<T = unknown>(portSpec: string): T | undefined {
       if (!declaredPorts.has(portSpec)) {
@@ -264,13 +452,36 @@ async function bootstrapWorkerKit(): Promise<{
     runContextFilters: async () => {
       throw new Error('Worker isolate kits cannot run host context filters directly.');
     },
-    withSpan: async (ctx, _name, fn) =>
-      fn({
-        ctx,
-        spanId: `span_iso_${++localIdCounter}`,
-        setAttributes: () => undefined,
-        setError: () => undefined,
-      }),
+    // The host opens and records the span; the work runs here, with the span's context issued to it.
+    withSpan: async (ctx, name, fn, attributes) => {
+      const opened = (await callHost('span.open', {
+        callToken: tokenOf(ctx),
+        name,
+        ...(attributes !== undefined ? { attributes } : {}),
+      })) as { readonly spanToken: string; readonly spanId: string; readonly ctxMeta: SerializedCtxMeta };
+      const tell = (op: string, payload: Record<string, unknown>): void => {
+        callHost(op, { spanToken: opened.spanToken, ...payload }).catch(() => undefined);
+      };
+      let outcome: Record<string, unknown> = { ok: true };
+      try {
+        return await fn({
+          ctx: hydrateWorkerContext(opened.ctxMeta),
+          spanId: opened.spanId,
+          setAttributes: (attrs) => tell('span.attrs', { attributes: attrs }),
+          setError: (code) => tell('span.error', { code }),
+        });
+      } catch (err) {
+        const code = (err as { code?: unknown } | null)?.code;
+        outcome = {
+          ok: false,
+          message: err instanceof Error ? err.message : String(err),
+          ...(typeof code === 'string' ? { code } : {}),
+        };
+        throw err;
+      } finally {
+        await callHost('span.close', { spanToken: opened.spanToken, ...outcome }).catch(() => undefined);
+      }
+    },
   };
 
   kitInstance = await def.create(handles, init.config);
@@ -302,6 +513,7 @@ async function bootstrapWorkerKit(): Promise<{
 }
 
 port.on('message', async (msg: Record<string, unknown>) => {
+  takeClock(msg);
   if (msg.dir === 'w2h_reply') {
     const entry = pendingW2h.get(msg.rpcId as number);
     if (!entry) return;
@@ -309,16 +521,23 @@ port.on('message', async (msg: Record<string, unknown>) => {
     if (msg.ok) {
       entry.resolve(msg.result);
     } else {
-      const err = Object.assign(new Error(String(msg.message ?? 'Host RPC error')), {
-        ...(typeof msg.code === 'string' ? { code: msg.code } : {}),
-      });
-      entry.reject(err);
+      // Rebuilt as the SDK's class where it is one: a kit's `err instanceof StoreError` holds here too.
+      entry.reject(errorFromCrossing(msg, 'Host RPC error'));
     }
     return;
   }
 
   if (msg.dir !== 'h2w') return;
   const rpcId = msg.rpcId as number;
+  const callToken = (msg.ctxMeta as SerializedCtxMeta | undefined)?.callToken;
+  if (callToken !== undefined) {
+    await callScope.run(callToken, () => handleHostCall(msg, rpcId));
+  } else {
+    await handleHostCall(msg, rpcId);
+  }
+});
+
+async function handleHostCall(msg: Record<string, unknown>, rpcId: number): Promise<void> {
   try {
     let result: unknown;
     const kind = msg.kind as string;
@@ -374,14 +593,6 @@ port.on('message', async (msg: Record<string, unknown>) => {
     }
     port.postMessage({ dir: 'h2w_reply', rpcId, ok: true, result });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    const code = (err as { code?: unknown } | null)?.code;
-    port.postMessage({
-      dir: 'h2w_reply',
-      rpcId,
-      ok: false,
-      message,
-      ...(typeof code === 'string' ? { code } : {}),
-    });
+    port.postMessage({ dir: 'h2w_reply', rpcId, ok: false, ...errorForCrossing(err) });
   }
-});
+}

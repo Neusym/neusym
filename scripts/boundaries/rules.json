@@ -30,7 +30,8 @@
         "node:url",
         "node:module",
         "node:crypto",
-        "node:worker_threads"
+        "node:worker_threads",
+        "node:async_hooks"
       ],
       "allowNetwork": false,
       "allowNonDeterminism": false,

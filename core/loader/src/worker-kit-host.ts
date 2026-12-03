@@ -1,5 +1,16 @@
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { Worker, type ResourceLimits } from 'node:worker_threads';
+import {
+  currentDeliveryDepth,
+  currentGuardPhase,
+  runInDelivery,
+  runInGuardPhase,
+  type GuardPhaseFrame,
+} from '@neusym/kernel';
 import type {
+  ActiveSpan,
   ContextItem,
   ContractBundle,
   GuardEvalContext,
@@ -11,9 +22,11 @@ import type {
   ReadOnlyTenantStoreView,
   RuntimeContext,
   RuntimeHandles,
+  SpanAttributes,
   StoredEvent,
   TenantCommitRequest,
 } from '@neusym/sdk';
+import { errorForCrossing, errorFromCrossing } from './worker-kit-errors.js';
 
 export const CODE_ISOLATE_CRASHED = 'ISOLATE_CRASHED' as const;
 export const CODE_ISOLATE_TIMEOUT = 'ISOLATE_TIMEOUT' as const;
@@ -27,6 +40,31 @@ export interface WorkerKitIsolateOptions {
 interface ActiveCallFrame {
   readonly ctx: RuntimeContext;
   readonly guardStore?: ReadOnlyTenantStoreView;
+  /**
+   * The guard being evaluated when the call went out to the isolate, and the delivery depth it went
+   * out at. The isolate's calls back arrive on worker messages, outside the async chain those live
+   * on, so the host re-enters them for each call back: a guard's Phase 1 stays read-only through
+   * every handle, and what an event handler commits stays at least as deep as its delivery.
+   */
+  readonly guard?: GuardPhaseFrame;
+  readonly depth: number;
+}
+
+/** Runs `fn` in the guard phase and delivery depth `frames` were called in (the most restrictive of them). */
+function withinCallFrames<T>(frames: readonly (ActiveCallFrame | undefined)[], fn: () => Promise<T>): Promise<T> {
+  let guard: GuardPhaseFrame | undefined;
+  let depth = 0;
+  for (const frame of frames) {
+    if (!frame) continue;
+    guard ??= frame.guard;
+    depth = Math.max(depth, frame.depth);
+  }
+  const inDelivery = depth > 0 ? () => runInDelivery(depth, fn) : fn;
+  return guard ? runInGuardPhase(guard, inDelivery) : inDelivery();
+}
+
+function contextNotIssued(message: string): Error {
+  return Object.assign(new Error(message), { code: 'CONTEXT_NOT_ISSUED' });
 }
 
 interface WorkerInitShape {
@@ -39,11 +77,91 @@ interface WorkerInitShape {
   readonly hasStop: boolean;
 }
 
+/** What the worker rebuilds a context from: the fields kits read, and the token of the call it is for. */
+function contextMeta(ctx: RuntimeContext, callToken: string): Record<string, unknown> {
+  return {
+    callToken,
+    tenantId: ctx.tenantId,
+    traceId: ctx.traceId,
+    ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}),
+    ...(ctx.taskId !== undefined ? { taskId: ctx.taskId } : {}),
+    ...(ctx.runId !== undefined ? { runId: ctx.runId } : {}),
+    ...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
+    ...(ctx.spanId !== undefined ? { spanId: ctx.spanId } : {}),
+    ...(ctx.parentSpanId !== undefined ? { parentSpanId: ctx.parentSpanId } : {}),
+    ...(ctx.causationId !== undefined ? { causationId: ctx.causationId } : {}),
+    ...(ctx.eventDepth !== undefined ? { eventDepth: ctx.eventDepth } : {}),
+    mode: ctx.mode,
+    capture: ctx.capture,
+    level: ctx.level,
+  };
+}
+
+function readPackageJson(dir: string): { name?: unknown; dependencies?: unknown; optionalDependencies?: unknown; peerDependencies?: unknown } | undefined {
+  const file = join(dir, 'package.json');
+  if (!existsSync(file)) return undefined;
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The directory of the nearest `package.json` above `file` that names its package. */
+function namedPackageRoot(file: string): string | undefined {
+  for (let dir = dirname(file); ; dir = dirname(dir)) {
+    if (typeof readPackageJson(dir)?.name === 'string') return dir;
+    if (dirname(dir) === dir) return undefined;
+  }
+}
+
+/** Where Node's resolver finds package `name` from `fromDir`: the first `node_modules/<name>` up the tree. */
+function dependencyDir(name: string, fromDir: string): string | undefined {
+  for (let dir = fromDir; ; dir = dirname(dir)) {
+    const candidate = join(dir, 'node_modules', name);
+    if (existsSync(join(candidate, 'package.json'))) return realpathSync(candidate);
+    if (dirname(dir) === dir) return undefined;
+  }
+}
+
+/**
+ * The directories an isolated kit may load files from (real paths): its own package and, transitively,
+ * every package its `package.json` depends on (`dependencies`, `optionalDependencies`,
+ * `peerDependencies`), each found as Node's resolver finds it.
+ */
+function isolatePackageRoots(entryPath: string, kitId: string): readonly string[] {
+  const kitRoot = namedPackageRoot(realpathSync(entryPath));
+  if (kitRoot === undefined) {
+    throw new Error(`Isolated kit "${kitId}" entry "${entryPath}" is not inside a package with a named package.json.`);
+  }
+  const roots = new Set<string>();
+  const queue = [kitRoot];
+  while (queue.length > 0) {
+    const dir = queue.pop()!;
+    if (roots.has(dir)) continue;
+    roots.add(dir);
+    const pkg = readPackageJson(dir);
+    const names = new Set<string>();
+    for (const field of [pkg?.dependencies, pkg?.optionalDependencies, pkg?.peerDependencies]) {
+      if (field !== null && typeof field === 'object') for (const name of Object.keys(field)) names.add(name);
+    }
+    for (const name of names) {
+      const found = dependencyDir(name, dir);
+      if (found !== undefined) queue.push(found);
+    }
+  }
+  return [...roots];
+}
+
 /**
  * Wraps an untrusted 3rd-party kit entrypoint in a dedicated `node:worker_threads` isolate with:
- * - ESM + CJS module resolution firewall (`fs`, `net`, `http`, `child_process`, `vm` blocked),
- * - stripped `process.env` and disabled `fetch`/`WebSocket` globals,
- * - V8 heap `resourceLimits`, and
+ * - ESM + CJS module resolution firewall (`fs`, `net`, `http`, `child_process`, `vm`, `module`, `os` and
+ *   other capability modules blocked, by name and by what a name resolves to), loading files only from
+ *   the kit's own package and the packages it depends on,
+ * - an empty `process.env`, disabled `fetch`/`WebSocket` globals, and no `process.kill`/`abort`/`chdir`/`exit`/
+ *   `report`/`loadEnvFile`/bindings,
+ * - V8 heap `resourceLimits`, and a per-call timeout that stops the worker (a call that never yields
+ *   would hold it for good),
  * - host-side `RuntimeContext` & Phase-1 read-only guard store enforcement (never trusting worker-echoed tenant/actor IDs).
  */
 export function createWorkerIsolatedKitDefinition(
@@ -68,15 +186,24 @@ export function createWorkerIsolatedKitDefinition(
           manifest,
           config,
           deployment: handles.deployment,
+          packageRoots: isolatePackageRoots(entryPath, manifest.id),
+          // The worker cannot ask the host for an id synchronously (`ids.next`, `ctx.nextId`), so it
+          // makes its own, unique to this worker: this nonce, then a counter.
+          idNonce: randomBytes(6).toString('hex'),
         },
         resourceLimits,
+        // Not a copy of the host's environment (the default): the worker never holds its secrets.
+        env: {},
       });
 
       let nextRpcId = 1;
-      let nextCallSeq = 1;
       let terminated = false;
 
       const activeCalls = new Map<string, ActiveCallFrame>();
+      /** Spans the kit opened with `withSpan` and has not closed, by the token the worker names them by. */
+      const openSpans = new Map<string, { readonly span: ActiveSpan; close(err?: Error): void }>();
+      /** The host clock, sent with every message to the worker: its `clock` and contexts read the latest. */
+      const clockReading = () => ({ nowMs: handles.clock.nowMs(), nowIso: handles.clock.nowIso() });
       const pendingH2w = new Map<
         number,
         { resolve: (val: unknown) => void; reject: (err: Error) => void; timer?: ReturnType<typeof setTimeout> }
@@ -90,9 +217,21 @@ export function createWorkerIsolatedKitDefinition(
         pendingH2w.clear();
       };
 
+      /**
+       * The isolate is gone (it crashed or exited) or is being stopped (a call ran past its timeout):
+       * every call waiting on it fails now, later calls fail at once (`callWorker`), and the tokens
+       * of the calls it had in flight are void, so nothing the worker still sends is acted on.
+       */
+      const endIsolate = (err: Error): void => {
+        terminated = true;
+        failAllPending(err);
+        activeCalls.clear();
+        for (const entry of [...openSpans.values()]) entry.close(err);
+      };
+
       worker.on('error', (err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
-        failAllPending(
+        endIsolate(
           Object.assign(new Error(`Isolated worker kit "${manifest.id}" crashed: ${msg}`), {
             code: CODE_ISOLATE_CRASHED,
           })
@@ -100,8 +239,9 @@ export function createWorkerIsolatedKitDefinition(
       });
 
       worker.on('exit', (code) => {
-        if (!terminated && code !== 0) {
-          failAllPending(
+        // Any exit the host did not ask for is a crash, code 0 included: the worker answers no more.
+        if (!terminated) {
+          endIsolate(
             Object.assign(new Error(`Isolated worker kit "${manifest.id}" exited unexpectedly with code ${code}.`), {
               code: CODE_ISOLATE_CRASHED,
             })
@@ -118,61 +258,57 @@ export function createWorkerIsolatedKitDefinition(
           if (msg.ok) {
             entry.resolve(msg.result);
           } else {
-            entry.reject(
-              Object.assign(new Error(String(msg.message ?? 'Worker kit error')), {
-                ...(typeof msg.code === 'string' ? { code: msg.code } : {}),
-              })
-            );
+            entry.reject(errorFromCrossing(msg, 'Worker kit error'));
           }
           return;
         }
 
-        if (msg.dir !== 'w2h') return;
+        // Nothing a stopped isolate still had queued is acted on.
+        if (msg.dir !== 'w2h' || terminated) return;
         const rpcId = msg.rpcId as number;
         try {
           const op = msg.op as string;
+          // The call the isolate was handling when it called back (`scopeToken`, absent for work outside
+          // any call: create, start, stop, or a timer they set), and the call whose context the work
+          // names (`callToken`). Either one, when named, must still be in flight.
+          let scope: ActiveCallFrame | undefined;
+          if (msg.scopeToken !== undefined) {
+            scope = activeCalls.get(String(msg.scopeToken));
+            if (!scope) throw contextNotIssued('Invalid or expired isolate call token: the call this work belongs to has ended.');
+          }
+          const issuedFrame = (): ActiveCallFrame => {
+            const frame = activeCalls.get(String(msg.callToken ?? ''));
+            if (!frame) throw contextNotIssued('Invalid or expired isolate call token.');
+            return frame;
+          };
           let result: unknown;
 
           if (op.startsWith('store.')) {
-            const frame = activeCalls.get(String(msg.callToken ?? ''));
-            if (!frame) {
-              throw Object.assign(new Error('Invalid or expired isolate call token.'), {
-                code: 'CONTEXT_NOT_ISSUED',
-              });
-            }
-            if (frame.guardStore) {
-              // Phase 1 guard evaluation: strictly read-only store view!
-              if (op === 'store.commit' || op === 'store.acquireFence') {
-                throw Object.assign(
-                  new Error(`Guard Phase 1 is read-only inside isolated kit "${manifest.id}".`),
-                  { code: 'PHASE1_WRITE_FORBIDDEN' }
-                );
+            const frame = issuedFrame();
+            result = await withinCallFrames([scope, frame], async () => {
+              if (frame.guardStore) {
+                // Phase 1 guard evaluation: strictly read-only store view!
+                if (op === 'store.commit' || op === 'store.acquireFence') {
+                  throw Object.assign(
+                    new Error(`Guard Phase 1 is read-only inside isolated kit "${manifest.id}".`),
+                    { code: 'PHASE1_WRITE_FORBIDDEN' }
+                  );
+                }
+                if (op === 'store.get') return frame.guardStore.get(msg.collection as string, msg.id as string);
+                if (op === 'store.query') return frame.guardStore.query(msg.collection as string, msg.filter as QueryByIndex);
+                if (op === 'store.getFenceEpoch') return frame.guardStore.getFenceEpoch(msg.scope as string);
+                if (op === 'store.getRecoveryMode') return frame.guardStore.getRecoveryMode();
+              } else {
+                const store = handles.storeFor(frame.ctx);
+                if (op === 'store.get') return store.get(msg.collection as string, msg.id as string);
+                if (op === 'store.query') return store.query(msg.collection as string, msg.filter as QueryByIndex);
+                if (op === 'store.commit') return store.commit(msg.request as TenantCommitRequest);
+                if (op === 'store.acquireFence') return store.acquireFence(msg.scope as string);
+                if (op === 'store.getFenceEpoch') return store.getFenceEpoch(msg.scope as string);
+                if (op === 'store.getRecoveryMode') return store.getRecoveryMode();
               }
-              if (op === 'store.get') {
-                result = await frame.guardStore.get(msg.collection as string, msg.id as string);
-              } else if (op === 'store.query') {
-                result = await frame.guardStore.query(msg.collection as string, msg.filter as QueryByIndex);
-              } else if (op === 'store.getFenceEpoch') {
-                result = await frame.guardStore.getFenceEpoch(msg.scope as string);
-              } else if (op === 'store.getRecoveryMode') {
-                result = await frame.guardStore.getRecoveryMode();
-              }
-            } else {
-              const store = handles.storeFor(frame.ctx);
-              if (op === 'store.get') {
-                result = await store.get(msg.collection as string, msg.id as string);
-              } else if (op === 'store.query') {
-                result = await store.query(msg.collection as string, msg.filter as QueryByIndex);
-              } else if (op === 'store.commit') {
-                result = await store.commit(msg.request as TenantCommitRequest);
-              } else if (op === 'store.acquireFence') {
-                result = await store.acquireFence(msg.scope as string);
-              } else if (op === 'store.getFenceEpoch') {
-                result = await store.getFenceEpoch(msg.scope as string);
-              } else if (op === 'store.getRecoveryMode') {
-                result = await store.getRecoveryMode();
-              }
-            }
+              throw new Error(`Isolated kit "${manifest.id}" asked for unknown store operation "${op}".`);
+            });
           } else if (op === 'port.call') {
             const targetPort = handles.getPort<Record<string, (...a: unknown[]) => unknown>>(msg.port as string);
             if (!targetPort) {
@@ -184,64 +320,92 @@ export function createWorkerIsolatedKitDefinition(
             if (typeof fn !== 'function') {
               throw new Error(`Port "${String(msg.port)}" has no method "${String(msg.member)}".`);
             }
+            // The port facades refuse a non-read member while a guard is evaluated (Phase 1); they see
+            // the guard only when the call runs inside it, as it would for an in-process kit.
             if (msg.hasCtxFirst) {
-              const frame = activeCalls.get(String(msg.callToken ?? ''));
-              if (!frame) {
-                throw Object.assign(new Error('Invalid or expired isolate call token.'), {
-                  code: 'CONTEXT_NOT_ISSUED',
-                });
-              }
-              if (frame.guardStore) {
-                // Ensure host-side Phase 1 guard driver checks apply if called outside guard AsyncLocalStorage!
-              }
-              result = await fn.call(targetPort, frame.ctx, ...(msg.args as unknown[]));
+              const frame = issuedFrame();
+              result = await withinCallFrames([scope, frame], async () =>
+                fn.call(targetPort, frame.ctx, ...(msg.args as unknown[]))
+              );
             } else {
-              result = await fn.call(targetPort, ...(msg.args as unknown[]));
+              result = await withinCallFrames([scope], async () => fn.call(targetPort, ...(msg.args as unknown[])));
             }
+          } else if (op === 'span.open') {
+            // `withSpan` runs the kit's work in the worker: the host opens the span and holds it open
+            // until the worker closes it, and the span's context is issued to the worker as a call of
+            // its own (in the guard phase and delivery depth of the call that opened it).
+            const frame = issuedFrame();
+            result = await new Promise((resolveOpen, rejectOpen) => {
+              const spanToken = randomBytes(16).toString('hex');
+              const attributes = msg.attributes as SpanAttributes | undefined;
+              handles
+                .withSpan(
+                  frame.ctx,
+                  String(msg.name),
+                  (span) =>
+                    new Promise<void>((resolveSpan, rejectSpan) => {
+                      const spanCallToken = randomBytes(16).toString('hex');
+                      activeCalls.set(spanCallToken, { ...frame, ctx: span.ctx });
+                      openSpans.set(spanToken, {
+                        span,
+                        close(err) {
+                          openSpans.delete(spanToken);
+                          activeCalls.delete(spanCallToken);
+                          if (err) rejectSpan(err);
+                          else resolveSpan();
+                        },
+                      });
+                      resolveOpen({ spanToken, spanId: span.spanId, ctxMeta: contextMeta(span.ctx, spanCallToken) });
+                    }),
+                  attributes
+                )
+                // The span's outcome is the worker's to report (`span.close`); a span that could not
+                // be opened fails the open.
+                .catch((err: unknown) => rejectOpen(err));
+            });
+          } else if (op === 'span.attrs' || op === 'span.error' || op === 'span.close') {
+            const entry = openSpans.get(String(msg.spanToken ?? ''));
+            if (!entry) throw contextNotIssued('Invalid or ended isolate span.');
+            if (op === 'span.attrs') entry.span.setAttributes(msg.attributes as SpanAttributes);
+            else if (op === 'span.error') entry.span.setError(String(msg.code));
+            else if (msg.ok === true) entry.close();
+            else {
+              entry.close(
+                Object.assign(new Error(String(msg.message ?? 'Isolated span failed')), {
+                  ...(typeof msg.code === 'string' ? { code: msg.code } : {}),
+                })
+              );
+            }
+            result = true;
+          } else {
+            throw new Error(`Isolated kit "${manifest.id}" asked for unknown host operation "${op}".`);
           }
 
-          worker.postMessage({ dir: 'w2h_reply', rpcId, ok: true, result });
+          if (!terminated) worker.postMessage({ dir: 'w2h_reply', rpcId, ok: true, result, clock: clockReading() });
         } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          const code = (err as { code?: unknown } | null)?.code;
-          worker.postMessage({
-            dir: 'w2h_reply',
-            rpcId,
-            ok: false,
-            message,
-            ...(typeof code === 'string' ? { code } : {}),
-          });
+          if (terminated) return;
+          worker.postMessage({ dir: 'w2h_reply', rpcId, ok: false, ...errorForCrossing(err), clock: clockReading() });
         }
       });
 
-      const callWorker = <T>(payload: Record<string, unknown>, frame?: ActiveCallFrame): Promise<T> => {
+      const callWorker = <T>(
+        payload: Record<string, unknown>,
+        frame?: Pick<ActiveCallFrame, 'ctx' | 'guardStore'>
+      ): Promise<T> => {
         if (terminated) {
           return Promise.reject(
             Object.assign(new Error(`Isolated kit "${manifest.id}" is stopped.`), { code: CODE_ISOLATE_CRASHED })
           );
         }
         const rpcId = nextRpcId++;
-        const callToken = frame ? `tok_${manifest.id}_${nextCallSeq++}` : undefined;
+        // Unguessable, so a token stands only for the call it was issued for.
+        const callToken = frame ? randomBytes(16).toString('hex') : undefined;
         if (callToken && frame) {
-          activeCalls.set(callToken, frame);
+          // What the call goes out inside of, re-entered for each of its calls back (see ActiveCallFrame).
+          const guard = currentGuardPhase();
+          activeCalls.set(callToken, { ...frame, ...(guard !== undefined ? { guard } : {}), depth: currentDeliveryDepth() });
         }
-        const ctxMeta =
-          callToken && frame
-            ? {
-                callToken,
-                tenantId: frame.ctx.tenantId,
-                traceId: frame.ctx.traceId,
-                ...(frame.ctx.actorId !== undefined ? { actorId: frame.ctx.actorId } : {}),
-                ...(frame.ctx.taskId !== undefined ? { taskId: frame.ctx.taskId } : {}),
-                ...(frame.ctx.runId !== undefined ? { runId: frame.ctx.runId } : {}),
-                ...(frame.ctx.sessionId !== undefined ? { sessionId: frame.ctx.sessionId } : {}),
-                mode: frame.ctx.mode,
-                capture: frame.ctx.capture,
-                level: frame.ctx.level,
-                nowMsVal: frame.ctx.nowMs(),
-                nowIsoVal: frame.ctx.nowIso(),
-              }
-            : undefined;
+        const ctxMeta = callToken && frame ? contextMeta(frame.ctx, callToken) : undefined;
 
         return new Promise<T>((resolvePromise, rejectPromise) => {
           const timer =
@@ -255,6 +419,16 @@ export function createWorkerIsolatedKitDefinition(
                       { code: CODE_ISOLATE_TIMEOUT }
                     )
                   );
+                  // A call still running may be a loop that never yields, which would hold the worker
+                  // (and a CPU) for good and leave every later call to time out behind it: the isolate
+                  // is stopped, and the kit fails at once from now on.
+                  endIsolate(
+                    Object.assign(
+                      new Error(`Isolated kit "${manifest.id}" was stopped after a call ran past ${callTimeoutMs}ms.`),
+                      { code: CODE_ISOLATE_CRASHED }
+                    )
+                  );
+                  void worker.terminate().catch(() => undefined);
                 }, callTimeoutMs)
               : undefined;
 
@@ -274,6 +448,7 @@ export function createWorkerIsolatedKitDefinition(
             dir: 'h2w',
             rpcId,
             ...(ctxMeta !== undefined ? { ctxMeta } : {}),
+            clock: clockReading(),
             ...payload,
           });
         });
@@ -335,7 +510,13 @@ export function createWorkerIsolatedKitDefinition(
             if (shape.hasStop && !terminated) {
               await callWorker({ kind: 'stop' }).catch(() => undefined);
             }
-            terminated = true;
+            // Calls still waiting on the kit fail now, rather than at their timeouts (whose timers would
+            // otherwise keep a stopped host's process alive that long).
+            if (!terminated) {
+              endIsolate(
+                Object.assign(new Error(`Isolated kit "${manifest.id}" is stopped.`), { code: CODE_ISOLATE_CRASHED })
+              );
+            }
             await worker.terminate();
           },
         };

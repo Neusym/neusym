@@ -150,6 +150,7 @@ export async function openServerWorkspace(
     fromDir: wsDir,
     fallbackDirs,
     extraPorts: ['identity'],
+    packs: packManifests,
     ...(ws.bindingOverrides ? { bindingOverrides: ws.bindingOverrides } : {}),
     ...(ws.observe ? { observe: ws.observe } : {}),
     ...(packageVerifier ? { verifyPackage: packageVerifier, verifiedContracts } : {}),
@@ -162,11 +163,6 @@ export async function openServerWorkspace(
     },
     ...(options.secretRefresh ? { secretRefresh: options.secretRefresh } : {}),
   });
-  // The drivers have two owners: `loaded.stop()` ends the secret refresher, then closes them; and
-  // `kernel.stop()` closes the drivers in its options. The kernel gets a map of its own, emptied at
-  // `close`, so the drivers are closed once (a second close is not safe for every driver).
-  const kernelDrivers = new Map(loaded.drivers);
-
   const vettingTenantId =
     options.supplyChainTenantId ?? env.NEUSYM_SUPPLY_CHAIN_TENANT_ID ?? env.NEUSYM_TENANT_ID ?? 'default';
 
@@ -176,7 +172,7 @@ export async function openServerWorkspace(
       level: ws.level,
       profile,
       kits,
-      drivers: kernelDrivers,
+      drivers: loaded.drivers,
       driverOrder: loaded.orderedPorts,
       clock,
       ids,
@@ -195,16 +191,14 @@ export async function openServerWorkspace(
   }
 
   /**
-   * Stops the kernel's own parts (delivery, kits) with the drivers still open, then the secret
-   * refresher, then the drivers, once each, in reverse dependency order (`loaded.stop()`).
+   * Ends the secret refresher (it hands new secrets to the drivers), then stops the kernel: its own
+   * parts (delivery, kits) with the drivers still open, then the drivers, once each, in reverse
+   * dependency order. The kernel owns the drivers from boot on, so `loaded.stop()`, which would close
+   * them a second time, is only for a failed boot.
    */
   const close = async (): Promise<void> => {
-    kernelDrivers.clear();
-    const errors: unknown[] = [];
-    await kernel.stop().catch((err: unknown) => errors.push(err));
-    await loaded.stop().catch((err: unknown) => errors.push(err));
-    if (errors.length === 1) throw errors[0];
-    if (errors.length > 1) throw new AggregateError(errors, `Closing the workspace: ${errors.length} steps failed.`);
+    await loaded.stopSecretRefresh();
+    await kernel.stop();
   };
 
   try {

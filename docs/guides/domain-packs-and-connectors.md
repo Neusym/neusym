@@ -302,7 +302,7 @@ neusym lock ./my-env --write          # without --write it only prints
 export NEUSYM_PACKAGE_LOCK=./my-env/neusym.lock.json
 ```
 
-`neusym.lock.json` has two parts. `packages` holds every kit, driver, contract, connector and npm-installed pack by `name@version`, with a SHA-256 over every file in its folder (`node_modules` and `.git` skipped, symlinks refused). `domainFiles` holds each local pack manifest that has a `domain` section and every file it names.
+`neusym.lock.json` has two parts. `packages` holds every kit, driver, contract, connector and npm-installed pack by `name@version`, with a SHA-256 over every file in its folder (`node_modules` and `.git` skipped, symlinks refused). `domainFiles` holds the workspace file itself (`workspace.json` or `workspace.yaml`), each local pack manifest that has a `domain` section, and every file they name.
 
 With `NEUSYM_PACKAGE_LOCK` set, a package that changed (`PACKAGE_DIGEST_MISMATCH`) or is missing from the lock (`PACKAGE_NOT_IN_LOCK`) is refused before its code is imported. Packages are checked as they load at boot (`run`, `work`, the server); `plan` checks the pack files. After one word changed in `rules.yaml`:
 
@@ -310,7 +310,7 @@ With `NEUSYM_PACKAGE_LOCK` set, a package that changed (`PACKAGE_DIGEST_MISMATCH
 Digest mismatch for domain asset "packs/ledger/domain/rules.yaml": expected "sha256:76167c2c…", got "sha256:85bae0e2…".
 ```
 
-`workspace.yaml` is in the lock only when it has its own `domain` section, so review changes to it as you review code. `--sign-key` adds an Ed25519 signature; with `NEUSYM_TRUSTED_PUBKEYS` set, boot refuses an unsigned lock or one signed by an unknown key.
+The workspace file is always in the lock, since it says which kits load, at what level, with which grants: after any change to it (`neusym kit add` included), run `neusym lock` again. `--sign-key` adds an Ed25519 signature; with `NEUSYM_TRUSTED_PUBKEYS` set, boot refuses an unsigned lock or one signed by an unknown key. A signed lock must pin the workspace's files: one with no `domainFiles` is refused (`DOMAIN_FILE_NOT_IN_LOCK`). An unsigned lock with only `packages` (the platform's release digests) is checked for packages only.
 
 ## Next Steps
 

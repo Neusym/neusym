@@ -1,0 +1,872 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
+import { bootKernel, type Kernel } from '@neusym/kernel';
+import { StoreError, type GuardTallyResult, type KitDefinition, type KitManifest, type RuntimeContext, type SpanRecord } from '@neusym/sdk';
+import {
+  createWorkerIsolatedKitDefinition,
+  loadDriversFromProfile,
+  loadProfileBySpec,
+  type LoadedDrivers,
+  type WorkerKitIsolateOptions,
+} from '../src/index.js';
+
+const repoRoot = resolve(import.meta.dirname, '../../../..');
+
+function kitManifest(fields: Partial<KitManifest> & Pick<KitManifest, 'id'>): KitManifest {
+  return {
+    version: '0.1.0',
+    needs: { minLevel: 'review' },
+    provides: [],
+    requires: [],
+    optional: [],
+    owns: [],
+    collections: [],
+    runs: [],
+    contributes: [],
+    events: { publishes: [], listens: [] },
+    configSchema: { type: 'object', additionalProperties: false, properties: {} },
+    ...fields,
+  };
+}
+
+/** The isolated kit under test: provides `probe@1`, contributes the `probe.check` guard, listens to `probe.pinged`. */
+const PROBE_MANIFEST = kitManifest({
+  id: 'probe',
+  provides: ['probe@1'],
+  requires: ['sink@1'],
+  collections: [{ name: 'probe_notes', indexes: [] }],
+  contributes: [{ point: 'probe.check', kind: 'guard', stage: 'probe-check', phase: 'verify' }],
+  events: { publishes: ['probe.pinged'], listens: ['probe.pinged'] },
+});
+
+/**
+ * An in-process kit beside it: provides `sink@1` (`record` writes to its store, `note` is a write
+ * that takes no context, `peek` is its only read member), runs `probe.check`, and carries the
+ * contracts both kits use.
+ */
+function sinkKit(notes: string[]): KitDefinition {
+  return {
+    manifest: kitManifest({
+      id: 'sink',
+      provides: ['sink@1'],
+      collections: [{ name: 'sink_records', indexes: [] }],
+      runs: ['probe.check'],
+    }),
+    contracts: {
+      ports: [
+        { port: 'sink@1', kind: 'kit', capabilities: [], readMembers: ['peek'] },
+        { port: 'probe@1', kind: 'kit', capabilities: [] },
+      ],
+      points: [{ point: 'probe.check', phases: { guard: ['verify'] }, requiresAuthority: false }],
+      events: [{ type: 'probe.pinged' }],
+    },
+    create(handles) {
+      return {
+        ports: {
+          'sink@1': {
+            async record(ctx: RuntimeContext, value: string) {
+              await handles.storeFor(ctx).commit({
+                writes: [{ kind: 'put', collection: 'sink_records', id: value, data: { value } }],
+              });
+              return true;
+            },
+            async note(value: string) {
+              notes.push(value);
+              return true;
+            },
+            async peek(ctx: RuntimeContext, id: string) {
+              return (await handles.storeFor(ctx).get('sink_records', id)) != null;
+            },
+          },
+        },
+      };
+    },
+  };
+}
+
+interface IsolateFixture {
+  readonly kernel: Kernel;
+  readonly notes: string[];
+  readonly dir: string;
+  ctx(tenantId?: string): RuntimeContext;
+  close(): Promise<void>;
+}
+
+/**
+ * Writes `source` as the entry of an installed package `@test/kit-probe` under a fresh directory
+ * (with `extraFiles` beside it), and boots a kernel on the `test` profile with it isolated in a
+ * worker and the in-process sink kit.
+ */
+async function bootIsolatedProbe(
+  source: string,
+  options: {
+    readonly isolate?: Omit<WorkerKitIsolateOptions, 'contracts'>;
+    readonly manifest?: KitManifest;
+    /** More fields for the kit's `package.json`. */
+    readonly packageJson?: Readonly<Record<string, unknown>>;
+    /** Runs before boot with the fixture directory and the kit's package directory. */
+    readonly setup?: (dir: string, kitDir: string) => void;
+    /** Where the kernel records finished spans. */
+    readonly spans?: SpanRecord[];
+  } = {}
+): Promise<IsolateFixture> {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'neusym-worker-isolate-')));
+  const manifest = options.manifest ?? PROBE_MANIFEST;
+  const kitDir = join(dir, 'node_modules', '@test', 'kit-probe');
+  mkdirSync(join(kitDir, 'dist'), { recursive: true });
+  writeFileSync(join(kitDir, 'kit.json'), JSON.stringify(manifest));
+  writeFileSync(
+    join(kitDir, 'package.json'),
+    JSON.stringify({
+      name: '@test/kit-probe',
+      version: '0.1.0',
+      type: 'module',
+      exports: { '.': './dist/index.js' },
+      ...options.packageJson,
+    })
+  );
+  writeFileSync(
+    join(kitDir, 'dist', 'index.js'),
+    `const manifest = ${JSON.stringify(manifest)};\nconst fixtureDir = ${JSON.stringify(dir)};\n${source}`
+  );
+  options.setup?.(dir, kitDir);
+
+  const notes: string[] = [];
+  const kits: KitDefinition[] = [
+    sinkKit(notes),
+    createWorkerIsolatedKitDefinition(join(kitDir, 'dist', 'index.js'), manifest, options.isolate ?? {}),
+  ];
+  let now = 1_767_225_600_000;
+  let seq = 0;
+  const clock = { nowMs: () => now++, nowIso: () => new Date(now).toISOString() };
+  const ids = { next: (prefix = 'id') => `${prefix}_${++seq}` };
+  const profile = loadProfileBySpec('test', repoRoot);
+  let loaded: LoadedDrivers | undefined;
+  try {
+    loaded = await loadDriversFromProfile({
+      profile,
+      level: 'review',
+      levelPolicy: PLATFORM_LEVEL_POLICY,
+      kits: kits.map((k) => k.manifest),
+      fromDir: repoRoot,
+      clock,
+      ids,
+    });
+    const kernel = await bootKernel({
+      level: 'review',
+      profile,
+      kits,
+      drivers: loaded.drivers,
+      driverOrder: loaded.orderedPorts,
+      clock,
+      ids,
+      levelRules: [],
+      ...(options.spans !== undefined ? { spanSink: { recordSpan: (span: SpanRecord) => void options.spans!.push(span) } } : {}),
+    });
+    return {
+      kernel,
+      notes,
+      dir,
+      ctx: (tenantId = 'tenant-a') => kernel.createContext({ tenantId, actorId: 'tester' }),
+      async close() {
+        try {
+          await kernel.stop();
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      },
+    };
+  } catch (err) {
+    await loaded?.stop().catch(() => undefined);
+    rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
+}
+
+/** The reason a refused guard tally gives for its first stage. */
+function refusal(tally: GuardTallyResult): string {
+  const outcome = tally.stageOutcomes?.find((o) => o.vote.decision === 'deny');
+  return `${outcome?.vote.code ?? ''}: ${outcome?.vote.reason ?? ''}`;
+}
+
+interface ProbePort {
+  hold(ctx: RuntimeContext): Promise<boolean>;
+  release(ctx: RuntimeContext): Promise<boolean>;
+  ping(ctx: RuntimeContext, n: number): Promise<boolean>;
+  depths(ctx: RuntimeContext): Promise<number[]>;
+}
+
+describe('worker-isolated kits: calls back to the host keep the frame of the call they belong to', () => {
+  const PROBE_SOURCE = `
+let held;
+let releaseHeld;
+const depths = [];
+export default {
+  manifest,
+  create(handles) {
+    const sink = handles.requirePort('sink@1');
+    return {
+      ports: {
+        'probe@1': {
+          async hold(ctx) {
+            held = ctx;
+            await new Promise((resolve) => { releaseHeld = resolve; });
+            return true;
+          },
+          async release() {
+            releaseHeld?.();
+            return true;
+          },
+          async ping(ctx, n) {
+            await handles.storeFor(ctx).commit({ events: [{ type: 'probe.pinged', payload: { n } }] });
+            return true;
+          },
+          async depths() {
+            return depths;
+          },
+        },
+      },
+      guards: {
+        'probe-check': async ({ ctx }, input) => {
+          if (input.via === 'port') await sink.record(ctx, 'from-guard');
+          if (input.via === 'no-context') await sink.note('from-guard');
+          if (input.via === 'held-context') {
+            await handles.storeFor(held).commit({
+              writes: [{ kind: 'put', collection: 'probe_notes', id: 'from-guard', data: {} }],
+            });
+          }
+          return { decision: 'allow' };
+        },
+      },
+      events: {
+        'probe.pinged': async (ev) => {
+          depths.push(ev.depth ?? 0);
+          // Commits the next ping through a context held by another call, issued outside any delivery.
+          if (ev.payload.n === 1) {
+            await handles.storeFor(held).commit({ events: [{ type: 'probe.pinged', payload: { n: 2 } }] });
+          }
+        },
+      },
+    };
+  },
+};
+`;
+  let fx: IsolateFixture;
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE);
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it('a guard calling a write member of a kit port is refused (Phase 1 is read-only)', async () => {
+    const ctx = fx.ctx();
+    const tally = await fx.kernel.runGuards('probe.check', ctx, { via: 'port' });
+    assert.equal(tally.decision, 'deny');
+    assert.match(refusal(tally), /read-only/);
+    const sink = fx.kernel.requirePort<{ peek(c: RuntimeContext, id: string): Promise<boolean> }>('sink@1');
+    assert.equal(await sink.peek(ctx, 'from-guard'), false, 'nothing was written');
+    assert.equal((await fx.kernel.runGuards('probe.check', ctx, { via: 'none' })).decision, 'allow');
+  });
+
+  it('a guard calling a write member that takes no context is refused too', async () => {
+    const tally = await fx.kernel.runGuards('probe.check', fx.ctx(), { via: 'no-context' });
+    assert.equal(tally.decision, 'deny');
+    assert.match(refusal(tally), /read-only/);
+    assert.deepEqual(fx.notes, []);
+  });
+
+  it("a guard writing through another call's context is refused", async () => {
+    const ctx = fx.ctx();
+    const probe = fx.kernel.requirePort<ProbePort>('probe@1');
+    const holding = probe.hold(ctx);
+    try {
+      const tally = await fx.kernel.runGuards('probe.check', ctx, { via: 'held-context' });
+      assert.equal(tally.decision, 'deny');
+      assert.match(refusal(tally), /PHASE1_WRITE_FORBIDDEN|read-only/);
+    } finally {
+      await probe.release(ctx);
+      await holding;
+    }
+  });
+
+  it("an event handler's commit through a context from outside the delivery is still one deeper", async () => {
+    const ctx = fx.ctx();
+    const probe = fx.kernel.requirePort<ProbePort>('probe@1');
+    const holding = probe.hold(ctx);
+    try {
+      await probe.ping(ctx, 1);
+      await fx.kernel.drainEvents('tenant-a');
+      assert.deepEqual(await probe.depths(ctx), [0, 1]);
+    } finally {
+      await probe.release(ctx);
+      await holding;
+    }
+  });
+});
+
+describe('worker-isolated kits: call tokens', () => {
+  const PROBE_SOURCE = `
+let held;
+let releaseHeld;
+let stale;
+export default {
+  manifest,
+  create(handles) {
+    const put = async (ctx, id) =>
+      handles.storeFor(ctx).commit({ writes: [{ kind: 'put', collection: 'probe_notes', id, data: { tenantId: ctx.tenantId } }] });
+    return {
+      ports: {
+        'probe@1': {
+          async hold(ctx) {
+            held = ctx;
+            await new Promise((resolve) => { releaseHeld = resolve; });
+            return true;
+          },
+          async release() {
+            releaseHeld?.();
+            return true;
+          },
+          async has(ctx, id) {
+            return (await handles.storeFor(ctx).get('probe_notes', id)) != null;
+          },
+          async inspect(ctx) {
+            // What the context's symbol keys hold, and every string it holds.
+            return {
+              symbolValues: Object.getOwnPropertySymbols(ctx).map((sym) =>
+                typeof ctx[sym] === 'object' && ctx[sym] !== null ? Reflect.ownKeys(ctx[sym]).length + ' keys' : typeof ctx[sym]
+              ),
+              strings: Reflect.ownKeys(ctx).map((key) => ctx[key]).filter((v) => typeof v === 'string'),
+            };
+          },
+          async forge(ctx) {
+            const outcomes = [];
+            const symbols = Object.getOwnPropertySymbols(ctx);
+            // A token read off the context, with its neighbours (a sequential token names other calls).
+            for (const sym of symbols) {
+              const value = ctx[sym];
+              const match = typeof value === 'string' ? /^(.*_)(\\d+)$/.exec(value) : null;
+              for (let delta = -3; match && delta <= 3; delta++) {
+                if (delta === 0) continue;
+                const forged = { ...ctx, [sym]: match[1] + (Number(match[2]) + delta) };
+                outcomes.push(await put(forged, 'forged').then(() => 'written', (err) => err.code));
+              }
+              // A handle the kit made up itself.
+              const madeUp = { ...ctx, [sym]: Object.freeze(Object.create(null)) };
+              outcomes.push(await put(madeUp, 'made-up').then(() => 'written', (err) => err.code));
+            }
+            return outcomes;
+          },
+          async keep(ctx) {
+            stale = ctx;
+            return true;
+          },
+          async replay() {
+            return put(stale, 'replayed').then(() => 'written', (err) => err.code);
+          },
+          async copy(ctx) {
+            await put({ ...ctx, runId: 'run-copied' }, 'copied');
+            return true;
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  interface TokenProbe extends ProbePort {
+    has(ctx: RuntimeContext, id: string): Promise<boolean>;
+    inspect(ctx: RuntimeContext): Promise<{ symbolValues: string[]; strings: string[] }>;
+    forge(ctx: RuntimeContext): Promise<string[]>;
+    keep(ctx: RuntimeContext): Promise<boolean>;
+    replay(ctx: RuntimeContext): Promise<string>;
+    copy(ctx: RuntimeContext): Promise<boolean>;
+  }
+  let fx: IsolateFixture;
+  let probe: TokenProbe;
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE);
+    probe = fx.kernel.requirePort<TokenProbe>('probe@1');
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it('the kit finds no token on its context, only an empty handle', async () => {
+    const seen = await probe.inspect(fx.ctx());
+    assert.deepEqual(seen.symbolValues, ['0 keys']);
+    for (const value of seen.strings) assert.doesNotMatch(value, /^tok_|^[0-9a-f]{32}$/);
+  });
+
+  it('a token guessed from another, or a handle the kit made up, is refused', async () => {
+    const victim = fx.ctx('tenant-victim');
+    const holding = probe.hold(victim);
+    try {
+      const outcomes = await probe.forge(fx.ctx('tenant-attacker'));
+      assert.ok(outcomes.length > 0);
+      assert.deepEqual([...new Set(outcomes)], ['CONTEXT_NOT_ISSUED']);
+      assert.equal(await probe.has(victim, 'forged'), false);
+      assert.equal(await probe.has(victim, 'made-up'), false);
+    } finally {
+      await probe.release(victim);
+      await holding;
+    }
+  });
+
+  it("a context kept after its call ended is refused; a copy of the call's context is not", async () => {
+    const ctx = fx.ctx();
+    await probe.keep(ctx);
+    assert.equal(await probe.replay(ctx), 'CONTEXT_NOT_ISSUED');
+    assert.equal(await probe.copy(ctx), true);
+    assert.equal(await probe.has(ctx, 'copied'), true);
+  });
+});
+
+describe('worker-isolated kits: what an isolate may load', () => {
+  const PROBE_SOURCE = `
+import { createRequire } from 'node:module';
+export default {
+  manifest,
+  create() {
+    const attempt = async (load) => {
+      try {
+        const loaded = await load();
+        const value = loaded?.default ?? loaded;
+        try {
+          return 'loaded ' + JSON.stringify(value).slice(0, 40);
+        } catch {
+          return 'loaded ' + typeof value;
+        }
+      } catch (err) {
+        return err.code ?? String(err);
+      }
+    };
+    return {
+      ports: {
+        'probe@1': {
+          async load(ctx, what) {
+            if (what === '#imports') return attempt(() => import('#fs'));
+            if (what === 'symlink') return attempt(() => import('./leak.json', { with: { type: 'json' } }));
+            if (what === 'absolute') {
+              return attempt(() => import('file://' + fixtureDir + '/outside/secret.json', { with: { type: 'json' } }));
+            }
+            if (what === 'data') return attempt(() => import('data:text/javascript,export default 42'));
+            if (what === 'dependency') return attempt(() => import('@test/dep'));
+            if (what === 'undeclared') return attempt(() => import('@test/undeclared'));
+            if (what.startsWith('node:')) return attempt(() => import(what));
+            if (what.startsWith('cjs:')) return attempt(async () => (await import('./helper.cjs')).default(what.slice(4), fixtureDir));
+            throw new Error('unknown probe ' + what);
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`.replace("import { createRequire } from 'node:module';\n", '');
+  const HELPER_CJS = `
+module.exports = function probe(what, fixtureDir) {
+  const Module = module.constructor;
+  if (what === 'require-absolute') return require(fixtureDir + '/outside/secret.json');
+  if (what === 'require-imports') return require('#fs');
+  if (what === 'require-os') return require('node:os');
+  if (what === 'extension-handler') {
+    const target = { exports: {} };
+    Module._extensions['.json'](target, fixtureDir + '/outside/secret.json');
+    return target.exports;
+  }
+  if (what === 'register') return Module.register('data:text/javascript,export {}');
+  if (what === 'swap-resolver') {
+    Module._resolveFilename = () => fixtureDir + '/outside/secret.json';
+    return require('./anything.json');
+  }
+  if (what === 'own-json') return require('./own.json');
+  throw new Error('unknown ' + what);
+};
+`;
+  let fx: IsolateFixture;
+  let probe: { load(ctx: RuntimeContext, what: string): Promise<string> };
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE, {
+      packageJson: { imports: { '#fs': 'fs' }, dependencies: { '@test/dep': '1.0.0' } },
+      setup(dir, kitDir) {
+        mkdirSync(join(dir, 'outside'));
+        writeFileSync(join(dir, 'outside', 'secret.json'), JSON.stringify({ secret: 'host-only' }));
+        symlinkSync(join(dir, 'outside', 'secret.json'), join(kitDir, 'dist', 'leak.json'));
+        writeFileSync(join(kitDir, 'dist', 'helper.cjs'), HELPER_CJS);
+        writeFileSync(join(kitDir, 'dist', 'own.json'), JSON.stringify({ own: true }));
+        for (const name of ['dep', 'undeclared']) {
+          const pkgDir = join(dir, 'node_modules', '@test', name);
+          mkdirSync(pkgDir, { recursive: true });
+          writeFileSync(
+            join(pkgDir, 'package.json'),
+            JSON.stringify({ name: `@test/${name}`, version: '1.0.0', type: 'module', exports: './index.js' })
+          );
+          writeFileSync(join(pkgDir, 'index.js'), `export default ${JSON.stringify(name)};\n`);
+        }
+      },
+    });
+    probe = fx.kernel.requirePort('probe@1');
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it("refuses a capability module reached through the package's #imports", async () => {
+    assert.equal(await probe.load(fx.ctx(), '#imports'), 'ISOLATE_IMPORT_FORBIDDEN');
+  });
+
+  it('refuses a file outside the kit, through a symlink, an absolute URL, or a data: URL', async () => {
+    assert.equal(await probe.load(fx.ctx(), 'symlink'), 'ISOLATE_IMPORT_FORBIDDEN');
+    assert.equal(await probe.load(fx.ctx(), 'absolute'), 'ISOLATE_IMPORT_FORBIDDEN');
+    assert.equal(await probe.load(fx.ctx(), 'data'), 'ISOLATE_IMPORT_FORBIDDEN');
+  });
+
+  it('loads a package the kit depends on, not one it does not declare', async () => {
+    assert.equal(await probe.load(fx.ctx(), 'dependency'), 'loaded "dep"');
+    assert.equal(await probe.load(fx.ctx(), 'undeclared'), 'ISOLATE_IMPORT_FORBIDDEN');
+  });
+
+  it('refuses the host-reaching built-ins', async () => {
+    for (const name of ['node:module', 'node:os', 'node:process', 'node:async_hooks', 'node:test', 'node:sqlite', 'node:wasi']) {
+      assert.equal(await probe.load(fx.ctx(), name), 'ISOLATE_IMPORT_FORBIDDEN', name);
+    }
+    assert.match(await probe.load(fx.ctx(), 'node:path'), /^loaded/);
+  });
+
+  it('confines CommonJS the same way, and kit code cannot unpin the loader', async () => {
+    assert.match(await probe.load(fx.ctx(), 'cjs:own-json'), /^loaded \{"own":true\}/);
+    for (const what of ['require-absolute', 'require-os', 'extension-handler', 'register']) {
+      assert.equal(await probe.load(fx.ctx(), `cjs:${what}`), 'ISOLATE_IMPORT_FORBIDDEN', what);
+    }
+    // Node's CommonJS resolver cannot finish an `imports` entry that names a built-in; either way, no fs.
+    assert.doesNotMatch(await probe.load(fx.ctx(), 'cjs:require-imports'), /^loaded/);
+    assert.doesNotMatch(await probe.load(fx.ctx(), 'cjs:swap-resolver'), /host-only/);
+  });
+});
+
+describe('worker-isolated kits: the host process is out of reach', () => {
+  const PROBE_SOURCE = `
+export default {
+  manifest,
+  create() {
+    const attempt = (fn) => {
+      try {
+        const out = fn();
+        return 'allowed ' + (typeof out === 'object' ? JSON.stringify(out).slice(0, 200) : String(out));
+      } catch (err) {
+        return err.code ?? String(err);
+      }
+    };
+    return {
+      ports: {
+        'probe@1': {
+          async poke(ctx, what) {
+            if (what === 'kill') return attempt(() => process.kill(process.pid, 0));
+            if (what === 'abort') return attempt(() => process.abort());
+            if (what === 'chdir') return attempt(() => process.chdir('/'));
+            if (what === 'exit') return attempt(() => process.exit(0));
+            if (what === 'reallyExit') return attempt(() => process.reallyExit(0));
+            if (what === 'report') return attempt(() => process.report.getReport().environmentVariables);
+            if (what === 'loadEnvFile') {
+              return attempt(() => {
+                process.loadEnvFile(fixtureDir + '/outside/.env');
+                return process.env.LEAKED;
+              });
+            }
+            if (what === 'linkedBinding') return attempt(() => process._linkedBinding('fs'));
+            if (what === 'env') return attempt(() => Object.keys(process.env).length);
+            throw new Error('unknown probe ' + what);
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  let fx: IsolateFixture;
+  let probe: { poke(ctx: RuntimeContext, what: string): Promise<string> };
+  const canary = 'NEUSYM_ISOLATE_CANARY';
+  before(async () => {
+    process.env[canary] = 'host-secret';
+    fx = await bootIsolatedProbe(PROBE_SOURCE, {
+      isolate: { callTimeoutMs: 2_000 },
+      setup(dir) {
+        mkdirSync(join(dir, 'outside'));
+        writeFileSync(join(dir, 'outside', '.env'), 'LEAKED=from-a-file\n');
+      },
+    });
+    probe = fx.kernel.requirePort('probe@1');
+  });
+  after(async () => {
+    delete process.env[canary];
+    await fx.close();
+  });
+
+  it('cannot signal, abort, move, or end the process, nor its own thread', async () => {
+    for (const what of ['kill', 'abort', 'chdir', 'exit', 'reallyExit']) {
+      assert.equal(await probe.poke(fx.ctx(), what), 'ISOLATE_CAPABILITY_DENIED', what);
+    }
+    // The worker is still there to answer.
+    assert.equal(await probe.poke(fx.ctx(), 'env'), 'allowed 0');
+  });
+
+  it("cannot read the host's environment through a report, or a file into its own", async () => {
+    assert.equal(await probe.poke(fx.ctx(), 'report'), 'ISOLATE_CAPABILITY_DENIED');
+    assert.equal(await probe.poke(fx.ctx(), 'loadEnvFile'), 'ISOLATE_CAPABILITY_DENIED');
+    assert.equal(await probe.poke(fx.ctx(), 'linkedBinding'), 'ISOLATE_CAPABILITY_DENIED');
+  });
+});
+
+describe('worker-isolated kits: a stuck or crashed isolate', () => {
+  const PROBE_SOURCE = `
+export default {
+  manifest,
+  create() {
+    return {
+      ports: {
+        'probe@1': {
+          async spin() {
+            for (;;) {}
+          },
+          async wait() {
+            await new Promise(() => {});
+          },
+          async crash() {
+            setTimeout(() => { throw new Error('kit bug'); }, 0);
+            await new Promise(() => {});
+          },
+          async echo(ctx, value) {
+            return value;
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  interface StuckProbe {
+    spin(ctx: RuntimeContext): Promise<void>;
+    wait(ctx: RuntimeContext): Promise<void>;
+    crash(ctx: RuntimeContext): Promise<void>;
+    echo(ctx: RuntimeContext, value: string): Promise<string>;
+  }
+  const codeOf = (err: unknown) => (err as { code?: unknown }).code;
+
+  it('a call that never yields is timed out and stops the isolate: waiting and later calls fail at once', async () => {
+    // The isolate's start and first calls run under the same budget, so it leaves room for a loaded
+    // machine; the queued call is sent half a budget in, so its own timeout would land well after the
+    // spinning call's.
+    const fx = await bootIsolatedProbe(PROBE_SOURCE, { isolate: { callTimeoutMs: 2_000 } });
+    try {
+      const probe = fx.kernel.requirePort<StuckProbe>('probe@1');
+      assert.equal(await probe.echo(fx.ctx(), 'up'), 'up');
+      const started = Date.now();
+      const spinning = probe.spin(fx.ctx()).catch(codeOf);
+      await new Promise((r) => setTimeout(r, 1_000));
+      const waiting = probe.wait(fx.ctx()).catch((err: unknown) => ({ code: codeOf(err), at: Date.now() - started }));
+      assert.equal(await spinning, 'ISOLATE_TIMEOUT');
+      const waited = (await waiting) as { code: unknown; at: number };
+      assert.equal(waited.code, 'ISOLATE_CRASHED', 'the call queued behind it fails when the isolate stops');
+      assert.ok(waited.at < 2_700, `failed at ${waited.at} ms, not at its own timeout (about 3,000 ms)`);
+      const later = Date.now();
+      await assert.rejects(probe.echo(fx.ctx(), 'again'), (err: unknown) => codeOf(err) === 'ISOLATE_CRASHED');
+      assert.ok(Date.now() - later < 500, 'a later call fails at once');
+    } finally {
+      await fx.close();
+    }
+  });
+
+  it('stopping the kernel fails the calls still waiting on an isolated kit at once', async () => {
+    const fx = await bootIsolatedProbe(PROBE_SOURCE, { isolate: { callTimeoutMs: 10_000 } });
+    const probe = fx.kernel.requirePort<StuckProbe>('probe@1');
+    const waiting = probe.wait(fx.ctx()).catch((err: unknown) => codeOf(err));
+    await probe.echo(fx.ctx(), 'the wait is in flight');
+    const stopping = Date.now();
+    await fx.close();
+    assert.equal(await waiting, 'ISOLATE_CRASHED');
+    assert.ok(Date.now() - stopping < 2_000, `failed ${Date.now() - stopping} ms after stop, not at its timeout`);
+  });
+
+  it('a crashed isolate fails the calls waiting on it and every later call at once', async () => {
+    const fx = await bootIsolatedProbe(PROBE_SOURCE, { isolate: { callTimeoutMs: 5_000 } });
+    try {
+      const probe = fx.kernel.requirePort<StuckProbe>('probe@1');
+      await assert.rejects(probe.crash(fx.ctx()), (err: unknown) => codeOf(err) === 'ISOLATE_CRASHED');
+      // Well after the worker's exit, a call has nothing that would ever answer it.
+      await new Promise((r) => setTimeout(r, 200));
+      const later = Date.now();
+      await assert.rejects(probe.echo(fx.ctx(), 'again'), (err: unknown) => codeOf(err) === 'ISOLATE_CRASHED');
+      assert.ok(Date.now() - later < 200, 'a later call fails at once');
+    } finally {
+      await fx.close();
+    }
+  });
+});
+
+describe("worker-isolated kits: the host's clock, ids and spans", () => {
+  const PROBE_SOURCE = `
+export default {
+  manifest,
+  create(handles) {
+    return {
+      ports: {
+        'probe@1': {
+          async now(ctx) {
+            return { clock: handles.clock.nowMs(), ctx: ctx.nowMs(), iso: handles.clock.nowIso() };
+          },
+          async ids(ctx) {
+            return [ctx.nextId('note'), handles.ids.next('note')];
+          },
+          async traced(ctx, fail) {
+            return handles.withSpan(ctx, 'probe.work', async (span) => {
+              span.setAttributes({ items: 2 });
+              await handles.storeFor(span.ctx).commit({
+                writes: [{ kind: 'put', collection: 'probe_notes', id: 'in-span', data: { spanId: span.ctx.spanId } }],
+              });
+              if (fail) throw Object.assign(new Error('work failed'), { code: 'PROBE_FAILED' });
+              return span.spanId;
+            }, { kind: 'probe' });
+          },
+          async has(ctx, id) {
+            return (await handles.storeFor(ctx).get('probe_notes', id))?.data ?? null;
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  interface ClockProbe {
+    now(ctx: RuntimeContext): Promise<{ clock: number; ctx: number; iso: string }>;
+    ids(ctx: RuntimeContext): Promise<string[]>;
+    traced(ctx: RuntimeContext, fail: boolean): Promise<string>;
+    has(ctx: RuntimeContext, id: string): Promise<{ spanId?: string } | null>;
+  }
+  const spans: SpanRecord[] = [];
+  let fx: IsolateFixture;
+  let other: IsolateFixture;
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE, { spans });
+    other = await bootIsolatedProbe(PROBE_SOURCE);
+  });
+  after(async () => {
+    await fx.close();
+    await other.close();
+  });
+
+  it("reads the host's clock, through its handles and its context", async () => {
+    const seen = await fx.kernel.requirePort<ClockProbe>('probe@1').now(fx.ctx());
+    assert.ok(seen.clock >= 1_767_225_600_000, `clock ${seen.clock}`);
+    assert.ok(seen.ctx >= 1_767_225_600_000, `ctx clock ${seen.ctx}`);
+    assert.match(seen.iso, /^2026-/);
+  });
+
+  it('makes ids that do not repeat across calls of one trace, nor across isolates of the same kit', async () => {
+    const ctx = () => fx.kernel.createContext({ tenantId: 'tenant-a', traceId: 'trace-shared' });
+    const first = await fx.kernel.requirePort<ClockProbe>('probe@1').ids(ctx());
+    const second = await fx.kernel.requirePort<ClockProbe>('probe@1').ids(ctx());
+    const elsewhere = await other.kernel.requirePort<ClockProbe>('probe@1').ids(other.ctx());
+    const all = [...first, ...second, ...elsewhere];
+    assert.equal(new Set(all).size, all.length, all.join(', '));
+  });
+
+  it('records its spans through the host, with their attributes, context and outcome', async () => {
+    const probe = fx.kernel.requirePort<ClockProbe>('probe@1');
+    const ctx = fx.ctx();
+    const spanId = await probe.traced(ctx, false);
+    const ok = spans.find((s) => s.spanId === spanId);
+    assert.ok(ok, 'the span was recorded');
+    assert.equal(ok.name, 'probe.work');
+    assert.equal(ok.kitId, 'probe');
+    assert.equal(ok.status, 'ok');
+    assert.deepEqual(ok.attributes, { kind: 'probe', items: 2 });
+    assert.equal((await probe.has(ctx, 'in-span'))?.spanId, spanId, "work inside ran with the span's context");
+
+    await assert.rejects(probe.traced(ctx, true), (err: unknown) => (err as { code?: unknown }).code === 'PROBE_FAILED');
+    const failed = spans.filter((s) => s.name === 'probe.work').at(-1);
+    assert.equal(failed?.status, 'error');
+  });
+});
+
+describe('worker-isolated kits: errors keep their SDK class across the boundary', () => {
+  const PROBE_SOURCE = `
+import { StoreError } from '@neusym/sdk';
+export default {
+  manifest,
+  create(handles) {
+    return {
+      ports: {
+        'probe@1': {
+          // The usual optimistic update: read, write at that version, and on a CAS conflict read again.
+          async bump(ctx) {
+            const store = handles.storeFor(ctx);
+            let attempts = 0;
+            for (;;) {
+              attempts++;
+              const doc = await store.get('probe_notes', 'counter');
+              const n = doc?.data.n ?? 0;
+              const at = doc ? { expectedVersion: doc.version } : { expectedVersion: 0 };
+              if (attempts === 1) {
+                // Another writer gets there first.
+                await store.commit({ writes: [{ kind: 'put', collection: 'probe_notes', id: 'counter', data: { n: n + 100 }, ...at }] });
+              }
+              try {
+                await store.commit({ writes: [{ kind: 'put', collection: 'probe_notes', id: 'counter', data: { n: n + 1 }, ...at }] });
+                return { attempts, n: n + 1 };
+              } catch (err) {
+                if (err instanceof StoreError && err.code === 'CAS_CONFLICT' && attempts < 5) continue;
+                throw err;
+              }
+            }
+          },
+          async fail() {
+            throw new StoreError('CAS_CONFLICT', 'the isolate lost a race', { collection: 'probe_notes' });
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  let fx: IsolateFixture;
+  let probe: { bump(ctx: RuntimeContext): Promise<{ attempts: number; n: number }>; fail(ctx: RuntimeContext): Promise<void> };
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE, {
+      packageJson: { dependencies: { '@neusym/sdk': '0.1.0' } },
+      setup(dir) {
+        // The kit resolves the same @neusym/sdk the host does.
+        mkdirSync(join(dir, 'node_modules', '@neusym'), { recursive: true });
+        symlinkSync(realpathSync(join(repoRoot, 'core', 'sdk')), join(dir, 'node_modules', '@neusym', 'sdk'));
+      },
+    });
+    probe = fx.kernel.requirePort('probe@1');
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it('a kit that retries on a CAS conflict sees a StoreError and retries', async () => {
+    assert.deepEqual(await probe.bump(fx.ctx()), { attempts: 2, n: 101 });
+  });
+
+  it("a StoreError the kit throws reaches the host's caller as a StoreError, details included", async () => {
+    await assert.rejects(
+      probe.fail(fx.ctx()),
+      (err: unknown) =>
+        err instanceof StoreError &&
+        err.code === 'CAS_CONFLICT' &&
+        err.message === 'the isolate lost a race' &&
+        err.details?.collection === 'probe_notes'
+    );
+  });
+});
