@@ -13,6 +13,7 @@ import {
   type WorkersPort,
   type WorkOutcome,
 } from '@neusym/contract-workers';
+import { TASKS_PORT } from '@neusym/contract-tasks';
 import type { BusDeliveryFailure } from '@neusym/sdk';
 import {
   runWorkerSweepTick,
@@ -65,7 +66,7 @@ export async function work(session: WorkspaceSession, args: ParsedArgs): Promise
         wake?.();
       };
       // The task queues this workspace's roles use; deferred kit jobs are found by the poll.
-      const queues = new Set([TASK_QUEUE, ...configuredRoles(session.kitConfigs).map((role) => taskQueueForRole(role))]);
+      const queues = new Set([TASK_QUEUE, ...configuredRoles(session).map((role) => taskQueueForRole(role))]);
       for (const name of queues) unsubscribes.push(queue.subscribe(name, onAvailable));
     }
   }
@@ -234,11 +235,20 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** The roles a workspace's own configuration names: those its worker-pool serves and its tasks kit may create. */
-function configuredRoles(kitConfigs: WorkspaceSession['kitConfigs']): string[] {
+/**
+ * The roles a workspace's own configuration names: those the kit providing workers@1 serves
+ * (`allowedRoles`) and those the kit providing tasks@1 may create (`allowedCreateRoles`). The kits are
+ * found by the ports they provide, not by id, so a workspace whose providers have other ids still
+ * shows (and wakes on) their queues; a provider without those settings names none.
+ */
+function configuredRoles(session: WorkspaceSession): string[] {
   const names = (value: unknown): string[] =>
     Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v !== '*') : [];
-  return [...names(kitConfigs['worker-pool']?.allowedRoles), ...names(kitConfigs.tasks?.allowedCreateRoles)];
+  const providerConfig = (port: string): Readonly<Record<string, unknown>> | undefined => {
+    const provider = session.kernel.plan?.portProviders.get(port);
+    return provider?.startsWith('kit:') ? session.kitConfigs[provider.slice('kit:'.length)] : undefined;
+  };
+  return [...names(providerConfig(WORKERS_PORT)?.allowedRoles), ...names(providerConfig(TASKS_PORT)?.allowedCreateRoles)];
 }
 
 function renderQueueDepths(tenantId: string, depths: readonly TaskQueueDepth[]): string {
@@ -265,7 +275,7 @@ export async function showStatus(session: WorkspaceSession, args: ParsedArgs): P
     throw new Error('This workspace binds no queue@1 (no loaded kit uses it), so it has no task queues to report.');
   }
   const depths = await readTaskQueueDepths(queue, session.tenantId, [
-    ...configuredRoles(session.kitConfigs),
+    ...configuredRoles(session),
     ...all(args, 'role'),
   ]);
   return args.switches.has('json')
