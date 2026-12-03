@@ -1172,7 +1172,10 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
       try {
         const cFile = join(dir, 'constraints.json');
         writeFileSync(cFile, JSON.stringify({ name: 'gated', entries: [{ id: 'c1', kind: 'never', rule: 'Never skip review.' }] }));
-        const gated = (err: unknown) => (err as { code?: unknown }).code === 'RELEASE_GATE_REQUIRED';
+        const gated = (err: unknown) =>
+          (err as { code?: unknown }).code === 'RELEASE_GATE_REQUIRED' &&
+          (err as Error).message ===
+            'Direct activation of a constraint set is blocked while releases@1 is loaded; create a release candidate and promote it (`neusym releases promote`).';
         // register --activate is refused before anything is recorded.
         await assert.rejects(executeCommand(session, 'constraints', ['--file', cFile, '--activate', '--json'], 'register'), gated);
         const none = JSON.parse((await executeCommand(session, 'constraints', ['--name', 'gated', '--json'], 'list')).stdout) as {
