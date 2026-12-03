@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import Module, { register } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
@@ -117,11 +118,20 @@ const pendingW2h = new Map<
   { resolve: (val: unknown) => void; reject: (err: Error) => void }
 >();
 
+/**
+ * The token of the host call being handled, across awaits. Every call back to the host names it
+ * (`scopeToken`), so the host runs the call back in the guard phase and delivery depth that call came
+ * from, whichever context the kit passes. Work outside any call (create, start, stop, and timers they
+ * set) names none.
+ */
+const callScope = new AsyncLocalStorage<string>();
+
 function callHost(op: string, payload: Record<string, unknown>): Promise<unknown> {
   const rpcId = nextW2hId++;
+  const scopeToken = callScope.getStore();
   return new Promise((resolvePromise, rejectPromise) => {
     pendingW2h.set(rpcId, { resolve: resolvePromise, reject: rejectPromise });
-    port.postMessage({ dir: 'w2h', rpcId, op, ...payload });
+    port.postMessage({ dir: 'w2h', rpcId, op, ...(scopeToken !== undefined ? { scopeToken } : {}), ...payload });
   });
 }
 
@@ -319,6 +329,15 @@ port.on('message', async (msg: Record<string, unknown>) => {
 
   if (msg.dir !== 'h2w') return;
   const rpcId = msg.rpcId as number;
+  const callToken = (msg.ctxMeta as SerializedCtxMeta | undefined)?.callToken;
+  if (callToken !== undefined) {
+    await callScope.run(callToken, () => handleHostCall(msg, rpcId));
+  } else {
+    await handleHostCall(msg, rpcId);
+  }
+});
+
+async function handleHostCall(msg: Record<string, unknown>, rpcId: number): Promise<void> {
   try {
     let result: unknown;
     const kind = msg.kind as string;
@@ -384,4 +403,4 @@ port.on('message', async (msg: Record<string, unknown>) => {
       ...(typeof code === 'string' ? { code } : {}),
     });
   }
-});
+}

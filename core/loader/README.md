@@ -19,5 +19,5 @@ The host-side package, profile, YAML, Domain Pack, and supply-chain verification
 ## Boundaries
 
 - License: `Apache-2.0`
-- Depends on `@neusym/sdk` and `@neusym/kernel`, plus `node:fs`, `node:path`, `node:url`, `node:module`, `node:crypto` (lock signing), and `node:worker_threads` (kit isolates).
+- Depends on `@neusym/sdk` and `@neusym/kernel`, plus `node:fs`, `node:path`, `node:url`, `node:module`, `node:crypto` (lock signing), `node:worker_threads` (kit isolates), and `node:async_hooks` (an isolate tracks the call it is handling).
 - Takes the level policy as input: hosts pass `PLATFORM_LEVEL_POLICY` from `@neusym/contract-levels` (or a custom policy).
