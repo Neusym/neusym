@@ -308,4 +308,44 @@ describe('@neusym/driver-model-ai-sdk (Vercel AI SDK LanguageModelV4 driver)', (
         err.provider === 'openai'
     );
   });
+
+  it('sends rotated API keys from updateSecrets on, and refuses an empty one', async () => {
+    const auth: Array<string | null> = [];
+    const stubFetch: typeof fetch = async (_input, init) => {
+      auth.push(new Headers(init?.headers).get('authorization'));
+      return new Response(
+        JSON.stringify({
+          id: 'or_1',
+          model: 'gpt-4o-mini',
+          choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'ok' } }],
+          usage: { prompt_tokens: 1, completion_tokens: 1 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    };
+    const model = createAiSdkModel({
+      defaultModel: 'gw/gpt-4o-mini',
+      providers: { gw: { kind: 'openai-compatible', baseUrl: 'https://gw.local/v1', apiKeySecret: 'gwKey' } },
+      secrets: { gwKey: 'key-v1' },
+      fetchFn: stubFetch,
+    });
+    const ask = { messages: [{ role: 'user' as const, content: 'hi' }] };
+    await model.propose(ask, makeCtx());
+    model.updateSecrets({ gwKey: 'key-v2' });
+    await model.propose(ask, makeCtx());
+    assert.throws(() => model.updateSecrets({ gwKey: '' }), /keeps the current key/);
+    assert.throws(() => model.updateSecrets({}), /keeps the current key/);
+    await model.propose(ask, makeCtx());
+    assert.deepEqual(auth, ['Bearer key-v1', 'Bearer key-v2', 'Bearer key-v2']);
+
+    // A secret name Object.prototype also has is read from the map itself, never inherited.
+    const inherited = createAiSdkModel({
+      defaultModel: 'gw/gpt-4o-mini',
+      providers: { gw: { kind: 'openai-compatible', baseUrl: 'https://gw.local/v1', apiKeySecret: 'toString' } },
+      secrets: {},
+      fetchFn: stubFetch,
+    });
+    await inherited.propose(ask, makeCtx());
+    assert.equal(auth.at(-1), null, 'a header was made from Object.prototype.toString');
+  });
 });

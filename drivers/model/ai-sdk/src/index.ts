@@ -224,8 +224,30 @@ type ProviderBuilder = (modelId: string) => LanguageModelV4;
 export class AiSdkModel implements ModelDriver {
   readonly id = 'model-ai-sdk';
   private readonly builders = new Map<string, ProviderBuilder>();
+  /** The leased API keys; replaced by `updateSecrets` when the vault rotates them. */
+  private secrets: Readonly<Record<string, string | undefined>> | undefined;
 
-  constructor(private readonly options: AiSdkModelOptions) {}
+  constructor(private readonly options: AiSdkModelOptions) {
+    this.secrets = options.secrets;
+  }
+
+  /**
+   * Takes rotated API keys (the loader calls this when the vault hands out new ones). Providers are
+   * built again with them for every request from now on; a request already sent finishes with the
+   * key it went out with. A key that is set now but missing or empty in `secrets` would turn later
+   * requests anonymous, so it is refused and nothing changes.
+   */
+  updateSecrets(secrets: Readonly<Record<string, string>>): void {
+    for (const [name, value] of Object.entries(this.secrets ?? {})) {
+      if (typeof value !== 'string' || value.length === 0) continue;
+      const next = Object.hasOwn(secrets, name) ? secrets[name] : undefined;
+      if (typeof next !== 'string' || next.length === 0) {
+        throw new Error(`model-ai-sdk was given no "${name}" to rotate to; it keeps the current key.`);
+      }
+    }
+    this.secrets = Object.freeze({ ...secrets });
+    this.builders.clear();
+  }
 
   private resolveTarget(rawModelId?: string): { readonly providerName: string; readonly modelId: string; readonly fullId: string } {
     const fullId = rawModelId ?? this.options.defaultModel;
@@ -238,16 +260,21 @@ export class AiSdkModel implements ModelDriver {
 
   private secretFor(providerName: string, cfg?: AiSdkProviderConfig): string | undefined {
     if (cfg?.apiKey !== undefined) return cfg.apiKey;
-    const secrets = this.options.secrets;
+    const secrets = this.secrets;
     if (!secrets) return undefined;
-    if (cfg?.apiKeySecret && secrets[cfg.apiKeySecret]) return secrets[cfg.apiKeySecret];
+    // Own keys only: a name such as "toString" must not pick up Object.prototype's function.
+    const read = (key: string): string | undefined => {
+      const value = Object.hasOwn(secrets, key) ? secrets[key] : undefined;
+      return typeof value === 'string' && value.length > 0 ? value : undefined;
+    };
+    if (cfg?.apiKeySecret && read(cfg.apiKeySecret)) return read(cfg.apiKeySecret);
     const candidates = [
       `${providerName}ApiKey`,
       `${providerName}_api_key`,
       'apiKey',
     ];
     for (const key of candidates) {
-      if (secrets[key]) return secrets[key];
+      if (read(key)) return read(key);
     }
     return undefined;
   }
