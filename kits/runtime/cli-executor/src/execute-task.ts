@@ -50,6 +50,7 @@ import {
   type RunnerSessionHandle,
 } from '@neusym/contract-runner';
 import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
+import { RELEASES_PORT, type ReleasesPort } from '@neusym/contract-releases';
 import {
   CODE_COMPLETION_DENIED,
   CODE_OUTPUT_SCHEMA_INVALID,
@@ -64,6 +65,7 @@ import {
   type TasksPort,
   type ToolObservation,
 } from '@neusym/contract-tasks';
+import { getRunManifest, pinAgentDefForRun } from '@neusym/lib-kit-helpers';
 import { checkSymbolWriteScope } from '@neusym/lib-workspace-merge';
 import {
   captureAllows,
@@ -73,7 +75,6 @@ import {
   type KitDriverPort,
   type RuntimeContext,
 } from '@neusym/sdk';
-import { pinAgentDefForRun, pinRunManifest } from './agent-defs.js';
 import {
   ARCHIVE_CONTENT_TYPE,
   CLI_ERROR_SPAN,
@@ -109,6 +110,7 @@ import {
   structuredOutputOf,
   truncateUtf8Bytes,
 } from './parsing.js';
+import { pinRunManifest } from './run-manifest.js';
 import type {
   CliExecutorRuntime,
   CliExecutorState,
@@ -175,10 +177,19 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     });
   }
 
-  // 2. Pin agent definition and run manifest
-  const pinned = await pinAgentDefForRun(rt, ctx, task, run);
-  if ('haltCode' in pinned) return tasks.transitionTask(ctx, task.id, 'failed', pinned);
-  const { pinnedAgentDef, pinnedReleaseId } = pinned;
+  // 2. Pin agent definition and run manifest. As in the harness, a run that started keeps the
+  //    agent definition and release its manifest pinned; else the task's own, the active one, or
+  //    the candidate of an agent canary whose stage takes the task.
+  const pinned = await pinAgentDefForRun(handles.storeFor(ctx), ctx, {
+    task,
+    runId: run.id,
+    pinned: await getRunManifest(handles.storeFor(ctx), run.id),
+    releases: handles.getPort<ReleasesPort>(RELEASES_PORT),
+  });
+  if (!pinned.ok) {
+    return tasks.transitionTask(ctx, task.id, 'failed', { haltCode: 'AGENT_DEF_NOT_FOUND', haltReason: pinned.reason });
+  }
+  const { agentDef: pinnedAgentDef, releaseId: pinnedReleaseId } = pinned;
 
   const instructions = pinnedAgentDef?.instructions ?? '';
   const instructionsSha256 = sha256Hex(instructions);

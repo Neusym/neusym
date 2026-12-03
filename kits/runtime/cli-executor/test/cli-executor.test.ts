@@ -1195,6 +1195,59 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     }
   });
 
+  it('a retried run keeps the agent definition its manifest pinned, or none, whatever is active by then', async () => {
+    const ws = createTempWorkspace();
+    const instructionsSeen: string[] = [];
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: makeDrivers(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          // Every first attempt crashes after the run is pinned; the retry completes.
+          defaultRun: (request: { readonly instructions: string }) => {
+            instructionsSeen.push(request.instructions);
+            if (instructionsSeen.length % 2 === 1) throw new Error('The CLI adapter crashed.');
+            return { result: { status: 'ok', output: 'done', exitCode: 0 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const executor = h.kernel.requirePort<ExecutorPort>(EXECUTOR_PORT);
+
+      // Started with no definition active: the retry still runs without one.
+      const bare = await tasks.createTask(ctx, { prompt: 'Started bare' });
+      await assert.rejects(tasks.runTask(ctx, bare.id), /adapter crashed/);
+      const v1 = await executor.registerAgentDef!(ctx, { name: 'coder', instructions: 'Use v1.' });
+      await executor.setActiveAgentDef!(ctx, { agentDefId: v1.id });
+      assert.equal((await tasks.runTask(ctx, bare.id)).status, 'completed');
+      const bareRun = (await tasks.getLatestRunForTask(ctx, bare.id))!;
+      assert.equal((await executor.getRunManifest!(ctx, bareRun.id))?.agentDefId, undefined);
+
+      // Started under v1: the retry keeps v1 after v2 is activated.
+      const pinned = await tasks.createTask(ctx, { prompt: 'Started under v1' });
+      await assert.rejects(tasks.runTask(ctx, pinned.id), /adapter crashed/);
+      const v2 = await executor.registerAgentDef!(ctx, { name: 'coder', instructions: 'Use v2.' });
+      await executor.setActiveAgentDef!(ctx, { agentDefId: v2.id });
+      assert.equal((await tasks.runTask(ctx, pinned.id)).status, 'completed');
+      const pinnedRun = (await tasks.getLatestRunForTask(ctx, pinned.id))!;
+      assert.equal(pinnedRun.checkpoint.agentDefId, v1.id);
+
+      assert.deepEqual(instructionsSeen, ['', '', 'Use v1.', 'Use v1.']);
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
   it('a watchdog check still waiting on a port read when the run finishes cannot halt the finished run', async () => {
     const ws = createTempWorkspace();
     let checkStarted!: () => void;
