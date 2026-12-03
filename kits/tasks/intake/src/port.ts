@@ -1,6 +1,7 @@
 import {
   CODE_EVENT_TIMESTAMP_IN_FUTURE,
   CODE_TENANT_MISMATCH,
+  CODE_UNTRUSTED_SCOPE_ID,
   EVENT_EXTERNAL_EVENT_RECEIVED,
   EVENT_INTAKE_ACCEPTED,
   EVENT_INTAKE_REJECTED,
@@ -138,6 +139,8 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
         ...(trigger.agentDefId !== undefined ? { agentDefId: trigger.agentDefId } : {}),
         ...(trigger.procedureInput !== undefined ? { procedureInput: trigger.procedureInput } : {}),
         ...(trigger.outputSchema !== undefined ? { outputSchema: trigger.outputSchema } : {}),
+        ...(trigger.scopeId !== undefined ? { scopeId: trigger.scopeId } : {}),
+        ...(trigger.acceptanceCriteria !== undefined ? { acceptanceCriteria: trigger.acceptanceCriteria } : {}),
       });
 
       const createTaskOnce = async (taskId: string): Promise<TaskRecord> => {
@@ -186,11 +189,12 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
         (trigger.eventTimestampMs !== undefined && !Number.isFinite(trigger.eventTimestampMs)) ||
         // contract review #1: a blank goal id would stand in for the task's own budget scope.
         (trigger.goalId !== undefined && (typeof trigger.goalId !== 'string' || trigger.goalId.trim().length === 0)) ||
+        (trigger.scopeId !== undefined && (typeof trigger.scopeId !== 'string' || trigger.scopeId.trim().length === 0)) ||
         contextItemsInvalid
       ) {
         return reject(
           'MALFORMED_TRIGGER',
-          'Trigger must carry a non-empty source and eventId, a prompt, a numeric eventTimestampMs if any, a non-blank goalId if any, and contextItems as a list of objects if any.'
+          'Trigger must carry a non-empty source and eventId, a prompt, a numeric eventTimestampMs if any, a non-blank goalId and scopeId if any, and contextItems as a list of objects if any.'
         );
       }
 
@@ -206,6 +210,14 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
         const auth = await verifyProducerAuth(rt, ctx, trigger.source, trigger.producerToken);
         if (!auth.ok) return reject(auth.code, auth.reason);
         authenticated = auth.authenticated;
+      }
+      // Choosing the budget a task is charged to is privileged: only a producer that proved it is
+      // the one the host registered may, never an unauthenticated one nor a trigger rule.
+      if (trigger.scopeId !== undefined && !authenticated) {
+        return reject(
+          CODE_UNTRUSTED_SCOPE_ID,
+          `Trigger from "${trigger.source}" names a budget scope, which only an authenticated producer may.`
+        );
       }
 
       // 2. Run `trigger.admit` guards (tenancy check, admission rules; v5-13). The producer's token
