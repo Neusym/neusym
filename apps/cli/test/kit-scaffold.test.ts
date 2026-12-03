@@ -4,7 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writ
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { scaffoldKitPackage } from '../src/index.js';
+import { scaffoldKitPackage, verifyKitDirectory } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) as T;
@@ -85,6 +85,30 @@ describe('neusym kit init (scaffold)', () => {
       assert.equal(build.status, 0, build.stdout + build.stderr);
       const test = spawnSync(process.execPath, ['--test', join(kitDir, 'dist', 'test', 'custom-metrics.test.js')], { encoding: 'utf8' });
       assert.equal(test.status, 0, test.stdout + test.stderr);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('kit verify accepts the lib packages a kit declares, and still refuses other packages', () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-kit-verify-'));
+    try {
+      const { kitDir } = scaffoldKitPackage('runtime/custom-metrics', root);
+      const pkgPath = join(kitDir, 'package.json');
+      const pkg = readJson<{ dependencies: Record<string, string> }>(pkgPath);
+      const withDeps = (deps: Record<string, string>) =>
+        writeFileSync(pkgPath, JSON.stringify({ ...pkg, dependencies: { ...pkg.dependencies, ...deps } }, null, 2));
+
+      withDeps({ '@neusym/contract-tasks': '^0.1.0', '@neusym/lib-kit-helpers': '^0.1.0' });
+      assert.deepEqual(verifyKitDirectory(kitDir), { valid: true, id: 'custom-metrics', errors: [] });
+
+      withDeps({ '@neusym/lib-': '^0.1.0', '@neusym/kit-tasks': '^0.1.0', '@neusym/loader': '^0.1.0' });
+      const refused = verifyKitDirectory(kitDir);
+      assert.equal(refused.valid, false);
+      assert.deepEqual(
+        refused.errors.map((e) => /"([^"]+)"/.exec(e)?.[1]),
+        ['@neusym/lib-', '@neusym/kit-tasks', '@neusym/loader']
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
