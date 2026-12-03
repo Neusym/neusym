@@ -406,7 +406,7 @@ export async function runCli(
     return { exitCode: 0, stdout: out };
   }
   if (cmd === 'kit') {
-    return runKitCliSubcommand(afterCmd[0], afterCmd.slice(1), options.env ?? process.env);
+    return runKitCliSubcommand(afterCmd[0], afterCmd.slice(1), options.env ?? process.env, fallbackRoot);
   }
   if (cmd === 'db') {
     // `neusym db migrate <dir>`: brings the database up to date for this workspace and exits. Opening

@@ -10,7 +10,17 @@ import {
   type KitSection,
   type WorkspaceConfig,
 } from '@neusym/sdk';
-import { isLibPackageName, parseTrustedPublicKeys } from '@neusym/loader';
+import {
+  assertSpecVersion,
+  computePackageDigest,
+  isLibPackageName,
+  parsePackageSpec,
+  parseTrustedPublicKeys,
+  readJsonFile,
+  resolvePackageEntry,
+  resolvePackagePath,
+  versionSatisfies,
+} from '@neusym/loader';
 
 export interface RegistryKitEntry {
   readonly name: string;
@@ -55,8 +65,10 @@ export async function verifyKitRegistrySignature(
       code: 'REGISTRY_SIGNATURE_INVALID',
     });
   }
-  const pubKey = trustedKeys[registry.signature.keyId];
-  if (!pubKey) {
+  // Own keys only: a keyId of `constructor` or `__proto__` must not find something inherited.
+  const keyId = registry.signature.keyId;
+  const pubKey = Object.hasOwn(trustedKeys, keyId) ? trustedKeys[keyId] : undefined;
+  if (typeof pubKey !== 'string' || pubKey.length === 0) {
     throw Object.assign(
       new Error(`Registry index signed by untrusted keyId "${registry.signature.keyId}".`),
       { code: 'REGISTRY_SIGNATURE_INVALID' }
@@ -367,10 +379,30 @@ export function verifyKitDirectory(kitDir: string): {
   };
 }
 
+/**
+ * The workspace with `spec` in its kits: in place of a spec of the same package (one package is
+ * listed once), else at the end; and, given the kit's id, run in a worker isolate.
+ */
+function withKitAdded(ws: WorkspaceConfig, spec: string, isolateKitId: string | undefined): WorkspaceConfig {
+  const name = parsePackageSpec(spec).name;
+  const at = ws.kits.findIndex((k) => parsePackageSpec(k).name === name);
+  const kits = at < 0 ? [...ws.kits, spec] : ws.kits.map((k, i) => (i === at ? spec : k));
+  return {
+    ...ws,
+    kits,
+    ...(isolateKitId !== undefined ? { isolation: { ...(ws.isolation ?? {}), [isolateKitId]: 'worker' } } : {}),
+  };
+}
+
+/**
+ * Runs `neusym kit <sub>`. `fallbackRoot` is where packages a workspace does not install itself are
+ * resolved from (`kit add` reads the installed kit's kit.json and digest), as for the other commands.
+ */
 export async function runKitCliSubcommand(
   sub: string | undefined,
   args: readonly string[],
-  env: Readonly<Record<string, string | undefined>>
+  env: Readonly<Record<string, string | undefined>>,
+  fallbackRoot?: string
 ): Promise<{ exitCode: number; stdout: string }> {
   if (sub === 'init') {
     let dir = '.';
@@ -426,48 +458,78 @@ export async function runKitCliSubcommand(
     const pkgSpec = positional[0];
     const wsDir = resolve(positional[1] ?? '.');
     if (!pkgSpec) throw new Error('Usage: neusym kit add <pkg[@version]> [workspaceDir] [--registry <file>] [--isolate]');
+    const fallbackDirs = fallbackRoot !== undefined ? [resolve(fallbackRoot)] : [];
 
     let resolvedSpec = pkgSpec;
-    let kitShortId = pkgSpec.replace(/^@[^/]+\/kit-/, '').split('@')[0]!;
+    let listed: RegistryKitEntry | undefined;
     if (registryPath) {
       const reg = JSON.parse(readFileSync(resolve(registryPath), 'utf8')) as SignedKitRegistryIndex;
       await verifyKitRegistrySignature(reg, parseTrustedPublicKeys(env.NEUSYM_TRUSTED_PUBKEYS));
-      const baseName = pkgSpec.startsWith('@')
-        ? pkgSpec.slice(0, pkgSpec.indexOf('@', 1) > 0 ? pkgSpec.indexOf('@', 1) : pkgSpec.length)
-        : pkgSpec.split('@')[0]!;
-      const entry = reg.entries.find((e) => e.name === baseName || e.name === pkgSpec);
-      if (!entry) {
+      const requested = parsePackageSpec(pkgSpec);
+      listed = reg.entries.find((e) => e.name === requested.name);
+      if (!listed) {
         throw Object.assign(new Error(`Package "${pkgSpec}" not found in verified registry index.`), {
           code: 'KIT_NOT_IN_REGISTRY',
         });
       }
-      resolvedSpec = `${entry.name}@${entry.version}`;
-      kitShortId = entry.name.replace(/^@[^/]+\/kit-/, '');
+      // The index pins one version: a spec asking for another is refused, not silently replaced.
+      if (requested.version !== undefined && !versionSatisfies(listed.version, requested.version)) {
+        throw Object.assign(
+          new Error(`The verified registry index lists "${listed.name}" at ${listed.version}, not "${requested.version}".`),
+          { code: 'KIT_NOT_IN_REGISTRY' }
+        );
+      }
+      resolvedSpec = `${listed.name}@${listed.version}`;
+    }
+
+    // The installed package, where the workspace loads it from: its kit.json names the kit (the key
+    // `isolation` uses), and with --registry its files must have the digest the signed index lists.
+    let kitId: string | undefined;
+    if (listed !== undefined || isolate) {
+      let manifestPath: string;
+      try {
+        manifestPath = resolvePackagePath(resolvedSpec, 'kit.json', wsDir, fallbackDirs);
+      } catch (err) {
+        throw Object.assign(
+          new Error(
+            `Kit package "${parsePackageSpec(resolvedSpec).name}" is not installed where ${wsDir} loads it from; install it first ` +
+              `(${listed !== undefined ? 'its digest is checked against the registry index' : '--isolate needs the kit id its kit.json declares'}). ` +
+              (err instanceof Error ? err.message : String(err))
+          ),
+          { code: 'KIT_NOT_INSTALLED' }
+        );
+      }
+      const manifest = readJsonFile<KitManifest>(manifestPath);
+      assertSpecVersion(resolvedSpec, manifest.version, 'Kit');
+      kitId = manifest.id;
+      if (listed !== undefined) {
+        const digest = computePackageDigest(dirname(manifestPath), resolvePackageEntry(resolvedSpec, wsDir, fallbackDirs, 'Kit'));
+        const expected = (listed.digestSha256 ?? '').trim().toLowerCase().replace(/^sha256:/, '');
+        if (!/^[0-9a-f]{64}$/.test(expected) || digest !== `sha256:${expected}`) {
+          throw Object.assign(
+            new Error(
+              `Kit package "${listed.name}@${listed.version}" as installed has digest ${digest}, but the verified registry index lists ` +
+                `${listed.digestSha256 ? `sha256:${expected}` : 'none'}: the installed files are not the ones the registry signed.`
+            ),
+            { code: 'KIT_DIGEST_MISMATCH' }
+          );
+        }
+      }
     }
 
     const wsFile = join(wsDir, 'workspace.json');
     const ws = JSON.parse(readFileSync(wsFile, 'utf8')) as WorkspaceConfig;
-    const nextKits = ws.kits.includes(resolvedSpec) ? [...ws.kits] : [...ws.kits, resolvedSpec];
-    const nextWs: WorkspaceConfig = {
-      ...ws,
-      kits: nextKits,
-      ...(isolate
-        ? {
-            isolation: {
-              ...(ws.isolation ?? {}),
-              [kitShortId]: 'worker',
-            },
-          }
-        : {}),
-    };
+    const nextWs = withKitAdded(ws, resolvedSpec, isolate ? kitId : undefined);
     writeFileSync(wsFile, JSON.stringify(nextWs, null, 2) + '\n', 'utf8');
     return {
       exitCode: 0,
       stdout: JSON.stringify(
         {
           added: resolvedSpec,
+          ...(kitId !== undefined ? { kitId } : {}),
           workspaceFile: wsFile,
           isolated: isolate,
+          ...(listed !== undefined ? { digestVerified: true } : {}),
           configSha256: sha256Hex(stableJson(nextWs)),
         },
         null,

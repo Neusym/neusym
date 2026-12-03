@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { createPrivateKey, sign as cryptoSign } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { generateEd25519SigningKeyPair } from '@neusym/loader';
+import { computePackageDigest, generateEd25519SigningKeyPair } from '@neusym/loader';
 import {
   canonicalKitRegistryPayload,
   runCli,
@@ -40,6 +40,13 @@ describe('CLI Kit Scaffold/Verify/Registry DX & neusym migrate', () => {
       writeFileSync(pkgPath, origPkg);
 
       // 3. Signed `registry-index.json` + `neusym kit search` + `neusym kit add --isolate`
+      // The workspace installs the kit (built: a runnable entry); the index lists its digest.
+      const wsDir = join(tmpRoot, 'ws');
+      const installedKit = join(wsDir, 'node_modules', '@neusym', 'kit-custom-metrics');
+      cpSync(initJson.kitDir, installedKit, { recursive: true });
+      mkdirSync(join(installedKit, 'dist', 'src'), { recursive: true });
+      writeFileSync(join(installedKit, 'dist', 'src', 'index.js'), 'export default {};\n');
+      const installedDigest = computePackageDigest(installedKit, join(installedKit, 'dist', 'src', 'index.js'));
       const kp = generateEd25519SigningKeyPair('official-reg-2026');
       const unsignedIndex: Omit<SignedKitRegistryIndex, 'signature'> = {
         format: 'neusym-kit-registry-v1',
@@ -51,7 +58,7 @@ describe('CLI Kit Scaffold/Verify/Registry DX & neusym migrate', () => {
             description: 'Custom runtime metrics collector kit',
             provides: [],
             minLevel: 'review',
-            digestSha256: 'a'.repeat(64),
+            digestSha256: installedDigest,
           },
         ],
       };
@@ -83,8 +90,6 @@ describe('CLI Kit Scaffold/Verify/Registry DX & neusym migrate', () => {
       assert.equal(searchRes.exitCode, 0);
       assert.equal((JSON.parse(searchRes.stdout) as { count: number }).count, 1);
 
-      const wsDir = join(tmpRoot, 'ws');
-      mkdirSync(wsDir, { recursive: true });
       writeFileSync(
         join(wsDir, 'workspace.json'),
         JSON.stringify(
