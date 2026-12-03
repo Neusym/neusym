@@ -4,7 +4,6 @@ import {
   CODE_RESOURCE_LOCK_CONFLICT,
   parseLeaseTarget,
   type BlackboardPort,
-  type PathLease,
 } from '@neusym/contract-blackboard';
 import {
   BUDGET_PORT,
@@ -58,9 +57,7 @@ import {
   TASK_PROMPT_ITEM_ID_PREFIX,
   TASKS_PORT,
   TERMINAL_TASK_STATUSES,
-  type RunCheckpoint,
   type RunRecord,
-  type RunUsageSummary,
   type TaskRecord,
   type TasksPort,
   type ToolObservation,
@@ -75,6 +72,7 @@ import {
   type KitDriverPort,
   type RuntimeContext,
 } from '@neusym/sdk';
+import { addUsage, snapshot, type CliRun } from './cli-run.js';
 import {
   ARCHIVE_CONTENT_TYPE,
   CLI_ERROR_SPAN,
@@ -92,7 +90,6 @@ import {
   MAX_FAILURE_DETAIL_BYTES,
   MAX_SPAN_TEXT_CHARS,
   RAW_STREAM_CONTENT_TYPE,
-  STATE_FORMAT,
 } from './constants.js';
 import { deadlockYieldPause, leaseRefusalAction, releaseRunLeases } from './lease-refusal.js';
 import {
@@ -113,7 +110,6 @@ import {
 import { pinRunManifest } from './run-manifest.js';
 import type {
   CliExecutorRuntime,
-  CliExecutorState,
   SessionRefusal,
   SessionSourceSpec,
   WatchdogAbortReason,
@@ -211,60 +207,33 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
   const manifestId = await pinRunManifest(rt, ctx, task, run, pinnedAgentDef, pinnedReleaseId);
 
   const step = run.checkpoint.step;
-  const observations: ToolObservation[] = [...(run.checkpoint.observations ?? [])];
-  let baseDigestSha256: string | undefined = resumed.baseDigestSha256;
-  let tokenRequeues = resumed.tokenRequeues;
-  let leaseRequeues = resumed.leaseRequeues;
-
-  let totalInputTokens = run.checkpoint.usage?.inputTokens ?? 0;
-  let totalOutputTokens = run.checkpoint.usage?.outputTokens ?? 0;
-  let totalCostUsd = run.checkpoint.usage?.costUsd ?? 0;
-  let totalModelCalls = run.checkpoint.usage?.modelCalls ?? 0;
-  const seenModelIds = new Set<string>(run.checkpoint.usage?.modelIds ?? []);
-  const seenUsageKeys = new Set<string>();
-
-  const addUsage = (modelId: string, usage: { inputTokens: number; outputTokens: number; costUsd: number }, key: string): void => {
-    if (seenUsageKeys.has(key)) return;
-    seenUsageKeys.add(key);
-    const counted = countableModelUsage(usage);
-    totalInputTokens += counted.inputTokens;
-    totalOutputTokens += counted.outputTokens;
-    totalCostUsd += counted.costUsd;
-    totalModelCalls += 1;
-    seenModelIds.add(modelId);
+  const cliRun: CliRun = {
+    rt,
+    ctx,
+    task,
+    run,
+    tasks,
+    budget,
+    blackboard,
+    pinnedAgentDef,
+    pinnedReleaseId,
+    manifestId,
+    step,
+    observations: [...(run.checkpoint.observations ?? [])],
+    baseDigestSha256: resumed.baseDigestSha256,
+    tokenRequeues: resumed.tokenRequeues,
+    leaseRequeues: resumed.leaseRequeues,
+    totalInputTokens: run.checkpoint.usage?.inputTokens ?? 0,
+    totalOutputTokens: run.checkpoint.usage?.outputTokens ?? 0,
+    totalCostUsd: run.checkpoint.usage?.costUsd ?? 0,
+    totalModelCalls: run.checkpoint.usage?.modelCalls ?? 0,
+    seenModelIds: new Set<string>(run.checkpoint.usage?.modelIds ?? []),
+    seenUsageKeys: new Set<string>(),
+    heldLease: undefined,
+    watchdogAbort: undefined,
   };
 
-  const snapshot = (nextStep = step, extraObs?: readonly ToolObservation[]): RunCheckpoint => {
-    const usage: RunUsageSummary | undefined =
-      totalModelCalls > 0
-        ? {
-            inputTokens: totalInputTokens,
-            outputTokens: totalOutputTokens,
-            costUsd: totalCostUsd,
-            modelCalls: totalModelCalls,
-            modelIds: [...seenModelIds].sort(compareText),
-          }
-        : undefined;
-    const state: CliExecutorState = {
-      format: STATE_FORMAT,
-      ...(baseDigestSha256 !== undefined ? { baseDigestSha256 } : {}),
-      ...(tokenRequeues !== undefined ? { tokenRequeues } : {}),
-      ...(leaseRequeues !== undefined ? { leaseRequeues } : {}),
-    };
-    return {
-      step: nextStep,
-      // A CLI run reads files and writes output from them, so it is always tainted from the start.
-      tainted: true,
-      observations: extraObs ? [...observations, ...extraObs] : [...observations],
-      ...(usage !== undefined ? { usage } : {}),
-      manifestId,
-      ...(pinnedAgentDef !== undefined ? { agentDefId: pinnedAgentDef.id } : {}),
-      ...(pinnedReleaseId !== undefined ? { releaseId: pinnedReleaseId } : {}),
-      executorState: state as unknown as Readonly<Record<string, unknown>>,
-    };
-  };
-
-  await tasks.saveCheckpoint(ctx, run.id, snapshot());
+  await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
 
   // 3. Context build
   const promptItemId = `${TASK_PROMPT_ITEM_ID_PREFIX}${task.id}`;
@@ -331,15 +300,15 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       throw Object.assign(new Error(stepGuard.reason ?? 'Run lease lost.'), { code: HALT_LEASE_LOST });
     }
     if (haltCode === HALT_TOKENS_RESERVED || haltCode === GUARD_COMMIT_CONFLICT) {
-      const requeues = (tokenRequeues?.step === step ? tokenRequeues.count : 0) + 1;
+      const requeues = (cliRun.tokenRequeues?.step === step ? cliRun.tokenRequeues.count : 0) + 1;
       if (requeues > maxTokenRequeues) {
         return tasks.transitionTask(ctx, task.id, 'halted', {
           haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
           haltReason: `Step ${step} was refused ${requeues} times in a row (limit ${maxTokenRequeues}): ${stepGuard.reason ?? haltCode}`,
         });
       }
-      tokenRequeues = { step, count: requeues };
-      await tasks.saveCheckpoint(ctx, run.id, snapshot());
+      cliRun.tokenRequeues = { step, count: requeues };
+      await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
       return tasks.transitionTask(ctx, task.id, 'queued', {
         haltCode,
         haltReason: stepGuard.reason,
@@ -351,9 +320,9 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       haltReason: stepGuard.reason,
     });
   }
-  if (tokenRequeues !== undefined) {
-    tokenRequeues = undefined;
-    await tasks.saveCheckpoint(ctx, run.id, snapshot());
+  if (cliRun.tokenRequeues !== undefined) {
+    cliRun.tokenRequeues = undefined;
+    await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
   }
 
   // 5. Open runner session (validate config & pre-applied archives before acquiring blackboard lease)
@@ -419,7 +388,6 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
   }
 
   // 4.5. Acquire blackboard path lease (when configured or supplied in procedureInput.lease)
-  let heldLease: PathLease | undefined;
   const effectiveLeaseTtlMs = leaseSpec !== undefined ? (leaseSpec.ttlMs ?? leaseTtlMs) : undefined;
   if (leaseSpec !== undefined || requireBlackboardLease) {
     if (!blackboard || !leaseSpec) {
@@ -447,15 +415,15 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       if (code === undefined || code === 'FENCE_STALE') throw err;
       if (code === 'CAS_CONFLICT') {
         if (leaseConflictBehavior === 'requeue') {
-          const requeues = (leaseRequeues?.step === step ? leaseRequeues.count : 0) + 1;
+          const requeues = (cliRun.leaseRequeues?.step === step ? cliRun.leaseRequeues.count : 0) + 1;
           if (requeues > maxLeaseRequeues) {
             return tasks.transitionTask(ctx, task.id, 'halted', {
               haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
               haltReason: `Step ${step} hit transient blackboard CAS conflict ${requeues} times in a row (limit ${maxLeaseRequeues}).`,
             });
           }
-          leaseRequeues = { step, count: requeues };
-          await tasks.saveCheckpoint(ctx, run.id, snapshot());
+          cliRun.leaseRequeues = { step, count: requeues };
+          await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
           return tasks.transitionTask(ctx, task.id, 'queued', {
             haltCode: 'CAS_CONFLICT',
             haltReason: err instanceof Error ? err.message : String(err),
@@ -473,15 +441,15 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       const refusal = leaseRefusalAction(acq, leaseSpec.resourceScope, leaseConflictBehavior);
       if (refusal.releaseOwnLeases) await releaseRunLeases(blackboard, ctx, task.id, run.id);
       if (refusal.kind === 'requeue') {
-        const requeues = (leaseRequeues?.step === step ? leaseRequeues.count : 0) + 1;
+        const requeues = (cliRun.leaseRequeues?.step === step ? cliRun.leaseRequeues.count : 0) + 1;
         if (requeues > maxLeaseRequeues) {
           return tasks.transitionTask(ctx, task.id, 'halted', {
             haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
             haltReason: `Step ${step} conflicted on blackboard lease ${requeues} times in a row (limit ${maxLeaseRequeues}): ${refusal.reason}`,
           });
         }
-        leaseRequeues = { step, count: requeues };
-        await tasks.saveCheckpoint(ctx, run.id, snapshot());
+        cliRun.leaseRequeues = { step, count: requeues };
+        await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
         if (refusal.releaseOwnLeases) await deadlockYieldPause(run.id, requeues);
         return tasks.transitionTask(ctx, task.id, 'queued', {
           haltCode: refusal.haltCode,
@@ -491,14 +459,14 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       }
       return tasks.transitionTask(ctx, task.id, 'failed', { haltCode: refusal.haltCode, haltReason: refusal.reason });
     }
-    heldLease = acq.lease;
-    if (leaseRequeues !== undefined) {
-      leaseRequeues = undefined;
+    cliRun.heldLease = acq.lease;
+    if (cliRun.leaseRequeues !== undefined) {
+      cliRun.leaseRequeues = undefined;
       try {
-        await tasks.saveCheckpoint(ctx, run.id, snapshot());
+        await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
       } catch (err) {
         // Not yet inside the try that releases the lease: release it here before giving up.
-        await blackboard.releaseLease(ctx, heldLease.id).catch(() => undefined);
+        await blackboard.releaseLease(ctx, cliRun.heldLease.id).catch(() => undefined);
         throw err;
       }
     }
@@ -531,7 +499,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       : {}),
     ...(configuredImage !== undefined ? { image: configuredImage } : {}),
     onTakeover: 'reset',
-    ...(baseDigestSha256 !== undefined ? { expectedBaseDigestSha256: baseDigestSha256 } : {}),
+    ...(cliRun.baseDigestSha256 !== undefined ? { expectedBaseDigestSha256: cliRun.baseDigestSha256 } : {}),
     ...(relaySocketPath !== undefined ? { relaySocketPath } : {}),
     ttlMs: sessionTtlMs,
   };
@@ -576,16 +544,16 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       throw err;
     }
 
-    if (baseDigestSha256 === undefined) {
-      baseDigestSha256 = session.baseDigestSha256;
-      await tasks.saveCheckpoint(ctx, run.id, snapshot());
+    if (cliRun.baseDigestSha256 === undefined) {
+      cliRun.baseDigestSha256 = session.baseDigestSha256;
+      await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
     }
 
     if (
       preApplyArchives.length > 1 &&
       (sessionSource.archiveConflictStrategy === 'text-merge-3way' ||
         sessionSource.archiveConflictStrategy === 'ast-merge-3way') &&
-      heldLease !== undefined &&
+      cliRun.heldLease !== undefined &&
       enforceLeasePaths
     ) {
       // Snapshot the post-merge starting tree so lease checks judge only this run's own mutations.
@@ -602,12 +570,12 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
 
     let preRunSymbolLeaseFiles: Readonly<Record<string, string>> = {};
     if (
-      heldLease !== undefined &&
-      heldLease.mode === 'symbol-write' &&
+      cliRun.heldLease !== undefined &&
+      cliRun.heldLease.mode === 'symbol-write' &&
       enforceLeasePaths &&
       runner.readSessionFiles
     ) {
-      const leasedFilePaths = [...new Set(heldLease.paths.map((t) => parseLeaseTarget(t).path).filter(Boolean))];
+      const leasedFilePaths = [...new Set(cliRun.heldLease.paths.map((t) => parseLeaseTarget(t).path).filter(Boolean))];
       if (leasedFilePaths.length > 0) {
         preRunSymbolLeaseFiles = await runner.readSessionFiles(ctx, {
           sessionId: session.sessionId,
@@ -619,20 +587,19 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
 
     // 6 & 7. Run CLI harness with periodic watchdog + event handling
     const abortController = new AbortController();
-    let watchdogAbort: WatchdogAbortReason | undefined;
     let watchdogBusy = false;
     // Set once the harness run has settled. A check that was still awaiting a port read then must
     // not record an abort: it would halt a run that already finished (e.g. one that completed ok).
     let watchdogStopped = false;
 
     const triggerAbort = (reason: WatchdogAbortReason): void => {
-      if (watchdogStopped || watchdogAbort !== undefined) return;
-      watchdogAbort = reason;
+      if (watchdogStopped || cliRun.watchdogAbort !== undefined) return;
+      cliRun.watchdogAbort = reason;
       abortController.abort(reason.code);
     };
 
     const runWatchdogCheck = async (): Promise<void> => {
-      if (watchdogStopped || watchdogBusy || watchdogAbort !== undefined || abortController.signal.aborted) return;
+      if (watchdogStopped || watchdogBusy || cliRun.watchdogAbort !== undefined || abortController.signal.aborted) return;
       watchdogBusy = true;
       try {
         if (budget) {
@@ -693,19 +660,19 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
           });
           return;
         }
-        if (heldLease !== undefined && blackboard !== undefined && effectiveLeaseTtlMs !== undefined) {
-          const remainingMs = heldLease.expiresAtMs - ctx.nowMs();
+        if (cliRun.heldLease !== undefined && blackboard !== undefined && effectiveLeaseTtlMs !== undefined) {
+          const remainingMs = cliRun.heldLease.expiresAtMs - ctx.nowMs();
           if (remainingMs < effectiveLeaseTtlMs / 2) {
-            const renewed = await blackboard.renewLease(ctx, heldLease.id, effectiveLeaseTtlMs);
+            const renewed = await blackboard.renewLease(ctx, cliRun.heldLease.id, effectiveLeaseTtlMs);
             if (!renewed) {
               triggerAbort({
                 kind: 'blackboard_lease',
                 code: CODE_RESOURCE_LOCK_CONFLICT,
-                reason: `Blackboard lease "${heldLease.id}" on scope "${heldLease.resourceScope}" expired or was lost during CLI execution.`,
+                reason: `Blackboard lease "${cliRun.heldLease.id}" on scope "${cliRun.heldLease.resourceScope}" expired or was lost during CLI execution.`,
               });
               return;
             }
-            heldLease = renewed;
+            cliRun.heldLease = renewed;
           }
         }
       } catch {
@@ -767,7 +734,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
         // of the key: a replayed event within one claim is charged once, a retry or takeover again.
         const usageKey = `${run.id}:${claimEpoch}:${ev.seq}`;
         const modelId = ev.modelId ?? pinnedAgentDef?.model ?? `cli-harness:${adapter}`;
-        addUsage(modelId, counted, usageKey);
+        addUsage(cliRun, modelId, counted, usageKey);
 
         const payload: ModelCalledPayload = {
           taskId: task.id,
@@ -851,9 +818,9 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     }
 
     // Re-check claim before writing artifacts/checkpoints/task status
-    if (watchdogAbort?.kind === 'lease_lost' || !(await isClaimStillOurs())) {
+    if (cliRun.watchdogAbort?.kind === 'lease_lost' || !(await isClaimStillOurs())) {
       throw Object.assign(
-        new Error(watchdogAbort?.reason ?? `Run "${run.id}" lease lost before completion.`),
+        new Error(cliRun.watchdogAbort?.reason ?? `Run "${run.id}" lease lost before completion.`),
         { code: HALT_LEASE_LOST }
       );
     }
@@ -869,7 +836,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
         sessionId: session.sessionId,
         claimEpoch,
       });
-      if (heldLease !== undefined && enforceLeasePaths) {
+      if (cliRun.heldLease !== undefined && enforceLeasePaths) {
         // When the session started from pre-applied archive(s), only paths actually changed or
         // reverted relative to that pre-applied starting tree count as mutations by this run.
         const exportedByPath = new Map<string, RunnerArchiveEntry>(archive.entries.map((e) => [e.path, e]));
@@ -885,9 +852,9 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
             mutatedPaths.add(prePath);
           }
         }
-        if (heldLease.mode === 'symbol-write') {
+        if (cliRun.heldLease.mode === 'symbol-write') {
           const allowedSymbolsByFile = new Map<string, Set<string>>();
-          for (const rawTarget of heldLease.paths) {
+          for (const rawTarget of cliRun.heldLease.paths) {
             const parsed = parseLeaseTarget(rawTarget);
             if (!parsed.symbol) continue;
             let set = allowedSymbolsByFile.get(parsed.path);
@@ -920,7 +887,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
         } else {
           leaseViolations = [...mutatedPaths]
             .sort(compareText)
-            .filter((entryPath) => !isPathCoveredByLeases(entryPath, heldLease!.paths));
+            .filter((entryPath) => !isPathCoveredByLeases(entryPath, cliRun.heldLease!.paths));
         }
       }
       await artifacts.saveArtifact(ctx, {
@@ -975,24 +942,24 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
 
     // 8.5. The run had exclusive use of its leased paths only if it still holds the lease now: it
     //      may have lapsed between watchdog ticks, during openSession or export, or been taken.
-    if (watchdogAbort === undefined && heldLease !== undefined && blackboard !== undefined) {
-      const stillHeld = await blackboard.renewLease(ctx, heldLease.id, effectiveLeaseTtlMs);
+    if (cliRun.watchdogAbort === undefined && cliRun.heldLease !== undefined && blackboard !== undefined) {
+      const stillHeld = await blackboard.renewLease(ctx, cliRun.heldLease.id, effectiveLeaseTtlMs);
       // Held means the same acquisition: a provider that reused the id would show a new token.
-      if (stillHeld === undefined || stillHeld.fencingToken !== heldLease.fencingToken) {
-        watchdogAbort = {
+      if (stillHeld === undefined || stillHeld.fencingToken !== cliRun.heldLease.fencingToken) {
+        cliRun.watchdogAbort = {
           kind: 'blackboard_lease',
           code: CODE_RESOURCE_LOCK_CONFLICT,
-          reason: `Blackboard lease "${heldLease.id}" on scope "${heldLease.resourceScope}" was no longer held (token ${heldLease.fencingToken}) when the run finished.`,
+          reason: `Blackboard lease "${cliRun.heldLease.id}" on scope "${cliRun.heldLease.resourceScope}" was no longer held (token ${cliRun.heldLease.fencingToken}) when the run finished.`,
         };
       } else {
-        heldLease = stillHeld;
+        cliRun.heldLease = stillHeld;
       }
     }
 
     // 9. Save observation checkpoint BEFORE completeTask
     const obsId = `cli:${run.id}`;
     const failureCode =
-      watchdogAbort?.code ??
+      cliRun.watchdogAbort?.code ??
       (leaseViolations.length > 0
         ? CODE_CLI_LEASE_SCOPE_VIOLATION
         : runResult.status === 'ok'
@@ -1006,7 +973,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       untrusted: true,
       step,
     };
-    const finalCheckpoint = snapshot(step + 1, [cliObservation]);
+    const finalCheckpoint = snapshot(cliRun, step + 1, [cliObservation]);
     try {
       await tasks.saveCheckpoint(ctx, run.id, finalCheckpoint);
     } catch (err) {
@@ -1019,10 +986,10 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     }
 
     // 10. Finish
-    if (watchdogAbort !== undefined) {
+    if (cliRun.watchdogAbort !== undefined) {
       return tasks.transitionTask(ctx, task.id, 'halted', {
-        haltCode: watchdogAbort.code,
-        haltReason: `${watchdogAbort.reason}${archiveNote}`,
+        haltCode: cliRun.watchdogAbort.code,
+        haltReason: `${cliRun.watchdogAbort.reason}${archiveNote}`,
       });
     }
 
@@ -1034,7 +1001,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       return tasks.transitionTask(ctx, task.id, 'failed', {
         haltCode: CODE_CLI_LEASE_SCOPE_VIOLATION,
         haltReason: redact(
-          `Session modified ${leaseViolations.length} path(s) outside leased paths [${heldLease!.paths.join(', ')}]: ${leaseViolations.slice(0, 5).join(', ')}`
+          `Session modified ${leaseViolations.length} path(s) outside leased paths [${cliRun.heldLease!.paths.join(', ')}]: ${leaseViolations.slice(0, 5).join(', ')}`
         ),
       });
     }
@@ -1090,12 +1057,12 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     // The lease is keyed by run id, so a worker that took this run over holds the same lease id:
     // release it only while the claim is still ours, never out from under the new holder.
     // (The run may already have ended, so only the claim epoch decides, not the run's status.)
-    if (heldLease !== undefined && blackboard !== undefined) {
+    if (cliRun.heldLease !== undefined && blackboard !== undefined) {
       const ours = await tasks
         .getRun(ctx, run.id)
         .then((live) => run.claimEpoch === undefined || live?.claimEpoch === run.claimEpoch)
         .catch(() => false);
-      if (ours) await blackboard.releaseLease(ctx, heldLease.id).catch(() => undefined);
+      if (ours) await blackboard.releaseLease(ctx, cliRun.heldLease.id).catch(() => undefined);
     }
     if (session !== undefined) {
       try {
