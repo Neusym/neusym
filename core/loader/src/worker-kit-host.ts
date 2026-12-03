@@ -510,7 +510,13 @@ export function createWorkerIsolatedKitDefinition(
             if (shape.hasStop && !terminated) {
               await callWorker({ kind: 'stop' }).catch(() => undefined);
             }
-            terminated = true;
+            // Calls still waiting on the kit fail now, rather than at their timeouts (whose timers would
+            // otherwise keep a stopped host's process alive that long).
+            if (!terminated) {
+              endIsolate(
+                Object.assign(new Error(`Isolated kit "${manifest.id}" is stopped.`), { code: CODE_ISOLATE_CRASHED })
+              );
+            }
             await worker.terminate();
           },
         };
