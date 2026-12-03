@@ -6,7 +6,7 @@ import { describe, it } from 'node:test';
 import { QUEUE_PORT } from '@neusym/contract-queue';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import type { Kernel } from '@neusym/kernel';
-import { createOperatorServer, openServerWorkspace, parseQueuePruneAfterDays } from '../src/index.js';
+import { createOperatorServer, openServerWorkspace, parseQueuePruneAfterDays, parseSyncRunWaitMs } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
@@ -129,6 +129,16 @@ describe('@neusym/server GET /workers/queues (per-queue depth)', () => {
     assert.deepEqual(parseQueuePruneAfterDays('0.5'), { olderThanMs: 43_200_000 });
     for (const bad of ['0', '-1', 'seven', '1e3', 'Infinity']) {
       assert.throws(() => parseQueuePruneAfterDays(bad), /NEUSYM_QUEUE_PRUNE_AFTER_DAYS must be a positive number of days/);
+    }
+  });
+
+  it('reads NEUSYM_SYNC_RUN_WAIT_MS as whole milliseconds', () => {
+    assert.equal(parseSyncRunWaitMs(undefined), undefined);
+    assert.equal(parseSyncRunWaitMs(''), undefined);
+    assert.equal(parseSyncRunWaitMs('0'), 0);
+    assert.equal(parseSyncRunWaitMs(' 45000 '), 45_000);
+    for (const bad of ['-1', '1.5', '30s', '1e4']) {
+      assert.throws(() => parseSyncRunWaitMs(bad), /NEUSYM_SYNC_RUN_WAIT_MS must be a whole number of milliseconds/);
     }
   });
 });
