@@ -84,13 +84,13 @@ interface Who {
 /** `who@1`: each member answers with the caller the provider reads. */
 function whoPort(h: RuntimeHandles): Who {
   return {
-    whoAmI: () => h.callerKitId?.(),
+    whoAmI: () => h.callerKitId(),
     whoAfterAwait: async () => {
       await new Promise((resolve) => setImmediate(resolve));
-      return h.callerKitId?.();
+      return h.callerKitId();
     },
     // A member without a context (a `@hostSetup`-style registration) learns its caller too.
-    register: () => h.callerKitId?.(),
+    register: () => h.callerKitId(),
   };
 }
 
@@ -117,7 +117,7 @@ describe('handles.callerKitId: a provider learns which kit called its port, and 
       ]);
       assert.deepEqual([fromA, fromB], ['kit-a', 'kit-b']);
       // Outside any call to its port, the provider reads no caller.
-      assert.equal(providerHandles.callerKitId?.(), undefined);
+      assert.equal(providerHandles.callerKitId(), undefined);
     } finally {
       await h.stop();
     }
@@ -154,7 +154,7 @@ describe('handles.callerKitId: a provider learns which kit called its port, and 
       },
       ping: async () => {
         for (const listener of listeners.splice(0)) await listener();
-        const seen = h.callerKitId?.();
+        const seen = h.callerKitId();
         hubSaw.push(seen);
         return seen;
       },
@@ -170,7 +170,7 @@ describe('handles.callerKitId: a provider learns which kit called its port, and 
           start: () => {
             const hubPort = handles.requirePort<Hub>('hub@1');
             hubPort.subscribe(async () => {
-              cSawInCallback = handles.callerKitId?.();
+              cSawInCallback = handles.callerKitId();
               // A call the callback makes is kit-c's own: the hub reads it as kit-c.
               await hubPort.ping(ctx);
             });
@@ -199,9 +199,9 @@ describe('handles.callerKitId: a provider learns which kit called its port, and 
       'b@1',
       (h): Relay => ({
         relay: async (ctx) => {
-          const before = h.callerKitId?.();
+          const before = h.callerKitId();
           const inC = await h.requirePort<Who>(WHO_PORT).whoAfterAwait(ctx);
-          const after = h.callerKitId?.();
+          const after = h.callerKitId();
           return [before, inC, after];
         },
       }),
@@ -266,8 +266,8 @@ describe('handles.callerKitId: a provider learns which kit called its port, and 
         'ledger',
         'ledger@1',
         (handles): Ledger => ({
-          read: () => handles.callerKitId?.(),
-          write: () => handles.callerKitId?.(),
+          read: () => handles.callerKitId(),
+          write: () => handles.callerKitId(),
           purge: () => 'purged',
         }),
         { contract }

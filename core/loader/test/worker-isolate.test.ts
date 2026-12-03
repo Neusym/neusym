@@ -95,7 +95,7 @@ function sinkKit(notes: string[]): KitDefinition {
               return { tenantId, actorId, runId, taskId, mode, capture };
             },
             async caller(_ctx: RuntimeContext) {
-              return handles.callerKitId?.();
+              return handles.callerKitId();
             },
           },
         },
