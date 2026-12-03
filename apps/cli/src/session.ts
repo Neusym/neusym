@@ -1,5 +1,5 @@
+import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
-import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import {
   SUPPLY_CHAIN_PORT,
   supplyChainInstallCheck,
@@ -9,27 +9,14 @@ import { selectSpans, type SpanQuery, type TelemetryDriver } from '@neusym/contr
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
 import { WORKERS_PORT, type WorkersPort } from '@neusym/contract-workers';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
-import { bootKernel, type DeliveryIssue, type Kernel } from '@neusym/kernel';
+import type { DeliveryIssue, Kernel } from '@neusym/kernel';
 import {
-  collectWorkspaceDomainLockFiles,
-  composePackageVerifiers,
-  createDigestLockVerifier,
-  loadDriversFromProfile,
-  loadKitDefinition,
-  loadProfileBySpec,
-  loadWorkspaceConfig,
-  loadWorkspacePackConnectors,
-  loadWorkspacePackManifests,
-  parseTrustedPublicKeys,
-  readPackageDigestLock,
-  resolveWorkspaceDomain,
-  verifyPackageDigestLockSignature,
-  verifyWorkspaceDomainLock,
-  verifyWorkspacePackPackages,
+  openWorkspaceSession,
   type ResolvedDomainSeeds,
+  type SecretRefreshSettings,
   type VerifyPackageFn,
 } from '@neusym/loader';
-import { applyDomainSeeds, hasDomainSeeds } from '@neusym/operator';
+import { applyDomainSeeds, createTrustedProducerTokens, hasDomainSeeds, type TaskProducer } from '@neusym/operator';
 import {
   type BusDeliveryFailure,
   type BusDeliveryReport,
@@ -91,6 +78,8 @@ export interface OpenWorkspaceOptions {
   supplyChainTenantId?: string;
   /** Host-asserted package registry forwarded to `supply-chain@1.checkInstall` (also `NEUSYM_SUPPLY_CHAIN_REGISTRY`). */
   supplyChainRegistry?: string;
+  /** How the drivers' `vault:` secrets are kept alive after boot (`@neusym/loader`'s `secretRefresh`). */
+  secretRefresh?: SecretRefreshSettings;
   /**
    * When true, no tenant's kit data migrations run as the kernel boots: `neusym migrate` plans or
    * applies them itself, and `neusym db migrate` leaves them to it.
@@ -132,8 +121,12 @@ export interface WorkspaceSession {
    * can read (`read` capability); otherwise only the spans recorded while this session was open.
    */
   readSpans(query: Omit<SpanQuery, 'tenantId'>): Promise<readonly SpanRecord[]>;
-  /** Stable per-session producer token registered once for `cli` on `intake@1`, if loaded. */
-  readonly cliProducerToken?: string;
+  /**
+   * The `cli` intake source the session's tasks come from (`admitOrCreateTask`): its token is made
+   * from a CSPRNG and registered on `intake@1` in a tenant the first time a task is admitted there,
+   * so a command that admits nothing writes no registration.
+   */
+  readonly taskProducer: TaskProducer;
   /** Drains and returns any dead-lettered failures collected by automatic background delivery. */
   takeDeliveryFailures?(): readonly BusDeliveryFailure[];
   /**
@@ -146,76 +139,24 @@ export interface WorkspaceSession {
    */
   flushEvents(): Promise<BusDeliveryReport>;
   port<T>(name: string): T | undefined;
+  /** Stops the drivers' secret refresher, then the kernel (its kits, then its drivers). Runs once. */
   close(): Promise<void>;
 }
 
 /**
- * Boots a workspace directory the way a host does: kits and drivers by package name (never by
- * folder), connectors of its packs registered as tools, and a span sink that keeps the session's
- * spans for display while forwarding them to the bound telemetry driver.
+ * Boots a workspace directory the way a host does (`openWorkspaceSession` from @neusym/loader, as
+ * @neusym/server does): kits and drivers by package name (never by folder), connectors of its packs
+ * registered as tools, and a span sink that keeps the session's spans for display while forwarding
+ * them to the bound telemetry driver. `close()` stops the drivers' secret refresher, then the kernel.
  */
 export async function openWorkspace(workspaceDir: string, options: OpenWorkspaceOptions = {}): Promise<WorkspaceSession> {
-  const wsDir = resolve(workspaceDir);
-  const fallbackDirs = options.fallbackRoot ? [resolve(options.fallbackRoot)] : [];
   const env = options.env ?? process.env;
-  const lockPath = (options.packageLockPath ?? env.NEUSYM_PACKAGE_LOCK)?.trim() || undefined;
-  const parsedLock = lockPath ? readPackageDigestLock(resolve(lockPath)) : undefined;
-  const trustedKeys = options.trustedPublicKeys ?? parseTrustedPublicKeys(env.NEUSYM_TRUSTED_PUBKEYS);
-  verifyPackageDigestLockSignature(parsedLock, trustedKeys);
-  const lockVerifier = parsedLock ? createDigestLockVerifier(parsedLock) : undefined;
-  const packageVerifier = composePackageVerifiers(options.verifyPackage, lockVerifier);
-  const verifiedContracts = new Set<string>();
-
-  const ws = loadWorkspaceConfig(wsDir);
-  const profile = loadProfileBySpec(ws.profile, wsDir, fallbackDirs);
-  const kits = await Promise.all(
-    ws.kits.map((spec) =>
-      loadKitDefinition(spec, wsDir, fallbackDirs, {
-        ...(packageVerifier ? { verifyPackage: packageVerifier, verifiedContracts } : {}),
-        ...(ws.isolation ? { isolation: ws.isolation } : {}),
-      })
-    )
-  );
-  const packManifests = loadWorkspacePackManifests(wsDir, ws.packs, fallbackDirs);
-  await verifyWorkspacePackPackages(packManifests, packageVerifier);
-  const resolvedDomain = resolveWorkspaceDomain({
-    workspaceDir: wsDir,
-    workspace: ws,
-    packs: packManifests,
-    loadedKitIds: new Set(kits.map((k) => k.manifest.id)),
-  });
-  if (parsedLock) {
-    verifyWorkspaceDomainLock(
-      parsedLock,
-      wsDir,
-      collectWorkspaceDomainLockFiles(wsDir, ws, packManifests, resolvedDomain.files)
-    );
-  }
-  const mergedKitConfigs = resolvedDomain.kitConfigs;
   const clock = options.clock ?? systemClock;
   const ids = options.ids ?? createProcessIds();
-
-  const loaded = await loadDriversFromProfile({
-    profile,
-    level: ws.level,
-    levelPolicy: PLATFORM_LEVEL_POLICY,
-    kits: kits.map((k) => k.manifest),
-    fromDir: wsDir,
-    fallbackDirs,
-    ...(ws.bindingOverrides ? { bindingOverrides: ws.bindingOverrides } : {}),
-    ...(ws.observe ? { observe: ws.observe } : {}),
-    ...(packageVerifier ? { verifyPackage: packageVerifier, verifiedContracts } : {}),
-    clock,
-    ids,
-    bootstrapSecrets: env,
-    runtimeOverrides: {
-      ...options.runtimeOverrides,
-      vault: { env, ...options.runtimeOverrides?.vault },
-    },
-  });
+  const tenantId = options.tenantId ?? 'default';
 
   const spans: SpanRecord[] = [];
-  const telemetry = loaded.drivers.get('telemetry')?.instance as (Partial<SpanSink> & Partial<Pick<TelemetryDriver, 'readSpans'>>) | undefined;
+  let telemetry: (Partial<SpanSink> & Partial<Pick<TelemetryDriver, 'readSpans'>>) | undefined;
   const spanSink: SpanSink = {
     recordSpan(span) {
       spans.push(span);
@@ -225,80 +166,56 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
 
   // Listeners run as events are committed, not only when a command remembers to drain.
   const deliveryIssues: DeliveryIssue[] = [];
-  let kernel: Kernel;
-  try {
-    kernel = await bootKernel({
-      level: ws.level,
-      profile,
-      kits,
-      drivers: loaded.drivers,
-      driverOrder: loaded.orderedPorts,
-      clock,
-      ids,
-      ...(ws.grants ? { grants: ws.grants } : {}),
-      ...(Object.keys(mergedKitConfigs).length > 0 ? { kitConfigs: mergedKitConfigs } : {}),
-      levelRules: PLATFORM_LEVEL_RULES,
-      spanSink,
-      eventDelivery: options.eventDelivery ?? 'auto',
-      onDeliveryIssue: (issue) => deliveryIssues.push(issue),
-      ...(ws.observe ? { observe: ws.observe } : {}),
-      ...(ws.resilience ? { resilience: ws.resilience } : {}),
-      // An empty list, not a missing one: the kernel migrates `default` when given no list.
-      migrationTenants: options.skipBootMigrations ? [] : [options.tenantId ?? 'default'],
-    });
-  } catch (err) {
-    await loaded.stop().catch(() => undefined);
-    throw err;
-  }
-
-  let cliProducerToken: string | undefined;
-  try {
-    const intake = kernel.getPort<IntakePort>(INTAKE_PORT);
-    // The registration is kept in the tenant's store, which a session that skips its migrations
-    // must not write: such a session registers when it first admits a task, if ever.
-    if (intake && !options.skipBootMigrations) {
-      cliProducerToken = `cli-${ids.next('token')}`;
-      await intake.registerTrustedProducer(
-        kernel.createContext({ tenantId: options.tenantId ?? 'default', actorId: 'cli' }),
-        'cli',
-        cliProducerToken
+  // The loader opens the workspace (lock, kits, packs, drivers with the packs' ports, kernel,
+  // connectors) and closes it again on any failure; the CLI chooses the kernel options and wires
+  // what only a host knows: supply-chain@1 for the connectors, its producer token, tools and seeds.
+  const loaded = await openWorkspaceSession<ToolDefinition>({
+    workspaceDir,
+    fallbackDirs: options.fallbackRoot ? [resolve(options.fallbackRoot)] : [],
+    levelPolicy: PLATFORM_LEVEL_POLICY,
+    levelRules: PLATFORM_LEVEL_RULES,
+    clock,
+    ids,
+    env,
+    ...(options.verifyPackage ? { verifyPackage: options.verifyPackage } : {}),
+    ...(options.packageLockPath !== undefined ? { packageLockPath: options.packageLockPath } : {}),
+    ...(options.trustedPublicKeys ? { trustedPublicKeys: options.trustedPublicKeys } : {}),
+    ...(options.runtimeOverrides ? { runtimeOverrides: options.runtimeOverrides } : {}),
+    ...(options.secretRefresh ? { secretRefresh: options.secretRefresh } : {}),
+    kernel: (drivers) => {
+      telemetry = drivers.drivers.get('telemetry')?.instance as typeof telemetry;
+      return {
+        spanSink,
+        eventDelivery: options.eventDelivery ?? 'auto',
+        onDeliveryIssue: (issue) => deliveryIssues.push(issue),
+        // An empty list, not a missing one: the kernel migrates `default` when given no list.
+        migrationTenants: options.skipBootMigrations ? [] : [tenantId],
+      };
+    },
+    connectorVerifier: (kernel) => {
+      const supplyChain = kernel.getPort<SupplyChainPort>(SUPPLY_CHAIN_PORT);
+      if (!supplyChain) return undefined;
+      const vettingTenantId = options.supplyChainTenantId ?? env.NEUSYM_SUPPLY_CHAIN_TENANT_ID ?? 'default';
+      return supplyChainInstallCheck(
+        supplyChain,
+        () => kernel.createContext({ tenantId: vettingTenantId, actorId: 'loader' }),
+        options.supplyChainRegistry ?? env.NEUSYM_SUPPLY_CHAIN_REGISTRY
       );
-    }
-    const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
-    const supplyChain = kernel.getPort<SupplyChainPort>(SUPPLY_CHAIN_PORT);
-    const vettingTenantId = options.supplyChainTenantId ?? env.NEUSYM_SUPPLY_CHAIN_TENANT_ID ?? 'default';
-    const registry = options.supplyChainRegistry ?? env.NEUSYM_SUPPLY_CHAIN_REGISTRY;
-    const supplyChainVerifier: VerifyPackageFn | undefined = supplyChain
-      ? supplyChainInstallCheck(
-          supplyChain,
-          () => kernel.createContext({ tenantId: vettingTenantId, actorId: 'loader' }),
-          registry
-        )
-      : undefined;
-    const connectorVerifier = composePackageVerifiers(options.verifyPackage, lockVerifier, supplyChainVerifier);
-    const packTools = await loadWorkspacePackConnectors<ToolDefinition>({
-      workspaceDir: wsDir,
-      level: kernel.plan.level,
-      portProviders: kernel.plan.portProviders,
-      packs: ws.packs,
-      connectorConfigs: ws.connectorConfigs,
-      fallbackDirs,
-      ...(connectorVerifier ? { verifyPackage: connectorVerifier } : {}),
-    });
-    for (const tool of packTools) {
-      tools?.registerTool(tool);
-    }
-    if (!options.skipDomainSeeds && hasDomainSeeds(resolvedDomain.seeds)) {
-      const seedTenant = options.tenantId ?? 'default';
-      const seedCtx = kernel.createContext({ tenantId: seedTenant, actorId: 'loader' });
-      await applyDomainSeeds(kernel, seedCtx, resolvedDomain.seeds);
-    }
-  } catch (err) {
-    await kernel.stop();
-    throw err;
-  }
+    },
+    async prepare(session) {
+      const { kernel } = session;
+      const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
+      for (const tool of session.connectorItems) {
+        tools?.registerTool(tool);
+      }
+      if (!options.skipDomainSeeds && hasDomainSeeds(session.seeds)) {
+        const seedCtx = kernel.createContext({ tenantId, actorId: 'loader' });
+        await applyDomainSeeds(kernel, seedCtx, session.seeds);
+      }
+    },
+  });
+  const kernel: Kernel = loaded.kernel;
 
-  const tenantId = options.tenantId ?? 'default';
   const takeDeliveryFailures = (): readonly BusDeliveryFailure[] => {
     const earlier = deliveryIssues.splice(0);
     const broken = earlier.find((issue) => issue.error !== undefined);
@@ -311,12 +228,14 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
   };
   return {
     kernel,
-    level: ws.level,
+    level: loaded.workspace.level,
     tenantId,
-    kitConfigs: mergedKitConfigs as Readonly<Record<string, Readonly<Record<string, unknown>>>>,
-    seeds: resolvedDomain.seeds,
+    kitConfigs: loaded.kitConfigs,
+    seeds: loaded.seeds,
     spans,
-    ...(cliProducerToken !== undefined ? { cliProducerToken } : {}),
+    // The registration is kept in the tenant's store, so it waits for the first task admitted: a
+    // session that skips its migrations (`neusym migrate`, `neusym db migrate`) never writes it.
+    taskProducer: createTrustedProducerTokens({ newToken: () => randomBytes(24).toString('hex') }).producer('cli'),
     newContext: (opts = {}) =>
       kernel.createContext({
         tenantId,
@@ -348,6 +267,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
       return { ...final, failed: failures.length, failures };
     },
     port: <T>(name: string) => kernel.getPort<T>(name),
-    close: () => kernel.stop(),
+    // The secret refresher first, then the kernel, which closes its kits and drivers.
+    close: loaded.close,
   };
 }

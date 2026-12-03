@@ -13,6 +13,7 @@ import {
   type SignedKitRegistryIndex,
 } from './kit-scaffold.js';
 import { assertSeedPortsAvailable } from '@neusym/operator';
+import { defaultFallbackRoot } from './package-root.js';
 import { openWorkspace, type OpenWorkspaceOptions } from './session.js';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
 import { planWorkspace } from '@neusym/kernel';
@@ -39,6 +40,7 @@ import {
   verifyPackageDigestLockSignature,
   verifyWorkspaceDomainLock,
   verifyWorkspacePackPackages,
+  workspacePackPorts,
   type VerifyPackageFn,
 } from '@neusym/loader';
 import {
@@ -117,6 +119,11 @@ export async function planWorkspaceDir(
     return manifest;
   });
 
+  // The packs come before the drivers: the ports they and their connectors ask for load drivers too,
+  // as they do when the workspace boots.
+  const packManifests = loadWorkspacePackManifests(wsDir, ws.packs, fallbackDirs);
+  await verifyWorkspacePackPackages(packManifests, packageVerifier);
+
   const drivers = selectNeededDriverPorts({
     profile,
     level: ws.level,
@@ -124,6 +131,7 @@ export async function planWorkspaceDir(
     kits,
     bindingOverrides: ws.bindingOverrides,
     ...(ws.observe ? { observe: ws.observe } : {}),
+    packPorts: workspacePackPorts(wsDir, packManifests, fallbackDirs),
     getDriverManifest: (_port, driverSpec) =>
       loadDriverManifestByPackage(driverSpec, wsDir, fallbackDirs),
   });
@@ -163,13 +171,12 @@ export async function planWorkspaceDir(
     ...(packageVerifier ? { verifyPackage: packageVerifier } : {}),
   });
 
-  const packManifests = loadWorkspacePackManifests(wsDir, ws.packs, fallbackDirs);
-  await verifyWorkspacePackPackages(packManifests, packageVerifier);
+  // Each domain section goes to the kits whose manifests say they take it.
   const resolvedDomain = resolveWorkspaceDomain({
     workspaceDir: wsDir,
     workspace: ws,
     packs: packManifests,
-    loadedKitIds: new Set(kits.map((k) => k.id)),
+    kits,
   });
   if (parsedLock) {
     verifyWorkspaceDomainLock(
@@ -220,7 +227,7 @@ export const USAGE = [
   '  neusym lock <dir> [--write] [--sign-key <pemPath|env:VAR>] [--key-id <id>]',
   '  neusym migrate <dir> [--dry-run | --apply] [--json]',
   '  neusym db migrate <dir>',
-  '  neusym kit init <section>/<kit-id> [--dir <rootDir>]',
+  '  neusym kit init <section>/<kit-id> [--dir <rootDir>] [--description <text>]',
   '  neusym kit verify <kitDir>',
   '  neusym kit search <query> --registry <registry-index.json>',
   '  neusym kit add <pkg[@version]> [workspaceDir] [--registry <file>] [--isolate]',
@@ -399,7 +406,7 @@ export async function runCli(
     return { exitCode: 0, stdout: out };
   }
   if (cmd === 'kit') {
-    return runKitCliSubcommand(afterCmd[0], afterCmd.slice(1), options.env ?? process.env);
+    return runKitCliSubcommand(afterCmd[0], afterCmd.slice(1), options.env ?? process.env, fallbackRoot);
   }
   if (cmd === 'db') {
     // `neusym db migrate <dir>`: brings the database up to date for this workspace and exits. Opening
@@ -521,6 +528,7 @@ export async function runCli(
 export { executeCommand, parseArgs, SESSION_COMMANDS, SUBCOMMAND_COMMANDS, type CommandResult } from './commands.js';
 export { applyDomainSeeds, assertSeedPortsAvailable, hasDomainSeeds, type AppliedDomainSeeds } from '@neusym/operator';
 export { createProcessIds, openWorkspace, systemClock, type OpenWorkspaceOptions, type WorkspaceSession } from './session.js';
+export { defaultFallbackRoot } from './package-root.js';
 export { describeSpan, renderSpanTree } from './render.js';
 export { collectCliWaiting, renderWaiting, type CliWaitingSnapshot } from './waiting.js';
 export {
@@ -545,8 +553,7 @@ function isEntryPoint(): boolean {
 }
 
 if (isEntryPoint()) {
-  const repoRoot = fileURLToPath(new URL('../../../..', import.meta.url));
-  runCli(process.argv.slice(2), repoRoot).then(
+  runCli(process.argv.slice(2), defaultFallbackRoot()).then(
     (result) => {
       // A run that did not complete still printed its trace: it goes to stdout like any result.
       console.log(result.stdout);

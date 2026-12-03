@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import {
   KIT_SECTIONS,
   sha256Hex,
@@ -8,9 +8,19 @@ import {
   verifyEd25519Signature,
   type KitManifest,
   type KitSection,
-  type WorkspaceConfig,
 } from '@neusym/sdk';
-import { parseTrustedPublicKeys } from '@neusym/loader';
+import {
+  assertSpecVersion,
+  computePackageDigest,
+  isLibPackageName,
+  parsePackageSpec,
+  parseTrustedPublicKeys,
+  readJsonFile,
+  resolvePackageEntry,
+  resolvePackagePath,
+  versionSatisfies,
+} from '@neusym/loader';
+import { addKitToWorkspaceFile } from './workspace-edit.js';
 
 export interface RegistryKitEntry {
   readonly name: string;
@@ -55,8 +65,10 @@ export async function verifyKitRegistrySignature(
       code: 'REGISTRY_SIGNATURE_INVALID',
     });
   }
-  const pubKey = trustedKeys[registry.signature.keyId];
-  if (!pubKey) {
+  // Own keys only: a keyId of `constructor` or `__proto__` must not find something inherited.
+  const keyId = registry.signature.keyId;
+  const pubKey = Object.hasOwn(trustedKeys, keyId) ? trustedKeys[keyId] : undefined;
+  if (typeof pubKey !== 'string' || pubKey.length === 0) {
     throw Object.assign(
       new Error(`Registry index signed by untrusted keyId "${registry.signature.keyId}".`),
       { code: 'REGISTRY_SIGNATURE_INVALID' }
@@ -74,7 +86,94 @@ export async function verifyKitRegistrySignature(
   }
 }
 
-export function scaffoldKitPackage(spec: string, targetRootDir: string): {
+/**
+ * Where a package's source, home page and issues are, from the repository's root package.json
+ * (`repository.url`, as `git+https://<host>/<org>/<repo>.git`): the fields `npm run check:licensing`
+ * requires of every open-source package, and npm shows. Nothing without a root package.json naming
+ * its repository.
+ */
+function repositoryFields(rootDir: string, packageDir: string): Record<string, unknown> {
+  const rootPkgPath = join(rootDir, 'package.json');
+  if (!existsSync(rootPkgPath)) return {};
+  let repository: unknown;
+  try {
+    repository = (JSON.parse(readFileSync(rootPkgPath, 'utf8')) as { repository?: unknown }).repository;
+  } catch {
+    return {};
+  }
+  const url = typeof repository === 'string' ? repository : (repository as { url?: unknown } | undefined)?.url;
+  if (typeof url !== 'string' || url.trim().length === 0) return {};
+  const directory = relative(rootDir, packageDir).split(sep).join('/');
+  const web = /^git\+(https:\/\/[^\s]+?)(?:\.git)?$/.exec(url.trim())?.[1];
+  return {
+    repository: { type: 'git', url, directory },
+    ...(web ? { homepage: `${web}/tree/main/${directory}#readme`, bugs: { url: `${web}/issues` } } : {}),
+  };
+}
+
+/** The packages a scaffolded kit and its test build against, where a repository holds them as projects. */
+const SCAFFOLD_PROJECT_REFERENCES = ['core/sdk', 'core/testkit', 'drivers/store/memory', 'drivers/bus/inproc'];
+
+/** A repository's shared compiler options, which a kit scaffolded inside it extends. */
+const BASE_TSCONFIG = 'tsconfig.base.json';
+
+/**
+ * The Node type definitions a kit scaffolded outside such a repository declares, for its test's
+ * `node:` imports: those of the oldest Node the platform runs on (`engines`).
+ */
+const STANDALONE_TYPES_NODE = '^22.14.0';
+
+/**
+ * The kit's tsconfig.json. In a repository with a shared `tsconfig.base.json` at its root (this one),
+ * it extends that and references the projects the kit builds against that the repository has; anywhere
+ * else it stands alone, with the base's compiler options inline, so no path leads out of the kit.
+ */
+function kitTsconfig(rootDir: string, kitDir: string): Record<string, unknown> {
+  const include = ['src/**/*.ts', 'test/**/*.ts', 'kit.json'];
+  const fromKit = (path: string): string => relative(kitDir, path).split(sep).join('/');
+  const base = join(rootDir, BASE_TSCONFIG);
+  if (existsSync(base)) {
+    const references = SCAFFOLD_PROJECT_REFERENCES.filter((p) => existsSync(join(rootDir, p, 'tsconfig.json'))).map((p) => ({
+      path: fromKit(join(rootDir, p)),
+    }));
+    return {
+      extends: fromKit(base),
+      compilerOptions: { rootDir: '.', outDir: './dist' },
+      ...(references.length > 0 ? { references } : {}),
+      include,
+    };
+  }
+  return {
+    compilerOptions: {
+      target: 'ES2022',
+      module: 'NodeNext',
+      moduleResolution: 'NodeNext',
+      lib: ['ES2022'],
+      types: ['node'],
+      strict: true,
+      noUncheckedIndexedAccess: true,
+      verbatimModuleSyntax: true,
+      isolatedModules: true,
+      resolveJsonModule: true,
+      declaration: true,
+      sourceMap: true,
+      skipLibCheck: true,
+      forceConsistentCasingInFileNames: true,
+      rootDir: '.',
+      outDir: './dist',
+    },
+    include,
+  };
+}
+
+export function scaffoldKitPackage(
+  spec: string,
+  targetRootDir: string,
+  options: {
+    /** The package's npm description (default: one naming the kit and its section). */
+    readonly description?: string;
+  } = {}
+): {
   readonly kitDir: string;
   readonly packageName: string;
   readonly id: string;
@@ -88,11 +187,16 @@ export function scaffoldKitPackage(spec: string, targetRootDir: string): {
   if (!(KIT_SECTIONS as readonly string[]).includes(sectionRaw)) {
     throw new Error(`Unknown kit section "${sectionRaw}" (expected one of: ${KIT_SECTIONS.join(', ')}).`);
   }
-  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(id)) {
-    throw new Error(`Invalid kit id "${id}" (expected lowercase kebab-case).`);
+  // The id also names the generated code's exports (`<id>Kit` in camelCase, `<ID>_KIT`), so it is
+  // kebab-case words that start with a letter: `2fa`, `-x`, `x-` or `a--b` would make no identifier.
+  if (id.length > 63 || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(id)) {
+    throw new Error(
+      `Invalid kit id "${id}" (expected lowercase kebab-case words, starting with a letter, at most 63 characters).`
+    );
   }
   const section = sectionRaw as KitSection;
-  const kitDir = join(resolve(targetRootDir), 'kits', section, id);
+  const rootDir = resolve(targetRootDir);
+  const kitDir = join(rootDir, 'kits', section, id);
   if (existsSync(kitDir)) {
     throw new Error(`Kit directory "${kitDir}" already exists.`);
   }
@@ -137,6 +241,8 @@ export function scaffoldKitPackage(spec: string, targetRootDir: string): {
           },
           './kit.json': './kit.json',
         },
+        // npm shows it, and `npm run check:licensing` requires one of every package.
+        description: options.description?.trim() || `The ${id} kit (${section}) for Neusym environments.`,
         dependencies: {
           '@neusym/sdk': '^0.1.0',
         },
@@ -144,8 +250,11 @@ export function scaffoldKitPackage(spec: string, targetRootDir: string): {
           '@neusym/driver-bus-inproc': '^0.1.0',
           '@neusym/driver-store-memory': '^0.1.0',
           '@neusym/testkit': '^0.1.0',
+          // A repository with a base config has its own; a kit standing alone brings them.
+          ...(existsSync(join(rootDir, BASE_TSCONFIG)) ? {} : { '@types/node': STANDALONE_TYPES_NODE }),
         },
         license: 'Apache-2.0',
+        ...repositoryFields(rootDir, kitDir),
         files: ['dist/src', 'dist/kit.json', 'kit.json'],
         // Scoped packages publish as restricted unless told otherwise; `npm run check:licensing`
         // requires this on every Apache-2.0 package in the repository.
@@ -156,20 +265,7 @@ export function scaffoldKitPackage(spec: string, targetRootDir: string): {
     ) + '\n',
     'utf8'
   );
-  writeFileSync(
-    join(kitDir, 'tsconfig.json'),
-    JSON.stringify(
-      {
-        extends: '../../../tsconfig.base.json',
-        compilerOptions: { rootDir: '.', outDir: './dist' },
-        references: [{ path: '../../../core/sdk' }],
-        include: ['src/**/*.ts', 'test/**/*.ts', 'kit.json'],
-      },
-      null,
-      2
-    ) + '\n',
-    'utf8'
-  );
+  writeFileSync(join(kitDir, 'tsconfig.json'), JSON.stringify(kitTsconfig(rootDir, kitDir), null, 2) + '\n', 'utf8');
 
   const camel = id.replace(/-([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
   writeFileSync(
@@ -266,9 +362,13 @@ export function verifyKitDirectory(kitDir: string): {
   const defaultErrs = validateConfigSchemaDefaults(manifest.configSchema, 'kit.json#configSchema');
   errors.push(...defaultErrs);
 
+  // What a kit may import (scripts/boundaries/rules.json, kits/*/*): the SDK, contract packages, and
+  // lib packages (`@neusym/lib-*`, shared code the loader checks with the kit before it loads).
   for (const dep of Object.keys(pkg.dependencies ?? {})) {
-    if (dep !== '@neusym/sdk' && !dep.startsWith('@neusym/contract-')) {
-      errors.push(`Forbidden direct dependency "${dep}" in kit package.json`);
+    if (dep !== '@neusym/sdk' && !dep.startsWith('@neusym/contract-') && !isLibPackageName(dep)) {
+      errors.push(
+        `Forbidden direct dependency "${dep}" in kit package.json (a kit depends only on @neusym/sdk, @neusym/contract-* and @neusym/lib-* packages)`
+      );
     }
   }
 
@@ -279,21 +379,28 @@ export function verifyKitDirectory(kitDir: string): {
   };
 }
 
+/**
+ * Runs `neusym kit <sub>`. `fallbackRoot` is where packages a workspace does not install itself are
+ * resolved from (`kit add` reads the installed kit's kit.json and digest), as for the other commands.
+ */
 export async function runKitCliSubcommand(
   sub: string | undefined,
   args: readonly string[],
-  env: Readonly<Record<string, string | undefined>>
+  env: Readonly<Record<string, string | undefined>>,
+  fallbackRoot?: string
 ): Promise<{ exitCode: number; stdout: string }> {
   if (sub === 'init') {
     let dir = '.';
+    let description: string | undefined;
     const positional: string[] = [];
     for (let i = 0; i < args.length; i++) {
       if (args[i] === '--dir') dir = args[++i] ?? '.';
+      else if (args[i] === '--description') description = args[++i];
       else positional.push(args[i]!);
     }
     const spec = positional[0];
-    if (!spec) throw new Error('Usage: neusym kit init <section>/<kit-id> [--dir <rootDir>]');
-    const created = scaffoldKitPackage(spec, dir);
+    if (!spec) throw new Error('Usage: neusym kit init <section>/<kit-id> [--dir <rootDir>] [--description <text>]');
+    const created = scaffoldKitPackage(spec, dir, description !== undefined ? { description } : {});
     return { exitCode: 0, stdout: JSON.stringify(created, null, 2) };
   }
 
@@ -336,48 +443,79 @@ export async function runKitCliSubcommand(
     const pkgSpec = positional[0];
     const wsDir = resolve(positional[1] ?? '.');
     if (!pkgSpec) throw new Error('Usage: neusym kit add <pkg[@version]> [workspaceDir] [--registry <file>] [--isolate]');
+    const fallbackDirs = fallbackRoot !== undefined ? [resolve(fallbackRoot)] : [];
 
     let resolvedSpec = pkgSpec;
-    let kitShortId = pkgSpec.replace(/^@[^/]+\/kit-/, '').split('@')[0]!;
+    let listed: RegistryKitEntry | undefined;
     if (registryPath) {
       const reg = JSON.parse(readFileSync(resolve(registryPath), 'utf8')) as SignedKitRegistryIndex;
       await verifyKitRegistrySignature(reg, parseTrustedPublicKeys(env.NEUSYM_TRUSTED_PUBKEYS));
-      const baseName = pkgSpec.startsWith('@')
-        ? pkgSpec.slice(0, pkgSpec.indexOf('@', 1) > 0 ? pkgSpec.indexOf('@', 1) : pkgSpec.length)
-        : pkgSpec.split('@')[0]!;
-      const entry = reg.entries.find((e) => e.name === baseName || e.name === pkgSpec);
-      if (!entry) {
+      const requested = parsePackageSpec(pkgSpec);
+      listed = reg.entries.find((e) => e.name === requested.name);
+      if (!listed) {
         throw Object.assign(new Error(`Package "${pkgSpec}" not found in verified registry index.`), {
           code: 'KIT_NOT_IN_REGISTRY',
         });
       }
-      resolvedSpec = `${entry.name}@${entry.version}`;
-      kitShortId = entry.name.replace(/^@[^/]+\/kit-/, '');
+      // The index pins one version: a spec asking for another is refused, not silently replaced.
+      if (requested.version !== undefined && !versionSatisfies(listed.version, requested.version)) {
+        throw Object.assign(
+          new Error(`The verified registry index lists "${listed.name}" at ${listed.version}, not "${requested.version}".`),
+          { code: 'KIT_NOT_IN_REGISTRY' }
+        );
+      }
+      resolvedSpec = `${listed.name}@${listed.version}`;
     }
 
-    const wsFile = join(wsDir, 'workspace.json');
-    const ws = JSON.parse(readFileSync(wsFile, 'utf8')) as WorkspaceConfig;
-    const nextKits = ws.kits.includes(resolvedSpec) ? [...ws.kits] : [...ws.kits, resolvedSpec];
-    const nextWs: WorkspaceConfig = {
-      ...ws,
-      kits: nextKits,
-      ...(isolate
-        ? {
-            isolation: {
-              ...(ws.isolation ?? {}),
-              [kitShortId]: 'worker',
-            },
-          }
-        : {}),
-    };
-    writeFileSync(wsFile, JSON.stringify(nextWs, null, 2) + '\n', 'utf8');
+    // The installed package, where the workspace loads it from: its kit.json names the kit (the key
+    // `isolation` uses), and with --registry its files must have the digest the signed index lists.
+    let kitId: string | undefined;
+    if (listed !== undefined || isolate) {
+      let manifestPath: string;
+      try {
+        manifestPath = resolvePackagePath(resolvedSpec, 'kit.json', wsDir, fallbackDirs);
+      } catch (err) {
+        throw Object.assign(
+          new Error(
+            `Kit package "${parsePackageSpec(resolvedSpec).name}" is not installed where ${wsDir} loads it from; install it first ` +
+              `(${listed !== undefined ? 'its digest is checked against the registry index' : '--isolate needs the kit id its kit.json declares'}). ` +
+              (err instanceof Error ? err.message : String(err))
+          ),
+          { code: 'KIT_NOT_INSTALLED' }
+        );
+      }
+      const manifest = readJsonFile<KitManifest>(manifestPath);
+      assertSpecVersion(resolvedSpec, manifest.version, 'Kit');
+      kitId = manifest.id;
+      if (listed !== undefined) {
+        const digest = computePackageDigest(dirname(manifestPath), resolvePackageEntry(resolvedSpec, wsDir, fallbackDirs, 'Kit'));
+        const expected = (listed.digestSha256 ?? '').trim().toLowerCase().replace(/^sha256:/, '');
+        if (!/^[0-9a-f]{64}$/.test(expected) || digest !== `sha256:${expected}`) {
+          throw Object.assign(
+            new Error(
+              `Kit package "${listed.name}@${listed.version}" as installed has digest ${digest}, but the verified registry index lists ` +
+                `${listed.digestSha256 ? `sha256:${expected}` : 'none'}: the installed files are not the ones the registry signed.`
+            ),
+            { code: 'KIT_DIGEST_MISMATCH' }
+          );
+        }
+      }
+    }
+
+    // workspace.json, .yaml or .yml: a YAML file keeps its comments and layout.
+    const { file: wsFile, workspace: nextWs } = addKitToWorkspaceFile(wsDir, {
+      spec: resolvedSpec,
+      ...(isolate && kitId !== undefined ? { isolateKitId: kitId } : {}),
+    });
     return {
       exitCode: 0,
       stdout: JSON.stringify(
         {
           added: resolvedSpec,
+          ...(kitId !== undefined ? { kitId } : {}),
           workspaceFile: wsFile,
           isolated: isolate,
+          ...(listed !== undefined ? { digestVerified: true } : {}),
           configSha256: sha256Hex(stableJson(nextWs)),
         },
         null,
