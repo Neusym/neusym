@@ -11,10 +11,13 @@ export interface ConfigPropertySchema {
   readonly default?: unknown;
   readonly enum?: readonly (string | number | boolean)[];
   readonly minLength?: number;
+  readonly maxLength?: number;
   readonly pattern?: string;
   readonly minimum?: number;
   readonly maximum?: number;
   readonly items?: ConfigPropertySchema;
+  readonly minItems?: number;
+  readonly maxItems?: number;
   readonly properties?: Readonly<Record<string, ConfigPropertySchema>>;
   readonly required?: readonly string[];
   readonly additionalProperties?: boolean | ConfigPropertySchema;
@@ -121,6 +124,9 @@ function validateValue(
     if (schema.minLength !== undefined && value.length < schema.minLength) {
       errors.push(`${path}: length ${value.length} is less than minLength ${schema.minLength}.`);
     }
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) {
+      errors.push(`${path}: length ${value.length} is greater than maxLength ${schema.maxLength}.`);
+    }
     if (schema.pattern !== undefined) {
       // A broken, unsafe (schema-pattern.ts) or unmatched pattern fails closed.
       const failed = checkSchemaPattern(schema.pattern, value);
@@ -138,6 +144,12 @@ function validateValue(
   }
 
   if (Array.isArray(value)) {
+    if (schema.minItems !== undefined && value.length < schema.minItems) {
+      errors.push(`${path}: ${value.length} items is less than minItems ${schema.minItems}.`);
+    }
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) {
+      errors.push(`${path}: ${value.length} items is greater than maxItems ${schema.maxItems}.`);
+    }
     if (schema.items) {
       return value.map((item, idx) => validateValue(schema.items!, item, `${path}[${idx}]`, errors));
     }

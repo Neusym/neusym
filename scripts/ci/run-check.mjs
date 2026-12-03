@@ -46,6 +46,9 @@ function validateSchema(schema, value, filePath, ptr = '$') {
     if (schema.minLength !== undefined && value.length < schema.minLength) {
       fail(`${filePath} (${ptr}): length ${value.length} < minLength ${schema.minLength}`);
     }
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) {
+      fail(`${filePath} (${ptr}): length ${value.length} > maxLength ${schema.maxLength}`);
+    }
     if (schema.pattern && !new RegExp(schema.pattern).test(value)) {
       fail(`${filePath} (${ptr}): "${value}" does not match pattern ${schema.pattern}`);
     }
@@ -57,6 +60,12 @@ function validateSchema(schema, value, filePath, ptr = '$') {
     if (schema.maximum !== undefined && value > schema.maximum) {
       fail(`${filePath} (${ptr}): ${value} > maximum ${schema.maximum}`);
     }
+  }
+  if (Array.isArray(value) && schema.minItems !== undefined && value.length < schema.minItems) {
+    fail(`${filePath} (${ptr}): ${value.length} items < minItems ${schema.minItems}`);
+  }
+  if (Array.isArray(value) && schema.maxItems !== undefined && value.length > schema.maxItems) {
+    fail(`${filePath} (${ptr}): ${value.length} items > maxItems ${schema.maxItems}`);
   }
   if (Array.isArray(value) && schema.items) {
     for (let i = 0; i < value.length; i++) {

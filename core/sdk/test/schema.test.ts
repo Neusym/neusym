@@ -208,3 +208,41 @@ describe('@neusym/sdk data schemas: bounded anyOf / oneOf', () => {
     assert.equal(validateJsonValue({ anyOf: Array.from({ length: MAX_SCHEMA_ALTERNATIVES + 1 }, () => ({})) }, 'x').length, 1);
   });
 });
+
+describe('@neusym/sdk config validation enforces the length and size bounds manifests declare', () => {
+  const schema: ConfigSchema = {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      name: { type: 'string', minLength: 1, maxLength: 4 },
+      stages: { type: 'array', minItems: 1, maxItems: 3, items: { type: 'number' } },
+      tags: { type: 'array', maxItems: 2 },
+    },
+  };
+
+  it('refuses a string over maxLength and an array outside minItems / maxItems', () => {
+    assert.equal(validateConfig(schema, { name: 'abcd', stages: [1, 2, 3], tags: ['a', 'b'] }).ok, true);
+    const res = validateConfig(schema, { name: 'abcde', stages: [], tags: ['a', 'b', 'c'] });
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.deepEqual(res.errors, [
+        'config.name: length 5 is greater than maxLength 4.',
+        'config.stages: 0 items is less than minItems 1.',
+        'config.tags: 3 items is greater than maxItems 2.',
+      ]);
+    }
+    const tooMany = validateConfig(schema, { stages: [1, 2, 3, 4] });
+    assert.equal(tooMany.ok, false);
+  });
+
+  it('checks defaults against the same bounds', () => {
+    const errors = validateConfigSchemaDefaults({
+      type: 'object',
+      properties: { stages: { type: 'array', minItems: 1, default: [] }, name: { type: 'string', maxLength: 2, default: 'abc' } },
+    });
+    assert.deepEqual(errors, [
+      'configSchema.properties.stages.default: 0 items is less than minItems 1.',
+      'configSchema.properties.name.default: length 3 is greater than maxLength 2.',
+    ]);
+  });
+});
