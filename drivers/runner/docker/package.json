@@ -9,16 +9,13 @@
       "types": "./dist/src/index.d.ts",
       "default": "./dist/src/index.js"
     },
-    "./session-tree": {
-      "types": "./dist/src/session-tree.d.ts",
-      "default": "./dist/src/session-tree.js"
-    },
     "./driver.json": "./driver.json"
   },
   "description": "Hardened offline Docker container (--network=none, --cap-drop=ALL, read-only rootfs, bounded resources).",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
-    "@neusym/contract-runner": "^0.1.0"
+    "@neusym/contract-runner": "^0.1.0",
+    "@neusym/lib-runner-sessions": "^0.1.0"
   },
   "license": "Apache-2.0",
   "repository": {

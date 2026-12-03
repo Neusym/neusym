@@ -107,4 +107,52 @@ describe('startSecretRefresh', () => {
       await refresher.stop();
     }
   });
+  it("keeps renewing a driver's other secrets when one changes and the driver has no updateSecrets", async () => {
+    const versions: Record<string, number> = { API_KEY: 1 };
+    const renewed: string[] = [];
+    let seq = 0;
+    const revoked: string[] = [];
+    const vault = {
+      lease: async (key: string, ttlSeconds: number): Promise<HeldSecretLease> => ({
+        leaseId: `lease-${key}-${++seq}`,
+        value: key === 'DB' ? 'db-credential' : `${key}-v${versions[key]}`,
+        expiresAtMs: clock.nowMs() + ttlSeconds * 1000,
+      }),
+      // The database credential is a dynamic lease the vault renews; the API key is a KV secret.
+      renew: async (leaseId: string, ttlSeconds: number): Promise<HeldSecretLease> => {
+        if (!leaseId.startsWith('lease-DB-')) throw Object.assign(new Error('kv'), { code: 'VAULT_LEASE_NOT_RENEWABLE' });
+        renewed.push(leaseId);
+        return { leaseId, value: 'db-credential', expiresAtMs: clock.nowMs() + ttlSeconds * 1000 };
+      },
+      revoke: async (leaseId: string) => void revoked.push(leaseId),
+    };
+    const db = await vault.lease('DB', 0.2);
+    const apiKey = await vault.lease('API_KEY', 0.2);
+    const set: DriverSecretSet = {
+      portName: 'model',
+      driverId: 'no-hook-driver',
+      instance: {},
+      secrets: { dbPassword: db.value, apiKey: apiKey.value },
+      leased: [
+        { secretName: 'dbPassword', vaultKey: 'DB', lease: db },
+        { secretName: 'apiKey', vaultKey: 'API_KEY', lease: apiKey },
+      ],
+    };
+    const errors: string[] = [];
+    versions.API_KEY = 2;
+    const refresher = startSecretRefresh(vault, [set], { clock, ttlSeconds: 0.2, onError: (err: Error) => void errors.push(err.message) });
+    try {
+      await until(() => errors.length >= 1, 'the report for the driver without updateSecrets');
+      assert.match(errors[0]!, /new values for apiKey but has no updateSecrets hook/);
+      const renewalsAtReport = renewed.length;
+      await until(() => renewed.length >= renewalsAtReport + 2, 'the database credential renewed after the report');
+      assert.equal(errors.length, 1, 'reported once, not every round');
+      assert.deepEqual(set.leased.map((l) => l.secretName), ['dbPassword']);
+      assert.deepEqual(set.secrets, { dbPassword: 'db-credential', apiKey: 'API_KEY-v1' }, 'the driver keeps its old key');
+      assert.ok(!revoked.includes(apiKey.leaseId), 'the lease the driver still uses is not revoked');
+      assert.ok(revoked.some((id) => id.startsWith('lease-API_KEY-') && id !== apiKey.leaseId), 'the new key it cannot take is revoked');
+    } finally {
+      await refresher.stop();
+    }
+  });
 });

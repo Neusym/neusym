@@ -15,7 +15,6 @@
   ],
   "readMembers": [
     "id",
-    "embed",
     "dimensions"
   ],
   "tenantBinding": {

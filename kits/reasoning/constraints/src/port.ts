@@ -1,5 +1,6 @@
 import type { ConstraintsPort } from '@neusym/contract-constraints';
-import { shadowKey } from './helpers.js';
+import { CODE_TRIAL_TARGET_NOT_FOUND } from '@neusym/contract-tasks';
+import { bindShadowCandidate } from './shadow.js';
 import {
   deactivateConstraintSet,
   getActiveConstraintSet,
@@ -13,7 +14,6 @@ import {
 import type { ConstraintsRuntime } from './types.js';
 
 export function createConstraintsPort(rt: ConstraintsRuntime): ConstraintsPort {
-  const { shadowOverrides } = rt;
   const port: ConstraintsPort = {
     registerConstraintSet: (ctx, input) => registerConstraintSet(rt, ctx, input),
     getConstraintSet: (ctx, versionId) => getConstraintSet(rt, ctx, versionId),
@@ -24,12 +24,15 @@ export function createConstraintsPort(rt: ConstraintsRuntime): ConstraintsPort {
     deactivateConstraintSet: (ctx, name) => deactivateConstraintSet(rt, ctx, name),
     resolveMatchingConstraints: (ctx, scope) => resolveMatchingConstraints(rt, ctx, scope),
     async setShadowConstraintSetOverride(ctx, versionId) {
-      const key = shadowKey(ctx);
-      if (versionId === undefined) {
-        shadowOverrides.delete(key);
-      } else {
-        shadowOverrides.set(key, versionId);
+      const cand = versionId === undefined ? undefined : await getConstraintSet(rt, ctx, versionId);
+      // An unknown version would replay the active set under the candidate's name.
+      if (versionId !== undefined && !cand) {
+        throw Object.assign(new Error(`Shadow candidate constraint_set "${versionId}" was not found.`), {
+          code: CODE_TRIAL_TARGET_NOT_FOUND,
+          retryable: false,
+        });
       }
+      await bindShadowCandidate(rt, ctx, cand);
     },
   };
   return port;

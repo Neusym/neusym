@@ -6,7 +6,7 @@ Neusym is open core: most packages are open source under Apache-2.0, and some ar
 
 Everything you need to build, check and run a governed environment on one machine is open source ([`LICENSE`](../../LICENSE)):
 
-- the core packages (kernel, loader, SDK, operator helpers, testkit) and every contract: ports, extension points and events;
+- the core packages (kernel, loader, SDK, operator helpers, testkit), every contract (ports, extension points and events) and the shared libraries under `libs/`;
 - every level from `empty` to `commit`, with every kit a level requires, such as `budget`, `approvals`, `operation-journal` and `audit-ledger`;
 - the CLI, the HTTP/SSE server and the terminal UI;
 - the `test` and `local` profiles, the drivers they bind, and others such as the MCP transports and `model-ai-sdk`.
@@ -44,13 +44,14 @@ Package names are `@neusym/driver-<id>` for drivers, `@neusym/kit-<id>` for kits
 | Layer | Total | Open Source (`Apache-2.0`) | Enterprise Edition (Commercial) | Private |
 |---|---:|---:|---:|---:|
 | **Core (`core/*`)** | **5** | **5** (`@neusym/kernel`, `@neusym/loader`, `@neusym/operator`, `@neusym/sdk`, `@neusym/testkit`) | 0 | 0 |
-| **Contracts (`contracts/*`)** | **65** | **65** | 0 | 0 |
+| **Contracts (`contracts/*`)** | **67** | **67** | 0 | 0 |
+| **Libs (`libs/*`)** | **7** | **7** | 0 | 0 |
 | **Apps (`apps/*`)** | **5** | **5** (`@neusym/builder`, `@neusym/cli`, `neusym`, `@neusym/server`, `@neusym/tui`) | 0 | 0 |
 | **Profiles (`profiles*`)** | **2** | **1** (`@neusym/profiles`) | **1** (`@neusym/profiles-ee`) | 0 |
 | **Drivers (`drivers/*/*`)** | **38** | **27** | **11** | 0 |
 | **Kits (`kits/*/*`)** | **61** | **43** | **18** | 0 |
 | **Examples & Scenarios** | **3** | 0 | 0 | **3** (`@neusym/example-connector-demo`, `@neusym/example-status-report`, `@neusym/scenarios`) |
-| **Total** | **179** | **146** | **30** | **3** |
+| **Total** | **188** | **155** | **30** | **3** |
 <!-- END:AUTO:EDITIONS_BREAKDOWN -->
 
 ## What the open-source edition contains
@@ -60,6 +61,7 @@ This list is generated too.
 <!-- BEGIN:AUTO:OSS_SUMMARY -->
 - **Core:** `core/kernel`, `core/loader`, `core/operator`, `core/sdk`, `core/testkit`
 - **Contracts:** every package in `contracts/*`
+- **Libs:** `libs/kit-helpers` (`@neusym/lib-kit-helpers`), `libs/model-catalog` (`@neusym/lib-model-catalog`), `libs/runner-sessions` (`@neusym/lib-runner-sessions`), `libs/search-bm25` (`@neusym/lib-search-bm25`), `libs/server-protocol` (`@neusym/lib-server-protocol`), `libs/tui-primitives` (`@neusym/lib-tui-primitives`), `libs/workspace-merge` (`@neusym/lib-workspace-merge`)
 - **Apps:** `apps/builder` (`@neusym/builder`), `apps/cli` (`@neusym/cli`), `apps/neusym` (`neusym`), `apps/server` (`@neusym/server`), `apps/tui` (`@neusym/tui`)
 - **Profiles:** `profiles` (`@neusym/profiles`)
 - **Drivers:** `a2a-transport/scripted`, `blobs/{fs,memory}`, `bus/inproc`, `cli-harness/{acp,scripted}`, `embedding/openai-compat`, `identity/local-token`, `mcp-transport/{http,scripted,stdio}`, `model/{ai-sdk,claude-cli,openai-compat,scripted}`, `notifier/cli`, `queue/{memory,sqlite}`, `runner/{docker,process}`, `search-index/{local-fts,memory}`, `store/{memory,sqlite}`, `telemetry/{jsonl,memory}`, `vault/env`

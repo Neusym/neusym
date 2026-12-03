@@ -16,6 +16,7 @@ import {
   CODE_SESSION_NOT_FOUND,
   RUNNER_PORT,
   type RunnerDriver,
+  type RunnerSessionProcess,
 } from '@neusym/contract-runner';
 import { sha256Hex, type DriverDefinition, type DriverManifest } from '@neusym/sdk';
 import driverJson from '../driver.json' with { type: 'json' };
@@ -38,6 +39,8 @@ export interface AcpAdapterConfig {
   readonly startupTimeoutMs?: number;
   readonly cancelGraceMs?: number;
   readonly adapterVersion?: string;
+  /** The longest JSON-RPC line taken from the agent, in bytes (default 8 MiB); a longer one fails the run. */
+  readonly maxLineBytes?: number;
 }
 
 export interface AcpCliHarnessOptions {
@@ -48,17 +51,40 @@ export interface AcpCliHarnessOptions {
 const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
 const DEFAULT_CANCEL_GRACE_MS = 500;
 const DEFAULT_ADAPTER_VERSION = 'acp-2.0-preview';
+/** The most assistant text a run keeps in `output` when the request sets no `maxOutputBytes`. */
+const DEFAULT_MAX_OUTPUT_BYTES = 1_048_576;
 
 function isRunnerSessionError(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
   return code === CODE_FENCE_STALE || code === CODE_SESSION_NOT_FOUND || code === CODE_SESSION_EXPIRED;
 }
 
-function waitMs(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const t = setTimeout(resolve, Math.max(1, ms));
-    t.unref?.();
-  });
+/** The longest prefix of `text` that fits in `maxBytes` of UTF-8 without splitting a character. */
+function truncateUtf8(text: string, maxBytes: number): string {
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= maxBytes) return text;
+  let end = Math.max(0, maxBytes);
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--;
+  return buf.subarray(0, end).toString('utf8');
+}
+
+/** Waits until `done` settles or `ms` pass, whichever is first, and leaves no timer behind. */
+async function settledWithin(done: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      done.then(
+        () => undefined,
+        () => undefined
+      ),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, Math.max(1, ms));
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export class AcpCliHarness implements CliHarnessDriver {
@@ -124,13 +150,32 @@ export class AcpCliHarness implements CliHarnessDriver {
     let seq = 0;
     let eventCount = 0;
     const outputChunks: string[] = [];
+    // The assistant text is kept up to the request's maxOutputBytes; past it the run reports a
+    // truncated stream instead of holding whatever the agent keeps sending.
+    const maxOutputBytes = Math.max(0, request.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES);
+    let outputBytes = 0;
+    let outputTruncated = false;
+    const appendOutput = (text: string): void => {
+      if (outputTruncated || text.length === 0) return;
+      const bytes = Buffer.byteLength(text, 'utf8');
+      if (outputBytes + bytes <= maxOutputBytes) {
+        outputChunks.push(text);
+        outputBytes += bytes;
+        return;
+      }
+      const kept = truncateUtf8(text, maxOutputBytes - outputBytes);
+      if (kept.length > 0) outputChunks.push(kept);
+      outputBytes = maxOutputBytes;
+      outputTruncated = true;
+    };
+    const streamStatusOf = (rawTruncated: boolean, stdoutTruncated: boolean): 'truncated' | 'complete' =>
+      rawTruncated || stdoutTruncated || outputTruncated ? 'truncated' : 'complete';
     const emitEvent = async (ev: CliHarnessEvent): Promise<void> => {
       eventCount++;
       await request.onEvent?.(ev);
     };
     const nextSeq = (): number => ++seq;
 
-    let rpcClient!: JsonRpcStdioClient;
     let activeAcpSessionId: string | undefined;
     let aborted = false;
     let timedOut = false;
@@ -140,28 +185,26 @@ export class AcpCliHarness implements CliHarnessDriver {
       ...(request.env ?? {}),
     };
 
-    const proc = await this.runner.spawnInSession({
-      ...(request.tenantId !== undefined ? { tenantId: request.tenantId } : {}),
-      sessionId: request.sessionId,
-      claimEpoch: request.claimEpoch,
-      command: cfg.command,
-      args: [...(cfg.args ?? [])],
-      ...(Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
-      timeoutMs: Math.max(request.timeoutMs + cancelGraceMs + 1_000, 5_000),
-      ...(request.maxOutputBytes !== undefined ? { maxOutputBytes: request.maxOutputBytes } : {}),
-      onStdout: (chunk) => {
-        rpcClient?.feedStdout(chunk);
+    // The client exists before the process does: a runner may hand over stdout before
+    // spawnInSession resolves, and those lines must reach it. Lines it writes before then (a reply
+    // to an early agent request) wait in `queuedLines`.
+    let stdinTarget: RunnerSessionProcess | undefined;
+    const queuedLines: string[] = [];
+    const rpcClient = new JsonRpcStdioClient({
+      writeLine: (line) => {
+        if (stdinTarget === undefined) {
+          queuedLines.push(line);
+          return true;
+        }
+        return stdinTarget.writeStdin(line);
       },
-    });
-
-    rpcClient = new JsonRpcStdioClient({
-      writeLine: (line) => proc.writeStdin(line),
       ...(request.maxOutputBytes !== undefined ? { maxRawLogBytes: request.maxOutputBytes } : {}),
+      ...(cfg.maxLineBytes !== undefined ? { maxLineBytes: cfg.maxLineBytes } : {}),
       onNotification: async (method, params) => {
         if (method !== 'session/update') return;
         const translated = translateAcpSessionUpdate(params, nextSeq);
         if (translated.assistantTextDelta !== undefined) {
-          outputChunks.push(translated.assistantTextDelta);
+          appendOutput(translated.assistantTextDelta);
         }
         for (const ev of translated.events) {
           await emitEvent(ev);
@@ -185,6 +228,35 @@ export class AcpCliHarness implements CliHarnessDriver {
       },
     });
 
+    let proc: RunnerSessionProcess;
+    try {
+      proc = await this.runner.spawnInSession({
+        ...(request.tenantId !== undefined ? { tenantId: request.tenantId } : {}),
+        sessionId: request.sessionId,
+        claimEpoch: request.claimEpoch,
+        command: cfg.command,
+        args: [...(cfg.args ?? [])],
+        ...(Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
+        timeoutMs: Math.max(request.timeoutMs + cancelGraceMs + 1_000, 5_000),
+        ...(request.maxOutputBytes !== undefined ? { maxOutputBytes: request.maxOutputBytes } : {}),
+        onStdout: (chunk) => {
+          rpcClient.feedStdout(chunk);
+        },
+      });
+    } catch (err) {
+      rpcClient.close('ACP process did not start');
+      throw err;
+    }
+    stdinTarget = proc;
+    for (const line of queuedLines.splice(0)) proc.writeStdin(line);
+
+    // Set once the process has exited: kill() then is skipped, since the runner kills by pid (or
+    // process group) and the pid may already belong to another process.
+    let procExited = false;
+    const killIfRunning = (): void => {
+      if (!procExited) proc.kill();
+    };
+
     let cancelRequested = false;
     const cancelAndStop = async (reason: 'aborted' | 'timed_out'): Promise<void> => {
       if (cancelRequested) return;
@@ -195,8 +267,8 @@ export class AcpCliHarness implements CliHarnessDriver {
         rpcClient.sendNotification('session/cancel', { sessionId: activeAcpSessionId });
       }
       rpcClient.close(reason === 'aborted' ? 'Run aborted' : 'Run timed out');
-      await Promise.race([proc.done.catch(() => undefined), waitMs(cancelGraceMs)]);
-      proc.kill();
+      await settledWithin(proc.done, cancelGraceMs);
+      killIfRunning();
     };
 
     const onAbort = (): void => {
@@ -211,8 +283,14 @@ export class AcpCliHarness implements CliHarnessDriver {
 
     // Ensure unexpected early process exit wakes pending RPC calls promptly.
     void proc.done.then(
-      () => rpcClient.close('ACP process exited'),
-      (err: unknown) => rpcClient.close(err instanceof Error ? err.message : String(err))
+      () => {
+        procExited = true;
+        rpcClient.close('ACP process exited');
+      },
+      (err: unknown) => {
+        procExited = true;
+        rpcClient.close(err instanceof Error ? err.message : String(err));
+      }
     );
 
     let effectiveModel = request.model;
@@ -306,7 +384,7 @@ export class AcpCliHarness implements CliHarnessDriver {
           effectiveModel = promptRes.modelId;
         }
         if (typeof promptRes.output === 'string' && outputChunks.length === 0) {
-          outputChunks.push(promptRes.output);
+          appendOutput(promptRes.output);
         }
         const usage =
           promptRes.usage && typeof promptRes.usage === 'object' && !Array.isArray(promptRes.usage)
@@ -329,13 +407,11 @@ export class AcpCliHarness implements CliHarnessDriver {
       }
 
       proc.endStdin();
-      const execRes = await Promise.race([
-        proc.done,
-        waitMs(cancelGraceMs).then(() => {
-          proc.kill();
-          return proc.done;
-        }),
-      ]);
+      // Give the agent cancelGraceMs to exit on its own; the grace timer is cleared when it does,
+      // so no kill() reaches a process that is already gone.
+      await settledWithin(proc.done, cancelGraceMs);
+      killIfRunning();
+      const execRes = await proc.done;
       rpcClient.flushBuffer();
       await rpcClient.drainNotifications();
 
@@ -345,7 +421,7 @@ export class AcpCliHarness implements CliHarnessDriver {
         adapter: request.adapter,
         adapterVersion,
         ...(effectiveModel !== undefined ? { effectiveModel } : {}),
-        streamStatus: raw.truncated || execRes.stdoutTruncated ? 'truncated' : 'complete',
+        streamStatus: streamStatusOf(raw.truncated, execRes.stdoutTruncated),
         exitCode: execRes.exitCode ?? 0,
         output: outputChunks.join(''),
         ...(raw.text.length > 0 ? { rawStreamLog: raw.text } : {}),
@@ -356,7 +432,7 @@ export class AcpCliHarness implements CliHarnessDriver {
         throw err;
       }
       proc.endStdin();
-      proc.kill();
+      killIfRunning();
       const execRes = await proc.done.catch(() => ({
         exitCode: null,
         stdout: '',
@@ -374,7 +450,7 @@ export class AcpCliHarness implements CliHarnessDriver {
           adapter: request.adapter,
           adapterVersion,
           ...(effectiveModel !== undefined ? { effectiveModel } : {}),
-          streamStatus: raw.truncated || execRes.stdoutTruncated ? 'truncated' : 'complete',
+          streamStatus: streamStatusOf(raw.truncated, execRes.stdoutTruncated),
           exitCode: null,
           errorCode: 'ABORTED',
           ...(outputChunks.length > 0 ? { output: outputChunks.join('') } : {}),
@@ -388,7 +464,7 @@ export class AcpCliHarness implements CliHarnessDriver {
           adapter: request.adapter,
           adapterVersion,
           ...(effectiveModel !== undefined ? { effectiveModel } : {}),
-          streamStatus: raw.truncated || execRes.stdoutTruncated ? 'truncated' : 'complete',
+          streamStatus: streamStatusOf(raw.truncated, execRes.stdoutTruncated),
           exitCode: null,
           errorCode: CODE_CLI_HARNESS_TIMEOUT,
           ...(outputChunks.length > 0 ? { output: outputChunks.join('') } : {}),
@@ -409,7 +485,7 @@ export class AcpCliHarness implements CliHarnessDriver {
         adapter: request.adapter,
         adapterVersion,
         ...(effectiveModel !== undefined ? { effectiveModel } : {}),
-        streamStatus: raw.truncated || execRes.stdoutTruncated ? 'truncated' : 'complete',
+        streamStatus: streamStatusOf(raw.truncated, execRes.stdoutTruncated),
         exitCode: execRes.exitCode ?? 1,
         output: outputChunks.length > 0 ? outputChunks.join('') : msg,
         errorCode: CODE_CLI_HARNESS_FAILED,

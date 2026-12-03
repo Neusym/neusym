@@ -1,7 +1,7 @@
 import { NOTIFIER_CONTRACT } from '@neusym/contract-notifier';
 import { OPERATIONS_CONTRACT, OPERATIONS_EVENTS, OPERATIONS_PORT } from '@neusym/contract-operations';
 import { SCHEDULER_CONTRACT } from '@neusym/contract-scheduler';
-import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { TASKS_EVENTS, TASKS_POINTS } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_POINTS } from '@neusym/contract-tools';
 import { STORE_SLOT_PORT, type KitDefinition } from '@neusym/sdk';
@@ -17,7 +17,7 @@ export { OPERATION_JOURNAL_KIT } from './constants.js';
 export const operationJournalKit: KitDefinition = {
   manifest: OPERATION_JOURNAL_KIT,
   contracts: {
-    ports: [OPERATIONS_CONTRACT, SECRETS_CONTRACT, TOOLS_CONTRACT, NOTIFIER_CONTRACT, SCHEDULER_CONTRACT],
+    ports: [OPERATIONS_CONTRACT, REDACTOR_CONTRACT, TOOLS_CONTRACT, NOTIFIER_CONTRACT, SCHEDULER_CONTRACT],
     points: [...TASKS_POINTS, ...TOOLS_POINTS],
     events: [...OPERATIONS_EVENTS, ...TASKS_EVENTS],
   },

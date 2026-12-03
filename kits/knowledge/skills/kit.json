@@ -11,7 +11,7 @@
   "optional": [
     "releases@1",
     "runner@1",
-    "secrets@1",
+    "redactor@1",
     "tasks@1",
     "tools@1"
   ],
@@ -70,6 +70,10 @@
       },
       "packages": {
         "type": "array",
+        "x-domainSection": {
+          "section": "skills",
+          "label": "skill package"
+        },
         "default": [],
         "items": {
           "type": "object",
@@ -135,6 +139,10 @@
       "markdownPackages": {
         "description": "Portable SKILL.md documents (YAML frontmatter + Markdown playbook body) parsed and validated at boot.",
         "type": "array",
+        "x-domainSection": {
+          "section": "skills",
+          "part": "markdown"
+        },
         "default": [],
         "items": {
           "type": "string",

@@ -7,3 +7,4 @@ export const TOOL_GATEWAY_KIT: KitManifest = kitJson as KitManifest;
 export const TOOL_CALL_SPAN = 'tool.call';
 
 export const TOOL_EFFECTS: ReadonlySet<string> = new Set(['read', 'draft', 'execute', 'commit']);
+

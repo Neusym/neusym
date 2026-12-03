@@ -56,9 +56,11 @@ export interface PortContract {
    */
   readonly members?: readonly string[];
   /**
-   * The `members` of a driver port that only read (review #5). While a guard is evaluated (Phase 1
-   * is read-only) a kit may call only these; every other method of the facade refuses with
-   * `PHASE1_WRITE_FORBIDDEN`. Without the list, no method may be called during a guard.
+   * The members of the port that only read (review #5): on a driver port, names from `members`; on
+   * a kit port, names of its methods. While a guard is evaluated (Phase 1 is read-only) a kit may
+   * call only these; every other method of the facade refuses with `PHASE1_WRITE_FORBIDDEN`.
+   * Without the list, no method of a driver port may be called during a guard, while every member
+   * of a kit port stays callable.
    */
   readonly readMembers?: readonly string[];
   /**

@@ -21,13 +21,16 @@
       "path": "../../../contracts/runner"
     },
     {
-      "path": "../../../contracts/secrets"
+      "path": "../../../contracts/redactor"
     },
     {
       "path": "../../../contracts/tasks"
     },
     {
       "path": "../../../contracts/tools"
+    },
+    {
+      "path": "../../../libs/workspace-merge"
     },
     {
       "path": "../../../core/testkit"

@@ -25,6 +25,7 @@ Multi-provider proposal-only model driver backed by Vercel AI SDK providers (Ope
 | `providers` | `object` | — | No | — |
 | `modelPricing` | `object` | — | No | — |
 | `timeoutMs` | `integer` | `120000` | No | *(min: 1)* |
+| `maxResponseBytes` | `integer` | `8388608` | No | Largest response body taken from a provider, streamed bodies included *(min: 1024)*. |
 
 ## Profile / Override Binding
 

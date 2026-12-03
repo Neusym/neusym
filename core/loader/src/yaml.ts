@@ -20,11 +20,23 @@
  * - Tabs in indentation
  * - Anchors/aliases (`&`, `*`) and custom tags (`!`)
  * - Duplicate keys within one mapping and prototype-polluting keys (`__proto__`, `constructor`, `prototype`)
- * - Nesting deeper than `MAX_YAML_DEPTH`
+ * - Nesting deeper than `MAX_YAML_DEPTH`, and more than `maxNodes` values (default `MAX_YAML_NODES`)
  */
 
 const MAX_YAML_DEPTH = 64;
-const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+/**
+ * The most values (scalars, sequence items, mapping entries) one document may hold. No config comes
+ * near it; a file that does is refused before building it all.
+ */
+export const MAX_YAML_NODES = 1_000_000;
+
+export interface ParseYamlOptions {
+  /** A lower cap on the values the document may hold (default `MAX_YAML_NODES`). */
+  readonly maxNodes?: number;
+}
+/** Keys a config may not use in YAML or JSON (`readConfigFile`): merged into objects, they could reach a prototype. */
+export const FORBIDDEN_CONFIG_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_KEYS = FORBIDDEN_CONFIG_KEYS;
 
 interface SourceLine {
   readonly lineNo: number;
@@ -38,41 +50,63 @@ function yamlError(fileLabel: string | undefined, lineNo: number, message: strin
   return new Error(`${prefix}: ${message}`);
 }
 
-function stripInlineComment(raw: string): string {
-  let inSingle = false;
-  let inDouble = false;
-  let escaped = false;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i]!;
-    if (inDouble) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inDouble = false;
+/**
+ * Whether a quote at `text[i]` starts a quoted scalar. It does only where a scalar may start: at the
+ * start of the text, or after whitespace or a flow indicator that follows the start, a value or
+ * sequence indicator (`:`, `-`, `?`), a comma or an opening bracket. Anywhere else (`it's`, `a 'b'`) it
+ * is a character of a plain scalar, and must not hide a comment, a key's colon or a bracket after it.
+ */
+function quoteOpensAt(text: string, i: number): boolean {
+  let j = i - 1;
+  if (j >= 0 && !' \t[{,:'.includes(text[j]!)) return false;
+  while (j >= 0 && (text[j] === ' ' || text[j] === '\t')) j--;
+  return j < 0 || '-?:[{,'.includes(text[j]!);
+}
+
+/**
+ * Reads YAML text line by line outside block scalars: drops each line's comment and counts open flow
+ * brackets, carrying a quoted scalar that is still open from one line to the next (a flow collection
+ * may span lines, and so may a quoted scalar inside it).
+ */
+class LineScanner {
+  private quote: '"' | "'" | undefined;
+  private escaped = false;
+  /** Open `[`/`{` minus closed `]`/`}`, outside quotes, over every line taken so far. */
+  balance = 0;
+
+  /** `line` without its comment (and trailing whitespace). */
+  take(line: string): string {
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]!;
+      if (this.quote === '"') {
+        if (this.escaped) this.escaped = false;
+        else if (ch === '\\') this.escaped = true;
+        else if (ch === '"') this.quote = undefined;
+        continue;
       }
-      continue;
-    }
-    if (inSingle) {
-      if (ch === "'") {
-        if (raw[i + 1] === "'") {
-          i++;
-        } else {
-          inSingle = false;
+      if (this.quote === "'") {
+        if (ch === "'") {
+          if (line[i + 1] === "'") i++;
+          else this.quote = undefined;
         }
+        continue;
       }
-      continue;
+      if ((ch === '"' || ch === "'") && quoteOpensAt(line, i)) {
+        this.quote = ch;
+      } else if (ch === '#' && (i === 0 || line[i - 1] === ' ' || line[i - 1] === '\t')) {
+        return line.slice(0, i).trimEnd();
+      } else if (ch === '[' || ch === '{') {
+        this.balance++;
+      } else if (ch === ']' || ch === '}') {
+        this.balance--;
+      }
     }
-    if (ch === '"') {
-      inDouble = true;
-    } else if (ch === "'") {
-      inSingle = true;
-    } else if (ch === '#' && (i === 0 || raw[i - 1] === ' ' || raw[i - 1] === '\t')) {
-      return raw.slice(0, i).trimEnd();
-    }
+    return line.trimEnd();
   }
-  return raw.trimEnd();
+}
+
+function stripInlineComment(raw: string): string {
+  return new LineScanner().take(raw);
 }
 
 function unescapeDoubleQuoted(inner: string, fileLabel: string | undefined, lineNo: number): string {
@@ -158,8 +192,8 @@ function findMappingColon(text: string): number {
       }
       continue;
     }
-    if (ch === '"') inDouble = true;
-    else if (ch === "'") inSingle = true;
+    if (ch === '"' && quoteOpensAt(text, i)) inDouble = true;
+    else if (ch === "'" && quoteOpensAt(text, i)) inSingle = true;
     else if (ch === '[' || ch === '{') flowDepth++;
     else if (ch === ']' || ch === '}') flowDepth = Math.max(0, flowDepth - 1);
     else if (ch === ':' && flowDepth === 0) {
@@ -251,7 +285,9 @@ class FlowParser {
     private readonly src: string,
     private readonly fileLabel: string | undefined,
     private readonly lineNo: number,
-    private readonly baseDepth: number
+    private readonly baseDepth: number,
+    /** Counts one value of the document (and refuses past the cap). */
+    private readonly countNode: (lineNo: number) => void
   ) {}
 
   parse(depth: number): unknown {
@@ -279,6 +315,7 @@ class FlowParser {
     if (this.baseDepth + depth > MAX_YAML_DEPTH) {
       throw yamlError(this.fileLabel, this.lineNo, `YAML nesting exceeds maximum depth (${MAX_YAML_DEPTH}).`);
     }
+    this.countNode(this.lineNo);
     this.skipWs();
     const ch = this.src[this.pos];
     if (ch === '[') return this.parseArray(depth + 1);
@@ -419,34 +456,6 @@ class FlowParser {
   }
 }
 
-function countFlowBalance(text: string): number {
-  let inSingle = false;
-  let inDouble = false;
-  let escaped = false;
-  let balance = 0;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (inDouble) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inDouble = false;
-      continue;
-    }
-    if (inSingle) {
-      if (ch === "'") {
-        if (text[i + 1] === "'") i++;
-        else inSingle = false;
-      }
-      continue;
-    }
-    if (ch === '"') inDouble = true;
-    else if (ch === "'") inSingle = true;
-    else if (ch === '[' || ch === '{') balance++;
-    else if (ch === ']' || ch === '}') balance--;
-  }
-  return balance;
-}
-
 const BLOCK_SCALAR_HEADER_RE = /^([|>])([+-])?$/;
 
 function foldLines(lines: readonly string[]): string {
@@ -475,7 +484,14 @@ function foldLines(lines: readonly string[]): string {
  * Parses a YAML 1.2 data-subset string into plain JavaScript values (objects, arrays, strings,
  * numbers, booleans, null). Throws with line numbers on malformed or unsupported YAML.
  */
-export function parseYaml(source: string, fileLabel?: string): unknown {
+export function parseYaml(source: string, fileLabel?: string, options: ParseYamlOptions = {}): unknown {
+  const maxNodes = options.maxNodes ?? MAX_YAML_NODES;
+  let nodes = 0;
+  const countNode = (lineNo: number): void => {
+    if (++nodes > maxNodes) {
+      throw yamlError(fileLabel, lineNo, `the document holds more than ${maxNodes} values.`);
+    }
+  };
   const normalized = source.replace(/\r\n?/g, '\n');
   const rawLines = normalized.split('\n');
   const lines: SourceLine[] = [];
@@ -571,18 +587,21 @@ export function parseYaml(source: string, fileLabel?: string): unknown {
 
   const readInlineOrFlowValue = (valText: string, lineNo: number, depth: number): unknown => {
     if (valText.startsWith('[') || valText.startsWith('{')) {
-      let combined = valText;
-      let balance = countFlowBalance(combined);
-      while (balance > 0 && idx < lines.length) {
+      // Each further line is read from its source text, with the quote state the previous line left:
+      // inside a quoted scalar, `#` is text and a quote may close; outside, a comment is dropped. One
+      // pass over the lines (counting the brackets afresh for every line made a long flow quadratic).
+      const scanner = new LineScanner();
+      let combined = scanner.take(valText);
+      while (scanner.balance > 0 && idx < lines.length) {
         const nextLine = lines[idx++]!;
-        if (nextLine.text.length === 0) continue;
-        combined += ' ' + nextLine.text;
-        balance = countFlowBalance(combined);
+        const content = scanner.take(nextLine.raw.slice(nextLine.indent));
+        if (content.length === 0) continue;
+        combined += ' ' + content;
       }
-      if (balance !== 0) {
+      if (scanner.balance !== 0) {
         throw yamlError(fileLabel, lineNo, 'unterminated flow collection.');
       }
-      return new FlowParser(combined, fileLabel, lineNo, depth).parse(0);
+      return new FlowParser(combined, fileLabel, lineNo, depth, countNode).parse(0);
     }
     return parseScalar(valText, fileLabel, lineNo);
   };
@@ -622,6 +641,7 @@ export function parseYaml(source: string, fileLabel?: string): unknown {
       }
       if (!isSequenceLine(line.text)) break;
       idx++;
+      countNode(line.lineNo);
       const rest = line.text === '-' ? '' : line.text.slice(2).trimStart();
       if (rest.length === 0) {
         skipIgnorable();
@@ -636,10 +656,13 @@ export function parseYaml(source: string, fileLabel?: string): unknown {
         items.push(readBlockScalar(rest, seqIndent, line.lineNo));
         continue;
       }
+      // Where the item's content starts: `- a: 1` at seqIndent + 2, `-   a: 1` further right. A compact
+      // mapping's next keys, or a nested compact sequence's next items, line up with it.
+      const contentIndent = seqIndent + (line.text.length - rest.length);
       // Compact sequence item: `- key: value` possibly followed by more mapping entries at indent >= itemIndent
       const colon = findMappingColon(rest);
       if (colon >= 0 && !rest.startsWith('{') && !rest.startsWith('[')) {
-        const itemIndent = seqIndent + 2;
+        const itemIndent = contentIndent;
         const obj: Record<string, unknown> = {};
         const key = parseKeyToken(rest.slice(0, colon), fileLabel, line.lineNo);
         const valText = rest.slice(colon + 1).trim();
@@ -649,15 +672,17 @@ export function parseYaml(source: string, fileLabel?: string): unknown {
         continue;
       }
       if (isSequenceLine(rest)) {
-        // Nested compact sequence `- - item`
-        const nestedIndent = seqIndent + 2;
+        // Nested compact sequence `- - item`: the rest of the line is read again as the first item of
+        // a sequence at its own column, in the slot of the line just taken (not inserted after it,
+        // which shifted every later line and made a long run of such items quadratic).
+        const nestedIndent = contentIndent;
         const synthetic: SourceLine = {
           lineNo: line.lineNo,
           raw: ' '.repeat(nestedIndent) + rest,
           indent: nestedIndent,
           text: rest,
         };
-        lines.splice(idx, 0, synthetic);
+        lines[--idx] = synthetic;
         items.push(parseSequence(nestedIndent, depth + 1));
         continue;
       }
@@ -704,6 +729,7 @@ export function parseYaml(source: string, fileLabel?: string): unknown {
         throw yamlError(fileLabel, line.lineNo, `expected "key: value" mapping entry, got "${line.text}".`);
       }
       idx++;
+      countNode(line.lineNo);
       const key = parseKeyToken(line.text.slice(0, colon), fileLabel, line.lineNo);
       if (Object.hasOwn(out, key)) {
         throw yamlError(fileLabel, line.lineNo, `duplicate mapping key "${key}".`);
@@ -737,6 +763,8 @@ export interface ParsedMarkdownDocument {
 
 /**
  * Parses a Markdown document beginning with YAML frontmatter (`---\n...\n---\n`) using `parseYaml`.
+ * The frontmatter ends at the first line that is `---` alone (trailing spaces allowed); a block
+ * scalar's lines are indented, so none of them can end it. Empty frontmatter reads as `{}`.
  */
 export function parseMarkdownFrontmatter(markdown: string, fileLabel?: string): ParsedMarkdownDocument {
   const normalized = markdown.replace(/\r\n?/g, '\n');
@@ -744,21 +772,22 @@ export function parseMarkdownFrontmatter(markdown: string, fileLabel?: string): 
   if (!trimmedStart.startsWith('---\n')) {
     throw new Error(`${fileLabel ?? 'Markdown document'} must begin with YAML frontmatter ("---").`);
   }
-  const closingIdx = trimmedStart.indexOf('\n---', 4);
-  if (closingIdx < 0) {
+  const lines = trimmedStart.slice(4).split('\n');
+  const closing = lines.findIndex((line) => line.trimEnd() === '---');
+  if (closing < 0) {
     throw new Error(`${fileLabel ?? 'Markdown document'} is missing closing YAML frontmatter delimiter ("---").`);
   }
-  const afterDelimiter = trimmedStart.slice(closingIdx + 4);
-  if (afterDelimiter.length > 0 && afterDelimiter[0] !== '\n') {
-    throw new Error(`${fileLabel ?? 'Markdown document'} has invalid closing frontmatter delimiter.`);
+  const yamlLines = lines.slice(0, closing);
+  const parsed = parseYaml(yamlLines.join('\n'), fileLabel);
+  const empty = yamlLines.every((line) => line.trim().length === 0 || line.trimStart().startsWith('#'));
+  if (parsed === null && empty) {
+    return { frontmatter: {}, body: lines.slice(closing + 1).join('\n').trim() };
   }
-  const yamlBlock = trimmedStart.slice(4, closingIdx);
-  const parsed = parseYaml(yamlBlock, fileLabel);
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`${fileLabel ?? 'Markdown document'} YAML frontmatter must be a mapping object.`);
   }
   return {
     frontmatter: parsed as Record<string, unknown>,
-    body: afterDelimiter.trim(),
+    body: lines.slice(closing + 1).join('\n').trim(),
   };
 }

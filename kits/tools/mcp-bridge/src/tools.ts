@@ -17,6 +17,7 @@ import {
   notStarted,
   parseTargetStatePayload,
   probeOutcomeOf,
+  rememberVerifiedPin,
 } from './helpers.js';
 import type { McpBridgeRuntime } from './types.js';
 
@@ -101,7 +102,7 @@ export function registerBridgedTools(rt: McpBridgeRuntime): void {
       );
     }
     if (schemaPinCacheMs > 0) {
-      verifiedPins.set(pinKey, nowMs);
+      rememberVerifiedPin(verifiedPins, pinKey, nowMs, schemaPinCacheMs);
     }
   };
 

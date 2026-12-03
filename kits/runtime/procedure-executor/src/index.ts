@@ -9,9 +9,16 @@ import {
   type ExecutorPort,
   type HarnessStepInput,
 } from '@neusym/contract-executor';
-import { OPERATIONS_CONTRACT, OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
+  CODE_OPERATION_OUTCOME_UNKNOWN,
+  CODE_OPERATION_REJECTED,
+  OPERATIONS_CONTRACT,
+  OPERATIONS_PORT,
+  type OperationsPort,
+} from '@neusym/contract-operations';
+import { REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
+import {
+  CODE_COMPLETION_DENIED,
   TASKS_CONTRACT,
   TASKS_PORT,
   TERMINAL_TASK_STATUSES,
@@ -21,7 +28,14 @@ import {
   type TasksPort,
   type ToolObservation,
 } from '@neusym/contract-tasks';
-import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import {
+  CODE_ACTION_DENIED,
+  CODE_APPROVAL_REQUIRED,
+  CODE_TOOL_EXECUTION_ERROR,
+  TOOLS_CONTRACT,
+  TOOLS_PORT,
+  type ToolsPort,
+} from '@neusym/contract-tools';
 import { stableJson, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
 import {
   CODE_PROCEDURE_INVALID_ARGS,
@@ -52,7 +66,7 @@ export const procedureExecutorKit: KitDefinition = {
       TOOLS_CONTRACT,
       OPERATIONS_CONTRACT,
       ARTIFACTS_CONTRACT,
-      SECRETS_CONTRACT,
+      REDACTOR_CONTRACT,
       EXECUTOR_CONTRACT,
     ],
     points: EXECUTOR_POINTS,
@@ -66,7 +80,7 @@ export const procedureExecutorKit: KitDefinition = {
       const tools = handles.requirePort<ToolsPort>(TOOLS_PORT);
       const operations = handles.getPort<OperationsPort>(OPERATIONS_PORT);
       const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
-      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
 
       // Validate checkpoint executorState before doing anything else.
       const parsedState = parseState(run.checkpoint);
@@ -209,7 +223,7 @@ export const procedureExecutorKit: KitDefinition = {
           return completion.task;
         }
         return tasks.transitionTask(ctx, task.id, 'failed', {
-          haltCode: completion.code ?? 'COMPLETION_DENIED',
+          haltCode: completion.code ?? CODE_COMPLETION_DENIED,
           haltReason: completion.reason ?? 'Completion was refused.',
         });
       };
@@ -229,7 +243,7 @@ export const procedureExecutorKit: KitDefinition = {
           return {
             action: 'return',
             task: await tasks.transitionTask(ctx, task.id, 'failed', {
-              haltCode: op.errorCode ?? 'OPERATION_REJECTED',
+              haltCode: op.errorCode ?? CODE_OPERATION_REJECTED,
               haltReason: op.errorMessage ?? `Journaled operation "${opKey}" was rejected.`,
             }),
           };
@@ -238,7 +252,7 @@ export const procedureExecutorKit: KitDefinition = {
         return {
           action: 'return',
           task: await tasks.transitionTask(ctx, task.id, 'reconciling', {
-            haltCode: op.errorCode ?? 'OPERATION_OUTCOME_UNKNOWN',
+            haltCode: op.errorCode ?? CODE_OPERATION_OUTCOME_UNKNOWN,
             haltReason: op.errorMessage ?? `Operation "${opKey}" is "${op.status}" and awaits reconciliation.`,
           }),
         };
@@ -321,14 +335,14 @@ export const procedureExecutorKit: KitDefinition = {
 
       if (result.status === 'require_approval') {
         return tasks.transitionTask(ctx, task.id, 'halted', {
-          haltCode: result.code ?? 'APPROVAL_REQUIRED',
+          haltCode: result.code ?? CODE_APPROVAL_REQUIRED,
           haltReason: result.reason ?? `Tool "${toolName}" requires approval and opened no wait target.`,
         });
       }
 
       if (result.status === 'denied') {
         return tasks.transitionTask(ctx, task.id, 'halted', {
-          haltCode: result.code ?? 'ACTION_DENIED',
+          haltCode: result.code ?? CODE_ACTION_DENIED,
           haltReason: result.reason ?? `Tool "${toolName}" was denied.`,
         });
       }
@@ -352,7 +366,7 @@ export const procedureExecutorKit: KitDefinition = {
           const op = await operations.getByOpKey(ctx, opKey);
           if (op?.status === 'UNKNOWN' || op?.status === 'PREPARED') {
             return tasks.transitionTask(ctx, task.id, 'reconciling', {
-              haltCode: result.code ?? op.errorCode ?? 'OPERATION_OUTCOME_UNKNOWN',
+              haltCode: result.code ?? op.errorCode ?? CODE_OPERATION_OUTCOME_UNKNOWN,
               haltReason: result.reason ?? op.errorMessage ?? `Operation "${opKey}" ended in "${op.status}".`,
             });
           }
@@ -361,7 +375,7 @@ export const procedureExecutorKit: KitDefinition = {
           }
         }
         return tasks.transitionTask(ctx, task.id, 'failed', {
-          haltCode: result.code ?? 'TOOL_EXECUTION_ERROR',
+          haltCode: result.code ?? CODE_TOOL_EXECUTION_ERROR,
           haltReason: result.reason ?? `Tool "${toolName}" failed.`,
         });
       }

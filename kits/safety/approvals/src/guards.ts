@@ -1,6 +1,6 @@
 import { approvalParamsHash, type ApprovalRecord } from '@neusym/contract-approvals';
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
-import type { ActionAuthorizeInput } from '@neusym/contract-tools';
+import { CODE_APPROVAL_REQUIRED, type ActionAuthorizeInput } from '@neusym/contract-tools';
 import type { KitInstance } from '@neusym/sdk';
 import { APPROVALS_COLLECTION } from './constants.js';
 import type { ApprovalsRuntime } from './types.js';
@@ -27,7 +27,9 @@ export function createApprovalsGuards(rt: ApprovalsRuntime): NonNullable<KitInst
         if ((a.effect ?? 'commit') !== proposal.effect) return false;
         if (a.goalId !== undefined && a.goalId !== proposal.goalId) return false;
         if (a.opKey !== undefined && a.opKey !== proposal.opKey) return false;
-        if (a.requestedBy !== undefined && ctx.actorId !== undefined && a.requestedBy !== ctx.actorId) return false;
+        // A call with no actor is not the requester's: like the grant it pairs with, an approval
+        // asked for by one actor answers only that actor's calls.
+        if (a.requestedBy !== undefined && a.requestedBy !== ctx.actorId) return false;
         // review #58: an approval asked for one task's call is never spent by another task.
         if (a.taskId !== undefined && a.taskId !== ctx.taskId) return false;
         return true;
@@ -149,7 +151,7 @@ export function createApprovalsGuards(rt: ApprovalsRuntime): NonNullable<KitInst
       if (proposal.effect === 'commit') {
         return {
           decision: 'require_approval',
-          code: 'APPROVAL_REQUIRED',
+          code: CODE_APPROVAL_REQUIRED,
           reason: `Commit action "${proposal.toolName}" requires explicit human approval.`,
         };
       }

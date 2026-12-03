@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { Key } from '../src/keys.js';
+import type { Key } from '@neusym/lib-tui-primitives';
 import { EVENT_RING, type Effect, type Model, type Msg } from '../src/model.js';
 import { agentChoices, editText, filterCommands, onKey, update, type Update } from '../src/update.js';
 import { APPROVALS, ENVS, NOW, OPERATIONS, loaded } from './fixtures.js';

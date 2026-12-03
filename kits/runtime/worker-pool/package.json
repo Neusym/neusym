@@ -11,11 +11,12 @@
     },
     "./kit.json": "./kit.json"
   },
-  "description": "Durable queued-task runner (workers@1) with per-role queues, priorities, tenant-fair leasing, and graceful drain.",
+  "description": "Durable queued-task runner (workers@1) with per-role queues, priorities, tenant-fair leasing, and graceful drain; also runs the jobs kits defer out of their event handlers (jobs@1).",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-jobs": "^0.1.0",
     "@neusym/contract-queue": "^0.1.0",
-    "@neusym/contract-secrets": "^0.1.0",
+    "@neusym/contract-redactor": "^0.1.0",
     "@neusym/contract-tasks": "^0.1.0",
     "@neusym/contract-workers": "^0.1.0"
   },

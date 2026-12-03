@@ -18,6 +18,9 @@
       "path": "../../core/operator"
     },
     {
+      "path": "../../libs/server-protocol"
+    },
+    {
       "path": "../../contracts/levels"
     },
     {

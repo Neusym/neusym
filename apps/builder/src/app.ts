@@ -9,7 +9,7 @@ import {
   type ColorDepth,
   type Screen,
   type TerminalIo,
-} from '@neusym/tui';
+} from '@neusym/lib-tui-primitives';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BuilderAgent } from './agent.js';

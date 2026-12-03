@@ -1,4 +1,4 @@
-import type { AgentDefRow, ApprovalRow, OperationRow, ReleaseRow, TaskRow } from '../src/client.js';
+import type { AgentDefRow, ApprovalRow, OperationRow, ReleaseRow, TaskRow } from '@neusym/lib-server-protocol';
 import { initialModel, type Environment, type Model } from '../src/model.js';
 
 export const NOW = Date.parse('2026-11-30T12:00:00Z');

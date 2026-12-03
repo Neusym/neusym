@@ -14,7 +14,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | **Minimum Level** | `draft` |
 | **Provides Ports** | `executor@1` |
 | **Requires Ports** | `cli-harness@1`, `runner@1`, `tasks@1`, `artifacts@1` |
-| **Optional Ports** | `blackboard@1`, `budget@1`, `secrets@1` |
+| **Optional Ports** | `blackboard@1`, `budget@1`, `redactor@1` |
 | **Required Capabilities** | `runner@1`: `sessions` |
 
 ## Extension Points
@@ -45,7 +45,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | `watchdogIntervalMs` | `integer` | `5000` | No | How often in milliseconds a running CLI agent is checked against kill switch, budget limits, and run claim epoch. *(min: 10)* |
 | `sessionTtlMs` | `integer` | `3600000` | No | Session time-to-live in milliseconds passed to runner.openSession. *(min: 1000)* |
 | `defaultSession` | `object` | — | No | Fallback session source when a task does not specify procedureInput.session. |
-| `billingMode` | `"local"` \| `"external-proxy"` | `"local"` | No | Controls whether usage observations charge the local budget kit ('local') or delegate billing to an external proxy ('external-proxy'). |
+| `billingMode` | `"local"` \| `"external-proxy"` | `"local"` | No | Controls whether usage observations charge the local budget kit ('local', where the step guard also reserves what the budget scope has left for the run until its usage settles) or delegate billing, and per-call reservations, to an external proxy ('external-proxy'). |
 | `relaySocketPath` | `string` | — | No | Optional host Unix relay socket path forwarded to runner.openSession. *(minLength: 1)* |
 | `maxRawStreamBytes` | `integer` | `1048576` | No | Maximum raw stream log bytes saved as a data artifact (0 disables saving raw stream). *(min: 0)* |
 | `maxTokenRequeues` | `integer` | `10` | No | Consecutive transient step refusals (TOKENS_RESERVED, GUARD_COMMIT_CONFLICT) allowed before halting with REQUEUE_LIMIT_EXCEEDED. *(min: 0)* |

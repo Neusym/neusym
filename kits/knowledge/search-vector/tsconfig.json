@@ -18,6 +18,9 @@
       "path": "../../../contracts/ingestion"
     },
     {
+      "path": "../../../contracts/jobs"
+    },
+    {
       "path": "../../../contracts/lineage"
     },
     {

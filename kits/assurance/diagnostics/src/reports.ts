@@ -6,6 +6,7 @@ import {
   type ReportRow,
 } from '@neusym/contract-diagnostics';
 import { HALT_LOOP_DETECTED, HALT_MAX_STEPS_EXCEEDED } from '@neusym/contract-executor';
+import { CODE_UNKNOWN_TOOL } from '@neusym/contract-tools';
 import type { RuntimeContext } from '@neusym/sdk';
 import {
   DEFECT_REPORT_PAGE,
@@ -126,7 +127,7 @@ export const report = async (
             let gapCalls = 0;
             for (const [code, n] of Object.entries(stats.outcomes)) {
               if (
-                code === 'UNKNOWN_TOOL' ||
+                code === CODE_UNKNOWN_TOOL ||
                 code === 'TOOL_NOT_IN_ALLOWLIST' ||
                 code === 'TOOL_NOT_REGISTERED' ||
                 code === 'TOOL_DISABLED' ||
@@ -155,7 +156,7 @@ export const report = async (
           for (const stats of Object.values(run.refusedBy ?? {})) {
             for (const [code, n] of Object.entries(stats.codes)) {
               if (
-                code === 'UNKNOWN_TOOL' ||
+                code === CODE_UNKNOWN_TOOL ||
                 code === 'TOOL_NOT_IN_ALLOWLIST' ||
                 code === HALT_LOOP_DETECTED ||
                 code === 'CONVERGENCE_STALLED' ||

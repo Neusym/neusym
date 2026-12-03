@@ -11,6 +11,7 @@
     "@neusym/contract-search-index": "^0.1.0",
     "@neusym/contract-ingestion": "^0.1.0",
     "@neusym/contract-lineage": "^0.1.0",
+    "@neusym/contract-jobs": "^0.1.0",
     "@neusym/contract-memory": "^0.1.0",
     "@neusym/contract-retrieval": "^0.1.0",
     "@neusym/contract-scopes": "^0.1.0",

@@ -14,7 +14,7 @@ Run and session diagnostics projection (`diagnostics@1`), structured failure/ref
 | **Minimum Level** | `review` |
 | **Provides Ports** | `diagnostics@1` |
 | **Requires Ports** | — |
-| **Optional Ports** | `secrets@1` |
+| **Optional Ports** | `redactor@1` |
 
 ## Events
 

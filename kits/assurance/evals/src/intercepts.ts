@@ -1,6 +1,10 @@
 import type { EvalCase, RecordedToolCall } from '@neusym/contract-evals';
-import { CODE_EVAL_SHADOW_SIDE_EFFECT_BLOCKED as CODE_SHADOW_SIDE_EFFECT_BLOCKED } from '@neusym/contract-evals';
-import type { ActionExecuteInput, ActionExecuteOutput } from '@neusym/contract-tools';
+import {
+  CODE_SHADOW_SIDE_EFFECT_BLOCKED,
+  CODE_TOOL_EXECUTION_ERROR,
+  type ActionExecuteInput,
+  type ActionExecuteOutput,
+} from '@neusym/contract-tools';
 import { captureAllows, captureOf, stableJson, type KitInstance } from '@neusym/sdk';
 import { BINDINGS, CASES, MAX_CAS_ATTEMPTS } from './constants.js';
 import { codedError, isCasConflict } from './helpers.js';
@@ -41,7 +45,7 @@ export function createEvalsIntercepts(rt: EvalsRuntime): NonNullable<KitInstance
         await safeRecord(async () => {
           const args = redactValue(rt, ctx, input.args);
           const reason = redact(rt, ctx, err instanceof Error ? err.message : String(err));
-          const seen = await asModelSees(rt, ctx, input, { status: 'error', code: 'TOOL_EXECUTION_ERROR', reason, untrusted: true });
+          const seen = await asModelSees(rt, ctx, input, { status: 'error', code: CODE_TOOL_EXECUTION_ERROR, reason, untrusted: true });
           const callIdPatch = input.callId !== undefined ? { callId: input.callId } : {};
           return seen === undefined
             ? { ...callIdPatch, toolName: input.toolName, args, status: 'filtered' }

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_ACTION_EXECUTE, TOOLS_POINTS, type ToolRawResult } from '@neusym/contract-tools';
+import { CODE_SHADOW_SIDE_EFFECT_BLOCKED, POINT_ACTION_EXECUTE, TOOLS_POINTS, type ToolRawResult } from '@neusym/contract-tools';
 import { DIAGNOSTICS_EVENTS, EVENT_FEEDBACK_RECORDED, type FeedbackRecordedPayload } from '@neusym/contract-diagnostics';
 import { buildEvalsContractCases, EVAL_CAPTURE_NOT_ALLOWED, type EvalCompletedPayload, EVALS_PORT, type EvalsPort, type EvalsScriptTurn, EVENT_EVAL_COMPLETED } from '@neusym/contract-evals';
 import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
 import { EXECUTOR_POINTS, POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
-import { CODE_EVAL_SHADOW_SIDE_EFFECT_BLOCKED as CODE_SHADOW_SIDE_EFFECT_BLOCKED } from '@neusym/contract-evals';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
+import { RULES_PORT } from '@neusym/contract-rules';
 import { SKILLS_PORT } from '@neusym/contract-skills';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
@@ -228,8 +228,8 @@ function throwingFilterKit(): KitDefinition {
   };
 }
 
-/** A `secrets@1` stand-in that scrubs one leased value. */
-function fakeSecrets(secret: string): SecretsPort {
+/** A `redactor@1` stand-in that scrubs one leased value. */
+function fakeSecrets(secret: string): RedactorPort {
   const scrub = (text: string) => text.split(secret).join('[REDACTED]');
   const scrubValue = (value: unknown): unknown =>
     typeof value === 'string'
@@ -240,10 +240,7 @@ function fakeSecrets(secret: string): SecretsPort {
           ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubValue(v)]))
           : value;
   return {
-    async registerRef() {},
-    async leaseForTarget() {
-      throw new Error('unused');
-    },
+    warmTenant: async () => {},
     redactText: (_ctx, text) => scrub(text),
     redactValue: <T>(_ctx: RuntimeContext, value: T) => scrubValue(value) as T,
     containsSecret: (_ctx, text) => text.includes(secret),
@@ -494,7 +491,7 @@ describe('@neusym/kit-evals (standalone + evals@1 contract suite)', () => {
     const SECRET = 'sk-live-77';
     const { h, world, evals } = await bootEvals(
       { autoCaptureSuite: 'rated-down' },
-      { stubPorts: { [SECRETS_PORT]: fakeSecrets(SECRET) } }
+      { stubPorts: { [REDACTOR_PORT]: fakeSecrets(SECRET) } }
     );
     const ctx = h.kernel.createContext({ tenantId: 't1' });
     const task = await world.tasksPort.createTask(ctx, {
@@ -694,5 +691,51 @@ describe('@neusym/kit-evals (standalone + evals@1 contract suite)', () => {
     assert.deepEqual(report.target, target);
     assert.deepEqual(overrides, ['triage@v2', undefined], 'applied for the replay, then cleared');
     await h.stop();
+  });
+
+  it('binds every bundle target before each case, clears each kind once, and clears every kind when one fails', async () => {
+    const calls: string[] = [];
+    const port = (kind: string, failClear = false, failBind?: string) => ({
+      async [`setShadow${kind}Override`](_ctx: RuntimeContext, id: string | undefined) {
+        calls.push(`${kind}:${id ?? 'clear'}`);
+        if (id === undefined && failClear) throw Object.assign(new Error(`${kind} clear failed`), { code: 'CLEAR_FAILED' });
+        if (id !== undefined && id === failBind) throw Object.assign(new Error(`${id} not found`), { code: 'TRIAL_TARGET_NOT_FOUND' });
+      },
+    });
+    const bundleTargets = [
+      { kind: 'skill' as const, id: 'refund@v2' },
+      { kind: 'skill' as const, id: 'triage@v2' },
+      { kind: 'rule_table' as const, id: 'wires@v2' },
+    ];
+    const boot = async (skills: object, rules: object) => {
+      const booted = await bootEvals(undefined, { stubPorts: { [SKILLS_PORT]: skills, [RULES_PORT]: rules } });
+      const ctx = booted.h.kernel.createContext({ tenantId: 't1' });
+      for (const n of [1, 2]) {
+        const rec = await booted.record(ctx, `Triage ticket ${n}`, [{ text: `Ticket ${n} triaged` }]);
+        await booted.evals.captureCase(ctx, { suite: 'triage', runId: rec.runId });
+      }
+      booted.world.script([{ text: 'Ticket 1 triaged' }, { text: 'Ticket 2 triaged' }]);
+      return { ...booted, ctx };
+    };
+
+    const ok = await boot(port('Skill'), port('RuleTable'));
+    await ok.evals.runSuite(ok.ctx, 'triage', { bundleTargets });
+    const bindAll = ['Skill:refund@v2', 'Skill:triage@v2', 'RuleTable:wires@v2'];
+    assert.deepEqual(calls, [...bindAll, ...bindAll, 'Skill:clear', 'RuleTable:clear']);
+    await ok.h.stop();
+
+    // A failing clear of one kind still clears the others, and the run reports the failure.
+    calls.length = 0;
+    const badClear = await boot(port('Skill', true), port('RuleTable'));
+    await assert.rejects(badClear.evals.runSuite(badClear.ctx, 'triage', { bundleTargets }), { code: 'CLEAR_FAILED' });
+    assert.deepEqual(calls.slice(-2), ['Skill:clear', 'RuleTable:clear']);
+    await badClear.h.stop();
+
+    // A target that cannot be bound fails the run, and what was bound before it is cleared.
+    calls.length = 0;
+    const badBind = await boot(port('Skill', false, 'triage@v2'), port('RuleTable'));
+    await assert.rejects(badBind.evals.runSuite(badBind.ctx, 'triage', { bundleTargets }), { code: 'TRIAL_TARGET_NOT_FOUND' });
+    assert.deepEqual(calls, ['Skill:refund@v2', 'Skill:triage@v2', 'Skill:clear', 'RuleTable:clear']);
+    await badBind.h.stop();
   });
 });

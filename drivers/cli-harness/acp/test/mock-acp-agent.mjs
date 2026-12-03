@@ -7,6 +7,8 @@ const writeTarget = process.env.MOCK_ACP_WRITE_FILE ?? '';
 const requestPermPath = process.env.MOCK_ACP_PERM_PATH ?? '';
 const requestPermKind = process.env.MOCK_ACP_PERM_KIND ?? 'edit';
 const failPrompt = process.env.MOCK_ACP_FAIL_PROMPT === '1';
+const bigTextChars = Number.parseInt(process.env.MOCK_ACP_BIG_TEXT_CHARS ?? '0', 10) || 0;
+const garbageLineBytes = Number.parseInt(process.env.MOCK_ACP_GARBAGE_LINE_BYTES ?? '0', 10) || 0;
 
 let cancelled = false;
 let nextReqId = 1000;
@@ -197,11 +199,26 @@ rl.on('line', async (line) => {
           sessionUpdate: 'agent_message_chunk',
           content: {
             type: 'text',
-            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}`,
+            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}; promptChars=${promptText.length}`,
           },
         },
       },
     });
+
+    if (bigTextChars > 0) {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'y'.repeat(bigTextChars) } },
+        },
+      });
+    }
+
+    if (garbageLineBytes > 0) {
+      process.stdout.write(`${'z'.repeat(garbageLineBytes)}\n`);
+    }
 
     send({
       jsonrpc: '2.0',

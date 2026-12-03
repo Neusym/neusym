@@ -30,7 +30,7 @@
       "path": "../cli"
     },
     {
-      "path": "../tui"
+      "path": "../../libs/tui-primitives"
     }
   ],
   "include": [

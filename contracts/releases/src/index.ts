@@ -18,8 +18,6 @@ export const RELEASES_EVENTS: readonly EventContract[] = contractJson.events as 
 
 /** Halt code returned by `harness.step` when a run's pinned release is revoked or incompatible. */
 export const HALT_RELEASE_INCOMPATIBLE = 'RELEASE_INCOMPATIBLE' as const;
-/** Error code thrown in shadow/simulation mode when an unrecorded side-effecting tool executes. */
-export const CODE_SHADOW_SIDE_EFFECT_BLOCKED = 'SHADOW_SIDE_EFFECT_BLOCKED' as const;
 /** Error code thrown when `promote` refuses a candidate whose eval gate failed or is missing. */
 export const CODE_RELEASE_GATE_BLOCKED = 'RELEASE_GATE_BLOCKED' as const;
 export const CODE_EVAL_GATE_REQUIRED = 'EVAL_GATE_REQUIRED' as const;
@@ -28,6 +26,8 @@ export const CODE_EVAL_AGENT_DEF_MISMATCH = 'EVAL_AGENT_DEF_MISMATCH' as const;
 export const CODE_ROLLBACK_TARGET_INELIGIBLE = 'ROLLBACK_TARGET_INELIGIBLE' as const;
 /** Error code thrown when promoting a high-risk canary target before human approval settles. */
 export const CODE_CANARY_APPROVAL_REQUIRED = 'CANARY_APPROVAL_REQUIRED' as const;
+/** A release request refused for its own input (an `abortCanary` with a blank reason). */
+export const CODE_INVALID_RELEASE = 'INVALID_RELEASE' as const;
 /** `abortCanary` for a name that has no release in canary. */
 export const CODE_CANARY_NOT_ACTIVE = 'CANARY_NOT_ACTIVE' as const;
 /**

@@ -24,7 +24,16 @@ export const TOOLS_CONTRACT: PortContract = {
 
 /** Two-phase authorization guards before any tool runs; run by the `tools@1` provider. */
 export const POINT_ACTION_AUTHORIZE = 'action.authorize' as const;
-/** Ordered intercepts wrapping an authorized tool's execution; run by the `tools@1` provider. */
+/**
+ * Ordered intercepts wrapping an authorized tool's execution; run by the `tools@1` provider. Its
+ * phases run outermost first, each stage calling the next: `observe` (sees what the rest of the chain
+ * returned, as a recorder does), `replay` (answers a call from a recording instead of the tool),
+ * `mode-gate` (answers or refuses a side effect outside live mode: a shadow gate, a simulation dry
+ * run), `journal` (write-ahead journaling of live writes), `resilience` (retries, circuit breaker).
+ * Each concern has its own phase, so the order between them never rests on kit ids. Whatever no
+ * stage answered reaches the provider's own end of the chain, which still refuses a non-read call
+ * outside live mode.
+ */
 export const POINT_ACTION_EXECUTE = 'action.execute' as const;
 
 /**
@@ -35,6 +44,15 @@ export const POINT_ACTION_EXECUTE = 'action.execute' as const;
  */
 export const ACTION_OUTCOME_NOT_STARTED = 'not_started' as const;
 
+/**
+ * A `draft`, `execute` or `commit` call refused in `shadow` or `simulation` mode because it would
+ * reach the live tool: outside live work only a `read` does. Every stage that refuses one uses this
+ * code, so the refusal reads the same whichever stops the call: evals' replay (a call no recording
+ * answers), release-manager's shadow gate, operation-journal before journaling, and the `tools@1`
+ * provider at the end of the chain.
+ */
+export const CODE_SHADOW_SIDE_EFFECT_BLOCKED = 'SHADOW_SIDE_EFFECT_BLOCKED' as const;
+
 /** Whether an error thrown through `action.execute` says the call never started (`ACTION_OUTCOME_NOT_STARTED`). */
 export function isActionNotStarted(err: unknown): boolean {
   return (
@@ -44,6 +62,32 @@ export function isActionNotStarted(err: unknown): boolean {
   );
 }
 export const EVENT_ACTION_COMPLETED = 'action.completed' as const;
+
+/** A call no registered tool answers to. */
+export const CODE_UNKNOWN_TOOL = 'UNKNOWN_TOOL' as const;
+/** Arguments that do not match the tool's input schema (or could not be parsed). */
+export const CODE_INVALID_TOOL_ARGS = 'INVALID_TOOL_ARGS' as const;
+/** An `action.authorize` denial whose guard named no code of its own. */
+export const CODE_ACTION_DENIED = 'ACTION_DENIED' as const;
+/**
+ * A call an `action.authorize` guard sent for a person's approval (`require_approval`) when it named
+ * no code of its own; the approvals guard answers with it too.
+ */
+export const CODE_APPROVAL_REQUIRED = 'APPROVAL_REQUIRED' as const;
+/** A tool that threw an error carrying no code of its own. */
+export const CODE_TOOL_EXECUTION_ERROR = 'TOOL_EXECUTION_ERROR' as const;
+/** The state a write would change could not be read, so the call is not authorized against it. */
+export const CODE_TARGET_STATE_UNREADABLE = 'TARGET_STATE_UNREADABLE' as const;
+/** An `action.execute` stage changed the authorized arguments: refused before the tool ran. */
+export const CODE_ACTION_ARGS_CHANGED = 'ACTION_ARGS_CHANGED' as const;
+/** A result that breaks the tool's data contract: not an object with a `data` object, a required field missing, a malformed wait target. */
+export const CODE_CONTRACT_BREAKING_PAYLOAD = 'CONTRACT_BREAKING_PAYLOAD' as const;
+/** A result of a tool with a freshness contract (`maxAgeMs`) that carries no `fetchedAtMs`. */
+export const CODE_MISSING_FETCH_TIMESTAMP = 'MISSING_FETCH_TIMESTAMP' as const;
+/** A result whose `fetchedAtMs` lies further ahead than the clock-skew tolerance. */
+export const CODE_FUTURE_FETCH_TIMESTAMP = 'FUTURE_FETCH_TIMESTAMP' as const;
+/** A result older than the tool's `maxAgeMs`. */
+export const CODE_STALE_CONNECTOR_PAYLOAD = 'STALE_CONNECTOR_PAYLOAD' as const;
 
 /** Quarantine code when an allowlisted declassifying tool's output violates its bounded `outputSchema` or content bounds. */
 export const CODE_DECLASSIFICATION_SCHEMA_FAILED = 'DECLASSIFICATION_SCHEMA_FAILED' as const;
@@ -67,6 +111,11 @@ export const CODE_TARGET_STATE_ARGS_REDACTED = 'TARGET_STATE_ARGS_REDACTED' as c
 export const CODE_OPERATION_PROBE_DENIED = 'OPERATION_PROBE_DENIED' as const;
 /** An `execute`/`commit` call that lacks one of its tool's `opKeyFields`, so it has no business key. */
 export const CODE_OP_KEY_FIELD_MISSING = 'OP_KEY_FIELD_MISSING' as const;
+/**
+ * `ToolsPort.registerTool` with a name already registered in this process, whoever registered it
+ * (the kit holding it included). The message names who holds it.
+ */
+export const CODE_TOOL_ALREADY_REGISTERED = 'TOOL_ALREADY_REGISTERED' as const;
 /** Prefix of the operation keys the gateway makes up for a write that has neither an `opKey` nor `opKeyFields`. */
 export const AUTO_OP_KEY_PREFIX = 'auto:' as const;
 
@@ -459,6 +508,12 @@ export type ToolDescriptor = Readonly<Omit<ToolDefinition, 'execute' | 'readTarg
   readonly bindsTargetState?: boolean;
   /** True when the tool implements `probeOperation` for autonomous `UNKNOWN` reconciliation. */
   readonly supportsProbe?: boolean;
+  /**
+   * The kit that registered the tool, whose code runs when it is invoked, as the kernel named it to
+   * the provider (`handles.callerKitId()`); absent when the host registered it. Never taken from the
+   * definition.
+   */
+  readonly registeredBy?: string;
 };
 
 export interface ToolInvocationRequest {
@@ -552,7 +607,10 @@ export interface ActionCompletedPayload {
 
 export interface ToolsPort {
   /**
-   * Throws on a malformed definition (unknown `effect`, bad schema) and on a name already registered.
+   * Throws on a malformed definition (unknown `effect`, bad schema) and on a name already registered
+   * (`TOOL_ALREADY_REGISTERED`, naming who holds it): a name is held for the process by whoever
+   * registered it first, kit or host, and no one registers it again, its holder included. Records the
+   * kit registering the tool, as the kernel names it, as the descriptor's `registeredBy`.
    *
    * @hostSetup Tools are platform-wide: the host registers them while it wires the workspace.
    */
@@ -703,7 +761,7 @@ export function buildToolsContractCases(
           });
           const missingTs = await tools.invoke(ctx, { toolName: 'fresh_check', args: {} });
           assert.equal(missingTs.status, 'quarantined');
-          assert.equal(missingTs.code, 'MISSING_FETCH_TIMESTAMP');
+          assert.equal(missingTs.code, CODE_MISSING_FETCH_TIMESTAMP);
 
           // contract review #25: an old payload and one missing a required field are quarantined too,
           // while a fresh, complete one passes (so both refusals are down to what they check).
@@ -722,10 +780,10 @@ export function buildToolsContractCases(
           assert.equal((await tools.invoke(ctx, { toolName: 'fresh_ok', args: {} })).status, 'ok');
           const old = await tools.invoke(ctx, { toolName: 'too_old', args: {} });
           assert.equal(old.status, 'quarantined');
-          assert.equal(old.code, 'STALE_CONNECTOR_PAYLOAD');
+          assert.equal(old.code, CODE_STALE_CONNECTOR_PAYLOAD);
           const incomplete = await tools.invoke(ctx, { toolName: 'no_status', args: {} });
           assert.equal(incomplete.status, 'quarantined');
-          assert.equal(incomplete.code, 'CONTRACT_BREAKING_PAYLOAD');
+          assert.equal(incomplete.code, CODE_CONTRACT_BREAKING_PAYLOAD);
         }),
     },
     {

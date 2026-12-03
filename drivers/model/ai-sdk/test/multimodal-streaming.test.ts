@@ -178,4 +178,41 @@ describe('@neusym/driver-model-ai-sdk multimodal and streaming (R1-5A)', () => {
         err.usage?.outputTokens === 5
     );
   });
+
+  it('cancels the provider stream when it stops reading early on an error part', async () => {
+    let cancelled = false;
+    const model = createAiSdkModel({
+      defaultModel: 'anthropic/claude-sonnet-4',
+      resolveModel: (): LanguageModelV4 => ({
+        specificationVersion: 'v4',
+        provider: 'anthropic',
+        modelId: 'claude-sonnet-4',
+        supportedUrls: {},
+        doGenerate: async () => {
+          throw new Error('not used');
+        },
+        doStream: async () => {
+          let sent = 0;
+          return {
+            stream: new ReadableStream<LanguageModelV4StreamPart>({
+              pull(controller) {
+                sent++;
+                if (sent === 1) controller.enqueue({ type: 'text-delta', id: 't1', delta: 'partial' });
+                else if (sent === 2) controller.enqueue({ type: 'error', error: new Error('overloaded') });
+                else controller.enqueue({ type: 'text-delta', id: 't1', delta: 'more' });
+              },
+              cancel() {
+                cancelled = true;
+              },
+            }),
+          };
+        },
+      }),
+    });
+    await assert.rejects(
+      () => model.propose({ messages: [{ role: 'user', content: 'hi' }], onStreamChunk: () => {} }, makeCtx()),
+      (err: unknown) => isModelError(err) && /overloaded/.test(err.message)
+    );
+    assert.equal(cancelled, true, 'the provider stream was left open');
+  });
 });

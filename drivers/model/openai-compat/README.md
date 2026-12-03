@@ -29,6 +29,8 @@ OpenAI-compatible client (OpenAI, OpenRouter, LiteLLM, Portkey, Bifrost, Ollama,
 | `modelPricing` | `object` | — | No | — |
 | `defaultHeaders` | `object` | — | No | — |
 | `timeoutMs` | `integer` | `120000` | No | *(min: 1)* |
+| `streamIdleTimeoutMs` | `integer` | `timeoutMs` | No | For a streamed answer, once its headers are in: the longest gap between two chunks. The stream as a whole is limited by `maxStreamMs` instead of `timeoutMs` *(min: 1)*. |
+| `maxStreamMs` | `integer` | `1800000` | No | The longest a streamed answer may run *(min: 1000)*. |
 | `maxResponseBytes` | `integer` | `8388608` | No | *(min: 1024)* |
 | `allowInsecureHttp` | `boolean` | `false` | No | — |
 | `forwardRunIdentity` | `boolean` | `false` | No | — |

@@ -17,8 +17,9 @@
     "@neusym/contract-artifacts": "^0.1.0",
     "@neusym/contract-blobs": "^0.1.0",
     "@neusym/contract-runner": "^0.1.0",
-    "@neusym/contract-secrets": "^0.1.0",
-    "@neusym/contract-tools": "^0.1.0"
+    "@neusym/contract-redactor": "^0.1.0",
+    "@neusym/contract-tools": "^0.1.0",
+    "@neusym/lib-workspace-merge": "^0.1.0"
   },
   "devDependencies": {
     "@neusym/contract-goals": "^0.1.0",

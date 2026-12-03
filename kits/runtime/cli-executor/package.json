@@ -21,8 +21,10 @@
     "@neusym/contract-executor": "^0.1.0",
     "@neusym/contract-releases": "^0.1.0",
     "@neusym/contract-runner": "^0.1.0",
-    "@neusym/contract-secrets": "^0.1.0",
-    "@neusym/contract-tasks": "^0.1.0"
+    "@neusym/contract-redactor": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0",
+    "@neusym/lib-kit-helpers": "^0.1.0",
+    "@neusym/lib-workspace-merge": "^0.1.0"
   },
   "devDependencies": {
     "@neusym/testkit": "^0.1.0",

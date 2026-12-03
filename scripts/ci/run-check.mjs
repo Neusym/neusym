@@ -3,7 +3,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkSourceFile, parseForbiddenGlobals } from './source-scan.mjs';
-import { checkKitLayout } from './kit-layout.mjs';
+import { checkFileLines, checkKitLayout } from './kit-layout.mjs';
+import { portMethodsWithoutContext } from './port-methods.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const errors = [];
@@ -45,6 +46,9 @@ function validateSchema(schema, value, filePath, ptr = '$') {
     if (schema.minLength !== undefined && value.length < schema.minLength) {
       fail(`${filePath} (${ptr}): length ${value.length} < minLength ${schema.minLength}`);
     }
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) {
+      fail(`${filePath} (${ptr}): length ${value.length} > maxLength ${schema.maxLength}`);
+    }
     if (schema.pattern && !new RegExp(schema.pattern).test(value)) {
       fail(`${filePath} (${ptr}): "${value}" does not match pattern ${schema.pattern}`);
     }
@@ -56,6 +60,12 @@ function validateSchema(schema, value, filePath, ptr = '$') {
     if (schema.maximum !== undefined && value > schema.maximum) {
       fail(`${filePath} (${ptr}): ${value} > maximum ${schema.maximum}`);
     }
+  }
+  if (Array.isArray(value) && schema.minItems !== undefined && value.length < schema.minItems) {
+    fail(`${filePath} (${ptr}): ${value.length} items < minItems ${schema.minItems}`);
+  }
+  if (Array.isArray(value) && schema.maxItems !== undefined && value.length > schema.maxItems) {
+    fail(`${filePath} (${ptr}): ${value.length} items > maxItems ${schema.maxItems}`);
   }
   if (Array.isArray(value) && schema.items) {
     for (let i = 0; i < value.length; i++) {
@@ -647,6 +657,22 @@ for (const port of ['store', 'bus', 'vault', 'blobs', 'runner', 'queue', 'search
 }
 
 // Verify allow-list package dependencies
+const boundaryRules = readJson('scripts/boundaries/rules.json');
+// A lib whose layer rule allows no I/O, no clock or randomness and no code loading. Only these may be
+// used by the layers held to the same rules (kits, other pure libs, core/operator); a lib with its own
+// rules.json entry that allows I/O is for drivers and apps.
+const isPureRule = (rule) =>
+  rule.allowNonDeterminism === false &&
+  rule.dynamicImport === false &&
+  rule.allowNetwork === false &&
+  !rule.allowImports.some((p) => p.startsWith('node:') || p === 'declared:deps');
+const pureLibs = new Set(
+  [...allPackages].filter(([, { rel }]) => rel.startsWith('libs/') && isPureRule(matchLayerRule(rel))).map(([name]) => name)
+);
+const libDepProblem = (d) =>
+  d.startsWith('@neusym/lib-') && allPackages.has(d) && !pureLibs.has(d)
+    ? `"${d}" is a lib that does I/O (its rules.json entry allows it); only drivers and apps may depend on it`
+    : undefined;
 for (const [, { rel, pkg }] of allPackages) {
   const deps = Object.keys(pkg.dependencies || {});
   if (rel === 'core/sdk' && deps.length > 0) fail(`core/sdk must have zero dependencies, got: ${deps.join(', ')}`);
@@ -658,20 +684,46 @@ for (const [, { rel, pkg }] of allPackages) {
   }
   if (
     rel === 'core/operator' &&
-    deps.some((d) => !['@neusym/sdk', '@neusym/kernel', '@neusym/loader'].includes(d) && !d.startsWith('@neusym/contract-'))
+    deps.some(
+      (d) =>
+        !['@neusym/sdk', '@neusym/kernel', '@neusym/loader'].includes(d) &&
+        !d.startsWith('@neusym/contract-') &&
+        !pureLibs.has(d)
+    )
   ) {
-    fail(`core/operator may only depend on @neusym/sdk, @neusym/kernel, @neusym/loader and contracts, got: ${deps.join(', ')}`);
+    fail(`core/operator may only depend on @neusym/sdk, @neusym/kernel, @neusym/loader, contracts and libs without I/O, got: ${deps.join(', ')}`);
   }
   if (rel.startsWith('contracts/')) {
     for (const d of deps) {
       if (d !== '@neusym/sdk' && !d.startsWith('@neusym/contract-')) {
-        fail(`${rel} violates allow-list: a contract depends only on @neusym/sdk and other contracts, got "${d}"`);
+        fail(
+          `${rel} violates allow-list: a contract depends only on @neusym/sdk and other contracts, got "${d}"` +
+            (d.startsWith('@neusym/lib-') ? ' (contracts are the vocabulary; a lib builds on a contract, never the other way round)' : '')
+        );
+      }
+    }
+  }
+  // A lib is named after its folder, is no kit, driver or contract, and depends only on the SDK,
+  // contracts (for their types) and other libs without I/O.
+  if (rel.startsWith('libs/')) {
+    const expected = `@neusym/lib-${rel.slice('libs/'.length)}`;
+    if (pkg.name !== expected) fail(`${rel}/package.json name "${pkg.name}" must be "${expected}"`);
+    for (const manifest of ['kit.json', 'driver.json', 'contract.json', 'manifest.json']) {
+      if (existsSync(join(ROOT, rel, manifest))) fail(`${rel} has a ${manifest}: a lib is plain code, never loaded by the loader`);
+    }
+    for (const d of deps) {
+      const problem = libDepProblem(d);
+      if (problem) fail(`${rel} violates allow-list: ${problem}`);
+      else if (d !== '@neusym/sdk' && !d.startsWith('@neusym/contract-') && !d.startsWith('@neusym/lib-')) {
+        fail(`${rel} violates allow-list: a lib depends only on @neusym/sdk, contracts and other libs, got "${d}"`);
       }
     }
   }
   if (rel.startsWith('kits/')) {
     for (const d of deps) {
-      if (d !== '@neusym/sdk' && !d.startsWith('@neusym/contract-')) {
+      const problem = libDepProblem(d);
+      if (problem) fail(`${rel} violates allow-list: ${problem}`);
+      else if (d !== '@neusym/sdk' && !d.startsWith('@neusym/contract-') && !d.startsWith('@neusym/lib-')) {
         fail(`${rel} violates allow-list: forbidden dependency "${d}"`);
       }
     }
@@ -688,75 +740,16 @@ for (const [, { rel, pkg }] of allPackages) {
   }
 }
 
-// Every method of a kit port takes the caller's context first, so it acts for one tenant the kernel
-// vouched for. A method without one says why in its doc comment: `@hostSetup` (the host wires it at
-// boot) or `@platformScope` (it touches no tenant data).
-function portMethodsWithoutContext(source) {
-  const out = [];
-  const head = /export\s+interface\s+(\w+Port)\b[^{]*\{/g;
-  let h;
-  while ((h = head.exec(source)) !== null) {
-    let i = h.index + h[0].length;
-    let depth = 1;
-    let doc = '';
-    while (i < source.length && depth > 0) {
-      const rest = source.slice(i);
-      if (rest.startsWith('/**')) {
-        const end = source.indexOf('*/', i);
-        doc = source.slice(i, end + 2);
-        i = end + 2;
-        continue;
-      }
-      if (rest.startsWith('//')) {
-        i = source.indexOf('\n', i);
-        continue;
-      }
-      const ch = source[i];
-      if (ch === '{') depth++;
-      else if (ch === '}') depth--;
-      if (depth === 1) {
-        const member = /^\s*(?:readonly\s+)?(\w+)\s*(?:<[^>()]*>)?\s*\(/.exec(rest);
-        if (member && /[;{\n]/.test(source[i - 1] ?? '\n')) {
-          // First parameter: up to the first top-level comma or the closing parenthesis.
-          let j = i + member[0].length;
-          let level = 0;
-          let first = '';
-          for (; j < source.length; j++) {
-            const c = source[j];
-            if ('(<[{'.includes(c)) level++;
-            else if (')>]}'.includes(c)) {
-              if (level === 0) break;
-              level--;
-            } else if (c === ',' && level === 0) break;
-            first += c;
-          }
-          if (!/^\s*ctx\s*:\s*RuntimeContext\b/.test(first) && !/@hostSetup|@platformScope/.test(doc)) {
-            out.push(`${h[1]}.${member[1]}`);
-          }
-          doc = '';
-          // Skip to the end of this member.
-          let k = j;
-          let lv = 0;
-          for (; k < source.length; k++) {
-            const c = source[k];
-            if ('(<[{'.includes(c)) lv++;
-            else if (')>]}'.includes(c)) lv--;
-            else if (c === ';' && lv <= 0) break;
-          }
-          i = k + 1;
-          continue;
-        }
-      }
-      i++;
-    }
-  }
-  return out;
-}
+// Every method of a kit port takes the caller's context first (scripts/ci/port-methods.mjs), in
+// whichever file under the contract's src/ the port interface is declared.
 for (const [c, cj] of contractMap) {
-  const idx = join(ROOT, 'contracts', c, 'src/index.ts');
-  if (cj.kind !== 'kit' || !existsSync(idx)) continue;
-  for (const name of portMethodsWithoutContext(readFileSync(idx, 'utf8'))) {
-    fail(`contracts/${c}/src/index.ts: port method ${name} takes no ctx: RuntimeContext first (or mark it @hostSetup / @platformScope)`);
+  if (cj.kind !== 'kit') continue;
+  const srcDir = join(ROOT, 'contracts', c, 'src');
+  if (!existsSync(srcDir)) continue;
+  for (const file of readdirSync(srcDir, { recursive: true }).filter((f) => f.endsWith('.ts')).sort()) {
+    for (const name of portMethodsWithoutContext(readFileSync(join(srcDir, file), 'utf8'))) {
+      fail(`contracts/${c}/src/${file.split(sep).join('/')}: port method ${name} takes no ctx: RuntimeContext first (or mark it @hostSetup / @platformScope)`);
+    }
   }
 }
 
@@ -806,7 +799,6 @@ if (!sqlitePragmas.pragmas.some((p) => /synchronous\s*=\s*FULL/i.test(p))) {
 // -------------------------------------------------------------------------
 // Every check reads tokens from scripts/ci/source-scan.mjs (comments skipped, strings, templates and
 // escapes understood), never raw text; scripts/ci/check-self-test.mjs pins the evasions it catches.
-const boundaryRules = readJson('scripts/boundaries/rules.json');
 const CODE_EXT = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const DET_GLOBALS = parseForbiddenGlobals(boundaryRules.forbiddenGlobalsInDeterministicLayers);
 
@@ -823,6 +815,7 @@ function matchLayerRule(pkgRel) {
   if (pkgRel === 'core/operator') return boundaryRules.layers['core/operator'];
   if (pkgRel === 'core/testkit') return boundaryRules.layers['core/testkit'];
   if (pkgRel.startsWith('contracts/')) return boundaryRules.layers['contracts/*'];
+  if (pkgRel.startsWith('libs/')) return boundaryRules.layers[pkgRel] ?? boundaryRules.layers['libs/*'];
   if (pkgRel.startsWith('drivers/')) return boundaryRules.layers['drivers/*/*'];
   if (pkgRel.startsWith('kits/')) return boundaryRules.layers['kits/*/*'];
   if (pkgRel.startsWith('apps/')) return boundaryRules.layers[pkgRel] ?? boundaryRules.layers['apps/*'];
@@ -898,6 +891,23 @@ for (const info of kitMap.values()) {
     code: readFileSync(full, 'utf8'),
   }));
   for (const msg of checkKitLayout(files, boundaryRules.kitLayout)) fail(msg);
+}
+
+// -------------------------------------------------------------------------
+// GATE 4c: File-length ceiling for core/* and apps/* (rules.json `sourceLayout`)
+// -------------------------------------------------------------------------
+{
+  const { sourceLayout } = boundaryRules;
+  const covered = (rel) =>
+    sourceLayout.packages.some((pattern) => (pattern.endsWith('/*') ? rel.startsWith(pattern.slice(0, -1)) && !rel.slice(pattern.length - 1).includes('/') : rel === pattern));
+  const files = [];
+  for (const [, { rel }] of allPackages) {
+    if (!covered(rel)) continue;
+    for (const full of walkCodeFiles(join(ROOT, rel, 'src'))) {
+      files.push({ rel: relative(ROOT, full).split(sep).join('/'), code: readFileSync(full, 'utf8') });
+    }
+  }
+  for (const msg of checkFileLines(files, sourceLayout)) fail(msg);
 }
 
 // -------------------------------------------------------------------------

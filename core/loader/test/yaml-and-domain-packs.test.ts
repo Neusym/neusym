@@ -12,14 +12,17 @@ import {
   loadPackManifest,
   loadWorkspaceConfig,
   loadWorkspacePackManifests,
+  MAX_YAML_NODES,
   parseMarkdownFrontmatter,
   parseYaml,
   planWorkspacePacks,
+  readConfigFile,
   resolveWorkspaceDomain,
   verifyWorkspaceDomainLock,
   verifyWorkspacePackPackages,
 } from '../src/index.js';
 import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
+import { eventRoutesTaker, repoKits } from './repo-kits.js';
 
 describe('@neusym/loader YAML parser & declarative Domain Packs', () => {
   it('parses block mappings, compact sequences, multiline flow collections, block scalars, and colons in values', () => {
@@ -106,6 +109,49 @@ strings: [yes, no, on, off, 1_000, 0x, 0o8, Truely, nullable, 1.2.3, '0755', "Tr
     assert.throws(() => parseYaml('big: 1e999'), /cannot be held exactly/);
   });
 
+  it('reads a compact sequence item whose content starts further right than the next column', () => {
+    assert.deepEqual(parseYaml('items:\n  -   name: a\n      kind: x\n  -   name: b\n'), {
+      items: [{ name: 'a', kind: 'x' }, { name: 'b' }],
+    });
+    assert.deepEqual(parseYaml('-  a: 1\n   b: 2\n'), [{ a: 1, b: 2 }]);
+    assert.deepEqual(parseYaml('-   - x\n    - y\n- - z\n'), [['x', 'y'], ['z']]);
+    // Keys that do not line up with the first one are still refused.
+    assert.throws(() => parseYaml('-   a: 1\n  b: 2\n'), /line 2/);
+    // A long run of nested compact items reads in linear time.
+    const nested = Array.from({ length: 50_000 }, (_, i) => `- - x${i}`).join('\n');
+    const started = Date.now();
+    assert.equal((parseYaml(nested) as unknown[]).length, 50_000);
+    assert.ok(Date.now() - started < 2_000, `took ${Date.now() - started} ms`);
+  });
+
+  it('reads comments, keys and brackets past an apostrophe, and quotes that span lines of a flow collection', () => {
+    // An apostrophe inside a plain scalar does not open a quote that hides what follows.
+    assert.deepEqual(parseYaml("note: it's fine # a comment\n"), { note: "it's fine" });
+    assert.deepEqual(parseYaml("it's: here\n"), { "it's": 'here' });
+    assert.deepEqual(parseYaml("tags: [it's, fine]\n"), { tags: ["it's", 'fine'] });
+    assert.deepEqual(parseYaml("key: 'a # b' # c\n"), { key: 'a # b' });
+    // A quoted scalar that continues on the next line keeps its "#"; a comment after it is dropped.
+    assert.deepEqual(parseYaml('key: ["a\n  # b", c # comment\n  ]\n'), { key: ['a # b', 'c'] });
+    assert.deepEqual(parseYaml("key: ['it''s\n  fine', x # comment\n  ]\n"), { key: ["it's fine", 'x'] });
+    assert.deepEqual(parseYaml('key: [\n  "a # not a comment",\n  b, # a comment\n  # a comment line\n  c\n]\n'), {
+      key: ['a # not a comment', 'b', 'c'],
+    });
+    // A long flow collection reads in linear time.
+    const long = 'key: [\n' + Array.from({ length: 50_000 }, (_, i) => `  item${i}, # note ${i}`).join('\n') + '\n]\n';
+    const started = Date.now();
+    assert.equal(((parseYaml(long) as { key: unknown[] }).key).length, 50_000);
+    assert.ok(Date.now() - started < 2_000, `took ${Date.now() - started} ms`);
+  });
+
+  it('refuses a document with more values than the cap, in block and flow style alike', () => {
+    const items = (n: number) => Array.from({ length: n }, (_, i) => `- v${i}`).join('\n');
+    assert.equal((parseYaml(items(100), 'ok.yaml', { maxNodes: 100 }) as unknown[]).length, 100);
+    assert.throws(() => parseYaml(items(101), 'big.yaml', { maxNodes: 100 }), /big\.yaml:101: the document holds more than 100 values/);
+    assert.throws(() => parseYaml(`a: [${'1, '.repeat(100)}1]`, undefined, { maxNodes: 100 }), /more than 100 values/);
+    assert.throws(() => parseYaml(Array.from({ length: 101 }, (_, i) => `k${i}: 1`).join('\n'), undefined, { maxNodes: 100 }), /more than 100 values/);
+    assert.equal(MAX_YAML_NODES, 1_000_000);
+  });
+
   it('reads one document: a second document or content after "..." is refused', () => {
     assert.deepEqual(parseYaml('---\na: 1\n...\n'), { a: 1 });
     assert.deepEqual(parseYaml('# head\n---\na: 1\n...\n# tail\n'), { a: 1 });
@@ -126,6 +172,28 @@ strings: [yes, no, on, off, 1_000, 0x, 0o8, Truely, nullable, 1.2.3, '0755', "Tr
     assert.throws(() => parseYaml('a: !!js/function foo'), /anchor\/alias\/tag/i);
   });
 
+  it('refuses prototype keys in JSON config files too, at any depth', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-json-proto-'));
+    try {
+      const write = (name: string, text: string): string => {
+        writeFileSync(join(dir, name), text);
+        return join(dir, name);
+      };
+      const nested = write('nested.json', '{"kitConfigs": {"__proto__": {"isAdmin": true}}}');
+      assert.throws(() => readConfigFile(nested), /nested\.json: forbidden key "__proto__"/);
+      assert.throws(() => readConfigFile(write('ctor.json', '{"a": [{"constructor": {"prototype": {}}}]}')), /forbidden key "(constructor|prototype)"/);
+      assert.throws(() => readConfigFile(write('top.json', '{"prototype": 1}')), /forbidden key "prototype"/);
+      assert.deepEqual(readConfigFile(write('ok.json', '{"level": "review", "kits": ["a"], "proto": 1}')), {
+        level: 'review',
+        kits: ['a'],
+        proto: 1,
+      });
+      assert.equal(({} as Record<string, unknown>).isAdmin, undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('parses Markdown documents with YAML frontmatter', () => {
     const parsed = parseMarkdownFrontmatter(`---
 name: contract-analyst
@@ -143,6 +211,19 @@ Review contracts carefully and cite clause numbers.
     assert.equal(parsed.frontmatter.maxSteps, 6);
     assert.equal(parsed.frontmatter.activate, true);
     assert.equal(parsed.body, 'Review contracts carefully and cite clause numbers.');
+  });
+
+  it('ends frontmatter at a line that is "---" alone, and reads empty frontmatter as no fields', () => {
+    assert.deepEqual(parseMarkdownFrontmatter('---\n---\nJust a body.\n'), { frontmatter: {}, body: 'Just a body.' });
+    assert.deepEqual(parseMarkdownFrontmatter('---\n# nothing yet\n\n---\nBody'), { frontmatter: {}, body: 'Body' });
+    // A block scalar may hold "---" (indented, so it never ends the frontmatter); a closing line may have trailing spaces.
+    const doc = parseMarkdownFrontmatter('---\nname: notes\ntemplate: |\n  ---\n  title: x\n  ---\n--- \n# Body\n');
+    assert.deepEqual(doc.frontmatter, { name: 'notes', template: '---\ntitle: x\n---\n' });
+    assert.equal(doc.body, '# Body');
+    assert.deepEqual(parseMarkdownFrontmatter('---\nname: x\n---').frontmatter, { name: 'x' });
+    assert.throws(() => parseMarkdownFrontmatter('---\nname: x\n'), /missing closing YAML frontmatter delimiter/);
+    assert.throws(() => parseMarkdownFrontmatter('---\n- a\n---\n'), /must be a mapping object/);
+    assert.throws(() => parseMarkdownFrontmatter('---\nnull\n---\n'), /must be a mapping object/);
   });
 
   it('loads workspace.yaml, refuses ambiguous json+yaml directories, and rejects escaping/duplicate/dead domain assets', () => {
@@ -241,7 +322,7 @@ Check mutual obligations and survival term.
         workspaceDir: wsDir,
         workspace: ws,
         packs,
-        loadedKitIds: new Set(['ontology', 'rules', 'skills']),
+        kits: repoKits('ontology', 'rules', 'skills'),
       });
       assert.equal((resolved.kitConfigs.ontology?.terms as unknown[]).length, 1);
       assert.equal((resolved.kitConfigs.rules?.tables as unknown[]).length, 1);
@@ -254,9 +335,9 @@ Check mutual obligations and survival term.
             workspaceDir: wsDir,
             workspace: ws,
             packs,
-            loadedKitIds: new Set(['ontology']),
+            kits: repoKits('ontology'),
           }),
-        /does not load kit "rules"/i
+        /domain\.rules is configured, but no kit this workspace loads takes it/i
       );
 
       // Path traversal outside packDir is refused
@@ -265,7 +346,7 @@ Check mutual obligations and survival term.
           resolveWorkspaceDomain({
             workspaceDir: wsDir,
             workspace: { ...ws, domain: { ontologyFiles: ['../outside.yaml'] } },
-            loadedKitIds: new Set(['ontology']),
+            kits: repoKits('ontology'),
           }),
         /escapes/i
       );
@@ -277,7 +358,7 @@ Check mutual obligations and survival term.
           resolveWorkspaceDomain({
             workspaceDir: wsDir,
             workspace: { ...ws, domain: { ontologyFiles: ['./escape-link.yaml'] } },
-            loadedKitIds: new Set(['ontology']),
+            kits: repoKits('ontology'),
           }),
         /points outside/i
       );
@@ -360,7 +441,9 @@ Verify ledger reconciliation.
 profile: test
 packs:
   - "@acme/pack-compliance@1.2.0"
-kits: []
+kits:
+  - "@neusym/kit-rules"
+  - "@neusym/kit-skills"
 domain:
   skillFiles:
     - ./local-skills/audit.md
@@ -392,7 +475,7 @@ domain:
         workspaceDir: wsDir,
         workspace: ws,
         packs: loadedPacks,
-        loadedKitIds: new Set(['rules', 'skills']),
+        kits: repoKits('rules', 'skills'),
       });
       assert.equal((resolved.kitConfigs.rules?.tables as unknown[]).length, 1);
       assert.equal((resolved.kitConfigs.skills?.markdownPackages as unknown[]).length, 1);
@@ -482,7 +565,7 @@ domain:
       const resolved = resolveWorkspaceDomain({
         workspaceDir: wsDir,
         workspace: ws,
-        loadedKitIds: new Set(['event-router']),
+        kits: [eventRoutesTaker()],
       });
       const routes = resolved.kitConfigs['event-router']?.routes as Array<{ id: string }>;
       assert.equal(routes.length, 2);
@@ -497,9 +580,9 @@ domain:
           resolveWorkspaceDomain({
             workspaceDir: wsDir,
             workspace: ws,
-            loadedKitIds: new Set(['intake']),
+            kits: repoKits('intake'),
           }),
-        /event-router/i
+        /domain\.eventRoutes is configured, but no kit this workspace loads takes it/i
       );
 
       // Duplicate route id across file + inline fails closed
@@ -523,7 +606,7 @@ domain:
           resolveWorkspaceDomain({
             workspaceDir: wsDir,
             workspace: dupWs,
-            loadedKitIds: new Set(['event-router']),
+            kits: [eventRoutesTaker()],
           }),
         /Duplicate event-router route id/i
       );
@@ -591,7 +674,7 @@ domain:
       );
 
       const ws = loadWorkspaceConfig(wsDir);
-      const resolved = resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: ws });
+      const resolved = resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: ws, kits: [] });
       assert.deepEqual(
         resolved.seeds.trialSuites.map((s) => s.suite),
         ['basics', 'inline-suite']
@@ -628,7 +711,7 @@ domain:
       const goodCase = { name: 'one', input: { prompt: 'p' }, check: { expect: { status: 'completed' } } };
       const refuses = (trialSuites: readonly Record<string, unknown>[], pattern: RegExp): void => {
         assert.throws(
-          () => resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: withSuites(trialSuites) }),
+          () => resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: withSuites(trialSuites), kits: [] }),
           pattern
         );
       };
@@ -657,6 +740,7 @@ domain:
                 },
               },
             },
+            kits: [],
           }),
         /Duplicate seeded trialSuite "basics"/
       );

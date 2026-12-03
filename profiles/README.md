@@ -50,7 +50,7 @@ level: review
 profile: local
 ```
 
-Drivers are selected on demand (`@neusym/loader` `selectNeededDriverPorts`)—only ports required by the workspace's `level` and loaded kits are instantiated. Individual bindings can be overridden via `bindingOverrides`.
+Drivers are selected on demand (`@neusym/loader` `selectNeededDriverPorts`)—only ports required by the workspace's `level`, its loaded kits, and its packs and their connectors are instantiated. Individual bindings can be overridden via `bindingOverrides`.
 
 ## License
 

@@ -15,7 +15,7 @@
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-runner": "^0.1.0",
-    "@neusym/driver-runner-docker": "^0.1.0"
+    "@neusym/lib-runner-sessions": "^0.1.0"
   },
   "license": "Apache-2.0",
   "repository": {

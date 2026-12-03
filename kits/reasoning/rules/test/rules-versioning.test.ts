@@ -105,4 +105,70 @@ describe('@neusym/kit-rules versioning and shadow overrides (R1-5D)', () => {
       await h.stop();
     }
   });
+
+  it('binds candidates of several tables for one trace, enforced on every process sharing the store, and refuses a second version of one', async () => {
+    const procA = await bootKitInIsolation(rulesKit, { driverDefinitions: makeDrivers() });
+    const sharedStore = procA.store;
+    const procB = await bootKitInIsolation(rulesKit, {
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', { ...memoryStoreDriver, create: () => sharedStore }],
+        ['bus', inprocBusDriver],
+      ]),
+    });
+    try {
+      const rulesA = procA.kernel.requirePort<RulesPort>(RULES_PORT);
+      const rulesB = procB.kernel.requirePort<RulesPort>(RULES_PORT);
+      const live = procA.kernel.createContext({ tenantId: 't1', traceId: 'tr-live', mode: 'live' });
+      const shadowA = procA.kernel.createContext({ tenantId: 't1', traceId: 'tr-eval-2', mode: 'shadow' });
+      const shadowB = procB.kernel.createContext({ tenantId: 't1', traceId: 'tr-eval-2', mode: 'shadow' });
+      const liveB = procB.kernel.createContext({ tenantId: 't1', traceId: 'tr-eval-2', mode: 'live' });
+      const cap = (name: string, toolName: string, code: string) =>
+        rulesA.registerRuleTable(live, {
+          name,
+          domain: 'finance',
+          rules: [{ id: code, point: POINT_ACTION_AUTHORIZE, decision: 'deny', code, reason: `${code}.`, when: { toolName, argGt: { amount: 1_000 } } }],
+        });
+      const wiresV1 = await rulesA.registerRuleTable(live, { name: 'wires', domain: 'finance', rules: [] });
+      const refundsV1 = await rulesA.registerRuleTable(live, { name: 'refunds', domain: 'finance', rules: [] });
+      await rulesA.setActiveRuleTable(live, { ruleTableVersionId: wiresV1.id });
+      await rulesA.setActiveRuleTable(live, { ruleTableVersionId: refundsV1.id });
+      const wiresV2 = await cap('wires', 'send_wire', 'WIRE_OVER_1K');
+      const refundsV2 = await cap('refunds', 'refund', 'REFUND_OVER_1K');
+      const wire = { toolName: 'send_wire', effect: 'read' as const, args: { amount: 2_500 } };
+      const refund = { toolName: 'refund', effect: 'read' as const, args: { amount: 2_500 } };
+      const codeOf = async (h: typeof procA, ctx: typeof live, proposal: typeof wire) =>
+        (await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, proposal)).code;
+
+      // A bundle with two tables: the second does not replace the first.
+      await rulesA.setShadowRuleTableOverride!(shadowA, wiresV2.id);
+      await rulesA.setShadowRuleTableOverride!(shadowA, refundsV2.id);
+      assert.equal(await codeOf(procA, shadowA, wire), 'WIRE_OVER_1K');
+      assert.equal(await codeOf(procA, shadowA, refund), 'REFUND_OVER_1K');
+      // Guards on another process checking work of the same trace enforce the same candidates; live work does not.
+      assert.equal(await codeOf(procB, shadowB, wire), 'WIRE_OVER_1K');
+      assert.equal(await codeOf(procB, shadowB, refund), 'REFUND_OVER_1K');
+      assert.equal((await procB.kernel.runGuards(POINT_ACTION_AUTHORIZE, liveB, wire)).decision, 'allow');
+
+      await assert.rejects(rulesA.setShadowRuleTableOverride!(shadowA, wiresV1.id), { code: 'SHADOW_OVERRIDE_CONFLICT' });
+      await assert.rejects(rulesA.setShadowRuleTableOverride!(shadowA, 'no-such-version'), { code: 'TRIAL_TARGET_NOT_FOUND' });
+
+      // Cleared on one process, cleared for all.
+      await rulesB.setShadowRuleTableOverride!(shadowB, undefined);
+      assert.equal((await procA.kernel.runGuards(POINT_ACTION_AUTHORIZE, shadowA, refund)).decision, 'allow');
+
+      // Overrides a stopped run never cleared are swept once they are a day old; the tenant's
+      // tables (by_tenant) never list them.
+      await rulesA.setShadowRuleTableOverride!(shadowA, wiresV2.id);
+      procA.clock.advance(86_400_000);
+      const next = procA.kernel.createContext({ tenantId: 't1', traceId: 'tr-eval-4', mode: 'shadow' });
+      await rulesA.setShadowRuleTableOverride!(next, wiresV2.id);
+      const left = await sharedStore.query('t1', 'rule_tables', { index: 'by_kind', values: ['shadow'] });
+      assert.deepEqual(left.map((d) => d.id), ['__shadow__:tr-eval-4']);
+      const byTenant = await sharedStore.query('t1', 'rule_tables', { index: 'by_tenant', values: ['t1'] });
+      assert.ok(byTenant.every((d) => !d.id.startsWith('__shadow__:')));
+    } finally {
+      await procB.stop();
+      await procA.stop();
+    }
+  });
 });

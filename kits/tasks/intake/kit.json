@@ -15,7 +15,8 @@
     "intake_record",
     "trigger_state",
     "intake_rate_bucket",
-    "intake_intent_head"
+    "intake_intent_head",
+    "intake_producer"
   ],
   "collections": [
     {
@@ -60,6 +61,10 @@
     },
     {
       "name": "intake_intent_heads",
+      "indexes": []
+    },
+    {
+      "name": "intake_producers",
       "indexes": []
     }
   ],
@@ -127,6 +132,10 @@
       "triggers": {
         "description": "Event triggers: each rule admits a task when a live event matching `on` / `onAny` (exact, `<prefix>.*`, or `*`) and symbolic `where` predicates is committed. The prompt may name only envelope fields ({{type}}, {{id}}, {{source}}, {{runId}}, {{taskId}}, {{actorId}}).",
         "type": "array",
+        "x-domainSection": {
+          "section": "triggers",
+          "label": "intake trigger"
+        },
         "default": [],
         "items": {
           "type": "object",

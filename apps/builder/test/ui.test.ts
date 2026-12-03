@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parseYaml } from '@neusym/loader';
-import { LEAVE_TERMINAL, type TerminalIo } from '@neusym/tui';
+import { LEAVE_TERMINAL, type TerminalIo } from '@neusym/lib-tui-primitives';
 import { BuilderAgent } from '../src/agent.js';
 import { BuilderApp } from '../src/app.js';
 import { loadKitCatalog } from '../src/catalog.js';

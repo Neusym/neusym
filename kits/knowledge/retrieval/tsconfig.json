@@ -40,6 +40,9 @@
     },
     {
       "path": "../../../drivers/search-index/memory"
+    },
+    {
+      "path": "../../../libs/search-bm25"
     }
   ],
   "include": [

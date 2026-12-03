@@ -3,17 +3,33 @@ import { findUntrustedEnvelopeContent, TASK_TRUSTED_ENVELOPE_CONTEXT_KIND } from
 import type { ContextItem, RuntimeContext, StoredEvent, WriteOp } from '@neusym/sdk';
 import {
   INTAKE_RATE_BUCKETS_COLLECTION,
+  MAX_LOCAL_PRODUCERS,
   MAX_THROTTLE_CAS_RETRIES,
+  PRODUCERS_COLLECTION,
   TRIGGER_STATE_COLLECTION,
 } from './constants.js';
-import { constantTimeEqual, isCasConflict, rateBucketId, triggerStateId } from './helpers.js';
+import {
+  constantTimeEqual,
+  isCasConflict,
+  producerKey,
+  producerTokenHash,
+  rateBucketId,
+  touchBounded,
+  triggerStateId,
+} from './helpers.js';
 import {
   EVENT_TRIGGER_SOURCE_PREFIX,
   extractTriggerDebounceKey,
   extractTriggerGroupKey,
   type TriggerRule,
 } from './triggers.js';
-import type { IntakeRuntime, StoredIntakeRateBucket, StoredTriggerState, TriggerThrottlePlan } from './types.js';
+import type {
+  IntakeRuntime,
+  StoredIntakeRateBucket,
+  StoredTriggerState,
+  StoredTrustedProducer,
+  TriggerThrottlePlan,
+} from './types.js';
 
 export const stampContextItems = (
   rt: IntakeRuntime,
@@ -204,15 +220,17 @@ export const planTriggerThrottle = async (
 };
 
 /**
- * Authenticates a producer in the context's tenant. A producer registered only for other tenants
- * counts as not registered here, so a token issued for one tenant proves nothing in another.
+ * Authenticates a producer in the context's tenant. A producer registered only in other tenants
+ * counts as not registered here, so a token issued for one tenant proves nothing in another. The
+ * token this process registered for the producer counts, and so does the one registered last by any
+ * process sharing the store (`registerTrustedProducer`).
  */
-export const verifyProducerAuth = (
+export const verifyProducerAuth = async (
   rt: IntakeRuntime,
   ctx: RuntimeContext,
   source: string,
   producerToken: unknown
-): { ok: true; authenticated: boolean } | { ok: false; code: string; reason: string } => {
+): Promise<{ ok: true; authenticated: boolean } | { ok: false; code: string; reason: string }> => {
   const { requireTrustedProducer, trustedProducers } = rt;
   if (source.startsWith(EVENT_TRIGGER_SOURCE_PREFIX)) {
     return {
@@ -221,10 +239,15 @@ export const verifyProducerAuth = (
       reason: `Source "${source}" is reserved for intake's own event triggers.`,
     };
   }
-  const entry = trustedProducers.get(source);
-  const expectedToken =
-    entry !== undefined && (entry.tenantIds === undefined || entry.tenantIds.has(ctx.tenantId)) ? entry.token : undefined;
-  if (expectedToken === undefined) {
+  const key = producerKey(ctx.tenantId, source);
+  const presented = typeof producerToken === 'string' ? producerTokenHash(ctx.tenantId, source, producerToken) : undefined;
+  const local = trustedProducers.get(key);
+  if (local !== undefined && presented !== undefined && constantTimeEqual(presented, local)) {
+    touchBounded(trustedProducers, key, local, MAX_LOCAL_PRODUCERS);
+    return { ok: true, authenticated: true };
+  }
+  const stored = (await rt.handles.storeFor(ctx).get<StoredTrustedProducer>(PRODUCERS_COLLECTION, source))?.data;
+  if (local === undefined && (stored === undefined || stored.tokens.length === 0)) {
     if (requireTrustedProducer) {
       return {
         ok: false,
@@ -234,7 +257,7 @@ export const verifyProducerAuth = (
     }
     return { ok: true, authenticated: false };
   }
-  if (typeof producerToken !== 'string' || !constantTimeEqual(producerToken, expectedToken)) {
+  if (stored === undefined || presented === undefined || !stored.tokens.some((t) => constantTimeEqual(presented, t.tokenHash))) {
     return {
       ok: false,
       code: 'SPOOFED_PRODUCER',

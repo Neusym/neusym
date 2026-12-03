@@ -12,7 +12,7 @@ import {
   CODE_RESOURCE_LOCK_CONFLICT,
   type BlackboardPort,
 } from '@neusym/contract-blackboard';
-import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@neusym/contract-budget';
+import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, HALT_TOKENS_RESERVED, type BudgetPort } from '@neusym/contract-budget';
 import {
   CODE_CLI_ADAPTER_NOT_FOUND,
   CODE_CLI_SESSION_SOURCE_MISSING,
@@ -816,6 +816,119 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     }
   });
 
+  it('reserves the scope for a run unless an external proxy bills it, requeues a run the scope cannot cover, and frees the reservation when the run ends', async () => {
+    const ws = createTempWorkspace();
+    const usage: CliHarnessEvent = { kind: 'usage_observation', seq: 1, modelId: 'cli-m', inputTokens: 100, outputTokens: 50, costUsd: 0.1 };
+    /** A worker whose CLI's first run waits until let go; a run reports `usage`, or fails without any once told to. */
+    const makeWorker = async (billingMode: 'local' | 'external-proxy') => {
+      let letFirstFinish!: () => void;
+      const firstMayFinish = new Promise<void>((resolve) => {
+        letFirstFinish = resolve;
+      });
+      let firstStarted!: () => void;
+      const firstRunning = new Promise<void>((resolve) => {
+        firstStarted = resolve;
+      });
+      let calls = 0;
+      let failWithoutUsage = false;
+      const h = await createBaseplateHarness({
+        level: 'draft',
+        levelRules: [],
+        driverDefinitions: makeDrivers(),
+        bindingOverrides: {
+          runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+        },
+        runtimeOverrides: {
+          'cli-harness': {
+            defaultRun: async () => {
+              calls++;
+              if (calls === 1) {
+                firstStarted();
+                await firstMayFinish;
+              }
+              if (failWithoutUsage) return { result: { status: 'failed', exitCode: 1, errorCode: 'SCRIPT_FAIL' } };
+              return { events: [usage], result: { status: 'ok', output: 'done', exitCode: 0 } };
+            },
+          },
+        },
+        kits: [tasksKit, artifactsKit, budgetKit, cliExecutorKit, makeTestAuthorityKit(true)],
+        kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' }, billingMode } },
+      });
+      return {
+        h,
+        letFirstFinish: () => letFirstFinish(),
+        firstRunning,
+        calls: () => calls,
+        failWithoutUsage: () => {
+          failWithoutUsage = true;
+        },
+      };
+    };
+
+    const local = await makeWorker('local');
+    try {
+      const ctx = local.h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = local.h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const budget = local.h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      await budget.setScopeBudget(ctx, 's-shared', { maxTokens: 1000 });
+
+      // While the first run works, it holds what the scope has left.
+      const first = await tasks.createTask(ctx, { prompt: 'First', scopeId: 's-shared' });
+      const firstDone = tasks.runTask(ctx, first.id);
+      await local.firstRunning;
+      const firstRun = (await tasks.getLatestRunForTask(ctx, first.id))!;
+      const held = (await budget.getScopeBudget(ctx, 's-shared'))!;
+      assert.deepEqual(Object.keys(held.reservations ?? {}), [firstRun.id]);
+      assert.equal(held.reservations![firstRun.id]!.tokens, 1000);
+
+      // A second run on the scope cannot be covered beside it: it is requeued and its CLI never starts.
+      const second = await tasks.createTask(ctx, { prompt: 'Second', scopeId: 's-shared' });
+      const refused = await tasks.runTask(ctx, second.id);
+      assert.equal(refused.status, 'queued');
+      assert.equal(refused.haltCode, HALT_TOKENS_RESERVED);
+      assert.equal(local.calls(), 1);
+
+      // The first run's usage settles its reservation; then the second runs.
+      local.letFirstFinish();
+      assert.equal((await firstDone).status, 'completed');
+      assert.equal((await budget.getScopeBudget(ctx, 's-shared'))!.reservations, undefined);
+      assert.equal((await tasks.runTask(ctx, second.id)).status, 'completed');
+
+      // A run that ends without reporting any usage still frees what it reserved.
+      local.failWithoutUsage();
+      const third = await tasks.createTask(ctx, { prompt: 'Third', scopeId: 's-shared' });
+      assert.equal((await tasks.runTask(ctx, third.id)).status, 'failed');
+      const after = (await budget.getScopeBudget(ctx, 's-shared'))!;
+      assert.equal(after.reservations, undefined);
+      assert.equal(after.usedTokens, 300);
+    } finally {
+      local.letFirstFinish();
+      await local.h.stop();
+    }
+
+    // Billed by an external proxy, which reserves each model call itself: the run reserves nothing,
+    // and a second run on the scope goes ahead beside it.
+    const proxy = await makeWorker('external-proxy');
+    try {
+      const ctx = proxy.h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = proxy.h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const budget = proxy.h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      await budget.setScopeBudget(ctx, 's-proxy', { maxTokens: 1000 });
+      const first = await tasks.createTask(ctx, { prompt: 'First', scopeId: 's-proxy' });
+      const firstDone = tasks.runTask(ctx, first.id);
+      await proxy.firstRunning;
+      assert.equal((await budget.getScopeBudget(ctx, 's-proxy'))!.reservations, undefined);
+      const second = await tasks.createTask(ctx, { prompt: 'Second', scopeId: 's-proxy' });
+      assert.equal((await tasks.runTask(ctx, second.id)).status, 'completed');
+      proxy.letFirstFinish();
+      assert.equal((await firstDone).status, 'completed');
+    } finally {
+      proxy.letFirstFinish();
+      await proxy.h.stop();
+      ws.cleanup();
+    }
+  });
+
   it('fails the task with the code of a session refusal a retry would repeat, instead of throwing it for a retry', async () => {
     const ws = createTempWorkspace();
     let harnessCalls = 0;
@@ -1189,6 +1302,59 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       assert.deepEqual(openedImages, ['node:22-alpine']);
       const run = (await tasks.getLatestRunForTask(ctx, plain.id))!;
       assert.equal((await executor.getRunManifest!(ctx, run.id))?.image, 'node:22-alpine');
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('a retried run keeps the agent definition its manifest pinned, or none, whatever is active by then', async () => {
+    const ws = createTempWorkspace();
+    const instructionsSeen: string[] = [];
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: makeDrivers(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          // Every first attempt crashes after the run is pinned; the retry completes.
+          defaultRun: (request: { readonly instructions: string }) => {
+            instructionsSeen.push(request.instructions);
+            if (instructionsSeen.length % 2 === 1) throw new Error('The CLI adapter crashed.');
+            return { result: { status: 'ok', output: 'done', exitCode: 0 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const executor = h.kernel.requirePort<ExecutorPort>(EXECUTOR_PORT);
+
+      // Started with no definition active: the retry still runs without one.
+      const bare = await tasks.createTask(ctx, { prompt: 'Started bare' });
+      await assert.rejects(tasks.runTask(ctx, bare.id), /adapter crashed/);
+      const v1 = await executor.registerAgentDef!(ctx, { name: 'coder', instructions: 'Use v1.' });
+      await executor.setActiveAgentDef!(ctx, { agentDefId: v1.id });
+      assert.equal((await tasks.runTask(ctx, bare.id)).status, 'completed');
+      const bareRun = (await tasks.getLatestRunForTask(ctx, bare.id))!;
+      assert.equal((await executor.getRunManifest!(ctx, bareRun.id))?.agentDefId, undefined);
+
+      // Started under v1: the retry keeps v1 after v2 is activated.
+      const pinned = await tasks.createTask(ctx, { prompt: 'Started under v1' });
+      await assert.rejects(tasks.runTask(ctx, pinned.id), /adapter crashed/);
+      const v2 = await executor.registerAgentDef!(ctx, { name: 'coder', instructions: 'Use v2.' });
+      await executor.setActiveAgentDef!(ctx, { agentDefId: v2.id });
+      assert.equal((await tasks.runTask(ctx, pinned.id)).status, 'completed');
+      const pinnedRun = (await tasks.getLatestRunForTask(ctx, pinned.id))!;
+      assert.equal(pinnedRun.checkpoint.agentDefId, v1.id);
+
+      assert.deepEqual(instructionsSeen, ['', '', 'Use v1.', 'Use v1.']);
     } finally {
       await h.stop();
       ws.cleanup();

@@ -22,7 +22,7 @@
     "blackboard@1",
     "budget@1",
     "releases@1",
-    "secrets@1"
+    "redactor@1"
   ],
   "owns": [
     "agent_def",
@@ -127,7 +127,7 @@
         }
       },
       "billingMode": {
-        "description": "Controls whether usage observations charge the local budget kit ('local') or delegate billing to an external proxy ('external-proxy').",
+        "description": "Controls whether usage observations charge the local budget kit ('local', where the step guard also reserves what the budget scope has left for the run until its usage settles) or delegate billing, and per-call reservations, to an external proxy ('external-proxy').",
         "type": "string",
         "enum": [
           "local",

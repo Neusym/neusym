@@ -1,6 +1,12 @@
 import { EXECUTOR_PORT } from '@neusym/contract-executor';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
+  CODE_COMPLETION_BLOCKED,
+  CODE_EMPTY_OUTPUT,
+  CODE_EVIDENCE_NOT_OBSERVED,
+  CODE_OUTPUT_BLOCKED,
+  CODE_OUTPUT_SCHEMA_INVALID,
+  CODE_TASK_NOT_FOUND,
   COMPLETION_NEEDS_RECONCILIATION,
   EVENT_TASK_CHANGED,
   POINT_OUTPUT_RELEASE,
@@ -232,7 +238,7 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
     async completeTask(ctx, taskId, payload: CompleteTaskPayload): Promise<CompleteTaskResult> {
       const store = handles.storeFor(ctx);
       const existingDoc = await store.get<TaskRecord>('tasks', taskId);
-      if (!existingDoc) throw Object.assign(new Error(`Task "${taskId}" not found.`), { code: 'TASK_NOT_FOUND' });
+      if (!existingDoc) throw Object.assign(new Error(`Task "${taskId}" not found.`), { code: CODE_TASK_NOT_FOUND });
       const existing = existingDoc.data;
       // Checked before the guards run, so a task that cannot complete costs them nothing.
       if (!ALLOWED_TRANSITIONS[existing.status]?.includes('completed')) {
@@ -254,7 +260,7 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
       // 1. An answer must exist: an empty or truncated-to-nothing turn is not a completion.
       const hasText = typeof output === 'string' && output.trim().length > 0;
       if (!hasText && structuredOutput === undefined) {
-        return refuse('EMPTY_OUTPUT', 'A completion needs a non-empty output or a structured output.');
+        return refuse(CODE_EMPTY_OUTPUT, 'A completion needs a non-empty output or a structured output.');
       }
 
       // 2. Structured output must match the task's schema, whichever executor or model produced it.
@@ -265,7 +271,7 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
             : validateJsonValue(existing.outputSchema, structuredOutput);
         if (errors.length > 0) {
           return refuse(
-            'OUTPUT_SCHEMA_INVALID',
+            CODE_OUTPUT_SCHEMA_INVALID,
             `Structured output does not match the task outputSchema: ${errors.join(' ')}`
           );
         }
@@ -281,7 +287,7 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
         const unknown = evidenceIds.filter((id) => !okIds.has(id));
         if (unknown.length > 0) {
           return refuse(
-            'EVIDENCE_NOT_OBSERVED',
+            CODE_EVIDENCE_NOT_OBSERVED,
             runDoc
               ? `Evidence ${unknown.map((id) => `"${id}"`).join(', ')} is not a successful observation of run "${runDoc.id}".`
               : `Evidence ${unknown.map((id) => `"${id}"`).join(', ')} cannot be verified because task "${taskId}" has no persisted run observations.`
@@ -308,7 +314,7 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
       // 4. Release guards (secret leak, taint, tenant DLP) run here, so no executor can skip them.
       //    Warm tenant static secrets outside Phase 1 before running output.release so cold or
       //    stale processes always have up-to-date redaction sets while keeping Phase 1 read-only.
-      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
       if (secrets?.warmTenant) {
         await secrets.warmTenant(ctx);
       }
@@ -323,7 +329,7 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
       };
       const release = await handles.runGuards(POINT_OUTPUT_RELEASE, ctx, releaseInput);
       if (release.decision !== 'allow') {
-        const code = release.code ?? 'OUTPUT_BLOCKED';
+        const code = release.code ?? CODE_OUTPUT_BLOCKED;
         // The candidate is not persisted anywhere: the final checkpoint is dropped with it.
         const blocked = await applyTransition(runtime, ctx, taskId, 'blocked_output', {
           haltCode: code,
@@ -345,7 +351,7 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
       };
       const guardRes = await handles.runGuards(POINT_TASK_COMPLETE, ctx, completeInput);
       if (guardRes.decision !== 'allow') {
-        const code = guardRes.code ?? 'COMPLETION_BLOCKED';
+        const code = guardRes.code ?? CODE_COMPLETION_BLOCKED;
         const reason = guardRes.reason ?? 'Completion was not allowed.';
         if (code === COMPLETION_NEEDS_RECONCILIATION && existing.status === 'running') {
           const reconciling = await applyTransition(runtime, ctx, taskId, 'reconciling', {

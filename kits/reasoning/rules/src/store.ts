@@ -13,7 +13,8 @@ import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, type TasksPort } from '@neusym
 import type { ActionAuthorizeInput } from '@neusym/contract-tools';
 import { compareText, stableHash, type RuntimeContext } from '@neusym/sdk';
 import { COLLECTION, MAX_CAS_ATTEMPTS, RULE_TABLE_NAME_RE, RULES_KIT } from './constants.js';
-import { activeDocId, headDocId, isCasConflict, shadowKey, toActiveRulePointer, toRuleTableRecord } from './helpers.js';
+import { activeDocId, headDocId, isCasConflict, toActiveRulePointer, toRuleTableRecord } from './helpers.js';
+import { shadowCandidateIdsFor } from './shadow.js';
 import type { RulesRuntime, StoredActiveRulePointer, StoredRuleHead, StoredRuleTableVersion } from './types.js';
 import { validateRule } from './validation.js';
 
@@ -261,7 +262,7 @@ export const effectiveTablesFor = async (
   ctx: RuntimeContext,
   fallbackTaskId?: string
 ): Promise<readonly DeclarativeRuleTable[]> => {
-  const { handles, staticTables, shadowOverrides } = rt;
+  const { handles, staticTables } = rt;
   // Stored versions replace each other by name (active, then a trial or shadow candidate), but
   // never a workspace-configured table: those are the workspace's floor and always apply, and a
   // stored table of the same name is evaluated beside it (deny still wins).
@@ -270,8 +271,7 @@ export const effectiveTablesFor = async (
     merged.set(active.name, { id: active.name, domain: active.domain, rules: active.rules });
   }
   if ((ctx.mode ?? 'live') === 'shadow') {
-    const overrideId = shadowOverrides.get(shadowKey(ctx));
-    if (overrideId !== undefined) {
+    for (const overrideId of await shadowCandidateIdsFor(rt, ctx)) {
       const cand = await getRuleTable(rt, ctx, overrideId);
       if (cand) {
         merged.set(cand.name, { id: cand.name, domain: cand.domain, rules: cand.rules });

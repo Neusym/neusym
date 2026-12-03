@@ -1,24 +1,6 @@
 import assert from 'node:assert/strict';
 import type { PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
-export {
-  buildModelDescriptor,
-  estimateTokenCostUsd,
-  isRetryableHttpStatus,
-  lookupModelCatalog,
-  lookupModelPricing,
-  MODEL_CATALOG,
-  MODEL_PRICING_CATALOG,
-  parseModelIdentifier,
-  parseRetryAfterMs,
-  pricingToPerToken,
-  resolveModelPricing,
-  stripJsonCodeFence,
-  type ModelCatalogEntry,
-  type ModelPricing,
-  type PricingResolutionConfig,
-  type ResolvedModelPricing,
-} from './catalog.js';
 
 export const MODEL_PORT = 'model@1' as const;
 
@@ -305,6 +287,41 @@ export function spentModelUsageOf(err: unknown): ModelUsage | undefined {
     ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
     ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
   };
+}
+
+/**
+ * HTTP status classification for model calls: 4xx responses (except 408 Request Timeout and 429 Too
+ * Many Requests) are provider decisions, not transient faults, and must not be retried blindly.
+ */
+export function isRetryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+/**
+ * Parses an HTTP `Retry-After` header (delta seconds or HTTP-date) into milliseconds relative to `nowMs`.
+ * Returns `undefined` when absent or invalid. Deterministic (takes `nowMs` explicitly).
+ */
+export function parseRetryAfterMs(headerValue: string | null | undefined, nowMs: number): number | undefined {
+  if (typeof headerValue !== 'string') return undefined;
+  const trimmed = headerValue.trim();
+  if (trimmed.length === 0) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    return Number.isFinite(secs) && secs >= 0 ? Math.round(secs * 1_000) : undefined;
+  }
+  const targetMs = Date.parse(trimmed);
+  if (!Number.isFinite(targetMs)) return undefined;
+  return Math.max(0, targetMs - nowMs);
+}
+
+/**
+ * Strips leading/trailing markdown code fences (````json ... ```` or ```` ... ````) so structured
+ * JSON returned by non-strict providers still parses cleanly.
+ */
+export function stripJsonCodeFence(text: string): string {
+  const trimmed = text.trim();
+  const match = /^```(?:json)?\s*\n?([\s\S]*?)\n?\s*```$/i.exec(trimmed);
+  return match ? match[1]!.trim() : trimmed;
 }
 
 /**

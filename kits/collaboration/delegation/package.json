@@ -18,7 +18,8 @@
     "@neusym/contract-delegation": "^0.1.0",
     "@neusym/contract-scheduler": "^0.1.0",
     "@neusym/contract-tasks": "^0.1.0",
-    "@neusym/contract-tools": "^0.1.0"
+    "@neusym/contract-tools": "^0.1.0",
+    "@neusym/lib-kit-helpers": "^0.1.0"
   },
   "devDependencies": {
     "@neusym/testkit": "^0.1.0",

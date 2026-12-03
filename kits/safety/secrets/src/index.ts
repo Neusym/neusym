@@ -1,4 +1,5 @@
 import { EXECUTOR_POINTS } from '@neusym/contract-executor';
+import { REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
   SECRETS_CONTRACT,
   SECRETS_PORT,
@@ -15,6 +16,7 @@ import {
   type KitDefinition,
   type KitDriverPort,
   type KitManifest,
+  type ReadOnlyTenantStoreView,
   type RuntimeContext,
 } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
@@ -24,6 +26,30 @@ export const SECRETS_KIT: KitManifest = kitJson as KitManifest;
 
 /** A ref as stored: with its tenant, so a tenant's refs can be listed to lease again after a restart. */
 type StoredCredentialRef = CredentialRef & { readonly tenantId?: string };
+
+/**
+ * One document per tenant, written in the same commit as every `registerRef`. Its store version is
+ * the tenant's refs epoch: a process whose warm-up read an older epoch has not seen a ref another
+ * process registered since, and its warm cache is stale whatever `warmCacheTtlMs` says.
+ */
+const REFS_META_COLLECTION = 'credential_refs_meta';
+const REFS_META_ID = 'refs';
+
+/**
+ * contract review #15: the dynamic leases this kit handed out and nobody released yet, by lease id
+ * (in the leasing tenant's store, so a tenant releases only its own), with when they end on their
+ * own. Kept in the store, so a process that did not lease a credential can still end it. Never the
+ * value: a dynamic credential cannot be fetched again, and the store is no place for it.
+ */
+const LEASES_COLLECTION = 'credential_leases';
+/** How many of a ref's open leases one new lease of it looks at to drop the ones that ended. */
+const LEASE_SWEEP_LIMIT = 100;
+interface StoredDynamicLease {
+  readonly leaseId: string;
+  readonly refId: string;
+  readonly tenantId: string;
+  readonly expiresAtMs: number;
+}
 
 /**
  * High-confidence secret format detectors that apply identically across every tenant (zero
@@ -42,7 +68,7 @@ const BUILT_IN_SECRET_PATTERNS: readonly RegExp[] = [
 export const secretsKit: KitDefinition = {
   manifest: SECRETS_KIT,
   contracts: {
-    ports: [SECRETS_CONTRACT, VAULT_CONTRACT],
+    ports: [SECRETS_CONTRACT, REDACTOR_CONTRACT, VAULT_CONTRACT],
     points: [...EXECUTOR_POINTS, ...TASKS_POINTS],
   },
   create(handles, config) {
@@ -103,13 +129,38 @@ export const secretsKit: KitDefinition = {
     const activeSecretsByTenant = new Map<string, Set<string>>();
     /** When each dynamic value's lease ends: past it, the value is a revoked credential and is let go. */
     const dynamicExpiry = new Map<string, Map<string, number>>();
+
     /**
-     * contract review #15: the dynamic leases this kit handed out and nobody released yet, by lease
-     * id, with their tenant (so a tenant releases only its own) and when they end on their own.
+     * Records an open dynamic lease (`LEASES_COLLECTION`). If it cannot be recorded, no process could
+     * end it early, so it is revoked now and the lease fails: the caller never holds a credential that
+     * `releaseLease` cannot end.
      */
-    const openDynamicLeases = new Map<string, { readonly tenantId: string; readonly expiresAtMs: number }>();
-    const forgetEndedLeases = (nowMs: number): void => {
-      for (const [leaseId, lease] of openDynamicLeases) if (lease.expiresAtMs <= nowMs) openDynamicLeases.delete(leaseId);
+    const recordOpenLease = async (ctx: RuntimeContext, refId: string, leaseId: string, expiresAtMs: number): Promise<void> => {
+      const store = handles.storeFor(ctx);
+      const lease: StoredDynamicLease = { leaseId, refId, tenantId: store.tenantId, expiresAtMs };
+      try {
+        await store.commit({
+          writes: [{ kind: 'put', collection: LEASES_COLLECTION, id: leaseId, data: lease as unknown as Record<string, unknown> }],
+        });
+      } catch (err) {
+        if (typeof vault.revoke === 'function') await vault.revoke(ctx, leaseId).catch(() => undefined);
+        throw err;
+      }
+      // Leases of this ref that ended without a release (their process stopped first) go now, on
+      // a commit of their own: a sweep that loses a race with a release must not fail the lease.
+      try {
+        const nowMs = ctx.nowMs();
+        const ended = (
+          await store.query<StoredDynamicLease>(LEASES_COLLECTION, { index: 'by_ref', values: [refId], limit: LEASE_SWEEP_LIMIT })
+        ).filter((doc) => doc.id !== leaseId && doc.data.expiresAtMs <= nowMs);
+        if (ended.length > 0) {
+          await store.commit({
+            writes: ended.map((doc) => ({ kind: 'delete' as const, collection: LEASES_COLLECTION, id: doc.id, expectedVersion: doc.version })),
+          });
+        }
+      } catch {
+        // Best effort: the next lease of this ref sweeps again.
+      }
     };
 
     const secretsForTenant = (tenantId: string): ReadonlySet<string> =>
@@ -152,20 +203,30 @@ export const secretsKit: KitDefinition = {
      * with its lease anyway. A failed warm-up fails the step (it is tried again next time), since
      * the filter cannot redact what it does not know.
      */
-    const warmed = new Map<string, { promise: Promise<void>; settledAtMs?: number }>();
-    const isWarmAndFresh = (tenantId: string, nowMs: number): boolean => {
+    const warmed = new Map<string, { promise: Promise<void>; settledAtMs?: number; refsEpoch: number }>();
+    /**
+     * The tenant's refs epoch (see `REFS_META_COLLECTION`): one point read, so a ref registered on
+     * another process is seen on the next warm-up or release check here, not when the cache expires.
+     */
+    const refsEpochOf = async (store: ReadOnlyTenantStoreView): Promise<number> =>
+      (await store.get(REFS_META_COLLECTION, REFS_META_ID))?.version ?? 0;
+    const isWarmAndFresh = (tenantId: string, nowMs: number, refsEpoch: number): boolean => {
       const existing = warmed.get(tenantId);
       if (!existing || existing.settledAtMs === undefined) return false;
+      if (existing.refsEpoch < refsEpoch) return false;
       if (warmCacheTtlMs === 0) return false;
       return nowMs - existing.settledAtMs < warmCacheTtlMs;
     };
 
-    const warmTenant = (ctx: RuntimeContext): Promise<void> => {
+    const warmTenant = async (ctx: RuntimeContext): Promise<void> => {
       const store = handles.storeFor(ctx);
       const tenantId = store.tenantId;
+      // Read before the refs, so the refs the warm-up lists include every one up to this epoch.
+      const refsEpoch = await refsEpochOf(store);
       const nowMs = ctx.nowMs();
+      // Checked after the read: of two calls racing here, the second finds the first one's warm-up.
       const existing = warmed.get(tenantId);
-      if (existing) {
+      if (existing && existing.refsEpoch >= refsEpoch) {
         if (existing.settledAtMs === undefined) {
           return existing.promise;
         }
@@ -173,8 +234,9 @@ export const secretsKit: KitDefinition = {
           return existing.promise;
         }
       }
-      const entry: { promise: Promise<void>; settledAtMs?: number } = {
+      const entry: { promise: Promise<void>; settledAtMs?: number; refsEpoch: number } = {
         promise: Promise.resolve(),
+        refsEpoch,
       };
       entry.promise = (async () => {
         const docs = await store.query<StoredCredentialRef>('credential_refs', { index: 'by_tenant', values: [tenantId] });
@@ -310,6 +372,9 @@ export const secretsKit: KitDefinition = {
               id: ref.id,
               data: { ...ref, tenantId: ctx.tenantId } satisfies StoredCredentialRef as unknown as Record<string, unknown>,
             },
+            // Moves the tenant's refs epoch in the same commit, so every other process sharing the
+            // store knows its warm cache is missing this ref (a put always bumps the version).
+            { kind: 'put', collection: REFS_META_COLLECTION, id: REFS_META_ID, data: { lastRefId: ref.id } },
           ],
         });
         // Invalidate local warm cache so subsequent checks pick up the new static ref immediately.
@@ -329,8 +394,7 @@ export const secretsKit: KitDefinition = {
         forgetExpired(store.tenantId, ctx.nowMs());
         remember(store.tenantId, lease.value, ref.dynamic === true ? lease.expiresAtMs : undefined);
         if (ref.dynamic === true) {
-          forgetEndedLeases(ctx.nowMs());
-          openDynamicLeases.set(lease.leaseId, { tenantId: store.tenantId, expiresAtMs: lease.expiresAtMs });
+          await recordOpenLease(ctx, ref.id, lease.leaseId, lease.expiresAtMs);
         }
         return {
           leaseId: lease.leaseId,
@@ -342,11 +406,20 @@ export const secretsKit: KitDefinition = {
       },
 
       async releaseLease(ctx, leaseId) {
-        const tenantId = handles.storeFor(ctx).tenantId;
-        const open = openDynamicLeases.get(leaseId);
-        // A static secret's lease, an unknown or released id, or another tenant's lease: nothing to end.
-        if (open === undefined || open.tenantId !== tenantId) return;
-        openDynamicLeases.delete(leaseId);
+        const store = handles.storeFor(ctx);
+        const open = await store.get<StoredDynamicLease>(LEASES_COLLECTION, leaseId);
+        // A static secret's lease, an unknown or released id, or another tenant's lease (not in
+        // this tenant's store): nothing to end.
+        if (open === undefined) return;
+        try {
+          await store.commit({ writes: [{ kind: 'delete', collection: LEASES_COLLECTION, id: leaseId, expectedVersion: open.version }] });
+        } catch (err) {
+          // Another process released it first, and revoked it.
+          if ((err as { code?: unknown } | undefined)?.code === 'CAS_CONFLICT') return;
+          throw err;
+        }
+        // A lease that already ended on its own has nothing left to revoke.
+        if (open.data.expiresAtMs <= ctx.nowMs()) return;
         // The value stays in the redaction set until its lease would have ended (forgetExpired).
         if (typeof vault.revoke === 'function') await vault.revoke(ctx, leaseId);
       },
@@ -357,8 +430,19 @@ export const secretsKit: KitDefinition = {
       containsSecret: (ctx, text) => containsSecretFor(ctx, handles.storeFor(ctx).tenantId, text),
     };
 
+    /**
+     * The redaction members alone, over the same values: what a kit that only scrubs or checks text
+     * gets, without the members that lease, release or register credentials.
+     */
+    const redactorPort: RedactorPort = {
+      warmTenant: (ctx) => warmTenant(ctx),
+      redactText: secretsPort.redactText,
+      redactValue: secretsPort.redactValue,
+      containsSecret: secretsPort.containsSecret,
+    };
+
     return {
-      ports: { [SECRETS_PORT]: secretsPort },
+      ports: { [SECRETS_PORT]: secretsPort, [REDACTOR_PORT]: redactorPort },
       filters: {
         'secret-redact': async (ctx, _input, items: readonly ContextItem[]) => {
           await warmTenant(ctx);
@@ -382,7 +466,10 @@ export const secretsKit: KitDefinition = {
           // Guard Phase 1 is read-only (vault.lease is forbidden here). If this tenant has static
           // credential refs and this process has not warmed (or its warm cache expired), fail
           // closed instead of letting unknown static secrets pass through unblocked.
-          if (!isWarmAndFresh(ctx.tenantId, ctx.nowMs())) {
+          // A ref registered on another process since this one warmed up makes the cache stale too:
+          // the epoch read costs one point read per release, and `warmTenant` (which `tasks` calls
+          // just before release) has already caught up, so only a ref registered in between denies.
+          if (!isWarmAndFresh(ctx.tenantId, ctx.nowMs(), await refsEpochOf(store))) {
             const docs = await store.query<StoredCredentialRef>('credential_refs', {
               index: 'by_tenant',
               values: [ctx.tenantId],

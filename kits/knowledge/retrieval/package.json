@@ -26,6 +26,7 @@
     "@neusym/driver-bus-inproc": "^0.1.0",
     "@neusym/driver-search-index-memory": "^0.1.0",
     "@neusym/driver-store-memory": "^0.1.0",
+    "@neusym/lib-search-bm25": "^0.1.0",
     "@neusym/testkit": "^0.1.0"
   },
   "license": "Apache-2.0",

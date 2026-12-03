@@ -1,0 +1,33 @@
+{
+  "name": "@neusym/lib-model-catalog",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "description": "Offline catalog of model list prices, context windows and capabilities, with model id parsing, price resolution (configured rates first) and cost estimates for model@1 drivers and routers.",
+  "dependencies": {
+    "@neusym/contract-model": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "libs/model-catalog"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/libs/model-catalog#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
+  "files": [
+    "dist/src"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

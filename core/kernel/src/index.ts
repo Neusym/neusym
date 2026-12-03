@@ -6,3 +6,7 @@ export * from './migrations.js';
 export * from './resilience.js';
 export * from './executor.js';
 export * from './kernel.js';
+// For hosts that carry kit work across a hop the async call chain does not follow (a reply from a
+// worker isolate): capture the frame and depth when the call goes out, re-enter them for the reply.
+export * from './guard-phase.js';
+export * from './delivery-depth.js';

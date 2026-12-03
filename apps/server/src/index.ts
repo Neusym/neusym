@@ -6,7 +6,8 @@ import { IDENTITY_PORT, type IdentityDriver } from '@neusym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import { WORKER_ROLE_RE } from '@neusym/contract-tasks';
 import type { DeliveryIssue, Kernel } from '@neusym/kernel';
-import { KernelSupervisor, readConfigFile } from '@neusym/loader';
+import { KernelSupervisor, packageRoot, readConfigFile, type ResolvedDomainSeeds } from '@neusym/loader';
+import type { QueuePruneSettings } from '@neusym/operator';
 import {
   createOperatorServer,
   type ServerPrincipal,
@@ -19,6 +20,8 @@ import { openServerWorkspace } from './workspace.js';
 export * from './workspace.js';
 export * from './server.js';
 export * from './route-policy.js';
+export * from './error-codes.js';
+export * from './event-stream-fields.js';
 export * from './metrics.js';
 export * from './client-address.js';
 export * from './rate-limit.js';
@@ -34,6 +37,8 @@ export {
 } from '@neusym/operator';
 
 const LOCAL_TOKEN_DRIVER = '@neusym/driver-identity-local-token';
+/** This package's name: where `neusym-server` looks up the packages a workspace names. */
+const SERVER_PACKAGE_NAME = '@neusym/server';
 
 /**
  * Verifies that `neusym-server` will actually be able to authenticate at least one Bearer caller.
@@ -61,6 +66,38 @@ export function assertServerAuthConfigured(input: {
   }
 }
 
+/**
+ * The static Bearer tokens `neusym-server` takes from its environment. `NEUSYM_OPERATOR_TOKEN` signs in
+ * actor `operator` of tenant `tenantId` with roles `operator`, `approver` and `client`.
+ * `NEUSYM_PLATFORM_ADMIN_TOKEN` signs in actor `platform-admin` with role `platform_admin` alone: the
+ * routes that act on the whole process (`POST /workers/drain`, `POST /admin/reload`) and nothing else.
+ * Without it the operator token holds `platform_admin` too, as a server for one tenant wants; a server
+ * several tenants share sets it, so no tenant's operator can drain or reload the others' workspace.
+ */
+export function staticServerTokens(input: {
+  readonly operatorToken?: string;
+  readonly platformAdminToken?: string;
+  readonly tenantId: string;
+}): Readonly<Record<string, ServerPrincipal>> {
+  const operatorToken = input.operatorToken?.trim() || undefined;
+  const platformAdminToken = input.platformAdminToken?.trim() || undefined;
+  if (operatorToken !== undefined && operatorToken === platformAdminToken) {
+    throw new Error('NEUSYM_PLATFORM_ADMIN_TOKEN must differ from NEUSYM_OPERATOR_TOKEN.');
+  }
+  const tokens: Record<string, ServerPrincipal> = {};
+  if (operatorToken !== undefined) {
+    tokens[operatorToken] = {
+      tenantId: input.tenantId,
+      actorId: 'operator',
+      roles: platformAdminToken === undefined ? ['operator', 'approver', 'client', 'platform_admin'] : ['operator', 'approver', 'client'],
+    };
+  }
+  if (platformAdminToken !== undefined) {
+    tokens[platformAdminToken] = { tenantId: input.tenantId, actorId: 'platform-admin', roles: ['platform_admin'] };
+  }
+  return tokens;
+}
+
 /** Validates a parsed webhooks object mapping `:source` names to `WebhookSourceConfig` entries. */
 export function normalizeWebhookConfig(
   parsed: unknown,
@@ -73,6 +110,9 @@ export function normalizeWebhookConfig(
   for (const [source, value] of Object.entries(parsed as Record<string, unknown>)) {
     if (source.length === 0 || source.includes('.') || source.includes('/')) {
       throw new Error(`Webhook source "${source}" must be a non-empty path segment without "." or "/".`);
+    }
+    if (source.startsWith('api:')) {
+      throw new Error(`Webhook source "${source}" must not start with "api:", kept for POST /events/ingest callers.`);
     }
     if (value === null || typeof value !== 'object' || Array.isArray(value)) {
       throw new Error(`Webhook source "${source}" configuration must be an object.`);
@@ -185,6 +225,38 @@ export function parseSeedTenants(
   return out.length > 0 ? out : undefined;
 }
 
+const DAY_MS = 86_400_000;
+
+/**
+ * The worker loop's queue pruning from `NEUSYM_QUEUE_PRUNE_AFTER_DAYS`: closed jobs (`done`, `dead`)
+ * older than that many days (a positive number; fractions allowed) are deleted, once an hour.
+ * Unset or blank: never. Anything else throws.
+ */
+export function parseQueuePruneAfterDays(raw: string | undefined): QueuePruneSettings | undefined {
+  const text = raw?.trim();
+  if (!text) return undefined;
+  const days = /^\d+(?:\.\d+)?$/.test(text) ? Number(text) : Number.NaN;
+  if (!Number.isFinite(days) || days <= 0) {
+    throw new Error(`NEUSYM_QUEUE_PRUNE_AFTER_DAYS must be a positive number of days, got ${JSON.stringify(raw)}.`);
+  }
+  return { olderThanMs: Math.round(days * DAY_MS) };
+}
+
+/**
+ * How long a request that runs a task waits for the run (`syncRunWaitMs`), from
+ * `NEUSYM_SYNC_RUN_WAIT_MS`: whole milliseconds, 0 to answer at once. Unset or blank: the server's
+ * default. Anything else throws.
+ */
+export function parseSyncRunWaitMs(raw: string | undefined): number | undefined {
+  const text = raw?.trim();
+  if (!text) return undefined;
+  const ms = /^\d+$/.test(text) ? Number(text) : Number.NaN;
+  if (!Number.isSafeInteger(ms)) {
+    throw new Error(`NEUSYM_SYNC_RUN_WAIT_MS must be a whole number of milliseconds, got ${JSON.stringify(raw)}.`);
+  }
+  return ms;
+}
+
 /** One line naming what an automatic event delivery reported: each failed handler (the first five), a round limit, the retry. */
 export function describeDeliveryIssue(issue: DeliveryIssue): string {
   const parts: string[] = [];
@@ -199,16 +271,21 @@ export function describeDeliveryIssue(issue: DeliveryIssue): string {
   return `event delivery for tenant "${issue.tenantId}": ${parts.length > 0 ? parts.join('; ') : 'failed'}${retry}`;
 }
 
-/** Registers every configured webhook source's producer token on `intake@1` when loaded. */
-export function registerWebhookProducers(
+/**
+ * Registers every configured webhook source's producer token on `intake@1` when loaded, in the
+ * tenant the source admits into. The configured token is the source's only one (`replace`), so a
+ * rotated token ends the old one once every replica runs the new configuration.
+ */
+export async function registerWebhookProducers(
   kernel: Kernel,
   webhooks: Readonly<Record<string, WebhookSourceConfig>>
-): number {
+): Promise<number> {
   const intake = kernel.getPort<IntakePort>(INTAKE_PORT);
   if (!intake) return 0;
   let count = 0;
   for (const [source, cfg] of Object.entries(webhooks)) {
-    intake.registerTrustedProducer(source, cfg.producerToken);
+    const ctx = kernel.createContext({ tenantId: cfg.tenantId, actorId: 'system:webhooks' });
+    await intake.registerTrustedProducer(ctx, source, cfg.producerToken, { replace: true });
     count++;
   }
   return count;
@@ -251,6 +328,14 @@ async function main(): Promise<void> {
   const webhooksFile = webhooksIdx >= 0 ? args[webhooksIdx + 1] : undefined;
 
   const tenantId = process.env.NEUSYM_TENANT_ID ?? 'default';
+  // The static tokens are read before the workspace boots too: a bad pair stops the start with nothing to close.
+  const token = process.env.NEUSYM_OPERATOR_TOKEN?.trim();
+  let tokens: Readonly<Record<string, ServerPrincipal>>;
+  try {
+    tokens = staticServerTokens({ operatorToken: token, platformAdminToken: process.env.NEUSYM_PLATFORM_ADMIN_TOKEN, tenantId });
+  } catch (err) {
+    failStart(messageOf(err), err);
+  }
 
   // Webhook sources are read before the workspace boots: a bad file stops the start with nothing to close.
   let webhooks: Readonly<Record<string, WebhookSourceConfig>> | undefined;
@@ -264,6 +349,15 @@ async function main(): Promise<void> {
     } catch (err) {
       failStart(messageOf(err), err);
     }
+  }
+
+  let pruneCompleted: QueuePruneSettings | undefined;
+  let syncRunWaitMs: number | undefined;
+  try {
+    pruneCompleted = parseQueuePruneAfterDays(process.env.NEUSYM_QUEUE_PRUNE_AFTER_DAYS);
+    syncRunWaitMs = parseSyncRunWaitMs(process.env.NEUSYM_SYNC_RUN_WAIT_MS);
+  } catch (err) {
+    failStart(messageOf(err), err);
   }
 
   // Native TLS: both files or neither. They are read again on SIGHUP, so a renewed certificate is
@@ -281,7 +375,11 @@ async function main(): Promise<void> {
     failStart(`Cannot read the TLS certificate or key: ${messageOf(err)}`, err);
   }
 
-  const fallbackRoot = fileURLToPath(new URL('../../../..', import.meta.url));
+  // Packages the workspace names are also looked up from this package's own folder, which finds
+  // them in a checkout and wherever npm installed them beside or under it.
+  const fallbackRoot = packageRoot(import.meta.url, SERVER_PACKAGE_NAME);
+  // Each generation's domain seeds, for tenants the server meets after boot (onboarding).
+  const seedsOf = new WeakMap<Kernel, ResolvedDomainSeeds>();
   // Every generation of the workspace (the first, and each one `POST /admin/reload` or SIGHUP boots)
   // opens the same way and gets the webhook producers registered.
   const supervisor = new KernelSupervisor({
@@ -293,18 +391,20 @@ async function main(): Promise<void> {
       });
       if (webhooks !== undefined) {
         try {
-          registerWebhookProducers(opened.kernel, webhooks);
+          await registerWebhookProducers(opened.kernel, webhooks);
         } catch (err) {
           await opened.close().catch(() => undefined);
           throw err;
         }
       }
+      seedsOf.set(opened.kernel, opened.seeds);
       return opened;
     },
+    onRetireError: (err, generation) =>
+      log.error(`retired workspace generation ${generation} failed to close`, err, { generation }),
   });
   const ws = await supervisor.start();
 
-  const token = process.env.NEUSYM_OPERATOR_TOKEN?.trim();
   const identity = ws.kernel.getPort<IdentityDriver>(IDENTITY_PORT);
   try {
     assertServerAuthConfigured({
@@ -317,10 +417,6 @@ async function main(): Promise<void> {
     await supervisor.close();
     failStart(messageOf(err), err);
   }
-
-  const tokens: Record<string, ServerPrincipal> = token
-    ? { [token]: { tenantId, actorId: 'operator', roles: ['operator', 'approver', 'client'] } }
-    : {};
 
   const reloadWorkspace = async () => {
     try {
@@ -343,10 +439,12 @@ async function main(): Promise<void> {
     kernel: ws.kernel,
     workspace: supervisor,
     reloadWorkspace,
+    domainSeeds: (kernel) => seedsOf.get(kernel),
     tokens,
     clock: ws.clock,
     ids: ws.ids,
     queueRoles: ws.queueRoles,
+    ...(syncRunWaitMs !== undefined ? { syncRunWaitMs } : {}),
     ...(webhooks !== undefined ? { webhooks } : {}),
     ...(tls !== undefined ? { tls } : {}),
     onInternalError: (err, request) =>
@@ -388,6 +486,7 @@ async function main(): Promise<void> {
             ...(intervalMs !== undefined ? { intervalMs } : {}),
             // The tenants the workspace was seeded for are swept from the start.
             ...(seedTenants !== undefined ? { tenantIds: seedTenants } : {}),
+            ...(pruneCompleted !== undefined ? { pruneCompleted } : {}),
             onError: (err: unknown) => log.error('worker tick failed', err),
           },
         }
@@ -401,6 +500,9 @@ async function main(): Promise<void> {
     throw err;
   }
   log.info(`neusym-server listening on ${bound.url} (level: ${ws.level})`, { url: bound.url, level: ws.level });
+  if (pruneCompleted !== undefined && !watch) {
+    log.info('NEUSYM_QUEUE_PRUNE_AFTER_DAYS is set, but only the --watch worker loop prunes the queue');
+  }
 
   let shuttingDown = false;
   const shutdown = async () => {

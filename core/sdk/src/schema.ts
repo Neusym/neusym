@@ -1,3 +1,8 @@
+import { checkSchemaPattern, unsafeSchemaPattern } from './schema-pattern.js';
+
+// How long a schema `pattern`, and a string checked against one, may be (ReDoS bounds; see schema-pattern.ts).
+export { MAX_PATTERN_INPUT_LENGTH, MAX_SCHEMA_PATTERN_LENGTH } from './schema-pattern.js';
+
 export type ConfigFieldType = 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object';
 
 export interface ConfigPropertySchema {
@@ -6,10 +11,13 @@ export interface ConfigPropertySchema {
   readonly default?: unknown;
   readonly enum?: readonly (string | number | boolean)[];
   readonly minLength?: number;
+  readonly maxLength?: number;
   readonly pattern?: string;
   readonly minimum?: number;
   readonly maximum?: number;
   readonly items?: ConfigPropertySchema;
+  readonly minItems?: number;
+  readonly maxItems?: number;
   readonly properties?: Readonly<Record<string, ConfigPropertySchema>>;
   readonly required?: readonly string[];
   readonly additionalProperties?: boolean | ConfigPropertySchema;
@@ -42,6 +50,36 @@ export const EMPTY_CONFIG_SCHEMA: ConfigSchema = {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Keys a config object may not have, at any depth; the loader's YAML reader refuses the same three,
+ * so a config means the same written in YAML or JSON. `__proto__` would set the validated object's
+ * prototype (its keys then read through as config), and all three steer code that merges config
+ * into other objects.
+ */
+const FORBIDDEN_CONFIG_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** Adds `key` to `target` as an own data property, never through a setter such as `__proto__`'s. */
+function setOwn(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+/** The path of the first forbidden key inside a value copied without a schema, or undefined. */
+function forbiddenKeyPath(value: unknown, path: string): string | undefined {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const found = forbiddenKeyPath(value[i], `${path}[${i}]`);
+      if (found) return found;
+    }
+  } else if (isPlainObject(value)) {
+    for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN_CONFIG_KEYS.has(k)) return `${path}.${k}`;
+      const found = forbiddenKeyPath(v, `${path}.${k}`);
+      if (found) return found;
+    }
+  }
+  return undefined;
 }
 
 function matchesType(type: ConfigFieldType, value: unknown): boolean {
@@ -86,16 +124,13 @@ function validateValue(
     if (schema.minLength !== undefined && value.length < schema.minLength) {
       errors.push(`${path}: length ${value.length} is less than minLength ${schema.minLength}.`);
     }
+    if (schema.maxLength !== undefined && value.length > schema.maxLength) {
+      errors.push(`${path}: length ${value.length} is greater than maxLength ${schema.maxLength}.`);
+    }
     if (schema.pattern !== undefined) {
-      let re: RegExp | undefined;
-      try {
-        re = new RegExp(schema.pattern);
-      } catch {
-        errors.push(`${path}: invalid schema pattern ${JSON.stringify(schema.pattern)}.`);
-      }
-      if (re && !re.test(value)) {
-        errors.push(`${path}: value ${JSON.stringify(value)} does not match pattern ${schema.pattern}.`);
-      }
+      // A broken, unsafe (schema-pattern.ts) or unmatched pattern fails closed.
+      const failed = checkSchemaPattern(schema.pattern, value);
+      if (failed) errors.push(`${path}: ${failed}.`);
     }
   }
 
@@ -109,9 +144,17 @@ function validateValue(
   }
 
   if (Array.isArray(value)) {
+    if (schema.minItems !== undefined && value.length < schema.minItems) {
+      errors.push(`${path}: ${value.length} items is less than minItems ${schema.minItems}.`);
+    }
+    if (schema.maxItems !== undefined && value.length > schema.maxItems) {
+      errors.push(`${path}: ${value.length} items is greater than maxItems ${schema.maxItems}.`);
+    }
     if (schema.items) {
       return value.map((item, idx) => validateValue(schema.items!, item, `${path}[${idx}]`, errors));
     }
+    const forbidden = forbiddenKeyPath(value, path);
+    if (forbidden) errors.push(`${forbidden}: this key is not allowed in config.`);
     return [...value];
   }
 
@@ -125,16 +168,20 @@ function validateValue(
         : undefined;
 
     for (const [k, propSchema] of Object.entries(props)) {
+      if (FORBIDDEN_CONFIG_KEYS.has(k)) continue;
       if (Object.hasOwn(value, k) && value[k] !== undefined) {
-        out[k] = validateValue(propSchema, value[k], `${path}.${k}`, errors);
+        setOwn(out, k, validateValue(propSchema, value[k], `${path}.${k}`, errors));
       } else if ('default' in propSchema && propSchema.default !== undefined) {
         const cloned = structuredClone(propSchema.default);
         // A default goes through the same path as a supplied value, so nested defaults (inside an
         // object default, or in the items of an array default) are filled in either way.
-        out[k] =
+        setOwn(
+          out,
+          k,
           (propSchema.type === 'object' && isPlainObject(cloned)) || (propSchema.type === 'array' && Array.isArray(cloned))
             ? validateValue(propSchema, cloned, `${path}.${k}`, errors)
-            : cloned;
+            : cloned
+        );
       }
     }
 
@@ -145,12 +192,18 @@ function validateValue(
     }
 
     for (const [k, v] of Object.entries(value)) {
+      if (FORBIDDEN_CONFIG_KEYS.has(k)) {
+        errors.push(`${path}.${k}: this key is not allowed in config.`);
+        continue;
+      }
       if (Object.hasOwn(props, k)) continue;
       if (v === undefined) continue;
       if (allowAdditional) {
-        out[k] = structuredClone(v);
+        const forbidden = forbiddenKeyPath(v, `${path}.${k}`);
+        if (forbidden) errors.push(`${forbidden}: this key is not allowed in config.`);
+        else setOwn(out, k, structuredClone(v));
       } else if (additionalSchema) {
-        out[k] = validateValue(additionalSchema, v, `${path}.${k}`, errors);
+        setOwn(out, k, validateValue(additionalSchema, v, `${path}.${k}`, errors));
       } else {
         errors.push(`${path}.${k}: unknown config key.`);
       }
@@ -230,12 +283,35 @@ const SUPPORTED_JSON_SCHEMA_KEYWORDS: ReadonlySet<string> = new Set([
   'pattern',
   'minimum',
   'maximum',
+  'anyOf',
+  'oneOf',
   '$schema',
   '$id',
   'title',
   'description',
   'examples',
 ]);
+
+/** How many schemas one `anyOf` or `oneOf` may list. */
+export const MAX_SCHEMA_ALTERNATIVES = 16;
+/**
+ * How many alternatives `anyOf` / `oneOf` may multiply to along one path of a schema (a union of 4
+ * inside a union of 8 makes 32), which bounds how often one value is checked: at most this many
+ * times the work of a schema without unions.
+ */
+export const MAX_NESTED_ALTERNATIVES = 64;
+const UNION_KEYWORDS = ['anyOf', 'oneOf'] as const;
+
+/** Why the union at `node[key]` cannot be enforced inside `alternatives` already open, or undefined. */
+function unionProblem(node: Readonly<Record<string, unknown>>, key: (typeof UNION_KEYWORDS)[number], alternatives: number): string | undefined {
+  const list = node[key];
+  if (!Array.isArray(list) || list.length === 0) return 'must be a non-empty array of schemas';
+  if (list.length > MAX_SCHEMA_ALTERNATIVES) return `lists ${list.length} schemas, more than ${MAX_SCHEMA_ALTERNATIVES}`;
+  if (alternatives * list.length > MAX_NESTED_ALTERNATIVES) {
+    return `nested anyOf/oneOf multiply to ${alternatives * list.length} alternatives, more than ${MAX_NESTED_ALTERNATIVES}`;
+  }
+  return undefined;
+}
 
 function jsonTypeOf(value: unknown): string {
   if (value === null) return 'null';
@@ -279,12 +355,13 @@ function jsonEqual(a: unknown, b: unknown): boolean {
 
 /**
  * Lists every place `schema` uses something `validateJsonValue` cannot enforce (an unknown keyword
- * such as `anyOf` or `$ref`, or a malformed value). A schema with findings must be refused up front:
- * silently skipping a keyword would accept values the schema author meant to reject.
+ * such as `allOf` or `$ref`, a malformed value, or unions past their bounds). A schema with findings
+ * must be refused up front: silently skipping a keyword would accept values the schema author meant
+ * to reject.
  */
 export function findUnsupportedJsonSchema(schema: unknown, path = '$'): readonly string[] {
   const issues: string[] = [];
-  const visit = (node: unknown, at: string): void => {
+  const visit = (node: unknown, at: string, alternatives = 1): void => {
     if (!isPlainObject(node)) {
       issues.push(`${at}: schema must be an object.`);
       return;
@@ -316,23 +393,30 @@ export function findUnsupportedJsonSchema(schema: unknown, path = '$'): readonly
       if (typeof node.pattern !== 'string') {
         issues.push(`${at}.pattern: must be a string.`);
       } else {
-        try {
-          new RegExp(node.pattern);
-        } catch {
-          issues.push(`${at}.pattern: invalid regular expression.`);
-        }
+        const unsafe = unsafeSchemaPattern(node.pattern);
+        if (unsafe) issues.push(`${at}.pattern: ${unsafe}.`);
       }
     }
     if (node.properties !== undefined) {
       if (!isPlainObject(node.properties)) {
         issues.push(`${at}.properties: must be an object.`);
       } else {
-        for (const [k, child] of Object.entries(node.properties)) visit(child, `${at}.properties.${k}`);
+        for (const [k, child] of Object.entries(node.properties)) visit(child, `${at}.properties.${k}`, alternatives);
       }
     }
-    if (node.items !== undefined) visit(node.items, `${at}.items`);
+    if (node.items !== undefined) visit(node.items, `${at}.items`, alternatives);
     if (node.additionalProperties !== undefined && typeof node.additionalProperties !== 'boolean') {
-      visit(node.additionalProperties, `${at}.additionalProperties`);
+      visit(node.additionalProperties, `${at}.additionalProperties`, alternatives);
+    }
+    for (const key of UNION_KEYWORDS) {
+      if (node[key] === undefined) continue;
+      const problem = unionProblem(node, key, alternatives);
+      if (problem) {
+        issues.push(`${at}.${key}: ${problem}.`);
+        continue;
+      }
+      const list = node[key] as unknown[];
+      list.forEach((child, i) => visit(child, `${at}.${key}[${i}]`, alternatives * list.length));
     }
   };
   visit(schema, path);
@@ -344,8 +428,8 @@ export function findUnsupportedJsonSchema(schema: unknown, path = '$'): readonly
  * Returns one message per violation; an empty list means the value matches.
  */
 export function validateJsonValue(schema: JsonSchema, value: unknown, path = '$'): readonly string[] {
-  const errors: string[] = [];
-  const visit = (node: JsonSchema, v: unknown, at: string): void => {
+  // `errors` collects into the list it is given, so a union can check each of its schemas apart.
+  const visit = (node: JsonSchema, v: unknown, at: string, errors: string[], alternatives: number): void => {
     if (node.type !== undefined) {
       const types = (Array.isArray(node.type) ? node.type : [node.type]) as string[];
       if (!types.some((t) => jsonTypeMatches(t, v))) {
@@ -367,16 +451,10 @@ export function validateJsonValue(schema: JsonSchema, value: unknown, path = '$'
         errors.push(`${at}: length ${v.length} is greater than maxLength ${node.maxLength}.`);
       }
       if (typeof node.pattern === 'string') {
-        let re: RegExp | undefined;
-        try {
-          re = new RegExp(node.pattern);
-        } catch {
-          // A schema with a broken pattern fails closed: the value is refused, never let through.
-          errors.push(`${at}: invalid schema pattern ${JSON.stringify(node.pattern)}.`);
-        }
-        if (re && !re.test(v)) {
-          errors.push(`${at}: value ${JSON.stringify(v)} does not match pattern ${node.pattern}.`);
-        }
+        // A schema with a broken pattern fails closed: the value is refused, never let through. So does
+        // one that could backtrack catastrophically, and a value too long to check (schema-pattern.ts).
+        const failed = checkSchemaPattern(node.pattern, v);
+        if (failed) errors.push(`${at}: ${failed}.`);
       }
     }
     if (typeof v === 'number') {
@@ -399,7 +477,7 @@ export function validateJsonValue(schema: JsonSchema, value: unknown, path = '$'
         errors.push(`${at}: ${v.length} items is greater than maxItems ${node.maxItems}.`);
       }
       if (isPlainObject(node.items)) {
-        v.forEach((item, i) => visit(node.items as JsonSchema, item, `${at}[${i}]`));
+        v.forEach((item, i) => visit(node.items as JsonSchema, item, `${at}[${i}]`, errors, alternatives));
       }
     }
     if (isPlainObject(v)) {
@@ -409,16 +487,39 @@ export function validateJsonValue(schema: JsonSchema, value: unknown, path = '$'
       }
       for (const [k, child] of Object.entries(v)) {
         if (Object.hasOwn(props, k)) {
-          visit(props[k]!, child, `${at}.${k}`);
+          visit(props[k]!, child, `${at}.${k}`, errors, alternatives);
         } else if (node.additionalProperties === false) {
           errors.push(`${at}.${k}: unexpected property.`);
         } else if (isPlainObject(node.additionalProperties)) {
-          visit(node.additionalProperties as JsonSchema, child, `${at}.${k}`);
+          visit(node.additionalProperties as JsonSchema, child, `${at}.${k}`, errors, alternatives);
         }
       }
     }
+    // anyOf: at least one of the schemas matches; oneOf: exactly one does. Malformed or past their
+    // bounds they fail closed, so a schema findUnsupportedJsonSchema was never asked about is safe too.
+    for (const key of UNION_KEYWORDS) {
+      if (node[key] === undefined) continue;
+      const list = node[key] as unknown[];
+      const problem = unionProblem(node, key, alternatives) ?? (list.every(isPlainObject) ? undefined : 'must list schema objects');
+      if (problem) {
+        errors.push(`${at}: schema ${key} cannot be enforced (it ${problem}).`);
+        continue;
+      }
+      const misses: string[] = [];
+      let matched = 0;
+      for (const [i, child] of list.entries()) {
+        const own: string[] = [];
+        visit(child as JsonSchema, v, at, own, alternatives * list.length);
+        if (own.length === 0) matched++;
+        else misses.push(`[${i}] ${own[0]}`);
+        if (key === 'anyOf' && matched > 0) break;
+      }
+      if (matched === 0) errors.push(`${at}: value matches none of the ${key} schemas: ${misses.join(' ')}`);
+      else if (key === 'oneOf' && matched > 1) errors.push(`${at}: value matches ${matched} of the oneOf schemas; exactly one must.`);
+    }
   };
-  visit(schema, value, path);
+  const errors: string[] = [];
+  visit(schema, value, path, errors, 1);
   return errors;
 }
 
@@ -429,11 +530,8 @@ export function validateConfigSchemaDefaults(schema: ConfigSchema, subject = 'co
   const errors: string[] = [];
   const checkProp = (prop: ConfigPropertySchema, path: string): void => {
     if (prop.pattern !== undefined) {
-      try {
-        new RegExp(prop.pattern);
-      } catch {
-        errors.push(`${path}.pattern: invalid regular expression ${JSON.stringify(prop.pattern)}.`);
-      }
+      const unsafe = unsafeSchemaPattern(prop.pattern);
+      if (unsafe) errors.push(`${path}.pattern: ${unsafe} ${JSON.stringify(prop.pattern)}.`);
     }
     if ('default' in prop && prop.default !== undefined) {
       validateValue(prop, prop.default, `${path}.default`, errors);
@@ -441,6 +539,7 @@ export function validateConfigSchemaDefaults(schema: ConfigSchema, subject = 'co
     if (prop.items) checkProp(prop.items, `${path}.items`);
     if (prop.properties) {
       for (const [k, child] of Object.entries(prop.properties)) {
+        if (FORBIDDEN_CONFIG_KEYS.has(k)) errors.push(`${path}.properties.${k}: "${k}" cannot be a config key.`);
         checkProp(child, `${path}.properties.${k}`);
       }
     }
@@ -449,6 +548,7 @@ export function validateConfigSchemaDefaults(schema: ConfigSchema, subject = 'co
     }
   };
   for (const [k, prop] of Object.entries(schema.properties ?? {})) {
+    if (FORBIDDEN_CONFIG_KEYS.has(k)) errors.push(`${subject}.properties.${k}: "${k}" cannot be a config key.`);
     checkProp(prop, `${subject}.properties.${k}`);
   }
   return errors;

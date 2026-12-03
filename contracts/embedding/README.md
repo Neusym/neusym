@@ -20,5 +20,5 @@ Versioned text-to-vector embedding interface (by-need for semantic search).
 | Member | Allowed in Guard Phase 1 (`readMembers`) | Tenant Binding (`tenantBinding`) |
 |---|---|---|
 | `id` | Yes | — |
-| `embed` | Yes | `{"ctx":1}` |
+| `embed` | No | `{"ctx":1}` |
 | `dimensions` | Yes | `{"ctx":0}` |

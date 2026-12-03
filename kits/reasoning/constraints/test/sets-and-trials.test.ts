@@ -121,6 +121,60 @@ describe('@neusym/kit-constraints static sets, shadow overrides, trial targets a
     }
   });
 
+  it('binds candidates of several sets for one trace, on every process sharing the store, and refuses a second version of one', async () => {
+    const procA = await boot();
+    const sharedStore = procA.store;
+    const procB = await bootKitInIsolation(constraintsKit, {
+      level: 'review',
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', { ...memoryStoreDriver, create: () => sharedStore }],
+        ['bus', inprocBusDriver],
+      ]),
+    });
+    try {
+      const a = procA.kernel.requirePort<ConstraintsPort>(CONSTRAINTS_PORT);
+      const b = procB.kernel.requirePort<ConstraintsPort>(CONSTRAINTS_PORT);
+      const live = procA.kernel.createContext({ tenantId: 'tenant-a', traceId: 'tr-live' });
+      const shadowA = procA.kernel.createContext({ tenantId: 'tenant-a', traceId: 'tr-eval-2', mode: 'shadow' });
+      const shadowB = procB.kernel.createContext({ tenantId: 'tenant-a', traceId: 'tr-eval-2', mode: 'shadow' });
+      const register = (name: string, id: string) =>
+        a.registerConstraintSet(live, { name, entries: [{ id, kind: 'never', rule: `Never ${id}.` }] });
+      const reviewV1 = await register('review', 'review-v1');
+      const deployV1 = await register('deploy', 'deploy-v1');
+      await a.setActiveConstraintSet(live, { constraintSetVersionId: reviewV1.id });
+      await a.setActiveConstraintSet(live, { constraintSetVersionId: deployV1.id });
+      const reviewV2 = await register('review', 'review-v2');
+      const deployV2 = await register('deploy', 'deploy-v2');
+
+      // A bundle with two sets: the second does not replace the first.
+      await a.setShadowConstraintSetOverride!(shadowA, reviewV2.id);
+      await a.setShadowConstraintSetOverride!(shadowA, deployV2.id);
+      assert.deepEqual(ids(await a.resolveMatchingConstraints(shadowA, {})), ['deploy-v2', 'review-v2']);
+      // Another process checking work of the same trace applies the same candidates; live work does not.
+      assert.deepEqual(ids(await b.resolveMatchingConstraints(shadowB, {})), ['deploy-v2', 'review-v2']);
+      const liveB = procB.kernel.createContext({ tenantId: 'tenant-a', traceId: 'tr-eval-2' });
+      assert.deepEqual(ids(await b.resolveMatchingConstraints(liveB, {})), ['deploy-v1', 'review-v1']);
+
+      await assert.rejects(a.setShadowConstraintSetOverride!(shadowA, reviewV1.id), { code: 'SHADOW_OVERRIDE_CONFLICT' });
+      await assert.rejects(a.setShadowConstraintSetOverride!(shadowA, 'no-such-version'), { code: CODE_TRIAL_TARGET_NOT_FOUND });
+
+      // Cleared on one process, cleared for all.
+      await b.setShadowConstraintSetOverride!(shadowB, undefined);
+      assert.deepEqual(ids(await a.resolveMatchingConstraints(shadowA, {})), ['deploy-v1', 'review-v1']);
+
+      // Overrides a stopped run never cleared are swept once they are a day old.
+      await a.setShadowConstraintSetOverride!(shadowA, reviewV2.id);
+      procA.clock.advance(86_400_000);
+      const next = procA.kernel.createContext({ tenantId: 'tenant-a', traceId: 'tr-eval-4', mode: 'shadow' });
+      await a.setShadowConstraintSetOverride!(next, reviewV2.id);
+      const left = await sharedStore.query('tenant-a', 'constraint_sets', { index: 'by_kind', values: ['shadow'] });
+      assert.deepEqual(left.map((d) => d.id), ['__shadow__:tr-eval-4']);
+    } finally {
+      await procB.stop();
+      await procA.stop();
+    }
+  });
+
   it('pins a live trial task to its constraint_set target and refuses a target that does not exist', async () => {
     const trial = (id: string, target: { kind: 'constraint_set' | 'skill'; id: string }): StubTask => ({
       id,

@@ -50,6 +50,13 @@ export interface SuiteRunState {
   judgeSkippedCooldown: number;
 }
 
+/** A model-judge verdict kept for `judgeCooldownMs`, with the answer it judged. */
+export interface JudgeCacheEntry {
+  readonly atMs: number;
+  readonly answerHash: string;
+  readonly result: EvalScorerResult;
+}
+
 export interface EvalsRuntime {
   readonly handles: RuntimeHandles;
   readonly autoCaptureSuite: string;
@@ -65,6 +72,7 @@ export interface EvalsRuntime {
   readonly trialRole: string;
   readonly verifyRole: string;
   readonly trialDeadlineMs: number;
-  readonly judgeCache: Map<string, { atMs: number; answerHash: string; result: EvalScorerResult; }>;
+  /** Judge verdicts kept for the cooldown, oldest first (see `rememberJudgeVerdict`). */
+  readonly judgeCache: Map<string, JudgeCacheEntry>;
   readonly recordingQueues: Map<string, Promise<void>>;
 }

@@ -63,8 +63,9 @@ function defaultReport(err: Error, portName: string): void {
  * life has passed, each lease is renewed (`vault.renew`, keeping its value), or, when the vault cannot
  * renew it, the key is leased again. The values that changed go to the driver together through its
  * `updateSecrets` hook, and the leases they replace are revoked afterwards. A driver without the hook
- * cannot take a new value: that is reported and its secrets are no longer refreshed (it keeps the old
- * ones until they stop working). A failed refresh changes nothing, is reported and is tried again later.
+ * cannot take a new value: that is reported and the secrets whose values changed are no longer
+ * refreshed (it keeps the old ones until they stop working), while its other secrets still are. A
+ * failed refresh changes nothing, is reported and is tried again later.
  */
 export function startSecretRefresh(
   vault: RefreshingVault,
@@ -140,18 +141,28 @@ export function startSecretRefresh(
     }
 
     const changed = [...fetched].filter(([item, lease]) => lease.value !== item.lease.value);
-    if (changed.length > 0) {
-      const update = (set.instance as DriverInstance | null | undefined)?.updateSecrets;
-      if (typeof update !== 'function') {
-        report(
-          new Error(
-            `driver "${set.driverId}" was given new values for ${changed.map(([item]) => item.secretName).join(', ')} but has no updateSecrets hook; it keeps the old values until they stop working.`
-          ),
-          set.portName
-        );
-        await discard([...fetched.values()]);
-        return;
+    const update = (set.instance as DriverInstance | null | undefined)?.updateSecrets;
+    if (changed.length > 0 && typeof update !== 'function') {
+      report(
+        new Error(
+          `driver "${set.driverId}" was given new values for ${changed.map(([item]) => item.secretName).join(', ')} but has no updateSecrets hook; it keeps the old values until they stop working.`
+        ),
+        set.portName
+      );
+      // Those secrets are no longer refreshed: the driver keeps their old leases (not revoked, it still
+      // uses them) and the new ones are given back. The set's other secrets are still kept alive, the
+      // ones renewed this round and the ones read again with the same value alike.
+      const dropped = new Set(changed.map(([item]) => item));
+      await discard(changed.map(([, lease]) => lease));
+      for (const item of dropped) fetched.delete(item);
+      for (let i = set.leased.length - 1; i >= 0; i--) {
+        if (dropped.has(set.leased[i]!)) set.leased.splice(i, 1);
       }
+      for (const [item, lease] of fetched) item.lease = lease;
+      if (set.leased.length > 0) schedule(set, nextDelay(set));
+      return;
+    }
+    if (changed.length > 0 && typeof update === 'function') {
       const next = { ...set.secrets };
       for (const [item, lease] of changed) next[item.secretName] = lease.value;
       try {

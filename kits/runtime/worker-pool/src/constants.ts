@@ -38,3 +38,18 @@ export const MAX_BACKOFF_DOUBLINGS = 30;
  * meantime (a requeue whose backoff ran out) while other jobs still run.
  */
 export const REFILL_POLL_MS = 500;
+/** Durable per-tenant collection holding each deferred kit job's payload and origin, by job id. */
+export const WORKER_KIT_JOBS_COLLECTION = 'worker_kit_jobs' as const;
+/**
+ * How long a deferred kit job waits, given back without counting an attempt, while the other job of
+ * its key is running: it runs after that one, so it sees every change made while that one ran.
+ */
+export const JOB_BEHIND_RUNNING_DELAY_MS = 1000;
+/**
+ * How long a job record written by a defer that has not yet bound it to its queue job counts as a
+ * waiting job of its key (and holds a worker that leased the job back). A defer that died between
+ * writing the record and binding it leaves it unbound; after this, the job is bound by its worker.
+ */
+export const DEFER_BIND_GRACE_MS = 60_000;
+/** Tries one defer makes when another defer of the same key, or a job under the same fresh key, got in first. */
+export const MAX_DEFER_TRIES = 5;

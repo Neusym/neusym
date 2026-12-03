@@ -11,21 +11,23 @@
     }
   },
   "provides": [
-    "workers@1"
+    "workers@1",
+    "jobs@1"
   ],
   "requires": [
     "tasks@1",
     "queue@1"
   ],
   "optional": [
-    "secrets@1"
+    "redactor@1"
   ],
   "requests": {
     "contextIssuer": true
   },
   "owns": [
     "worker_lease",
-    "worker_wake_origin"
+    "worker_wake_origin",
+    "worker_kit_job"
   ],
   "collections": [
     {
@@ -35,6 +37,17 @@
           "name": "by_task",
           "fields": [
             "taskId"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "worker_kit_jobs",
+      "indexes": [
+        {
+          "name": "by_kind",
+          "fields": [
+            "kind"
           ]
         }
       ]
@@ -139,6 +152,25 @@
       "serveDefaultQueue": {
         "description": "Whether this pool leases unroled tasks from the default queue (defaults to true only when allowedRoles is empty).",
         "type": "boolean"
+      },
+      "jobMaxAttempts": {
+        "description": "Runs of a deferred kit job (jobs@1) that throw before the job is dead.",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 50,
+        "default": 8
+      },
+      "jobRetryAfterMs": {
+        "description": "Wait before a deferred kit job whose runner threw is run again; it doubles with each failed attempt, with jitter, up to jobMaxRetryAfterMs.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 5000
+      },
+      "jobMaxRetryAfterMs": {
+        "description": "Ceiling on the wait before a failed deferred kit job is run again.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 600000
       }
     }
   }

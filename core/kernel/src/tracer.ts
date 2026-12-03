@@ -22,11 +22,20 @@ function errorCodeOf(err: unknown): string {
   return 'Error';
 }
 
+/** Asynchronous span writes that may be pending at once when `maxInFlight` is not set. */
+export const DEFAULT_SPAN_MAX_IN_FLIGHT = 10_000;
+
 export interface TracerSettings {
   /** Which spans are recorded (default `stages`: all of them). */
   readonly detail?: SpanDetail;
   /** Whether span records carry the work's session id (default `true`). */
   readonly sessions?: boolean;
+  /**
+   * How many asynchronous span writes may be pending at once (default `DEFAULT_SPAN_MAX_IN_FLIGHT`).
+   * While that many are, finished spans are dropped and counted instead of sent, so a sink slower
+   * than the work it measures cannot grow memory without bound.
+   */
+  readonly maxInFlight?: number;
 }
 
 export interface SpanOptions {
@@ -41,12 +50,14 @@ export interface SpanOptions {
  * Opens child spans of a context and sends each finished span to the sink. Span ids are assigned
  * even when nothing is recorded, so events committed inside a span still name the span they came
  * from. Nothing is recorded for work whose capture is `none`, or with span detail `off`. A failing
- * sink never fails the work it measures: the span is dropped and counted.
+ * sink never fails the work it measures: the span is dropped and counted, as it is while
+ * `maxInFlight` writes are still pending.
  */
 export class Tracer {
   private dropped = 0;
   private readonly detail: SpanDetail;
   private readonly sessions: boolean;
+  private readonly maxInFlight: number;
   private readonly inFlight = new Set<Promise<void>>();
 
   constructor(
@@ -57,9 +68,17 @@ export class Tracer {
   ) {
     this.detail = settings.detail ?? 'stages';
     this.sessions = settings.sessions !== false;
+    const maxInFlight = settings.maxInFlight ?? DEFAULT_SPAN_MAX_IN_FLIGHT;
+    if (!Number.isInteger(maxInFlight) || maxInFlight < 1) {
+      throw new Error(`Tracer maxInFlight must be a positive integer, got ${settings.maxInFlight}.`);
+    }
+    this.maxInFlight = maxInFlight;
   }
 
-  /** Spans the sink refused (threw or rejected). */
+  /**
+   * Spans not recorded: the sink refused them (threw or rejected), they were still pending when
+   * `flush` gave up, or they finished while `maxInFlight` writes were pending.
+   */
   get droppedSpans(): number {
     return this.dropped;
   }
@@ -153,6 +172,10 @@ export class Tracer {
   }
 
   private emit(record: SpanRecord): void {
+    if (this.inFlight.size >= this.maxInFlight) {
+      this.dropped++;
+      return;
+    }
     try {
       const pending = this.sink?.recordSpan(record);
       if (pending && typeof (pending as Promise<void>).then === 'function') {

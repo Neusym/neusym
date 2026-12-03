@@ -11,7 +11,7 @@ import {
   type PlanStep,
   type PlanStepFailure,
 } from '@neusym/contract-planner';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { isTerminalTaskStatus, type TaskChangedPayload } from '@neusym/contract-tasks';
 import { normalizeFailureText, sha256Hex, type RuntimeContext } from '@neusym/sdk';
 import { MAX_CAS_RETRIES, MAX_RETRY_REASON_CHARS, PLANNER_KIT, PLANS_COLLECTION } from '../constants.js';
@@ -121,7 +121,7 @@ export const handleTaskCompletedOrEnded = async (
     }
     return;
   }
-  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
   const safeHaltReason =
     task?.haltReason !== undefined
       ? (secrets ? secrets.redactText(ctx, task.haltReason) : task.haltReason).slice(0, MAX_RETRY_REASON_CHARS)

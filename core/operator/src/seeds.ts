@@ -51,6 +51,9 @@ export interface AppliedDomainSeeds {
   readonly trialCasesSkippedLocked: number;
 }
 
+/** What `applyDomainSeeds` uses of a kernel. */
+export type SeedsKernel = Pick<Kernel, 'getPort'>;
+
 export function hasDomainSeeds(seeds: ResolvedDomainSeeds): boolean {
   return (
     seeds.agentDefs.length > 0 ||
@@ -143,7 +146,7 @@ export function assertSeedPortsAvailable(
  *   locked suite takes no new case.
  */
 export async function applyDomainSeeds(
-  kernel: Kernel,
+  kernel: SeedsKernel,
   ctx: RuntimeContext,
   seeds: ResolvedDomainSeeds
 ): Promise<AppliedDomainSeeds> {

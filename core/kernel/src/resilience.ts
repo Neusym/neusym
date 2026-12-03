@@ -7,6 +7,8 @@ export const CODE_KIT_CIRCUIT_OPEN = 'KIT_CIRCUIT_OPEN' as const;
 interface KitCircuitState {
   failures: number;
   openedAtMs?: number;
+  /** When the one trial call a half-open circuit let through started, until it succeeds or fails. */
+  probeStartedAtMs?: number;
 }
 
 export interface KitCircuitSnapshot {
@@ -69,10 +71,21 @@ export class KitResilienceController {
 
   /**
    * Returns `true` when a bypassable non-security stage (`optional` collector or `dead-letter` reaction)
-   * may execute (`closed` or `half_open`), or `false` when short-circuited (`open`).
+   * may execute, or `false` when short-circuited. A `closed` circuit lets every call through and an
+   * `open` one none. A `half_open` one lets one trial call through and short-circuits the rest until
+   * the trial reports back (`recordSuccess` closes the circuit, `recordFailure` opens it again), so a
+   * kit that is still failing is not hit by every waiting call at once. A trial that never reports
+   * back stops holding the circuit after another `circuitResetMs`. A caller given `true` must report.
    */
   canExecuteBypassable(kitId: string): boolean {
-    return this.snapshot(kitId).state !== 'open';
+    const snap = this.snapshot(kitId);
+    if (snap.state !== 'half_open') return snap.state === 'closed';
+    const st = this.states.get(kitId)!;
+    const nowMs = this.clock.nowMs();
+    const resetMs = this.budgets.get(kitId)?.circuitResetMs ?? 30_000;
+    if (st.probeStartedAtMs !== undefined && nowMs - st.probeStartedAtMs < resetMs) return false;
+    this.states.set(kitId, { ...st, probeStartedAtMs: nowMs });
+    return true;
   }
 
   recordSuccess(kitId: string): void {

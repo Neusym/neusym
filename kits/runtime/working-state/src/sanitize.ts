@@ -1,4 +1,4 @@
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { CODE_WORKING_STATE_INVALID } from '@neusym/contract-working-state';
 import type { RuntimeContext } from '@neusym/sdk';
 import { codedError } from './helpers.js';
@@ -9,7 +9,7 @@ export const sanitizeText = (rt: WorkingStateRuntime, ctx: RuntimeContext, raw: 
   if (typeof raw !== 'string') {
     throw codedError(CODE_WORKING_STATE_INVALID, `${fieldName} must be a string.`);
   }
-  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
   const redacted = secrets ? secrets.redactText(ctx, raw) : raw;
   return redacted.trim().slice(0, maxCharsPerEntry);
 };

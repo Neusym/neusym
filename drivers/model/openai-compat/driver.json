@@ -81,6 +81,17 @@
         "minimum": 1,
         "default": 120000
       },
+      "streamIdleTimeoutMs": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "For a streamed answer, once its headers are in: the longest gap between two chunks (default: timeoutMs). The stream as a whole is limited by maxStreamMs instead of timeoutMs."
+      },
+      "maxStreamMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "default": 1800000,
+        "description": "The longest a streamed answer may run."
+      },
       "maxResponseBytes": {
         "type": "integer",
         "minimum": 1024,

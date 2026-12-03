@@ -13,11 +13,11 @@ import {
   type SaveArtifactResult,
 } from '@neusym/contract-artifacts';
 import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsKitPort } from '@neusym/contract-blobs';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { TASKS_CONTRACT, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { casRetryDelay, isCasConflict } from '@neusym/lib-kit-helpers';
 import {
-  StoreError,
   stableHash,
   type KitDefinition,
   type KitManifest,
@@ -32,15 +32,6 @@ const ARTIFACT_HEADS_COLLECTION = 'artifact_heads' as const;
 const VALID_KINDS: ReadonlySet<ArtifactKind> = new Set(['draft', 'evidence', 'report', 'data']);
 const MAX_CAS_RETRIES = 24;
 
-async function casRetryDelay(attempt: number, seed: string): Promise<void> {
-  const capMs = Math.min(150, 25 * Math.pow(1.5, Math.min(attempt, 6)));
-  const bucket = parseInt(stableHash([seed, attempt]).slice(0, 8), 16) / 0x1_0000_0000;
-  const delayMs = 2 + Math.floor(bucket * Math.max(1, capMs - 1));
-  await new Promise<void>((resolve) => {
-    setTimeout(resolve, delayMs);
-  });
-}
-
 interface ArtifactHead {
   readonly key: string;
   readonly latestVersion: number;
@@ -48,10 +39,6 @@ interface ArtifactHead {
   readonly latestSha256: string;
   readonly latestKind: ArtifactKind;
   readonly updatedAt: string;
-}
-
-function isCasConflict(err: unknown): boolean {
-  return err instanceof StoreError && err.code === 'CAS_CONFLICT';
 }
 
 function headDocId(key: string): string {
@@ -66,7 +53,7 @@ function isTextContentType(contentType: string): boolean {
 export const artifactsKit: KitDefinition = {
   manifest: ARTIFACTS_KIT,
   contracts: {
-    ports: [ARTIFACTS_CONTRACT, BLOBS_CONTRACT, SECRETS_CONTRACT, TASKS_CONTRACT, TOOLS_CONTRACT],
+    ports: [ARTIFACTS_CONTRACT, BLOBS_CONTRACT, REDACTOR_CONTRACT, TASKS_CONTRACT, TOOLS_CONTRACT],
     events: ARTIFACTS_EVENTS,
   },
   create(handles) {
@@ -98,7 +85,7 @@ export const artifactsKit: KitDefinition = {
           throw new Error(`Invalid artifact kind "${String(kind)}".`);
         }
 
-        const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+        const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
         let safeContent: string | Uint8Array = input.content;
         if (secrets) {
           if (typeof input.content === 'string') {

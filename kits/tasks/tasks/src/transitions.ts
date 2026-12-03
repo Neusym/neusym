@@ -1,4 +1,5 @@
 import {
+  CODE_TASK_NOT_FOUND,
   EVENT_TASK_CHANGED,
   TERMINAL_TASK_STATUSES,
   type RunCheckpoint,
@@ -36,7 +37,7 @@ export const applyTransition = async (
   const { handles } = runtime;
   const store = handles.storeFor(ctx);
   const existing = await store.get<TaskRecord>('tasks', taskId);
-  if (!existing) throw Object.assign(new Error(`Task "${taskId}" not found.`), { code: 'TASK_NOT_FOUND' });
+  if (!existing) throw Object.assign(new Error(`Task "${taskId}" not found.`), { code: CODE_TASK_NOT_FOUND });
   // A caller that decided on an earlier read (a halt of pending work, a wake of a waiting task)
   // names the statuses it decided on: a task that moved on since is left alone.
   if (onlyFrom && !onlyFrom.includes(existing.data.status)) {

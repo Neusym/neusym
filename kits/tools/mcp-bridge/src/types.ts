@@ -59,6 +59,9 @@ export interface McpBridgeRuntime {
   readonly defaultTimeoutMs: number;
   readonly schemaPinCacheMs: number;
   readonly configuredTools: readonly McpBridgedToolConfig[];
-  /** Verified pin timestamps per `(tenantId, server, remoteName)` when `schemaPinCacheMs > 0`. */
+  /**
+   * Verified pin timestamps per `(tenantId, server, remoteName, pinned hash)` when `schemaPinCacheMs > 0`,
+   * oldest first and bounded (see `rememberVerifiedPin`).
+   */
   readonly verifiedPins: Map<string, number>;
 }

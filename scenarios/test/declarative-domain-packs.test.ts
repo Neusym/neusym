@@ -169,7 +169,7 @@ Preserve all custodian communications immediately.
         workspaceDir: wsDir,
         workspace,
         packs,
-        loadedKitIds: new Set(kits.map((k) => k.manifest.id)),
+        kits: kits.map((k) => k.manifest),
       });
       const clock = new FakeClock();
       const ids = new SeqIdGenerator();

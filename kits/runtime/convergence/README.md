@@ -14,7 +14,7 @@ Provides `convergence@1`, tracking stage-aware attempt fingerprints (`computeSaw
 | **Minimum Level** | `review` |
 | **Provides Ports** | `convergence@1` |
 | **Requires Ports** | `tasks@1` |
-| **Optional Ports** | `artifacts@1`, `secrets@1`, `notifier@1`, `working-state@1` |
+| **Optional Ports** | `artifacts@1`, `redactor@1`, `notifier@1`, `working-state@1` |
 
 ## Extension Points
 

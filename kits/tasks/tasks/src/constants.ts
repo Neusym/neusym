@@ -1,5 +1,5 @@
 import { BUDGET_HALT_CODE_PREFIX } from '@neusym/contract-budget';
-import { TASK_TRANSITIONS, type TaskStatus } from '@neusym/contract-tasks';
+import { CODE_TASK_ACTOR_MISMATCH, TASK_TRANSITIONS, type TaskStatus } from '@neusym/contract-tasks';
 import type { KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
@@ -21,7 +21,7 @@ export const TRANSITION_PATCH_FIELDS: ReadonlySet<string> = new Set(['haltReason
 export const TASK_STATUS_CHANGED = 'TASK_STATUS_CHANGED';
 
 /** Error code of a `runTask` whose context acts for another actor than the task was created for. */
-export const TASK_ACTOR_MISMATCH = 'TASK_ACTOR_MISMATCH';
+export const TASK_ACTOR_MISMATCH = CODE_TASK_ACTOR_MISMATCH;
 
 /** `haltCode` of queued or waiting work halted because its budget scope ran out. */
 export const HALT_BUDGET_EXCEEDED = `${BUDGET_HALT_CODE_PREFIX}EXCEEDED`;

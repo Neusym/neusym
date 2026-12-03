@@ -1,0 +1,37 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../contracts/approvals"
+    },
+    {
+      "path": "../../contracts/audit"
+    },
+    {
+      "path": "../../contracts/budget"
+    },
+    {
+      "path": "../../contracts/executor"
+    },
+    {
+      "path": "../../contracts/operations"
+    },
+    {
+      "path": "../../contracts/releases"
+    },
+    {
+      "path": "../../contracts/tasks"
+    },
+    {
+      "path": "../../contracts/workspace-ui"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts"
+  ]
+}

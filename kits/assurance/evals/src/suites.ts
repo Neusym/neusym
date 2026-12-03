@@ -57,20 +57,39 @@ export function assertShadowTargetsSupported(rt: EvalsRuntime, targets: readonly
   }
 }
 
+/**
+ * Binds every non-agent target for the shadow trace, each beside the others (a provider keeps one
+ * candidate per name, so two targets of one kind both apply), or clears them (`clear`). Clearing
+ * ends every binding of the trace for a kind, so it runs once per kind; every kind is cleared even
+ * when one fails, and the first failure is thrown after.
+ */
 export async function applyShadowTargets(
   rt: EvalsRuntime,
   shadowCtx: RuntimeContext,
   targets: readonly EvalTargetRef[],
   clear = false
 ): Promise<void> {
+  if (clear) {
+    let failed = false;
+    let firstError: unknown;
+    for (const kind of new Set(targets.map((t) => t.kind))) {
+      const override = kind === 'agent_def' ? undefined : shadowOverrideFor(rt, kind);
+      if (!override) continue;
+      try {
+        await override(shadowCtx, undefined);
+      } catch (err) {
+        if (!failed) firstError = err;
+        failed = true;
+      }
+    }
+    if (failed) throw firstError;
+    return;
+  }
   for (const t of targets) {
     if (t.kind === 'agent_def') continue;
     const override = shadowOverrideFor(rt, t.kind);
-    if (!override) {
-      if (clear) continue;
-      assertShadowTargetsSupported(rt, [t]);
-    }
-    await override!(shadowCtx, clear ? undefined : t.id);
+    if (!override) assertShadowTargetsSupported(rt, [t]);
+    await override!(shadowCtx, t.id);
   }
 }
 

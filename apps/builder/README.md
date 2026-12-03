@@ -41,7 +41,7 @@ my-env/
 │       domain/agents/default.md    the instructions of the environment's agent  (seeded for harness)
 │       domain/trials/basics.yaml   trial cases: a prompt and words to expect    (kept by evals)
 ├── README.md                   what it is for, how it is built, kit by kit, how to run it, what is left
-├── package.json                its @neusym dependencies and plan, run and lock scripts
+├── package.json                its @neusym dependencies, at the versions it was planned with; plan, run and lock scripts
 └── .gitignore                  plus `git init` when the folder is in no repository
 ```
 
@@ -111,11 +111,12 @@ A failed `draft_plan` returns an error, which `injection-guard` treats as untrus
 
 The conversation so far and the environment's current state go into each task's prompt. Nothing of a builder session is kept after you quit; everything it made is in the folder.
 
-The kit catalog lists the kits installed where the workspace resolves packages (its `node_modules` folders, then the repository root in a checkout). Planning and booting still load each kit by package name. A level's baseline is computed from the level policy in `@neusym/contract-levels` and the installed kit manifests; `neusym plan` stays the judge.
+The kit catalog lists the kits installed where the workspace resolves packages: its `node_modules` folders, then those the builder's own package resolves from (in a checkout, the repository's; installed, the builder's dependencies and the `node_modules` folders above it). A kit is any package, in any scope, whose `kit.json` the loader resolves by the package's name, so a third-party kit shows beside the `@neusym` ones. Its section comes from its package.json `repository.directory` (`kits/<section>/<id>`, else `other`) and its edition from `license` (an SPDX expression is open source; a license file reference, `UNLICENSED` or none is marked `EE`). Planning and booting still load each kit by package name. A level's baseline is computed from the level policy in `@neusym/contract-levels` and the installed kit manifests; `neusym plan` stays the judge.
 
 ## Exports & Boundaries
 
 - License: `Apache-2.0`
 - Exports the catalog, draft, pack, repo, plan, session, tools, agent, try, state and view modules for hosts that want the pieces (`loadKitCatalog`, `levelBaseline`, `DraftSession`, `builderTools`, `BuilderAgent`, `tryInEnvironment`, `view`, `update`, ...).
-- Imports `@neusym/cli` (planning, booting, `run`), `@neusym/tui` (the screen, widgets and key parser), `@neusym/loader`, `@neusym/sdk`, its declared contracts, and `node:fs`, `node:path`, `node:url`, `node:child_process` (only for `git init`) (`scripts/boundaries/rules.json`, layer `apps/builder`). It imports no kit or driver.
+- Declares what its own environments boot, so an installed builder can open them: the eleven kits and six drivers of `env/api` and `env/subscription` as peer dependencies (npm installs them beside the builder; the builder never imports them, the loader finds them by name from `env/`), and `@neusym/profiles` for their `test` profile. A test computes both environments' boot set and checks the list.
+- Imports `@neusym/cli` (planning, booting, `run`), `@neusym/lib-tui-primitives` (the screen, widgets, key parser and terminal; not `@neusym/tui`, so the builder does not install `@neusym/server`), `@neusym/loader`, `@neusym/sdk`, its declared contracts, and `node:fs`, `node:path`, `node:url`, `node:child_process` (only for `git init`) (`scripts/boundaries/rules.json`, layer `apps/builder`). It imports no kit or driver.
 - Tests: the catalog and level baselines against the documented level kit sets, the YAML writer and the workspace, pack and README round trips (a planned repository with a pack, a model binding and settings), the builder agent with a scripted model (a refused plan fixed through a tainted run, completion refused until `draft_plan` passes, a read-only question), the views and tabs at several sizes, the keys, and the whole app through a fake terminal.
