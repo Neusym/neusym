@@ -2,7 +2,7 @@ import { RELEASES_PORT, type ReleasesPort } from '@neusym/contract-releases';
 import type { SkillVersionRecord } from '@neusym/contract-skills';
 import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import type { RuntimeContext } from '@neusym/sdk';
-import { shadowKey } from './helpers.js';
+import { shadowCandidatesFor } from './shadow.js';
 import { getActiveSkill, getSkill, listActiveSkills } from './store.js';
 import type { EffectiveSkill, SkillsRuntime } from './types.js';
 
@@ -17,17 +17,15 @@ export const toEffectiveSkill = (rec: SkillVersionRecord): EffectiveSkill => ({
 });
 
 /**
- * The candidate versions `ctx` sees in place of their names' active ones: the per-trace override in
- * shadow mode, else the live task's `evalTrial` target of kind `skill` (a missing target fails
+ * The candidate versions `ctx` sees in place of their names' active ones: the per-trace overrides in
+ * shadow mode (one per name), else the live task's `evalTrial` target of kind `skill` (a missing target fails
  * closed with `TRIAL_TARGET_NOT_FOUND`), else, for a live task, the skill versions in canary whose
  * current stage takes this task (`releases@1` `resolveCanaryTargetsForTask`, which records that
  * the task ran them).
  */
 export async function candidateSkillsFor(rt: SkillsRuntime, ctx: RuntimeContext): Promise<SkillVersionRecord[]> {
   if ((ctx.mode ?? 'live') === 'shadow') {
-    const overrideId = rt.shadowOverrides.get(shadowKey(ctx));
-    const cand = overrideId !== undefined ? await getSkill(rt, ctx, overrideId) : undefined;
-    return cand ? [cand] : [];
+    return shadowCandidatesFor(rt, ctx);
   }
   if (ctx.taskId === undefined) return [];
   const task = await rt.handles.getPort<TasksPort>(TASKS_PORT)?.getTask(ctx, ctx.taskId);

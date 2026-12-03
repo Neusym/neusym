@@ -110,6 +110,9 @@ export interface RulesPort {
   /**
    * Binds an inactive candidate rule table version for shadow-mode evaluation under `ctx.traceId`
    * without mutating the live active pointer. Pass `undefined` to clear. Ignored in live mode.
+   * Candidates of several tables may be bound for one trace; a provider may refuse a second version
+   * of a table already bound there, and should keep bindings where every process sharing the store
+   * sees them.
    */
   setShadowRuleTableOverride?(ctx: RuntimeContext, ruleTableVersionId: string | undefined): Promise<void>;
 }

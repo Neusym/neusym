@@ -21,6 +21,17 @@ export interface StoredActiveSkillPointer {
   readonly activatedBy?: string;
 }
 
+/**
+ * The candidate versions bound for one shadow trace (`setShadowSkillOverride`), at most one per
+ * skill name, so a bundle with several skills replays all of them.
+ */
+export interface StoredShadowOverrides {
+  readonly kind: 'shadow';
+  readonly traceId: string;
+  readonly candidates: readonly { readonly name: string; readonly skillVersionId: string }[];
+  readonly updatedAtMs: number;
+}
+
 /** A skill as one context sees it: a config package, or a stored version (with its `version`). */
 export type EffectiveSkill = SkillPackageConfig & { readonly version?: number };
 
@@ -29,7 +40,6 @@ export interface SkillsRuntime {
   readonly allowScriptsWithoutRunner: boolean;
   readonly packages: readonly SkillPackageConfig[];
   readonly runner: KitDriverPort<RunnerDriver> | undefined;
-  readonly shadowOverrides: Map<string, string>;
   /** Tool names this kit registered at start (so a playbook only names a tool that runs its script). */
   readonly ownedTools: Set<string>;
 }

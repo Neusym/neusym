@@ -172,6 +172,13 @@ export interface ConstraintsPort {
    */
   deactivateConstraintSet?(ctx: RuntimeContext, name: string): Promise<ActiveConstraintSetPointer | undefined>;
   resolveMatchingConstraints(ctx: RuntimeContext, scope?: ConstraintResolveScope): Promise<readonly ConstraintEntry[]>;
+  /**
+   * Binds an inactive candidate version for shadow-mode evaluation under `ctx.traceId` without
+   * mutating the live active pointer. Pass `undefined` to clear. Ignored in live mode.
+   * Candidates of several sets may be bound for one trace; a provider may refuse a second version
+   * of a set already bound there, and should keep bindings where every process sharing the store
+   * sees them.
+   */
   setShadowConstraintSetOverride?(ctx: RuntimeContext, versionId: string | undefined): Promise<void>;
 }
 

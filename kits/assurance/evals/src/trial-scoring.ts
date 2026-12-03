@@ -11,6 +11,7 @@ import {
 import { MODEL_PORT, type ModelDriver } from '@neusym/contract-model';
 import { TASKS_PORT, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
 import { stableHash, type RuntimeContext } from '@neusym/sdk';
+import { rememberJudgeVerdict } from './helpers.js';
 import { recordedToolCalls, redact, redactOutcome } from './recording.js';
 import { evaluateAnswerScorer } from './scorers.js';
 import { outcomeOf, scoreOutcome } from './scoring.js';
@@ -88,7 +89,7 @@ export const evaluateScorerWithBudget = async (
       state.judgeCostUsed += res.judgeCostUsd ?? 0;
       state.maxJudgeCallCostSeen = Math.max(state.maxJudgeCallCostSeen, res.judgeCostUsd ?? 0);
       if (judgeCooldownMs > 0) {
-        judgeCache.set(cacheKey, { atMs: ctx.nowMs(), answerHash, result: res });
+        rememberJudgeVerdict(judgeCache, cacheKey, { atMs: ctx.nowMs(), answerHash, result: res }, judgeCooldownMs);
       }
     }
     return res;

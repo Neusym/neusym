@@ -14,7 +14,8 @@ import { RELEASES_PORT, type ReleasesPort } from '@neusym/contract-releases';
 import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { compareText, stableHash, StoreError, type RuntimeContext } from '@neusym/sdk';
 import { COLLECTION, CONSTRAINTS_KIT, MAX_CAS_ATTEMPTS, NAME_RE } from './constants.js';
-import { activeDocIdFor, codedError, headDocIdFor, shadowKey, toPointer, toRecord } from './helpers.js';
+import { activeDocIdFor, codedError, headDocIdFor, toPointer, toRecord } from './helpers.js';
+import { shadowCandidateIdsFor } from './shadow.js';
 import type { ConstraintsRuntime, StoredActivePointer, StoredConstraintSet, StoredHead } from './types.js';
 import { validateEntries } from './validation.js';
 
@@ -251,15 +252,14 @@ export const effectiveSetsFor = async (
   ctx: RuntimeContext,
   fallbackTaskId?: string
 ): Promise<readonly ConstraintSetVersionRecord[]> => {
-  const { handles, staticSets, shadowOverrides } = rt;
+  const { handles, staticSets } = rt;
   const merged = new Map<string, ConstraintSetVersionRecord>();
   for (const s of staticSets) merged.set(s.name, s);
   for (const active of await listActiveConstraintSets(rt, ctx)) {
     merged.set(active.name, active);
   }
   if ((ctx.mode ?? 'live') === 'shadow') {
-    const overrideId = shadowOverrides.get(shadowKey(ctx));
-    if (overrideId !== undefined) {
+    for (const overrideId of await shadowCandidateIdsFor(rt, ctx)) {
       const cand = await getConstraintSet(rt, ctx, overrideId);
       if (cand) merged.set(cand.name, cand);
     }

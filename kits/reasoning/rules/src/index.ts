@@ -39,13 +39,9 @@ export const rulesKit: KitDefinition = {
       }
     }
 
-    // Per-trace shadow evaluation overrides (consulted ONLY when ctx.mode === 'shadow').
-    const shadowOverrides = new Map<string, string>();
-
     const rt: RulesRuntime = {
       handles,
       staticTables,
-      shadowOverrides,
     };
     const port = createRulesPort(rt);
 

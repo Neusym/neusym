@@ -33,6 +33,8 @@ import operationJournalKit from '@neusym/kit-operation-journal';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
 import { EMPTY_CONFIG_SCHEMA, type ContextItem, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
+import { MAX_VERIFIED_PINS } from '../src/constants.js';
+import { rememberVerifiedPin } from '../src/helpers.js';
 import mcpBridgeKit, { CODE_MCP_DECLASSIFY_EXTRACT_FAILED } from '../src/index.js';
 
 const taskCompleteStubKit: KitDefinition = {
@@ -965,5 +967,19 @@ describe('@neusym/kit-mcp-bridge', () => {
         }),
       /targetStateReader/
     );
+  });
+
+  it('caches verified schema pins only for schemaPinCacheMs, and at most MAX_VERIFIED_PINS of them', () => {
+    const pins = new Map<string, number>();
+    const cacheMs = 60_000;
+    // More tenants' pins than the cap within one cache window: the oldest go first.
+    for (let i = 0; i <= MAX_VERIFIED_PINS; i++) rememberVerifiedPin(pins, `t${i}\u0000svc\u0000tool`, 1_000 + i, cacheMs);
+    assert.equal(pins.size, MAX_VERIFIED_PINS);
+    assert.equal(pins.has('t0\u0000svc\u0000tool'), false);
+    // A pin verified again is the newest, so it outlives the ones verified before it.
+    rememberVerifiedPin(pins, 't1\u0000svc\u0000tool', 30_000, cacheMs);
+    // Past the cache window, every older pin goes on the next one verified.
+    rememberVerifiedPin(pins, 'late', 1_000 + MAX_VERIFIED_PINS + cacheMs, cacheMs);
+    assert.deepEqual([...pins.keys()], ['t1\u0000svc\u0000tool', 'late']);
   });
 });

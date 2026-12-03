@@ -31,6 +31,15 @@ Each set name has at most one active version per tenant. `setActiveConstraintSet
 so a deactivated set can be activated again. A `staticSets` entry from kit config is not tenant state: it applies
 whenever no tenant version of its name is active, and is removed by changing the config.
 
+## Shadow Overrides
+
+`setShadowConstraintSetOverride` binds a candidate version for one trace, read only in shadow mode, beside the
+candidates of other sets bound for that trace, so an eval bundle replays all of them. The binding is kept in
+`constraint_sets` (`__shadow__:<traceId>`), so a replay task that a worker on another process runs under the same
+trace is held to it too. A second version of a set already bound for the trace fails with `SHADOW_OVERRIDE_CONFLICT`,
+and an unknown version with `TRIAL_TARGET_NOT_FOUND`; `undefined` clears every binding of the trace. Bindings that a
+stopped run never cleared are swept a day after their last write.
+
 ## Extension Points
 
 | Point | Kind | Stage | Phase | Optional |

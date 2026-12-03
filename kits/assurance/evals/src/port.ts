@@ -466,11 +466,11 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
       };
 
       const results: EvalCaseResult[] = [];
-      if (hasShadowTarget) {
-        await applyShadowTargets(rt, shadow, shadowTargets, false);
-      }
       try {
         for (const evalCase of cases) {
+          // Bound again before every case, so a long run's bindings are never swept as stale, and
+          // inside the try, so bindings made before a failing one are cleared too.
+          if (hasShadowTarget) await applyShadowTargets(rt, shadow, shadowTargets, false);
           const attempts: EvalAttempt[] = [];
           for (let i = 0; i < repeats; i++) attempts.push(await replay(rt, shadow, evalCase, evalRunId, runState));
           const passed = attempts.filter((a) => a.passed).length;
