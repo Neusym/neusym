@@ -314,7 +314,7 @@ describe('M0 Baseplate integration (@neusym/kernel + @neusym/testkit + driver lo
         id: 'collector',
         contributes: [
           { point: 'context.build', kind: 'collect', stage: 'gather-docs', phase: 'goal' },
-          { point: 'action.execute', kind: 'intercept', stage: 'wrap-outer', phase: 'gate' },
+          { point: 'action.execute', kind: 'intercept', stage: 'wrap-outer', phase: 'observe' },
         ],
         events: { publishes: ['work.done'], listens: [] },
       }),
