@@ -55,6 +55,8 @@ export const APPROVALS_CONTRACT: PortContract = {
   port: APPROVALS_PORT,
   kind: 'kit',
   capabilities: contractJson.capabilities,
+  /** A decision is a person's, made through the host: no kit decides an approval. */
+  hostMembers: contractJson.hostMembers,
   description: contractJson.description,
 };
 
@@ -189,6 +191,10 @@ export interface ApprovalsPort {
    * with `require_approval` again gets the same request back, never a second one for a person to decide.
    */
   ensureApproval(ctx: RuntimeContext, input: RequestApprovalInput): Promise<ApprovalRecord>;
+  /**
+   * Records a person's decision on a pending approval. Host only (`hostMembers`): a kit able to call
+   * it could approve the very action it asked approval for.
+   */
   decideApproval(ctx: RuntimeContext, approvalId: string, input: DecideApprovalInput): Promise<ApprovalRecord>;
   getApproval(ctx: RuntimeContext, approvalId: string): Promise<ApprovalRecord | undefined>;
   listApprovals(ctx: RuntimeContext, filter?: ListApprovalsFilter): Promise<readonly ApprovalRecord[]>;

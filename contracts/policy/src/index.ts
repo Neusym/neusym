@@ -104,6 +104,11 @@ export const POLICY_CONTRACT: PortContract = {
   port: POLICY_PORT,
   kind: 'kit',
   capabilities: contractJson.capabilities,
+  /**
+   * Changing the rules and relation tuples is the host's (an operator, or the workspace's domain
+   * seeds): a kit could otherwise grant itself what the policy denies it. Kits read and evaluate.
+   */
+  hostMembers: contractJson.hostMembers,
   rules: CONTRACT_RULES,
   description: contractJson.description,
 };
