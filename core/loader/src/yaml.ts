@@ -38,41 +38,63 @@ function yamlError(fileLabel: string | undefined, lineNo: number, message: strin
   return new Error(`${prefix}: ${message}`);
 }
 
-function stripInlineComment(raw: string): string {
-  let inSingle = false;
-  let inDouble = false;
-  let escaped = false;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i]!;
-    if (inDouble) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inDouble = false;
+/**
+ * Whether a quote at `text[i]` starts a quoted scalar. It does only where a scalar may start: at the
+ * start of the text, or after whitespace or a flow indicator that follows the start, a value or
+ * sequence indicator (`:`, `-`, `?`), a comma or an opening bracket. Anywhere else (`it's`, `a 'b'`) it
+ * is a character of a plain scalar, and must not hide a comment, a key's colon or a bracket after it.
+ */
+function quoteOpensAt(text: string, i: number): boolean {
+  let j = i - 1;
+  if (j >= 0 && !' \t[{,:'.includes(text[j]!)) return false;
+  while (j >= 0 && (text[j] === ' ' || text[j] === '\t')) j--;
+  return j < 0 || '-?:[{,'.includes(text[j]!);
+}
+
+/**
+ * Reads YAML text line by line outside block scalars: drops each line's comment and counts open flow
+ * brackets, carrying a quoted scalar that is still open from one line to the next (a flow collection
+ * may span lines, and so may a quoted scalar inside it).
+ */
+class LineScanner {
+  private quote: '"' | "'" | undefined;
+  private escaped = false;
+  /** Open `[`/`{` minus closed `]`/`}`, outside quotes, over every line taken so far. */
+  balance = 0;
+
+  /** `line` without its comment (and trailing whitespace). */
+  take(line: string): string {
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]!;
+      if (this.quote === '"') {
+        if (this.escaped) this.escaped = false;
+        else if (ch === '\\') this.escaped = true;
+        else if (ch === '"') this.quote = undefined;
+        continue;
       }
-      continue;
-    }
-    if (inSingle) {
-      if (ch === "'") {
-        if (raw[i + 1] === "'") {
-          i++;
-        } else {
-          inSingle = false;
+      if (this.quote === "'") {
+        if (ch === "'") {
+          if (line[i + 1] === "'") i++;
+          else this.quote = undefined;
         }
+        continue;
       }
-      continue;
+      if ((ch === '"' || ch === "'") && quoteOpensAt(line, i)) {
+        this.quote = ch;
+      } else if (ch === '#' && (i === 0 || line[i - 1] === ' ' || line[i - 1] === '\t')) {
+        return line.slice(0, i).trimEnd();
+      } else if (ch === '[' || ch === '{') {
+        this.balance++;
+      } else if (ch === ']' || ch === '}') {
+        this.balance--;
+      }
     }
-    if (ch === '"') {
-      inDouble = true;
-    } else if (ch === "'") {
-      inSingle = true;
-    } else if (ch === '#' && (i === 0 || raw[i - 1] === ' ' || raw[i - 1] === '\t')) {
-      return raw.slice(0, i).trimEnd();
-    }
+    return line.trimEnd();
   }
-  return raw.trimEnd();
+}
+
+function stripInlineComment(raw: string): string {
+  return new LineScanner().take(raw);
 }
 
 function unescapeDoubleQuoted(inner: string, fileLabel: string | undefined, lineNo: number): string {
@@ -158,8 +180,8 @@ function findMappingColon(text: string): number {
       }
       continue;
     }
-    if (ch === '"') inDouble = true;
-    else if (ch === "'") inSingle = true;
+    if (ch === '"' && quoteOpensAt(text, i)) inDouble = true;
+    else if (ch === "'" && quoteOpensAt(text, i)) inSingle = true;
     else if (ch === '[' || ch === '{') flowDepth++;
     else if (ch === ']' || ch === '}') flowDepth = Math.max(0, flowDepth - 1);
     else if (ch === ':' && flowDepth === 0) {
@@ -419,34 +441,6 @@ class FlowParser {
   }
 }
 
-function countFlowBalance(text: string): number {
-  let inSingle = false;
-  let inDouble = false;
-  let escaped = false;
-  let balance = 0;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (inDouble) {
-      if (escaped) escaped = false;
-      else if (ch === '\\') escaped = true;
-      else if (ch === '"') inDouble = false;
-      continue;
-    }
-    if (inSingle) {
-      if (ch === "'") {
-        if (text[i + 1] === "'") i++;
-        else inSingle = false;
-      }
-      continue;
-    }
-    if (ch === '"') inDouble = true;
-    else if (ch === "'") inSingle = true;
-    else if (ch === '[' || ch === '{') balance++;
-    else if (ch === ']' || ch === '}') balance--;
-  }
-  return balance;
-}
-
 const BLOCK_SCALAR_HEADER_RE = /^([|>])([+-])?$/;
 
 function foldLines(lines: readonly string[]): string {
@@ -571,15 +565,18 @@ export function parseYaml(source: string, fileLabel?: string): unknown {
 
   const readInlineOrFlowValue = (valText: string, lineNo: number, depth: number): unknown => {
     if (valText.startsWith('[') || valText.startsWith('{')) {
-      let combined = valText;
-      let balance = countFlowBalance(combined);
-      while (balance > 0 && idx < lines.length) {
+      // Each further line is read from its source text, with the quote state the previous line left:
+      // inside a quoted scalar, `#` is text and a quote may close; outside, a comment is dropped. One
+      // pass over the lines (counting the brackets afresh for every line made a long flow quadratic).
+      const scanner = new LineScanner();
+      let combined = scanner.take(valText);
+      while (scanner.balance > 0 && idx < lines.length) {
         const nextLine = lines[idx++]!;
-        if (nextLine.text.length === 0) continue;
-        combined += ' ' + nextLine.text;
-        balance = countFlowBalance(combined);
+        const content = scanner.take(nextLine.raw.slice(nextLine.indent));
+        if (content.length === 0) continue;
+        combined += ' ' + content;
       }
-      if (balance !== 0) {
+      if (scanner.balance !== 0) {
         throw yamlError(fileLabel, lineNo, 'unterminated flow collection.');
       }
       return new FlowParser(combined, fileLabel, lineNo, depth).parse(0);

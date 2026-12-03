@@ -121,6 +121,25 @@ strings: [yes, no, on, off, 1_000, 0x, 0o8, Truely, nullable, 1.2.3, '0755', "Tr
     assert.ok(Date.now() - started < 2_000, `took ${Date.now() - started} ms`);
   });
 
+  it('reads comments, keys and brackets past an apostrophe, and quotes that span lines of a flow collection', () => {
+    // An apostrophe inside a plain scalar does not open a quote that hides what follows.
+    assert.deepEqual(parseYaml("note: it's fine # a comment\n"), { note: "it's fine" });
+    assert.deepEqual(parseYaml("it's: here\n"), { "it's": 'here' });
+    assert.deepEqual(parseYaml("tags: [it's, fine]\n"), { tags: ["it's", 'fine'] });
+    assert.deepEqual(parseYaml("key: 'a # b' # c\n"), { key: 'a # b' });
+    // A quoted scalar that continues on the next line keeps its "#"; a comment after it is dropped.
+    assert.deepEqual(parseYaml('key: ["a\n  # b", c # comment\n  ]\n'), { key: ['a # b', 'c'] });
+    assert.deepEqual(parseYaml("key: ['it''s\n  fine', x # comment\n  ]\n"), { key: ["it's fine", 'x'] });
+    assert.deepEqual(parseYaml('key: [\n  "a # not a comment",\n  b, # a comment\n  # a comment line\n  c\n]\n'), {
+      key: ['a # not a comment', 'b', 'c'],
+    });
+    // A long flow collection reads in linear time.
+    const long = 'key: [\n' + Array.from({ length: 50_000 }, (_, i) => `  item${i}, # note ${i}`).join('\n') + '\n]\n';
+    const started = Date.now();
+    assert.equal(((parseYaml(long) as { key: unknown[] }).key).length, 50_000);
+    assert.ok(Date.now() - started < 2_000, `took ${Date.now() - started} ms`);
+  });
+
   it('reads one document: a second document or content after "..." is refused', () => {
     assert.deepEqual(parseYaml('---\na: 1\n...\n'), { a: 1 });
     assert.deepEqual(parseYaml('# head\n---\na: 1\n...\n# tail\n'), { a: 1 });
