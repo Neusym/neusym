@@ -246,30 +246,35 @@ class StdioMcpSession {
     force.unref();
   }
 
-  async ensureInitialized(signal?: AbortSignal): Promise<void> {
-    if (this.readyPromise) return this.readyPromise;
-    const protocolVersion = this.spec.protocolVersion ?? '2025-03-26';
-    const startupTimeoutMs = this.spec.startupTimeoutMs ?? 15_000;
-    this.readyPromise = (async () => {
-      await this.request(
-        'initialize',
-        {
-          protocolVersion,
-          capabilities: {},
-          clientInfo: { name: this.clientName, version: this.clientVersion },
-        },
-        startupTimeoutMs,
-        signal
-      );
-      this.notify('notifications/initialized', {});
-    })();
-    try {
-      await this.readyPromise;
-    } catch (err) {
-      this.readyPromise = undefined;
-      await this.close();
-      throw err;
+  /**
+   * Starts the session once for every caller. The initialize request carries no caller's signal:
+   * callers share it, so one caller aborting must not fail it (and close the server) for the
+   * others. The startup timeout bounds it, and each caller stops waiting on its own signal.
+   */
+  ensureInitialized(signal?: AbortSignal): Promise<void> {
+    if (!this.readyPromise) {
+      const protocolVersion = this.spec.protocolVersion ?? '2025-03-26';
+      const startupTimeoutMs = this.spec.startupTimeoutMs ?? 15_000;
+      const ready = (async () => {
+        await this.request(
+          'initialize',
+          {
+            protocolVersion,
+            capabilities: {},
+            clientInfo: { name: this.clientName, version: this.clientVersion },
+          },
+          startupTimeoutMs
+        );
+        this.notify('notifications/initialized', {});
+      })();
+      this.readyPromise = ready;
+      // A failed start closes the server; the next call starts a new session.
+      ready.catch(() => {
+        if (this.readyPromise === ready) this.readyPromise = undefined;
+        void this.close();
+      });
     }
+    return untilAborted(this.readyPromise, signal, 'initialize');
   }
 
   private notify(method: string, params: Record<string, unknown>): void {
@@ -379,6 +384,26 @@ class StdioMcpSession {
       guard.unref();
     });
   }
+}
+
+/** `promise`, or MCP_ABORTED as soon as `signal` aborts (the promise itself keeps running). */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined, method: string): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(codedError(CODE_MCP_ABORTED, `MCP request "${method}" aborted.`));
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    const onAbort = () => rejectPromise(codedError(CODE_MCP_ABORTED, `MCP request "${method}" aborted.`));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolvePromise(value);
+      },
+      (err: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        rejectPromise(err);
+      }
+    );
+  });
 }
 
 function buildChildEnv(
