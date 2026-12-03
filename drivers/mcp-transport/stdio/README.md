@@ -22,6 +22,8 @@ Production stdio MCP transport driver (JSON-RPC 2.0 over newline-delimited child
 |---|---|---|---|---|
 | `clientName` | `string` | `"neusym"` | No | *(minLength: 1)* |
 | `clientVersion` | `string` | `"0.1.0"` | No | *(minLength: 1)* |
+| `maxSessions` | `integer` | `32` | No | Server processes kept at once (one per tenant and server). A new one closes the least recently used idle one; when all are serving a call, the call fails with `MCP_SESSION_LIMIT`. |
+| `sessionIdleMs` | `integer` | `600000` | No | A server process with no call for this long is closed; `0` keeps it until it is evicted or the driver closes. |
 | `servers` | `object` | `{}` | No | — |
 
 ## Profile / Override Binding
