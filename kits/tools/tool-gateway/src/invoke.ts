@@ -5,6 +5,7 @@ import {
   CODE_OP_KEY_FIELD_MISSING,
   CODE_OPERATION_PROBE_DENIED,
   findDisallowedDeclassifiedContent,
+  CODE_SHADOW_SIDE_EFFECT_BLOCKED,
   findUnsafeDeclassificationSchema,
   POINT_ACTION_AUTHORIZE,
   POINT_ACTION_EXECUTE,
@@ -23,7 +24,6 @@ import {
   type JsonSchema,
   type RuntimeContext,
 } from '@neusym/sdk';
-import { CODE_SHADOW_SIDE_EFFECT_BLOCKED } from './constants.js';
 import { deepFreeze, isPlainObject, matchesToolPattern, notStarted, redactedError, resolveOpKey } from './helpers.js';
 import { precheckTargetRead } from './precheck.js';
 import { replayConfirmed } from './replay.js';

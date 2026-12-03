@@ -11,6 +11,7 @@ import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contr
 import {
   ACTION_OUTCOME_NOT_STARTED,
   AUTO_OP_KEY_PREFIX,
+  CODE_SHADOW_SIDE_EFFECT_BLOCKED,
   isActionNotStarted,
   TOOLS_PORT,
   type ActionExecuteInput,
@@ -20,7 +21,6 @@ import {
 import { stableHash, type KitInstance, type RuntimeContext, type TenantStoreView } from '@neusym/sdk';
 import {
   CODE_BUSINESS_OP_KEY_REQUIRED,
-  CODE_SHADOW_SIDE_EFFECT_BLOCKED,
   OPERATION_JOURNAL_KIT,
   OPERATION_SIGNAL_KIND,
   OPERATIONS_COLLECTION,

@@ -1,6 +1,5 @@
 import type { EvalCase, RecordedToolCall } from '@neusym/contract-evals';
-import { CODE_EVAL_SHADOW_SIDE_EFFECT_BLOCKED as CODE_SHADOW_SIDE_EFFECT_BLOCKED } from '@neusym/contract-evals';
-import type { ActionExecuteInput, ActionExecuteOutput } from '@neusym/contract-tools';
+import { CODE_SHADOW_SIDE_EFFECT_BLOCKED, type ActionExecuteInput, type ActionExecuteOutput } from '@neusym/contract-tools';
 import { captureAllows, captureOf, stableJson, type KitInstance } from '@neusym/sdk';
 import { BINDINGS, CASES, MAX_CAS_ATTEMPTS } from './constants.js';
 import { codedError, isCasConflict } from './helpers.js';

@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_ACTION_EXECUTE, TOOLS_POINTS, type ToolRawResult } from '@neusym/contract-tools';
+import { CODE_SHADOW_SIDE_EFFECT_BLOCKED, POINT_ACTION_EXECUTE, TOOLS_POINTS, type ToolRawResult } from '@neusym/contract-tools';
 import { DIAGNOSTICS_EVENTS, EVENT_FEEDBACK_RECORDED, type FeedbackRecordedPayload } from '@neusym/contract-diagnostics';
 import { buildEvalsContractCases, EVAL_CAPTURE_NOT_ALLOWED, type EvalCompletedPayload, EVALS_PORT, type EvalsPort, type EvalsScriptTurn, EVENT_EVAL_COMPLETED } from '@neusym/contract-evals';
 import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
 import { EXECUTOR_POINTS, POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
 import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
-import { CODE_EVAL_SHADOW_SIDE_EFFECT_BLOCKED as CODE_SHADOW_SIDE_EFFECT_BLOCKED } from '@neusym/contract-evals';
 import { RULES_PORT } from '@neusym/contract-rules';
 import { SKILLS_PORT } from '@neusym/contract-skills';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
