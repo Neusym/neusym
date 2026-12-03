@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -12,8 +12,64 @@ import {
 import {
   CODE_MCP_RESPONSE_TOO_LARGE,
   CODE_MCP_TIMEOUT,
+  CODE_MCP_TRANSPORT_CLOSED,
   createStdioMcpTransportDriver,
 } from '../src/index.js';
+
+/** A server that answers `initialize`, then behaves as `mode` says (see below). */
+function writeOddMcpServer(dir: string): string {
+  const scriptPath = join(dir, 'odd-mcp-server.mjs');
+  writeFileSync(
+    scriptPath,
+    `import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+
+const mode = process.env.ODD_MODE ?? '';
+const initDelayMs = Number(process.env.ODD_INIT_DELAY_MS ?? '0');
+if (mode === 'grandchild') {
+  // Like a launcher (npx, uvx): the server runs a child of its own.
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  writeFileSync(process.env.ODD_PID_FILE, String(child.pid));
+}
+let buffered = '';
+process.stdin.on('data', (chunk) => {
+  buffered += chunk.toString('utf8');
+  let nl;
+  while ((nl = buffered.indexOf('\\n')) >= 0) {
+    const line = buffered.slice(0, nl);
+    buffered = buffered.slice(nl + 1);
+    if (!line.trim()) continue;
+    const msg = JSON.parse(line);
+    if (msg.id === undefined) continue;
+    const reply = (payload) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, ...payload }) + '\\n');
+    if (msg.method === 'initialize') {
+      setTimeout(() => {
+        reply({ result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'odd', version: '1' } } });
+      }, initDelayMs);
+      continue;
+    }
+    if (msg.method === 'tools/list') {
+      reply({ result: { tools: [{ name: 'odd.tool', inputSchema: { type: 'object', properties: {} } }] } });
+      continue;
+    }
+    reply({ error: { code: -32601, message: 'Method not found' } });
+  }
+});
+setInterval(() => {}, 1000);
+`,
+    'utf8'
+  );
+  return scriptPath;
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function writeFakeMcpStdioServer(dir: string): string {
   const scriptPath = join(dir, 'fake-mcp-server.mjs');
@@ -228,6 +284,62 @@ describe('@neusym/driver-mcp-transport-stdio (mcp-transport@1 contract & live pr
         (err: unknown) => (err as { code?: unknown })?.code === CODE_MCP_TOOL_NOT_FOUND
       );
     } finally {
+      await transport.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails calls to a server that closed its stdin instead of crashing the host on EPIPE', { skip: process.platform === 'win32' }, async () => {
+    // Reads the initialize request, closes its stdin, answers, and keeps running: every later
+    // write to it is EPIPE.
+    const script = [
+      'IFS= read -r line',
+      'exec 0<&-',
+      `printf '%s\\n' '${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'odd', version: '1' } } })}'`,
+      'sleep 5',
+    ].join('; ');
+    const transport = createStdioMcpTransportDriver({
+      hostEnv: { PATH: process.env.PATH },
+      servers: { odd: { command: '/bin/sh', args: ['-c', script], requestTimeoutMs: 5_000 } },
+    });
+    try {
+      // Each call meets a server that stopped reading. The session it broke must be gone, so
+      // the next call starts a new server instead of writing to the destroyed pipe again.
+      for (let i = 0; i < 2; i++) {
+        await assert.rejects(
+          () => transport.listTools({ tenantId: 't1', server: 'odd' }),
+          (err: unknown) =>
+            (err as { code?: unknown })?.code === CODE_MCP_TRANSPORT_CLOSED &&
+            !/after a stream was destroyed/.test((err as Error).message)
+        );
+      }
+    } finally {
+      await transport.close();
+    }
+  });
+
+  it('stops the processes a server spawned along with the server', { skip: process.platform === 'win32' }, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-mcp-stdio-group-'));
+    const serverScript = writeOddMcpServer(dir);
+    const pidFile = join(dir, 'grandchild.pid');
+    const transport = createStdioMcpTransportDriver({
+      hostEnv: { PATH: process.env.PATH, ODD_MODE: 'grandchild', ODD_PID_FILE: pidFile },
+      servers: {
+        odd: { command: process.execPath, args: [serverScript], envAllowlist: ['ODD_MODE', 'ODD_PID_FILE'] },
+      },
+    });
+    let grandchild = 0;
+    try {
+      const tools = await transport.listTools({ tenantId: 't1', server: 'odd' });
+      assert.equal(tools[0]?.name, 'odd.tool');
+      assert.ok(existsSync(pidFile));
+      grandchild = Number(readFileSync(pidFile, 'utf8'));
+      assert.ok(isAlive(grandchild));
+      await transport.close();
+      for (let i = 0; i < 40 && isAlive(grandchild); i++) await new Promise((r) => setTimeout(r, 25));
+      assert.equal(isAlive(grandchild), false, 'the server child outlived close()');
+    } finally {
+      if (grandchild > 0 && isAlive(grandchild)) process.kill(grandchild, 'SIGKILL');
       await transport.close();
       rmSync(dir, { recursive: true, force: true });
     }
