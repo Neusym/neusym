@@ -1,7 +1,7 @@
 // The package's exports, from the modules that hold them: package resolution (resolve), checks before
 // import (verify), contract packages (contracts), packs and connectors (packs), kits (kits), drivers
-// (drivers), lib packages (libs), the digest lock (lockfile), declarative domain assets (domain-packs)
-// and the rest.
+// (drivers), lib packages (libs), the digest lock (lockfile), declarative domain assets (domain-packs),
+// opening a workspace (session) and the rest.
 
 export {
   loadWorkspaceContracts,
@@ -96,6 +96,12 @@ export {
   versionSatisfies,
   type PackageSpec,
 } from './resolve.js';
+export {
+  openWorkspaceSession,
+  type OpenWorkspaceSessionOptions,
+  type WorkspaceSession,
+  type WorkspaceSessionKernelOptions,
+} from './session.js';
 export {
   canonicalPackageDigestLockPayload,
   CODE_LOCK_SIGNATURE_INVALID,
