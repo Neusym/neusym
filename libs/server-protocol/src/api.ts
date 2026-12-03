@@ -71,6 +71,15 @@ export interface AgentDefRow {
   readonly createdAt?: string;
 }
 
+/** The agent definition a new task of that name runs: which one and version, and since when. */
+export interface ActiveAgentDefView {
+  readonly name: string;
+  readonly agentDefId: string;
+  readonly version: number;
+  readonly releaseId?: string;
+  readonly activatedAt: string;
+}
+
 export interface ActivityRow {
   readonly taskId: string;
   readonly status: string;
@@ -208,11 +217,11 @@ export interface LedgerResponse {
 /** `GET /agent-defs`: every definition, and the one a new task runs (`null` when none is active). */
 export interface AgentDefListResponse {
   readonly agentDefs: readonly AgentDefRow[];
-  readonly active: AgentDefRow | null;
+  readonly active: ActiveAgentDefView | null;
 }
 
 /** `POST /agent-defs` (201). */
 export interface AgentDefCreatedResponse {
   readonly agentDef: AgentDefRow;
-  readonly active?: AgentDefRow;
+  readonly active?: ActiveAgentDefView;
 }

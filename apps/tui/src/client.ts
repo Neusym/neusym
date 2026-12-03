@@ -4,6 +4,7 @@
  */
 
 import type {
+  ActiveAgentDefView,
   AgentDefCreatedResponse,
   AgentDefListResponse,
   AgentDefRow,
@@ -235,7 +236,7 @@ export class NeusymClient {
     }
   }
 
-  async agentDefs(): Promise<{ readonly defs: readonly AgentDefRow[]; readonly active: AgentDefRow | undefined }> {
+  async agentDefs(): Promise<{ readonly defs: readonly AgentDefRow[]; readonly active: ActiveAgentDefView | undefined }> {
     const r = await this.request<Partial<AgentDefListResponse>>('GET', '/agent-defs');
     return { defs: r.agentDefs ?? [], active: r.active ?? undefined };
   }
