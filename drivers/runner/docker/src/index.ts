@@ -68,6 +68,17 @@ export {
   type SnapshotTreeOptions,
 } from './session-tree.js';
 export {
+  acquireFileLock,
+  breakStaleFileLock,
+  isFileLockStale,
+  readFileLockOwner,
+  tryAcquireFileLock,
+  type AcquireFileLockOptions,
+  type FileLockOwner,
+  type FileLockTiming,
+  type HeldFileLock,
+} from './file-lock.js';
+export {
   createSessionManager,
   DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
   DEFAULT_MAX_SESSION_FILES,
