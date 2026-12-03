@@ -184,6 +184,7 @@ import {
 } from './route-policy.js';
 import {
   collectWaitingSnapshot,
+  createTrustedProducerTokens,
   isRetentionTarget,
   pruneRetention,
   RETENTION_TARGETS,
@@ -1192,16 +1193,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const validRoles = new Set<ServerRole>(['platform_admin', 'operator', 'approver', 'client']);
   /**
    * Per-process producer tokens registered lazily for authenticated `POST /events/ingest` API actors,
-   * by source (`apiSourceOf`: one per tenant and actor), least recently used first.
+   * by source (`apiSourceOf`: one per tenant and actor), least recently used first. Each is
+   * registered again on every `intake@1` instance that does not hold it yet: a reload boots a new
+   * kernel whose intake knows none of them, and a source whose token was dropped gets a new one.
+   * Tokens come from the CSPRNG; `@neusym/operator` keeps the registrations.
    */
-  const apiProducerTokens = new Map<string, string>();
-  const MAX_API_PRODUCER_TOKENS = Math.max(1, options.maxApiProducerTokens ?? 10_000);
-  /**
-   * The token each `intake@1` instance was last given for each source: a reload boots a new kernel
-   * whose intake knows none of them, and a source whose token was dropped gets a new one, so a token
-   * is registered again on every intake that does not hold it yet. Bounded like the tokens.
-   */
-  const apiProducersRegistered = new WeakMap<IntakePort, Map<string, string>>();
+  const apiProducers = createTrustedProducerTokens({
+    newToken: () => randomBytes(24).toString('hex'),
+    ...(options.maxApiProducerTokens !== undefined ? { maxRegistrations: options.maxApiProducerTokens } : {}),
+  });
 
   // Authenticated session ownership (§7 #17): tenantId -> sessionId -> actorId. review #21: bounded
   // per tenant and evicted least-recently-used within it, so one tenant's traffic never evicts
@@ -5202,23 +5202,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const defaultApiSource = apiSourceOf(principal);
         const source =
           typeof body.source === 'string' && body.source.trim().length > 0 ? body.source.trim() : defaultApiSource;
-        let producerToken = typeof body.producerToken === 'string' ? body.producerToken : undefined;
-        if (producerToken === undefined && source === defaultApiSource) {
-          // Authenticated operator ingesting under their own `api:<tenant>:<actorId>` source uses a
-          // server-bound token, registered for their tenant only.
-          const tok = apiProducerTokens.get(source) ?? randomBytes(24).toString('hex');
-          touchBounded(apiProducerTokens, source, tok, MAX_API_PRODUCER_TOKENS);
-          let registered = apiProducersRegistered.get(intake);
-          if (registered === undefined) {
-            registered = new Map();
-            apiProducersRegistered.set(intake, registered);
-          }
-          if (registered.get(source) !== tok) {
-            await intake.registerTrustedProducer(makeContext(principal, req), source, tok);
-          }
-          touchBounded(registered, source, tok, MAX_API_PRODUCER_TOKENS);
-          producerToken = tok;
-        }
+        const givenToken = typeof body.producerToken === 'string' ? body.producerToken : undefined;
+        // Authenticated operator ingesting under their own `api:<tenant>:<actorId>` source uses a
+        // server-bound token, registered for their tenant only.
+        const ownProducer =
+          givenToken === undefined && source === defaultApiSource ? apiProducers.producer(source) : undefined;
         const intentKey =
           typeof body.intentKey === 'string' && body.intentKey.trim().length > 0 ? body.intentKey.trim() : undefined;
         const subjectId =
@@ -5231,17 +5219,30 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           eventTimestampMs = body.eventTimestampMs;
         }
         const ctx = makeContext(principal, req);
-        const decision = await intake.ingestEvent(ctx, {
-          source,
-          eventId,
-          eventType,
-          declaredTenantId: principal.tenantId,
-          ...(producerToken !== undefined ? { producerToken } : {}),
-          ...(intentKey !== undefined ? { intentKey } : {}),
-          ...(eventTimestampMs !== undefined ? { eventTimestampMs } : {}),
-          ...(subjectId !== undefined ? { subjectId } : {}),
-          ...(body.payload !== undefined ? { payload: body.payload } : {}),
-        });
+        const ingest = async () => {
+          const producerToken = ownProducer !== undefined ? await ownProducer.token(intake, ctx) : givenToken;
+          return intake.ingestEvent(ctx, {
+            source,
+            eventId,
+            eventType,
+            declaredTenantId: principal.tenantId,
+            ...(producerToken !== undefined ? { producerToken } : {}),
+            ...(intentKey !== undefined ? { intentKey } : {}),
+            ...(eventTimestampMs !== undefined ? { eventTimestampMs } : {}),
+            ...(subjectId !== undefined ? { subjectId } : {}),
+            ...(body.payload !== undefined ? { payload: body.payload } : {}),
+          });
+        };
+        let decision = await ingest();
+        // Intake no longer knows the token this process registered for the caller (its live set
+        // moved past it): register it again and ingest once more. A refused event claimed nothing.
+        if (
+          ownProducer !== undefined &&
+          (decision.code === 'UNKNOWN_PRODUCER' || decision.code === 'SPOOFED_PRODUCER')
+        ) {
+          ownProducer.forget(intake, ctx);
+          decision = await ingest();
+        }
         await kernel.settleEvents();
         if (decision.status === 'deduplicated') {
           sendJson(res, 200, { accepted: false, status: 'deduplicated', storedEventId: decision.storedEventId, eventId, source });
