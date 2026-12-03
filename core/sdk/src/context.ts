@@ -129,6 +129,29 @@ export interface RuntimeHandles {
    */
   getPort<T = unknown>(port: string): T | undefined;
   requirePort<T = unknown>(port: string): T;
+  /**
+   * The id of the kit whose call to one of this kit's ports is being handled, or `undefined`. The
+   * kernel sets it in the port object each consumer kit gets (one per port and consumer), never from
+   * anything the caller passes, so a kit cannot answer with another kit's id. Use it to attribute what
+   * a call registers (a tool's owner, a job kind's kit) or to refuse a kit that names what it does not
+   * own.
+   *
+   * - `undefined` outside a call to one of this kit's ports (in `create`, `start`, `stop`, an event
+   *   listener or an extension stage), and when the host called the port itself: `kernel.getPort`
+   *   hands the host the port object, not a kit's facade.
+   * - It answers for this kit's ports only. While kit A handles a call from kit B, a callback of kit
+   *   C that A runs reads `undefined` from C's handles, not `"B"`. A port A calls in turn reads `"A"`,
+   *   and once that call returns, A reads `"B"` again.
+   * - Read it when the call starts and keep the answer. It follows the call's async chain, so work
+   *   the call spawns and does not wait for (a timer, a promise left running, a background loop) still
+   *   reads that caller after the call returned.
+   * - A kit that hands the port object it got to another kit lends its identity with it: calls
+   *   through that object read as the kit the kernel made it for, as with any capability passed on.
+   *
+   * Optional because a host that runs a kit in a worker isolate does not provide it yet: there the
+   * method is absent, and the caller is unknown.
+   */
+  callerKitId?(): string | undefined;
   /** Runs 2-phase guard voting for an extension point declared in this kit's `runs`. */
   runGuards<TInput>(point: string, ctx: RuntimeContext, input: TInput, options?: RunGuardsOptions): Promise<GuardTallyResult>;
   /** Runs intercept middleware chain for an extension point declared in this kit's `runs`. */
