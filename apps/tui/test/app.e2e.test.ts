@@ -5,11 +5,11 @@ import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
 import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
+import { LEAVE_TERMINAL, type TerminalIo } from '@neusym/lib-tui-primitives';
 import { createOperatorServer, openServerWorkspace } from '@neusym/server';
-import { App, type TerminalIo } from '../src/app.js';
+import { App } from '../src/app.js';
 import { NeusymClient } from '../src/client.js';
 import { memoryEnvStore } from '../src/envstore.js';
-import { LEAVE_TERMINAL } from '../src/screen.js';
 import { view } from '../src/views.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');

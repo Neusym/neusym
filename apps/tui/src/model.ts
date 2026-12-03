@@ -1,3 +1,4 @@
+import type { Key } from '@neusym/lib-tui-primitives';
 import type {
   AgentDefRow,
   ApprovalRow,
@@ -10,7 +11,6 @@ import type {
   TaskRow,
   TaskTreeView,
 } from './client.js';
-import type { Key } from './keys.js';
 
 export type ScreenId = 'home' | 'agents' | 'waiting' | 'releases' | 'envs' | 'events';
 

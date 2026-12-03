@@ -57,20 +57,19 @@ A prompt sent while an environment is selected creates a task with `procedureInp
 
 No libraries: a screen is a grid of styled cells, drawn into a fresh grid on every change and diffed against the last frame so only changed cells are written. The state is one value and `update(model, message)` returns the next value and a list of effects, so every screen is a pure function of state and size and is tested without a terminal.
 
+The drawing pieces it shares with the environment builder (`@neusym/builder`) live in [`@neusym/lib-tui-primitives`](../../libs/tui-primitives): the cell grid and diffing ANSI renderer, color depth, column widths and sanitizing, the theme and widgets, the key parser, and the terminal (`TerminalIo`, `processTerminal`).
+
 | Module | Role |
 |---|---|
-| `text.ts`, `screen.ts` | Column widths, sanitizing, cell grid, diffing ANSI renderer, color depth |
-| `theme.ts`, `widgets.ts` | Colors and status glyphs; panel, meter, history bars, switches, buttons, big digits, input line, dialog, list row |
-| `keys.ts` | Bytes to keys: escape sequences, modifiers, bracketed paste, mouse wheel, split reads |
 | `model.ts`, `update.ts` | State, messages, effects, selectors; the reducer, forms, palette commands |
 | `views.ts` | Title, tabs, the six screens, dialogs, prompt and footer |
 | `client.ts`, `envstore.ts` | The Bearer HTTP and event-stream client; the environments file |
-| `app.ts` | The runtime: terminal I/O, refresh coalescing, event stream with reconnect, effect execution |
+| `app.ts` | The runtime: refresh coalescing, event stream with reconnect, effect execution |
 | `args.ts`, `main.ts` | The command line; the launcher (the only file that imports `@neusym/server`) |
 
 ## Exports & Boundaries
 
 - License: `Apache-2.0`
-- Exports every module above for hosts that want the pieces (`view`, `update`, `Screen`, `renderDiff`, `NeusymClient`, `App`, `parseKeys`, ...).
-- Imports only `@neusym/server` (in `main.ts`) and the Node built-ins `node:fs`, `node:path`, `node:url` and `node:crypto` (`scripts/boundaries/rules.json`, layer `apps/tui`). It reaches a workspace only through the server's HTTP API.
-- Tests: reducer, views at six terminal sizes, key parser, client, and an end-to-end test that runs the real app through a fake terminal against a real `@neusym/server` (approve, kill switch, start a task, create an environment, resize, quit).
+- Exports every module above for hosts that want the pieces (`view`, `update`, `NeusymClient`, `App`, ...), and re-exports `@neusym/lib-tui-primitives` (`Screen`, `renderDiff`, `parseKeys`, ...).
+- Imports only `@neusym/server` (in `main.ts`), the libs it declares (`@neusym/lib-tui-primitives`) and the Node built-ins `node:fs`, `node:path`, `node:url` and `node:crypto` (`scripts/boundaries/rules.json`, layer `apps/tui`). It reaches a workspace only through the server's HTTP API.
+- Tests: reducer, views at six terminal sizes, client, and an end-to-end test that runs the real app through a fake terminal against a real `@neusym/server` (approve, kill switch, start a task, create an environment, resize, quit). The key parser and screen tests are the lib's.

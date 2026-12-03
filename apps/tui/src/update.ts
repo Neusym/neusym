@@ -1,5 +1,5 @@
+import { isChar, type Key } from '@neusym/lib-tui-primitives';
 import type { AgentDefRow } from './client.js';
-import { isChar, type Key } from './keys.js';
 import {
   EVENT_RING,
   SCREENS,

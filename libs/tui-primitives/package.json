@@ -10,7 +10,7 @@
       "default": "./dist/src/index.js"
     }
   },
-  "description": "Terminal drawing pieces with no I/O of their own: a screen buffer, widgets, key decoding, a theme and display-width text helpers.",
+  "description": "Terminal drawing pieces with no I/O of their own: a screen buffer, widgets, key decoding, a theme, display-width text helpers, and the terminal interface an app draws on.",
   "dependencies": {},
   "license": "Apache-2.0",
   "repository": {

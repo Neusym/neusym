@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { renderDiff, Screen } from '../src/screen.js';
+import { renderDiff, Screen } from '@neusym/lib-tui-primitives';
 import { SCREENS, type Modal, type Model } from '../src/model.js';
 import { MIN_COLS, MIN_ROWS, view } from '../src/views.js';
 import { NOW, loaded } from './fixtures.js';
