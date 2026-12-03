@@ -127,6 +127,10 @@
       "triggers": {
         "description": "Event triggers: each rule admits a task when a live event matching `on` / `onAny` (exact, `<prefix>.*`, or `*`) and symbolic `where` predicates is committed. The prompt may name only envelope fields ({{type}}, {{id}}, {{source}}, {{runId}}, {{taskId}}, {{actorId}}).",
         "type": "array",
+        "x-domainSection": {
+          "section": "triggers",
+          "label": "intake trigger"
+        },
         "default": [],
         "items": {
           "type": "object",

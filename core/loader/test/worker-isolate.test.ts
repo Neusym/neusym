@@ -9,6 +9,7 @@ import { StoreError, type GuardTallyResult, type KitDefinition, type KitManifest
 import {
   createWorkerIsolatedKitDefinition,
   loadDriversFromProfile,
+  loadKitDefinition,
   loadProfileBySpec,
   type LoadedDrivers,
   type WorkerKitIsolateOptions,
@@ -81,6 +82,10 @@ function sinkKit(notes: string[]): KitDefinition {
             async peek(ctx: RuntimeContext, id: string) {
               return (await handles.storeFor(ctx).get('sink_records', id)) != null;
             },
+            async seen(ctx: RuntimeContext) {
+              const { tenantId, actorId, runId, taskId, mode, capture } = ctx;
+              return { tenantId, actorId, runId, taskId, mode, capture };
+            },
           },
         },
       };
@@ -112,6 +117,10 @@ async function bootIsolatedProbe(
     readonly setup?: (dir: string, kitDir: string) => void;
     /** Where the kernel records finished spans. */
     readonly spans?: SpanRecord[];
+    /** The workspace level (default `review`). */
+    readonly level?: 'review' | 'commit';
+    /** More in-process kits beside the sink. */
+    readonly extraKits?: readonly KitDefinition[];
   } = {}
 ): Promise<IsolateFixture> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'neusym-worker-isolate-')));
@@ -138,8 +147,10 @@ async function bootIsolatedProbe(
   const notes: string[] = [];
   const kits: KitDefinition[] = [
     sinkKit(notes),
+    ...(options.extraKits ?? []),
     createWorkerIsolatedKitDefinition(join(kitDir, 'dist', 'index.js'), manifest, options.isolate ?? {}),
   ];
+  const level = options.level ?? 'review';
   let now = 1_767_225_600_000;
   let seq = 0;
   const clock = { nowMs: () => now++, nowIso: () => new Date(now).toISOString() };
@@ -149,7 +160,7 @@ async function bootIsolatedProbe(
   try {
     loaded = await loadDriversFromProfile({
       profile,
-      level: 'review',
+      level,
       levelPolicy: PLATFORM_LEVEL_POLICY,
       kits: kits.map((k) => k.manifest),
       fromDir: repoRoot,
@@ -157,7 +168,7 @@ async function bootIsolatedProbe(
       ids,
     });
     const kernel = await bootKernel({
-      level: 'review',
+      level,
       profile,
       kits,
       drivers: loaded.drivers,
@@ -868,5 +879,127 @@ export default {
         err.message === 'the isolate lost a race' &&
         err.details?.collection === 'probe_notes'
     );
+  });
+});
+
+describe("worker-isolated kits: what a kit changes on its context's copy reaches the host, narrowing only", () => {
+  const PROBE_SOURCE = `
+export default {
+  manifest,
+  create(handles) {
+    const sink = handles.requirePort('sink@1');
+    const tools = handles.requirePort('tools@1');
+    const settle = (promise) => promise.then(
+      (value) => ({ ok: true, value }),
+      (err) => ({ ok: false, code: err.code ?? String(err) })
+    );
+    return {
+      ports: {
+        'probe@1': {
+          // Hands the sink a copy of its context with \`changes\` applied.
+          async relay(ctx, changes) {
+            return settle(sink.seen({ ...ctx, ...changes }));
+          },
+          // Calls a write tool with a copy of its context in \`mode\`, or with the context itself.
+          async write(ctx, mode) {
+            return settle(tools.invoke(mode === undefined ? ctx : { ...ctx, mode }, { toolName: 'note.write', args: {} }));
+          },
+          // Commits through a store handle made from a copy in \`mode\`.
+          async commitAs(ctx, mode, id) {
+            return settle(handles.storeFor({ ...ctx, mode }).commit({ writes: [{ kind: 'put', collection: 'probe_notes', id, data: {} }] }));
+          },
+        },
+      },
+    };
+  },
+};
+`;
+  const manifest = kitManifest({
+    id: 'probe',
+    provides: ['probe@1'],
+    requires: ['sink@1', 'tools@1'],
+    collections: [{ name: 'probe_notes', indexes: [] }],
+  });
+  /** Allows every action (the workspace's authority for action.authorize), so only the mode decides. */
+  const allowAll: KitDefinition = {
+    manifest: kitManifest({
+      id: 'allow-all',
+      authorityFor: ['action.authorize'],
+      contributes: [{ point: 'action.authorize', kind: 'guard', stage: 'allow', phase: 'policy' }],
+    }),
+    create: () => ({ guards: { allow: () => ({ decision: 'allow' }) } }),
+  };
+  interface Settled {
+    readonly ok: boolean;
+    readonly value?: Record<string, unknown>;
+    readonly code?: string;
+  }
+  interface RelayProbe {
+    relay(ctx: RuntimeContext, changes: Record<string, unknown>): Promise<Settled>;
+    write(ctx: RuntimeContext, mode?: string): Promise<Settled>;
+    commitAs(ctx: RuntimeContext, mode: string, id: string): Promise<Settled>;
+  }
+  let fx: IsolateFixture;
+  let probe: RelayProbe;
+  let ran: number;
+  before(async () => {
+    const toolGateway = await loadKitDefinition('@neusym/kit-tool-gateway', repoRoot);
+    fx = await bootIsolatedProbe(PROBE_SOURCE, { manifest, level: 'commit', extraKits: [toolGateway, allowAll] });
+    ran = 0;
+    fx.kernel.requirePort<{ registerTool(tool: unknown): void }>('tools@1').registerTool({
+      name: 'note.write',
+      description: 'A write with a side effect',
+      effect: 'execute',
+      inputSchema: { type: 'object', properties: {} },
+      execute: () => {
+        ran++;
+        return { data: { written: true }, untrusted: false };
+      },
+    });
+    probe = fx.kernel.requirePort<RelayProbe>('probe@1');
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it('a write tool the kit calls in a shadow copy of live work is refused as non-live, and not run', async () => {
+    const live = await probe.write(fx.ctx());
+    assert.equal(live.ok, true);
+    assert.equal(live.value?.status, 'ok', JSON.stringify(live));
+    assert.equal(ran, 1);
+
+    for (const mode of ['shadow', 'simulation']) {
+      const narrowed = await probe.write(fx.ctx(), mode);
+      assert.equal(narrowed.ok, true);
+      assert.equal(narrowed.value?.status, 'error', JSON.stringify(narrowed));
+      assert.equal(narrowed.value?.code, 'SHADOW_SIDE_EFFECT_BLOCKED');
+    }
+    assert.equal(ran, 1, 'no write ran outside live work');
+  });
+
+  it('the ids, mode and capture a kit sets on its copy are the ones the host hands on', async () => {
+    const seen = await probe.relay(fx.ctx(), { runId: 'run-7', taskId: 'task-3', mode: 'shadow', capture: 'metadata' });
+    assert.deepEqual(seen, {
+      ok: true,
+      value: { tenantId: 'tenant-a', actorId: 'tester', runId: 'run-7', taskId: 'task-3', mode: 'shadow', capture: 'metadata' },
+    });
+  });
+
+  it('a copy that widens the mode or capture is refused; one naming another tenant or actor keeps the issued ones', async () => {
+    const shadow = fx.kernel.createContext({ tenantId: 'tenant-a', actorId: 'tester', mode: 'shadow' });
+    assert.deepEqual(await probe.relay(shadow, { mode: 'live' }), { ok: false, code: 'CONTEXT_MODE_WIDENED' });
+    assert.deepEqual(await probe.write(shadow, 'live'), { ok: false, code: 'CONTEXT_MODE_WIDENED' });
+    assert.equal(ran, 1);
+    const metadata = fx.kernel.createContext({ tenantId: 'tenant-a', actorId: 'tester', capture: 'metadata' });
+    assert.deepEqual(await probe.relay(metadata, { capture: 'content' }), { ok: false, code: 'CONTEXT_CAPTURE_WIDENED' });
+    const forged = await probe.relay(fx.ctx(), { tenantId: 'tenant-b', actorId: 'someone-else' });
+    assert.equal(forged.value?.tenantId, 'tenant-a');
+    assert.equal(forged.value?.actorId, 'tester');
+  });
+
+  it('a store handle made from a narrowed copy works in that mode', async () => {
+    const shadow = fx.kernel.createContext({ tenantId: 'tenant-a', actorId: 'tester', mode: 'shadow' });
+    assert.deepEqual(await probe.commitAs(shadow, 'live', 'widened'), { ok: false, code: 'CONTEXT_MODE_WIDENED' });
+    assert.equal((await probe.commitAs(fx.ctx(), 'shadow', 'narrowed')).ok, true);
   });
 });

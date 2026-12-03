@@ -13,6 +13,7 @@ import {
   CODE_PACKAGE_SYMLINK_FORBIDDEN,
   composePackageVerifiers,
   computePackageDigest,
+  computeWorkspaceDigestLock,
   createDigestLockVerifier,
   instantiateDriversFromProfile,
   loadConnectorDefinition,
@@ -24,12 +25,14 @@ import {
   loadWorkspaceContracts,
   loadWorkspacePackConnectors,
   loadWorkspacePackManifests,
+  libDependencies,
   mergeProfileBinding,
   parsePackageSpec,
   planWorkspacePacks,
   selectNeededDriverPorts,
   versionSatisfies,
   workspacePackPorts,
+  type PackageVerificationInput,
 } from '../src/index.js';
 import type { DriverDefinition } from '@neusym/sdk';
 import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
@@ -188,6 +191,37 @@ describe('package specs and versions (loader)', () => {
     assert.ok(!select().some((p) => p.startsWith('telemetry')), 'no observe block and no kit need: not loaded');
     assert.ok(select({ spans: 'stages' }).some((p) => p.startsWith('telemetry')));
     assert.ok(!select({ spans: 'off' }).some((p) => p.startsWith('telemetry')), 'spans off: no telemetry driver');
+  });
+
+  it('loads a bound driver only for a request of its major, or one that names none', () => {
+    const select = (kitPorts: { requires?: string[]; optional?: string[] }, extraPorts?: string[], driverRequires: string[] = []) =>
+      [
+        ...selectNeededDriverPorts({
+          profile: {
+            id: 'p',
+            bindings: {
+              store: { driver: 'store' },
+              bus: { driver: 'bus' },
+              model: { driver: 'model' },
+              queue: { driver: 'queue' },
+            },
+          } as never,
+          level: 'review',
+          levelPolicy: { review: { ports: [] }, draft: { ports: [] }, execute: { ports: [] }, commit: { ports: [] } } as never,
+          kits: [{ requires: [], optional: [], needs: { minLevel: 'review' }, ...kitPorts } as never],
+          getDriverManifest: (port) =>
+            ({ id: port, port: `${port}@1`, requires: port === 'queue' ? driverRequires : [], capabilities: [] }) as never,
+          ...(extraPorts !== undefined ? { extraPorts } : {}),
+        }).keys(),
+      ].sort();
+    assert.deepEqual(select({ requires: ['model@1'] }), ['bus', 'model', 'store']);
+    assert.deepEqual(select({ optional: ['model@2'] }), ['bus', 'store'], 'model@1 serves no request for model@2');
+    assert.deepEqual(select({ optional: ['model@2'] }, ['model']), ['bus', 'model', 'store'], 'an unversioned extra port takes any major');
+    assert.deepEqual(
+      select({ optional: ['model@2'], requires: ['queue@1'] }, undefined, ['model@1']),
+      ['bus', 'model', 'queue', 'store'],
+      "a driver's dependency on model@1 still loads it"
+    );
   });
 
   it("loads the driver ports a workspace's packs and their connectors ask for, as it does for kits", async () => {
@@ -372,7 +406,8 @@ export default {
         /Duplicate connector id "conn-a"/
       );
 
-      // resolveDriverConfigPaths resolves relative allowedMountRoots & workspaces paths without mutating input
+      // The paths a driver's configSchema marks (x-resolvePath, x-resolvePathArray) resolve against the
+      // workspace, at any depth, without mutating the input; an unmarked string stays as it is.
       let capturedConfig: Record<string, unknown> | undefined;
       const fakeRunnerDef: DriverDefinition = {
         manifest: {
@@ -388,7 +423,9 @@ export default {
             type: 'object',
             additionalProperties: false,
             properties: {
-              allowedMountRoots: { type: 'array', items: { type: 'string' } },
+              allowedMountRoots: { type: 'array', 'x-resolvePathArray': true, items: { type: 'string' } },
+              path: { type: 'string', 'x-resolvePath': true },
+              label: { type: 'string' },
               workspaces: {
                 type: 'object',
                 additionalProperties: {
@@ -396,21 +433,21 @@ export default {
                   additionalProperties: false,
                   required: ['baseDir'],
                   properties: {
-                    baseDir: { type: 'string' },
+                    baseDir: { type: 'string', 'x-resolvePath': true },
                     mounts: {
                       type: 'array',
                       items: {
                         type: 'object',
                         additionalProperties: false,
                         required: ['hostPath', 'target'],
-                        properties: { hostPath: { type: 'string' }, target: { type: 'string' } },
+                        properties: { hostPath: { type: 'string', 'x-resolvePath': true }, target: { type: 'string' } },
                       },
                     },
                   },
                 },
               },
             },
-          },
+          } as DriverDefinition['manifest']['configSchema'],
         },
         create(_env, cfg) {
           capturedConfig = cfg;
@@ -419,6 +456,8 @@ export default {
       };
       const rawWsConfig = {
         allowedMountRoots: ['./roots'],
+        path: ':memory:',
+        label: './not-a-path',
         workspaces: {
           app: {
             baseDir: './repos/app',
@@ -442,6 +481,8 @@ export default {
       try {
         assert.deepEqual(capturedConfig, {
           allowedMountRoots: [resolve(dir, 'roots')],
+          path: ':memory:',
+          label: './not-a-path',
           workspaces: {
             app: {
               baseDir: resolve(dir, 'repos/app'),
@@ -1053,6 +1094,124 @@ export default {
         `export default { manifest: ${JSON.stringify(driverManifest)}, contract: ${JSON.stringify({ ...port, description: 'Changed.' })}, create: () => ({}) };\n`
       );
       await assert.rejects(loadDriverDefinition('@acme/driver-ledger@1.0.0', dir), mismatch);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies the lib packages a kit or connector depends on, transitively, and a connector\'s contract packages, and pins them in the workspace lock', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-libs-'));
+    try {
+      const writePackage = (name: string, files: Record<string, string>, pkg: Record<string, unknown> = {}): string => {
+        const pkgDir = join(dir, 'node_modules', ...name.split('/'));
+        mkdirSync(pkgDir, { recursive: true });
+        writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({ name, version: '1.0.0', type: 'module', ...pkg }));
+        for (const [file, text] of Object.entries(files)) writeFileSync(join(pkgDir, file), text);
+        return pkgDir;
+      };
+      // lib-alpha depends on lib-beta; lib-beta is also a dependency of the connector.
+      const betaDir = writePackage('@neusym/lib-beta', { 'index.mjs': 'export const beta = 2;\n' }, { exports: { '.': './index.mjs' } });
+      writePackage('@neusym/lib-alpha', { 'index.mjs': "export { beta } from '@neusym/lib-beta';\n" }, {
+        exports: { '.': './index.mjs' },
+        dependencies: { '@neusym/lib-beta': '^1.0.0' },
+      });
+      const kitManifest = {
+        id: 'uses-lib',
+        version: '1.0.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      };
+      const kitMarker = join(dir, 'kit-ran.marker');
+      writePackage(
+        '@acme/kit-uses-lib',
+        {
+          'kit.json': JSON.stringify(kitManifest),
+          'index.mjs': `import { writeFileSync } from 'node:fs'; import { beta } from '@neusym/lib-alpha'; import m from './kit.json' with { type: 'json' }; writeFileSync(${JSON.stringify(kitMarker)}, String(beta)); export default { manifest: m, create: () => ({}) };\n`,
+        },
+        { exports: { '.': './index.mjs', './kit.json': './kit.json' }, dependencies: { '@neusym/lib-alpha': '^1.0.0', 'left-pad': '^1.0.0' } }
+      );
+      const connectorManifest = { id: 'uses-lib', version: '1.0.0', requires: [], optional: [], network: false, configSchema: { type: 'object', additionalProperties: false, properties: {} } };
+      writePackage(
+        '@acme/connector-uses-lib',
+        {
+          'manifest.json': JSON.stringify(connectorManifest),
+          'index.mjs': `import { beta } from '@neusym/lib-beta'; import m from './manifest.json' with { type: 'json' }; export default { manifest: m, create: () => [beta] };\n`,
+        },
+        { exports: { '.': './index.mjs', './manifest.json': './manifest.json' }, dependencies: { '@acme/contract-conn': '^1.0.0', '@neusym/lib-beta': '^1.0.0' } }
+      );
+
+      // The walk: alpha, then the beta alpha depends on; each package once; not a dependency that is no lib.
+      const kitDir = join(dir, 'node_modules', '@acme', 'kit-uses-lib');
+      assert.deepEqual(libDependencies(kitDir).map((lib) => `${lib.name}@${lib.version}`), ['@neusym/lib-alpha@1.0.0', '@neusym/lib-beta@1.0.0']);
+
+      // Checked before the kit's code runs, as kind "lib" (the kit itself is refused here, so its code
+      // has not run yet: a module runs once per process).
+      const checked: PackageVerificationInput[] = [];
+      await assert.rejects(
+        loadKitDefinition('@acme/kit-uses-lib', dir, [], {
+          verifyPackage: (pkg) => (checked.push(pkg), pkg.kind === 'kit' ? { allowed: false, code: 'NOT_YET' } : { allowed: true }),
+        }),
+        (err: unknown) => (err as { code?: unknown }).code === 'NOT_YET'
+      );
+      assert.deepEqual(
+        checked.map((pkg) => `${pkg.kind}:${pkg.packageName}`),
+        ['lib:@neusym/lib-alpha', 'lib:@neusym/lib-beta', 'kit:@acme/kit-uses-lib']
+      );
+      const fullLock = { packages: Object.fromEntries(checked.map((pkg) => [`${pkg.packageName}@${pkg.version}`, pkg.digest])) };
+
+      // A lock without a lib the kit brings refuses the kit before its code runs.
+      const lockWithout = createDigestLockVerifier({
+        packages: Object.fromEntries(Object.entries(fullLock.packages).filter(([key]) => !key.startsWith('@neusym/lib-beta@'))),
+      });
+      await assert.rejects(
+        loadKitDefinition('@acme/kit-uses-lib', dir, [], { verifyPackage: lockWithout }),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_PACKAGE_NOT_IN_LOCK
+      );
+      assert.equal(existsSync(kitMarker), false, 'kit code must not run when a lib it imports is not in the lock');
+
+      // The connector's contract packages and libs are checked too.
+      const contractDir = join(dir, 'node_modules', '@acme', 'contract-conn');
+      mkdirSync(contractDir, { recursive: true });
+      writeFileSync(join(contractDir, 'package.json'), JSON.stringify({ name: '@acme/contract-conn', version: '1.0.0', type: 'module', exports: { '.': './index.mjs', './contract.json': './contract.json' } }));
+      writeFileSync(join(contractDir, 'contract.json'), JSON.stringify({ kind: 'events', events: [] }));
+      writeFileSync(join(contractDir, 'index.mjs'), 'export const NOTHING = 0;\n');
+      const connectorChecked: string[] = [];
+      await loadConnectorDefinition('@acme/connector-uses-lib', dir, [], {
+        verifyPackage: (pkg) => (connectorChecked.push(`${pkg.kind}:${pkg.packageName}`), { allowed: true }),
+      });
+      assert.deepEqual(connectorChecked, ['contract:@acme/contract-conn', 'lib:@neusym/lib-beta', 'connector:@acme/connector-uses-lib']);
+
+      // The workspace lock pins the same libs, from the kit and from the pack's connector.
+      mkdirSync(join(dir, 'packs', 'p'), { recursive: true });
+      writeFileSync(join(dir, 'packs', 'p', 'pack.json'), JSON.stringify({ id: 'p', version: '1.0.0', needsPorts: [], connectors: { c: '@acme/connector-uses-lib' }, line: [] }));
+      writeFileSync(join(dir, 'workspace.json'), JSON.stringify({ level: 'review', profile: 'test', kits: ['@acme/kit-uses-lib'], packs: ['./packs/p/pack.json'] }));
+      const lock = computeWorkspaceDigestLock({ workspaceDir: dir, levelPolicy: PLATFORM_LEVEL_POLICY, fallbackDirs: [repoRoot] });
+      assert.equal(lock.packages['@neusym/lib-alpha@1.0.0'], fullLock.packages['@neusym/lib-alpha@1.0.0']);
+      assert.equal(lock.packages['@neusym/lib-beta@1.0.0'], fullLock.packages['@neusym/lib-beta@1.0.0']);
+      assert.ok(lock.packages['@acme/connector-uses-lib@1.0.0']);
+      assert.ok(lock.packages['@acme/contract-conn@1.0.0'], "the connector's contract package is pinned");
+
+      // A lib changed after the lock was made refuses the kit before its code runs.
+      const betaSource = 'export const beta = 2;\n';
+      writeFileSync(join(betaDir, 'index.mjs'), 'export const beta = 3;\n');
+      await assert.rejects(
+        loadKitDefinition('@acme/kit-uses-lib', dir, [], { verifyPackage: createDigestLockVerifier(lock) }),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_PACKAGE_DIGEST_MISMATCH && /lib-beta/.test(String((err as Error).message))
+      );
+      assert.equal(existsSync(kitMarker), false);
+
+      // The lib as locked: the kit loads, and its code runs with it.
+      writeFileSync(join(betaDir, 'index.mjs'), betaSource);
+      await loadKitDefinition('@acme/kit-uses-lib', dir, [], { verifyPackage: createDigestLockVerifier(lock) });
+      assert.equal(existsSync(kitMarker), true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
