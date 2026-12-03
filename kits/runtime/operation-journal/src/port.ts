@@ -1,5 +1,9 @@
 import { NOTIFIER_PORT, type NotifierKitPort } from '@neusym/contract-notifier';
 import {
+  CODE_INVALID_RECONCILE_STATUS,
+  CODE_OPERATION_ALREADY_TERMINAL,
+  CODE_OPERATION_NOT_FOUND,
+  CODE_OPERATION_OUTCOME_UNKNOWN,
   EVENT_OPERATION_CHANGED,
   type ListOperationsFilter,
   type OperationChangedPayload,
@@ -64,7 +68,7 @@ export function createOperationsPort(rt: OperationJournalRuntime): OperationsPor
       if (input.status !== 'CONFIRMED' && input.status !== 'REJECTED') {
         throw Object.assign(
           new Error(`Reconciliation status must be "CONFIRMED" or "REJECTED", got "${String(input.status)}".`),
-          { code: 'INVALID_RECONCILE_STATUS' }
+          { code: CODE_INVALID_RECONCILE_STATUS }
         );
       }
       const store = handles.storeFor(ctx);
@@ -90,14 +94,14 @@ export function createOperationsPort(rt: OperationJournalRuntime): OperationsPor
       for (let attempt = 0; attempt < 5; attempt++) {
         const existing = await store.get<OperationRecord>(OPERATIONS_COLLECTION, docId);
         if (!existing) {
-          throw Object.assign(new Error(`Operation "${opKey}" was not found.`), { code: 'OPERATION_NOT_FOUND' });
+          throw Object.assign(new Error(`Operation "${opKey}" was not found.`), { code: CODE_OPERATION_NOT_FOUND });
         }
         if (existing.data.status === 'CONFIRMED' || existing.data.status === 'REJECTED') {
           throw Object.assign(
             new Error(
               `Operation "${opKey}" is already terminal ("${existing.data.status}") and cannot be reconciled again.`
             ),
-            { code: 'OPERATION_ALREADY_TERMINAL' }
+            { code: CODE_OPERATION_ALREADY_TERMINAL }
           );
         }
         const now = ctx.nowIso();
@@ -246,7 +250,7 @@ async function promoteStalePrepared(
     const unknown: OperationRecord = {
       ...op,
       status: 'UNKNOWN',
-      errorCode: 'OPERATION_OUTCOME_UNKNOWN',
+      errorCode: CODE_OPERATION_OUTCOME_UNKNOWN,
       errorMessage: reason,
       probeAttempts: 0,
       nextProbeAtMs: nowMs,

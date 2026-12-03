@@ -1,4 +1,7 @@
 import {
+  CODE_INVALID_OP_KEY,
+  CODE_OPERATION_OUTCOME_UNKNOWN,
+  CODE_OPERATION_REJECTED,
   EVENT_OPERATION_CHANGED,
   operationParamsHash,
   type OperationChangedPayload,
@@ -61,7 +64,7 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
 
       if (input.opKey !== undefined && (typeof input.opKey !== 'string' || input.opKey.trim().length === 0)) {
         throw Object.assign(new Error('Operation key (opKey) must be a non-empty string when provided.'), {
-          code: 'INVALID_OP_KEY',
+          code: CODE_INVALID_OP_KEY,
         });
       }
       const store = handles.storeFor(ctx);
@@ -168,8 +171,8 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
           err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
             ? (err as { code: string }).code
             : nextStatus === 'REJECTED'
-              ? 'OPERATION_REJECTED'
-              : 'OPERATION_OUTCOME_UNKNOWN';
+              ? CODE_OPERATION_REJECTED
+              : CODE_OPERATION_OUTCOME_UNKNOWN;
         const rawErrMsg = err instanceof Error ? err.message : String(err);
         const errMsg = secrets ? secrets.redactText(ctx, rawErrMsg) : rawErrMsg;
         const failedRec: OperationRecord = {
