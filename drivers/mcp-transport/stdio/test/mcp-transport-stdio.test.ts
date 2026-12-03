@@ -12,6 +12,7 @@ import {
 import {
   CODE_MCP_ABORTED,
   CODE_MCP_RESPONSE_TOO_LARGE,
+  CODE_MCP_SESSION_LIMIT,
   CODE_MCP_TIMEOUT,
   CODE_MCP_TRANSPORT_CLOSED,
   createStdioMcpTransportDriver,
@@ -23,10 +24,12 @@ function writeOddMcpServer(dir: string): string {
   writeFileSync(
     scriptPath,
     `import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 
 const mode = process.env.ODD_MODE ?? '';
 const initDelayMs = Number(process.env.ODD_INIT_DELAY_MS ?? '0');
+const listDelayMs = Number(process.env.ODD_LIST_DELAY_MS ?? '0');
+if (process.env.ODD_PID_LOG) appendFileSync(process.env.ODD_PID_LOG, process.pid + '\\n');
 if (mode === 'grandchild') {
   // Like a launcher (npx, uvx): the server runs a child of its own.
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
@@ -50,7 +53,9 @@ process.stdin.on('data', (chunk) => {
       continue;
     }
     if (msg.method === 'tools/list') {
-      reply({ result: { tools: [{ name: 'odd.tool', inputSchema: { type: 'object', properties: {} } }] } });
+      setTimeout(() => {
+        reply({ result: { tools: [{ name: 'odd.tool', inputSchema: { type: 'object', properties: {} } }] } });
+      }, listDelayMs);
       continue;
     }
     reply({ error: { code: -32601, message: 'Method not found' } });
@@ -363,6 +368,59 @@ describe('@neusym/driver-mcp-transport-stdio (mcp-transport@1 contract & live pr
       assert.equal(tools[0]?.name, 'odd.tool');
     } finally {
       await transport.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps at most maxSessions server processes, closing the least recently used idle one, and closes idle ones', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-mcp-stdio-cap-'));
+    const serverScript = writeOddMcpServer(dir);
+    const pidLog = join(dir, 'pids.log');
+    const pids = (): number[] =>
+      existsSync(pidLog) ? readFileSync(pidLog, 'utf8').trim().split('\n').filter(Boolean).map(Number) : [];
+    const waitDead = async (pid: number): Promise<boolean> => {
+      for (let i = 0; i < 60 && isAlive(pid); i++) await new Promise((r) => setTimeout(r, 25));
+      return !isAlive(pid);
+    };
+    const transport = createStdioMcpTransportDriver({
+      hostEnv: { PATH: process.env.PATH, ODD_PID_LOG: pidLog, ODD_LIST_DELAY_MS: '0' },
+      servers: {
+        odd: { command: process.execPath, args: [serverScript], envAllowlist: ['ODD_PID_LOG'] },
+        slow: { command: process.execPath, args: [serverScript], envAllowlist: ['ODD_PID_LOG', 'ODD_LIST_DELAY_MS'], staticEnv: { ODD_LIST_DELAY_MS: '400' } },
+      },
+      maxSessions: 2,
+      sessionIdleMs: 300,
+    });
+    try {
+      await transport.listTools({ tenantId: 't1', server: 'odd' });
+      await transport.listTools({ tenantId: 't2', server: 'odd' });
+      await transport.listTools({ tenantId: 't1', server: 'odd' }); // t1 is now the most recent
+      await transport.listTools({ tenantId: 't3', server: 'odd' }); // closes t2, the least recent
+      const [p1, p2, p3] = pids();
+      assert.equal(pids().length, 3);
+      assert.equal(await waitDead(p2!), true, 'the least recently used session was not closed');
+      assert.equal(isAlive(p1!), true);
+      assert.equal(isAlive(p3!), true);
+
+      // Both sessions busy: a third tenant is refused instead of starting a third process.
+      const busy1 = transport.listTools({ tenantId: 't1', server: 'slow' });
+      await new Promise((r) => setTimeout(r, 100));
+      const busy2 = transport.listTools({ tenantId: 't2', server: 'slow' });
+      await new Promise((r) => setTimeout(r, 100));
+      await assert.rejects(
+        () => transport.listTools({ tenantId: 't9', server: 'odd' }),
+        (err: unknown) => (err as { code?: unknown })?.code === CODE_MCP_SESSION_LIMIT
+      );
+      await Promise.all([busy1, busy2]);
+
+      // With no call for sessionIdleMs, both remaining server processes are closed.
+      const live = pids().slice(-2);
+      for (const pid of live) assert.equal(await waitDead(pid), true, `idle server ${pid} was not closed`);
+      const again = await transport.listTools({ tenantId: 't1', server: 'slow' });
+      assert.equal(again[0]?.name, 'odd.tool');
+    } finally {
+      await transport.close();
+      for (const pid of pids()) if (isAlive(pid)) process.kill(pid, 'SIGKILL');
       rmSync(dir, { recursive: true, force: true });
     }
   });

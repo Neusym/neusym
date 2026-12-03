@@ -22,10 +22,14 @@ export const CODE_MCP_TRANSPORT_CLOSED = 'MCP_TRANSPORT_CLOSED' as const;
 export const CODE_MCP_RESPONSE_TOO_LARGE = 'MCP_RESPONSE_TOO_LARGE' as const;
 export const CODE_MCP_ABORTED = 'MCP_ABORTED' as const;
 export const CODE_MCP_SECRET_MISSING = 'MCP_SECRET_MISSING' as const;
+/** Every one of the `maxSessions` server processes is serving a call, so no new one is started. */
+export const CODE_MCP_SESSION_LIMIT = 'MCP_SESSION_LIMIT' as const;
 
 const DEFAULT_SAFE_ENV_KEYS = ['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'SYSTEMROOT'] as const;
 const MAX_LIST_PAGES = 50;
 const MAX_STDERR_BYTES = 4096;
+const DEFAULT_MAX_SESSIONS = 32;
+const DEFAULT_SESSION_IDLE_MS = 600_000;
 /** POSIX: the server starts its own process group, so stopping it also stops what it spawned. */
 const GROUP_KILL = process.platform !== 'win32';
 
@@ -51,6 +55,13 @@ export interface StdioMcpTransportOptions {
   readonly hostEnv?: Readonly<Record<string, string | undefined>>;
   readonly clientName?: string;
   readonly clientVersion?: string;
+  /**
+   * Server processes kept at once, one per tenant and server (default 32). A new one closes the
+   * least recently used idle one; when all are serving a call, the call fails with MCP_SESSION_LIMIT.
+   */
+  readonly maxSessions?: number;
+  /** A server process with no call for this long is closed (default 600 000 ms; 0 keeps it). */
+  readonly sessionIdleMs?: number;
 }
 
 export interface StdioMcpTransportDriver extends McpTransportDriver {
@@ -107,6 +118,9 @@ class StdioMcpSession {
   private stderrTail = '';
   private closed = false;
   private readyPromise: Promise<void> | undefined;
+  /** Calls holding the session (acquire/release); it counts as idle only at zero. */
+  private users = 0;
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly serverName: string,
@@ -114,7 +128,8 @@ class StdioMcpSession {
     private readonly clientName: string,
     private readonly clientVersion: string,
     childEnv: Record<string, string>,
-    private readonly onClosed: () => void
+    private readonly onClosed: () => void,
+    private readonly idleMs: number = 0
   ) {
     const cwd = spec.cwd ? resolve(spec.cwd) : undefined;
     this.proc = spawn(spec.command, [...(spec.args ?? [])], {
@@ -208,9 +223,37 @@ class StdioMcpSession {
     entry.resolve(parsed.result);
   }
 
+  /** A call starts using the session: it is not idle until every such call has released it. */
+  acquire(): void {
+    this.users++;
+    if (this.idleTimer !== undefined) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
+  }
+
+  /** A call is done with the session; the last one out starts the idle clock. */
+  release(): void {
+    this.users = Math.max(0, this.users - 1);
+    if (this.users > 0 || this.closed || this.idleMs <= 0) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined;
+      if (this.users === 0) void this.close();
+    }, this.idleMs);
+    this.idleTimer.unref();
+  }
+
+  get inUse(): boolean {
+    return this.users > 0;
+  }
+
   private failAll(err: Error): void {
     if (this.closed) return;
     this.closed = true;
+    if (this.idleTimer !== undefined) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
     this.onClosed();
     for (const [id, entry] of this.pending.entries()) {
       this.pending.delete(id);
@@ -445,7 +488,24 @@ export function createStdioMcpTransportDriver(
   const hostEnv = options.hostEnv ?? process.env;
   const clientName = options.clientName ?? 'neusym';
   const clientVersion = options.clientVersion ?? '0.1.0';
+  const maxSessions = Math.max(1, Math.floor(options.maxSessions ?? DEFAULT_MAX_SESSIONS));
+  const sessionIdleMs = Math.max(0, options.sessionIdleMs ?? DEFAULT_SESSION_IDLE_MS);
+  /** Least recently used first: a session used again moves to the end. */
   const sessions = new Map<string, StdioMcpSession>();
+
+  /** Makes room for one more server process by closing the least recently used idle one. */
+  const evictIdleSession = (): void => {
+    for (const [key, candidate] of sessions) {
+      if (candidate.inUse) continue;
+      sessions.delete(key);
+      void candidate.close();
+      return;
+    }
+    throw codedError(
+      CODE_MCP_SESSION_LIMIT,
+      `MCP stdio transport already runs ${maxSessions} server sessions and every one is serving a call; raise maxSessions or retry.`
+    );
+  };
 
   const getServerSpec = (serverName: string): StdioMcpServerConfig => {
     if (!Object.hasOwn(servers, serverName)) {
@@ -462,83 +522,54 @@ export function createStdioMcpTransportDriver(
     const spec = getServerSpec(serverName);
     const key = `${tenantId ?? 'default'}\u0000${serverName}`;
     let session = sessions.get(key);
-    if (!session) {
+    if (session) {
+      sessions.delete(key);
+      sessions.set(key, session);
+    } else {
       const childEnv = buildChildEnv(serverName, spec, hostEnv, secrets);
-      session = new StdioMcpSession(serverName, spec, clientName, clientVersion, childEnv, () => {
-        if (sessions.get(key) === session) sessions.delete(key);
-      });
+      if (sessions.size >= maxSessions) evictIdleSession();
+      session = new StdioMcpSession(
+        serverName,
+        spec,
+        clientName,
+        clientVersion,
+        childEnv,
+        () => {
+          if (sessions.get(key) === session) sessions.delete(key);
+        },
+        sessionIdleMs
+      );
       sessions.set(key, session);
     }
-    await session.ensureInitialized(signal);
+    // Held until the caller releases it, so the session is not closed as idle (or evicted) while
+    // a call is starting or running on it.
+    session.acquire();
+    try {
+      await session.ensureInitialized(signal);
+    } catch (err) {
+      session.release();
+      throw err;
+    }
     return { session, spec };
   };
 
   return {
     async listTools(request: McpListToolsRequest): Promise<readonly McpRemoteToolDescriptor[]> {
       const { session, spec } = await getSession(request.tenantId, request.server, request.signal);
-      const timeoutMs = spec.requestTimeoutMs ?? 30_000;
-      const descriptors: McpRemoteToolDescriptor[] = [];
-      let cursor: string | undefined;
-
-      for (let page = 0; page < MAX_LIST_PAGES; page++) {
-        const result = await session.request(
-          'tools/list',
-          cursor !== undefined ? { cursor } : {},
-          timeoutMs,
-          request.signal
-        );
-        if (!isPlainObject(result) || !Array.isArray(result.tools)) {
-          throw codedError(
-            CODE_MCP_PROTOCOL_ERROR,
-            `MCP stdio server "${request.server}" returned invalid tools/list payload.`
-          );
-        }
-        for (const rawTool of result.tools) {
-          if (!isPlainObject(rawTool) || typeof rawTool.name !== 'string' || rawTool.name.length === 0) {
-            continue;
-          }
-          const inputSchema = isPlainObject(rawTool.inputSchema)
-            ? rawTool.inputSchema
-            : { type: 'object', properties: {} };
-          descriptors.push({
-            name: rawTool.name,
-            ...(typeof rawTool.description === 'string' ? { description: rawTool.description } : {}),
-            inputSchema,
-            schemaSha256: computeMcpSchemaSha256(inputSchema),
-          });
-        }
-        const nextCursor = typeof result.nextCursor === 'string' && result.nextCursor.length > 0 ? result.nextCursor : undefined;
-        if (!nextCursor) break;
-        cursor = nextCursor;
+      try {
+        return await listToolsOn(session, spec, request);
+      } finally {
+        session.release();
       }
-
-      return descriptors;
     },
 
     async callTool(request: McpCallToolRequest): Promise<McpCallToolResult> {
       const { session, spec } = await getSession(request.tenantId, request.server, request.signal);
-      const timeoutMs = request.timeoutMs ?? spec.requestTimeoutMs ?? 30_000;
-      const result = await session.request(
-        'tools/call',
-        { name: request.name, arguments: request.args },
-        timeoutMs,
-        request.signal
-      );
-      if (!isPlainObject(result)) {
-        throw codedError(
-          CODE_MCP_PROTOCOL_ERROR,
-          `MCP stdio server "${request.server}" returned invalid tools/call payload.`
-        );
+      try {
+        return await callToolOn(session, spec, request);
+      } finally {
+        session.release();
       }
-      const content = Array.isArray(result.content)
-        ? result.content
-        : result.structuredContent !== undefined
-          ? [{ type: 'json', data: result.structuredContent }]
-          : [];
-      return {
-        content,
-        isError: result.isError === true,
-      };
     },
 
     async close(): Promise<void> {
@@ -546,6 +577,79 @@ export function createStdioMcpTransportDriver(
       sessions.clear();
       await Promise.all(active.map((s) => s.close()));
     },
+  };
+}
+
+async function listToolsOn(
+  session: StdioMcpSession,
+  spec: StdioMcpServerConfig,
+  request: McpListToolsRequest
+): Promise<readonly McpRemoteToolDescriptor[]> {
+  const timeoutMs = spec.requestTimeoutMs ?? 30_000;
+  const descriptors: McpRemoteToolDescriptor[] = [];
+  let cursor: string | undefined;
+
+  for (let page = 0; page < MAX_LIST_PAGES; page++) {
+    const result = await session.request(
+      'tools/list',
+      cursor !== undefined ? { cursor } : {},
+      timeoutMs,
+      request.signal
+    );
+    if (!isPlainObject(result) || !Array.isArray(result.tools)) {
+      throw codedError(
+        CODE_MCP_PROTOCOL_ERROR,
+        `MCP stdio server "${request.server}" returned invalid tools/list payload.`
+      );
+    }
+    for (const rawTool of result.tools) {
+      if (!isPlainObject(rawTool) || typeof rawTool.name !== 'string' || rawTool.name.length === 0) {
+        continue;
+      }
+      const inputSchema = isPlainObject(rawTool.inputSchema)
+        ? rawTool.inputSchema
+        : { type: 'object', properties: {} };
+      descriptors.push({
+        name: rawTool.name,
+        ...(typeof rawTool.description === 'string' ? { description: rawTool.description } : {}),
+        inputSchema,
+        schemaSha256: computeMcpSchemaSha256(inputSchema),
+      });
+    }
+    const nextCursor = typeof result.nextCursor === 'string' && result.nextCursor.length > 0 ? result.nextCursor : undefined;
+    if (!nextCursor) break;
+    cursor = nextCursor;
+  }
+
+  return descriptors;
+}
+
+async function callToolOn(
+  session: StdioMcpSession,
+  spec: StdioMcpServerConfig,
+  request: McpCallToolRequest
+): Promise<McpCallToolResult> {
+  const timeoutMs = request.timeoutMs ?? spec.requestTimeoutMs ?? 30_000;
+  const result = await session.request(
+    'tools/call',
+    { name: request.name, arguments: request.args },
+    timeoutMs,
+    request.signal
+  );
+  if (!isPlainObject(result)) {
+    throw codedError(
+      CODE_MCP_PROTOCOL_ERROR,
+      `MCP stdio server "${request.server}" returned invalid tools/call payload.`
+    );
+  }
+  const content = Array.isArray(result.content)
+    ? result.content
+    : result.structuredContent !== undefined
+      ? [{ type: 'json', data: result.structuredContent }]
+      : [];
+  return {
+    content,
+    isError: result.isError === true,
   };
 }
 
@@ -561,6 +665,8 @@ export const stdioMcpTransportDriver: DriverDefinition<StdioMcpTransportDriver> 
       secrets: env.secrets,
       clientName,
       clientVersion,
+      ...(typeof config.maxSessions === 'number' ? { maxSessions: config.maxSessions } : {}),
+      ...(typeof config.sessionIdleMs === 'number' ? { sessionIdleMs: config.sessionIdleMs } : {}),
     });
   },
 };
