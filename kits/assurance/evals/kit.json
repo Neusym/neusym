@@ -106,14 +106,14 @@
       "point": "action.execute",
       "kind": "intercept",
       "stage": "record-calls",
-      "phase": "gate",
+      "phase": "observe",
       "optional": true
     },
     {
       "point": "action.execute",
       "kind": "intercept",
       "stage": "replay-recorded",
-      "phase": "gate",
+      "phase": "replay",
       "optional": true
     }
   ],

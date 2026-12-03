@@ -22,8 +22,8 @@ Replay and live metered sandbox trial evaluation kit (`evals@1`) supporting shad
 
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
-| `action.execute` | `intercept` | `record-calls` | `gate` | Yes |
-| `action.execute` | `intercept` | `replay-recorded` | `gate` | Yes |
+| `action.execute` | `intercept` | `record-calls` | `observe` | Yes |
+| `action.execute` | `intercept` | `replay-recorded` | `replay` | Yes |
 
 ## Events
 

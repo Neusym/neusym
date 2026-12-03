@@ -24,7 +24,16 @@ export const TOOLS_CONTRACT: PortContract = {
 
 /** Two-phase authorization guards before any tool runs; run by the `tools@1` provider. */
 export const POINT_ACTION_AUTHORIZE = 'action.authorize' as const;
-/** Ordered intercepts wrapping an authorized tool's execution; run by the `tools@1` provider. */
+/**
+ * Ordered intercepts wrapping an authorized tool's execution; run by the `tools@1` provider. Its
+ * phases run outermost first, each stage calling the next: `observe` (sees what the rest of the chain
+ * returned, as a recorder does), `replay` (answers a call from a recording instead of the tool),
+ * `mode-gate` (answers or refuses a side effect outside live mode: a shadow gate, a simulation dry
+ * run), `journal` (write-ahead journaling of live writes), `resilience` (retries, circuit breaker).
+ * Each concern has its own phase, so the order between them never rests on kit ids. Whatever no
+ * stage answered reaches the provider's own end of the chain, which still refuses a non-read call
+ * outside live mode.
+ */
 export const POINT_ACTION_EXECUTE = 'action.execute' as const;
 
 /**

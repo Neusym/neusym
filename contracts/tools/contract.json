@@ -27,13 +27,15 @@
       "point": "action.execute",
       "phases": {
         "intercept": [
-          "gate",
+          "observe",
+          "replay",
+          "mode-gate",
           "journal",
           "resilience"
         ]
       },
       "requiresAuthority": false,
-      "description": "Ordered middleware intercepts wrapping authorized tool/action execution."
+      "description": "Ordered middleware intercepts wrapping authorized tool/action execution, outermost first: observe (sees what the whole chain returned), replay (answers a call from a recording), mode-gate (answers or refuses side effects outside live mode), journal, resilience."
     }
   ],
   "events": [
