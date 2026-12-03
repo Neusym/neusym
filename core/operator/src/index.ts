@@ -5,3 +5,4 @@ export * from './release-gate.js';
 export * from './retention.js';
 export * from './seeds.js';
 export * from './waiting.js';
+export * from './worker-sweep.js';
