@@ -193,94 +193,96 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
   // 3. Context build
   const fullPrompt = await buildCliPrompt(handles, ctx, task);
 
-  // 4. Guards (`harness.step` with `skipReservation: true`)
+  // 4. Guards (`harness.step`). Unless an external proxy bills the run's model calls (and reserves
+  //    each one itself), the guard reserves what the scope has left for this run, as for a harness
+  //    step's model call; the run's first usage report settles it, and the `finally` below frees it.
   const refused = await checkStep(cliRun);
   if (refused) return refused;
 
-  // 5. Open runner session (validate config & pre-applied archives before acquiring blackboard lease)
-  if (!sessionSource || (sessionSource.workspace === undefined && sessionSource.baseDir === undefined)) {
-    return tasks.transitionTask(ctx, task.id, 'failed', {
-      haltCode: CODE_CLI_SESSION_SOURCE_MISSING,
-      haltReason: `Task "${task.id}" has no procedureInput.session and cli-executor has no defaultSession configured.`,
-    });
-  }
-  if (!runner.openSession || !runner.exportSessionArchive || !runner.closeSession) {
-    return tasks.transitionTask(ctx, task.id, 'failed', {
-      haltCode: 'RUNNER_SESSIONS_UNSUPPORTED',
-      haltReason: 'Bound runner@1 driver does not support persistent sessions.',
-    });
-  }
-
-  const loadedArchives = await loadPreApplyArchives(cliRun, artifacts, sessionSource);
-  if ('refused' in loadedArchives) return loadedArchives.refused;
-  const { preApplyArchives, preAppliedEntries, preAppliedMayBeAbsent } = loadedArchives;
-
-  // 4.5. Acquire blackboard path lease (when configured or supplied in procedureInput.lease)
-  const effectiveLeaseTtlMs = leaseSpec !== undefined ? (leaseSpec.ttlMs ?? leaseTtlMs) : undefined;
-  const leaseRefused = await acquireRunLease(cliRun, leaseSpec, effectiveLeaseTtlMs);
-  if (leaseRefused) return leaseRefused;
-
   const claimEpoch = run.claimEpoch ?? 1;
   const budgetScopeId = budgetScopeFor({ goalId: task.goalId, scopeId: task.scopeId, taskId: task.id }) ?? task.id;
-  const openReq: RunnerOpenSessionRequest = {
-    sessionKey: run.id,
-    claimEpoch,
-    runId: run.id,
-    taskId: task.id,
-    budgetScopeId,
-    traceId: ctx.traceId,
-    ...(sessionSource.workspace !== undefined ? { workspace: sessionSource.workspace } : {}),
-    ...(sessionSource.baseDir !== undefined ? { baseDir: sessionSource.baseDir } : {}),
-    ...(sessionSource.excludeDirs !== undefined ? { excludeDirs: sessionSource.excludeDirs } : {}),
-    ...(sessionSource.replaceDefaultExcludes !== undefined
-      ? { replaceDefaultExcludes: sessionSource.replaceDefaultExcludes }
-      : {}),
-    ...(sessionSource.excludePatterns !== undefined ? { excludePatterns: sessionSource.excludePatterns } : {}),
-    ...(sessionSource.exportIgnoreDirs !== undefined ? { exportIgnoreDirs: sessionSource.exportIgnoreDirs } : {}),
-    ...(preApplyArchives.length === 1
-      ? { applyArchive: preApplyArchives[0] }
-      : preApplyArchives.length > 1
-        ? { applyArchives: preApplyArchives }
-        : {}),
-    ...(sessionSource.archiveConflictStrategy !== undefined
-      ? { archiveConflictStrategy: sessionSource.archiveConflictStrategy }
-      : {}),
-    ...(configuredImage !== undefined ? { image: configuredImage } : {}),
-    onTakeover: 'reset',
-    ...(cliRun.baseDigestSha256 !== undefined ? { expectedBaseDigestSha256: cliRun.baseDigestSha256 } : {}),
-    ...(relaySocketPath !== undefined ? { relaySocketPath } : {}),
-    ttlMs: sessionTtlMs,
-  };
-
   let session: RunnerSessionHandle | undefined;
-  const allowContent = captureAllows(ctx.capture, 'content');
-  const redact = (text: string): string => (secrets ? secrets.redactText(ctx, text) : text);
-
-  const isClaimStillOurs = async (): Promise<boolean> => {
-    if (run.claimEpoch === undefined) return true;
-    const liveRun = await tasks.getRun(ctx, run.id);
-    return liveRun !== undefined && liveRun.status === 'running' && liveRun.claimEpoch === run.claimEpoch;
-  };
-
-  /**
-   * Ends the task `failed` for a refusal a retry would repeat (see `DETERMINISTIC_SESSION_CODES`).
-   * The transition is fenced on our claim, so a run another worker took over throws `LEASE_LOST`.
-   */
-  const failForRefusal = async (refusal: SessionRefusal, phase: string): Promise<TaskRecord> => {
-    try {
-      return await tasks.transitionTask(ctx, task.id, 'failed', {
-        haltCode: refusal.code,
-        haltReason: redact(`${phase}: ${refusal.message}`),
-      });
-    } catch (err) {
-      if (errorCodeOf(err) === 'FENCE_STALE') {
-        throw Object.assign(new Error('Run claim superseded while failing the task.'), { code: HALT_LEASE_LOST });
-      }
-      throw err;
-    }
-  };
-
   try {
+    // 5. Open runner session (validate config & pre-applied archives before acquiring blackboard lease)
+    if (!sessionSource || (sessionSource.workspace === undefined && sessionSource.baseDir === undefined)) {
+      return tasks.transitionTask(ctx, task.id, 'failed', {
+        haltCode: CODE_CLI_SESSION_SOURCE_MISSING,
+        haltReason: `Task "${task.id}" has no procedureInput.session and cli-executor has no defaultSession configured.`,
+      });
+    }
+    if (!runner.openSession || !runner.exportSessionArchive || !runner.closeSession) {
+      return tasks.transitionTask(ctx, task.id, 'failed', {
+        haltCode: 'RUNNER_SESSIONS_UNSUPPORTED',
+        haltReason: 'Bound runner@1 driver does not support persistent sessions.',
+      });
+    }
+
+    const loadedArchives = await loadPreApplyArchives(cliRun, artifacts, sessionSource);
+    if ('refused' in loadedArchives) return loadedArchives.refused;
+    const { preApplyArchives, preAppliedEntries, preAppliedMayBeAbsent } = loadedArchives;
+
+    // 4.5. Acquire blackboard path lease (when configured or supplied in procedureInput.lease)
+    const effectiveLeaseTtlMs = leaseSpec !== undefined ? (leaseSpec.ttlMs ?? leaseTtlMs) : undefined;
+    const leaseRefused = await acquireRunLease(cliRun, leaseSpec, effectiveLeaseTtlMs);
+    if (leaseRefused) return leaseRefused;
+
+    const openReq: RunnerOpenSessionRequest = {
+      sessionKey: run.id,
+      claimEpoch,
+      runId: run.id,
+      taskId: task.id,
+      budgetScopeId,
+      traceId: ctx.traceId,
+      ...(sessionSource.workspace !== undefined ? { workspace: sessionSource.workspace } : {}),
+      ...(sessionSource.baseDir !== undefined ? { baseDir: sessionSource.baseDir } : {}),
+      ...(sessionSource.excludeDirs !== undefined ? { excludeDirs: sessionSource.excludeDirs } : {}),
+      ...(sessionSource.replaceDefaultExcludes !== undefined
+        ? { replaceDefaultExcludes: sessionSource.replaceDefaultExcludes }
+        : {}),
+      ...(sessionSource.excludePatterns !== undefined ? { excludePatterns: sessionSource.excludePatterns } : {}),
+      ...(sessionSource.exportIgnoreDirs !== undefined ? { exportIgnoreDirs: sessionSource.exportIgnoreDirs } : {}),
+      ...(preApplyArchives.length === 1
+        ? { applyArchive: preApplyArchives[0] }
+        : preApplyArchives.length > 1
+          ? { applyArchives: preApplyArchives }
+          : {}),
+      ...(sessionSource.archiveConflictStrategy !== undefined
+        ? { archiveConflictStrategy: sessionSource.archiveConflictStrategy }
+        : {}),
+      ...(configuredImage !== undefined ? { image: configuredImage } : {}),
+      onTakeover: 'reset',
+      ...(cliRun.baseDigestSha256 !== undefined ? { expectedBaseDigestSha256: cliRun.baseDigestSha256 } : {}),
+      ...(relaySocketPath !== undefined ? { relaySocketPath } : {}),
+      ttlMs: sessionTtlMs,
+    };
+
+    const allowContent = captureAllows(ctx.capture, 'content');
+    const redact = (text: string): string => (secrets ? secrets.redactText(ctx, text) : text);
+
+    const isClaimStillOurs = async (): Promise<boolean> => {
+      if (run.claimEpoch === undefined) return true;
+      const liveRun = await tasks.getRun(ctx, run.id);
+      return liveRun !== undefined && liveRun.status === 'running' && liveRun.claimEpoch === run.claimEpoch;
+    };
+
+    /**
+     * Ends the task `failed` for a refusal a retry would repeat (see `DETERMINISTIC_SESSION_CODES`).
+     * The transition is fenced on our claim, so a run another worker took over throws `LEASE_LOST`.
+     */
+    const failForRefusal = async (refusal: SessionRefusal, phase: string): Promise<TaskRecord> => {
+      try {
+        return await tasks.transitionTask(ctx, task.id, 'failed', {
+          haltCode: refusal.code,
+          haltReason: redact(`${phase}: ${refusal.message}`),
+        });
+      } catch (err) {
+        if (errorCodeOf(err) === 'FENCE_STALE') {
+          throw Object.assign(new Error('Run claim superseded while failing the task.'), { code: HALT_LEASE_LOST });
+        }
+        throw err;
+      }
+    };
+
     try {
       session = await runner.openSession(ctx, openReq);
     } catch (err) {
@@ -584,16 +586,25 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     // The lease is keyed by run id, so a worker that took this run over holds the same lease id:
     // release it only while the claim is still ours, never out from under the new holder.
     // (The run may already have ended, so only the claim epoch decides, not the run's status.)
-    if (cliRun.heldLease !== undefined && blackboard !== undefined) {
-      const ours = await tasks
+    let ours: boolean | undefined;
+    const claimIsOurs = async (): Promise<boolean> =>
+      (ours ??= await tasks
         .getRun(ctx, run.id)
         .then((live) => run.claimEpoch === undefined || live?.claimEpoch === run.claimEpoch)
-        .catch(() => false);
-      if (ours) await blackboard.releaseLease(ctx, cliRun.heldLease.id).catch(() => undefined);
+        .catch(() => false));
+    if (cliRun.heldLease !== undefined && blackboard !== undefined) {
+      if (await claimIsOurs()) await blackboard.releaseLease(ctx, cliRun.heldLease.id).catch(() => undefined);
+    }
+    // What the step guard reserved for the run is settled by its first usage report. A run that
+    // reported none (it failed, was refused, or its CLI reports no usage) frees it here, so runs
+    // sharing the scope need not wait for it to lapse. It is keyed by run id too: only while the
+    // claim is ours.
+    if (budget !== undefined && !externalProxyBilling && (await claimIsOurs())) {
+      await budget.releaseTokenReservation(ctx, budgetScopeId).catch(() => undefined);
     }
     if (session !== undefined) {
       try {
-        await runner.closeSession(ctx, { sessionId: session.sessionId, claimEpoch });
+        await runner.closeSession?.(ctx, { sessionId: session.sessionId, claimEpoch });
       } catch (err) {
         const code = errorCodeOf(err);
         if (code !== 'FENCE_STALE' && code !== CODE_SESSION_NOT_FOUND) {

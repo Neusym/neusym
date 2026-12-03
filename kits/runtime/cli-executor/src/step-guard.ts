@@ -16,7 +16,7 @@ import { HALT_REQUEUE_LIMIT_EXCEEDED } from './constants.js';
  */
 export const checkStep = async (cliRun: CliRun): Promise<TaskRecord | undefined> => {
   const { ctx, task, run, tasks, step, manifestId, pinnedAgentDef, pinnedReleaseId } = cliRun;
-  const { handles, maxTokenRequeues } = cliRun.rt;
+  const { handles, maxTokenRequeues, externalProxyBilling } = cliRun.rt;
   const stepInput: HarnessStepInput = {
     taskId: task.id,
     goalId: task.goalId,
@@ -28,7 +28,7 @@ export const checkStep = async (cliRun: CliRun): Promise<TaskRecord | undefined>
       ? { agentDefId: pinnedAgentDef.id, agentDefVersion: pinnedAgentDef.version }
       : {}),
     ...(pinnedReleaseId !== undefined ? { releaseId: pinnedReleaseId } : {}),
-    skipReservation: true,
+    ...(externalProxyBilling ? { skipReservation: true } : {}),
   };
   const stepGuard = await handles.runGuards(POINT_HARNESS_STEP, ctx, stepInput);
   if (stepGuard.decision !== 'allow') {
