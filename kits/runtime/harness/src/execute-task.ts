@@ -1,53 +1,22 @@
 import { BLOBS_PORT, type BlobsKitPort } from '@neusym/contract-blobs';
 import { BUDGET_PORT, budgetScopeFor, type BudgetPort } from '@neusym/contract-budget';
-import {
-  HALT_LEASE_LOST,
-  HALT_MAX_STEPS_EXCEEDED,
-  type AgentDefRecord,
-} from '@neusym/contract-executor';
-import {
-  MODEL_PORT,
-  stripJsonCodeFence,
-  type ModelDriver,
-  type ModelRequest,
-  type ModelResponse,
-} from '@neusym/contract-model';
-import {
-  CODE_MODEL_ROUTE_REQUIREMENTS_UNMET,
-  MODEL_ROUTER_PORT,
-  type ModelRouterPort,
-} from '@neusym/contract-model-router';
+import { HALT_MAX_STEPS_EXCEEDED, type AgentDefRecord } from '@neusym/contract-executor';
+import { MODEL_PORT, type ModelDriver } from '@neusym/contract-model';
+import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@neusym/contract-model-router';
 import { RELEASES_PORT, type ReleasesPort } from '@neusym/contract-releases';
 import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
-import {
-  TASKS_PORT,
-  TERMINAL_TASK_STATUSES,
-  type RunCheckpoint,
-  type RunRecord,
-  type TaskRecord,
-  type TasksPort,
-} from '@neusym/contract-tasks';
+import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { getRunManifest, pinAgentDefForRun } from '@neusym/lib-kit-helpers';
-import { isEffectAllowedAtLevel, validateJsonValue, type RuntimeContext } from '@neusym/sdk';
-import { hydrateMessagesForModel } from './attachments.js';
+import { isEffectAllowedAtLevel, type RuntimeContext } from '@neusym/sdk';
 import { STATE_FORMAT, STEP_SPAN } from './constants.js';
-import { estimateInputTokens } from './estimate.js';
-import { callModel } from './model-call.js';
 import { buildInitialContext, deliverSignal } from './run-context.js';
 import { snapshot, type RunLoop } from './run-loop.js';
 import { pinRunManifest } from './run-manifest.js';
 import { hasUnmetCriteriaWithoutTools, readState, signalKeyOf } from './state.js';
 import { runStep } from './step.js';
-import { checkStep, failStep, persistUsageCheckpointBestEffort } from './step-guard.js';
-import {
-  pricingForStep,
-  remainingTokenAllowance,
-  resolveContextTokenBudget,
-  selectStepRoute,
-  unmetReason,
-} from './step-model.js';
-import { buildSynthesisMessages } from './synthesis.js';
+import { persistUsageCheckpointBestEffort } from './step-guard.js';
+import { synthesizeAnswer } from './synthesis-step.js';
 import { answerCalls } from './tool-calls.js';
 import type { HarnessRuntime } from './types.js';
 
@@ -57,7 +26,7 @@ export const executeTask = async (
   task: TaskRecord,
   run: RunRecord
 ): Promise<TaskRecord> => {
-  const { handles, maxSteps, loopRepeatThreshold, maxTokenRequeues, maxSeenToolChars, synthesizeOnMaxSteps, externalProxyBilling, maxParallelToolCalls, maxAttachmentBytes, configuredMaxContextTokens, keepRecentTurns, watchdogIntervalMs, maxCompletionRetries, streamListeners } = rt;
+  const { handles, maxSteps, synthesizeOnMaxSteps } = rt;
   const model = handles.requirePort<ModelDriver>(MODEL_PORT);
   const modelRouter = handles.getPort<ModelRouterPort>(MODEL_ROUTER_PORT);
   const tools = handles.requirePort<ToolsPort>(TOOLS_PORT);
@@ -213,119 +182,7 @@ export const executeTask = async (
     const synthesized = await handles.withSpan(
       ctx,
       STEP_SPAN,
-      async (span): Promise<TaskRecord | undefined> => {
-        const stepCtx = span.ctx;
-        const maxContextTokens = await resolveContextTokenBudget(loop, stepCtx);
-        const hydratedSynth = await hydrateMessagesForModel(
-          loop,
-          stepCtx,
-          buildSynthesisMessages(loop.messages, maxSeenToolChars, {
-            ...(maxContextTokens !== undefined ? { maxContextTokens } : {}),
-            keepRecentTurns,
-          })
-        );
-        if (!hydratedSynth.ok) {
-          return failStep(loop, span, hydratedSynth.haltCode, hydratedSynth.haltReason);
-        }
-        const request: ModelRequest = {
-          messages: hydratedSynth.messages,
-          ...(task.outputSchema ? { responseSchema: task.outputSchema as Record<string, unknown> } : {}),
-        };
-        const synthEstimate = estimateInputTokens(request) + loop.inputUnderestimate;
-        const synthRoute = await selectStepRoute(loop, stepCtx, {
-          synthesis: true,
-          requireTools: false,
-          requireJsonSchema: task.outputSchema !== undefined,
-          estimatedInputTokens: synthEstimate,
-        });
-        if (synthRoute?.unmetRequirements?.length) {
-          return failStep(loop, span, CODE_MODEL_ROUTE_REQUIREMENTS_UNMET, unmetReason(synthRoute));
-        }
-        const synthPrices = await pricingForStep(loop, stepCtx, synthRoute);
-        // review #48: the synthesis step is a step: token contention requeues it like any other.
-        const refused = await checkStep(loop, span, synthEstimate, synthPrices);
-        if (refused) return refused;
-        const maxTokens = await remainingTokenAllowance(loop, stepCtx);
-        let response: ModelResponse;
-        try {
-          response = await callModel(
-            loop,
-            stepCtx,
-            { ...request, ...(maxTokens !== undefined ? { maxTokens } : {}) },
-            synthRoute
-          );
-        } catch (err) {
-          const wKind = (err as { watchdogKind?: unknown } | null)?.watchdogKind;
-          if (wKind === 'lease_lost') {
-            span.setAttributes({ outcome: 'lease_lost', code: HALT_LEASE_LOST });
-            span.setError(HALT_LEASE_LOST);
-            throw Object.assign(new Error(err instanceof Error ? err.message : 'Run lease lost.'), {
-              code: HALT_LEASE_LOST,
-            });
-          }
-          if (wKind === 'kill_switch' || wKind === 'budget') {
-            const haltCode = (err as { code?: string }).code ?? 'WATCHDOG_ABORT';
-            const haltReason = err instanceof Error ? err.message : String(err);
-            await persistUsageCheckpointBestEffort(loop, stepCtx);
-            span.setAttributes({ outcome: 'halted', code: haltCode });
-            span.setError(haltCode);
-            return tasks.transitionTask(stepCtx, task.id, 'halted', { haltCode, haltReason });
-          }
-          throw err;
-        }
-        // review #48: a summary cut off at the token limit is a truncated answer, as in any step.
-        if (response.finishReason === 'length') {
-          return failStep(loop, 
-            span,
-            'MODEL_OUTPUT_TRUNCATED',
-            `Model "${response.modelId}" stopped at its token limit while synthesizing the final answer; the truncated summary was discarded.`
-          );
-        }
-        if (response.toolCalls.length > 0) {
-          span.setAttributes({ outcome: 'synthesis_discarded' });
-          return undefined;
-        }
-        const text = response.text ?? '';
-        if (text.trim().length === 0 && response.structured === undefined) {
-          span.setAttributes({ outcome: 'synthesis_empty' });
-          return undefined;
-        }
-        let structuredOutput = response.structured;
-        if (task.outputSchema) {
-          if (structuredOutput === undefined && text.trim().length > 0) {
-            try {
-              structuredOutput = JSON.parse(stripJsonCodeFence(text));
-            } catch {
-              // Invalid JSON falls back to HALT_MAX_STEPS_EXCEEDED below.
-            }
-          }
-          const errors =
-            structuredOutput === undefined
-              ? ['$: the reply carried no JSON output.']
-              : validateJsonValue(task.outputSchema, structuredOutput);
-          if (errors.length > 0) {
-            span.setAttributes({ outcome: 'synthesis_schema_invalid' });
-            return undefined;
-          }
-        }
-        const evidenceIds = loop.observations.filter((o) => o.status === 'ok').map((o) => o.id);
-        const finalCheckpoint: RunCheckpoint = { ...snapshot(loop, text), step: loop.step + 1 };
-        const completion = await tasks.completeTask(stepCtx, task.id, {
-          output: response.text,
-          structuredOutput,
-          evidenceIds,
-          finalCheckpoint,
-        });
-        if (
-          completion.completed ||
-          TERMINAL_TASK_STATUSES.has(completion.task.status) ||
-          completion.task.status === 'reconciling'
-        ) {
-          span.setAttributes({ outcome: completion.completed ? 'synthesized' : completion.task.status });
-          return completion.task;
-        }
-        return undefined;
-      },
+      (span) => synthesizeAnswer(loop, span),
       { step: loop.step, synthesis: true }
     );
     if (synthesized) return synthesized;
