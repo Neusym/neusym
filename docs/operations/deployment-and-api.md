@@ -152,7 +152,7 @@ settle:     neusym reconcile <dir> <opKey> confirmed|rejected --as <you>
 |---|---|
 | decide an approval | `neusym approve <dir> <approvalId> --as <you> --reason "…"` (or `reject`) |
 | record what happened to an `UNKNOWN` write, after checking the other system | `neusym reconcile <dir> <opKey> confirmed --as <you> --note "…"` (or `rejected`) |
-| run queued and woken tasks | `neusym work <dir>`; `--watch` keeps it running |
+| run queued and woken tasks, and the jobs kits deferred | `neusym work <dir>`; `--watch` keeps it running until Ctrl-C or SIGTERM; exit code 1 when a task or job gave up |
 | see queue depth per worker role | `neusym status <dir>` |
 | see and retry failed event deliveries | `neusym events <dir> --failures`, then `--redeliver` |
 | stop new model steps, sub-tasks and non-read calls for a tenant | `neusym kill-switch on <dir> --as <you> --reason "…"`; later `off` |
