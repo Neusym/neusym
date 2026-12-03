@@ -5,7 +5,15 @@ import { join, resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
 import { bootKernel, type Kernel } from '@neusym/kernel';
-import { StoreError, type GuardTallyResult, type KitDefinition, type KitManifest, type RuntimeContext, type SpanRecord } from '@neusym/sdk';
+import {
+  StoreError,
+  type GuardTallyResult,
+  type KitDefinition,
+  type KitManifest,
+  type RuntimeContext,
+  type RuntimeHandles,
+  type SpanRecord,
+} from '@neusym/sdk';
 import {
   createWorkerIsolatedKitDefinition,
   loadDriversFromProfile,
@@ -85,6 +93,9 @@ function sinkKit(notes: string[]): KitDefinition {
             async seen(ctx: RuntimeContext) {
               const { tenantId, actorId, runId, taskId, mode, capture } = ctx;
               return { tenantId, actorId, runId, taskId, mode, capture };
+            },
+            async caller(_ctx: RuntimeContext) {
+              return handles.callerKitId?.();
             },
           },
         },
@@ -1001,5 +1012,119 @@ export default {
     const shadow = fx.kernel.createContext({ tenantId: 'tenant-a', actorId: 'tester', mode: 'shadow' });
     assert.deepEqual(await probe.commitAs(shadow, 'live', 'widened'), { ok: false, code: 'CONTEXT_MODE_WIDENED' });
     assert.equal((await probe.commitAs(fx.ctx(), 'shadow', 'narrowed')).ok, true);
+  });
+});
+
+describe('worker-isolated kits: an isolated provider learns which kit calls its port', () => {
+  const PROBE_SOURCE = `
+const saw = { create: 'not read', start: 'not read', events: [], guards: [] };
+export default {
+  manifest,
+  create(handles) {
+    const sink = handles.requirePort('sink@1');
+    saw.create = handles.callerKitId();
+    return {
+      ports: {
+        'probe@1': {
+          async whoAmI() {
+            return handles.callerKitId();
+          },
+          async whoAfterAwait() {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            return handles.callerKitId();
+          },
+          async ping(ctx) {
+            await handles.storeFor(ctx).commit({ events: [{ type: 'probe.pinged', payload: {} }] });
+            return true;
+          },
+          async seen() {
+            return saw;
+          },
+          // Calls the in-process sink: the sink reads this kit, not the kit that called this one.
+          async relay(ctx) {
+            return { before: handles.callerKitId(), sink: await sink.caller(ctx), after: handles.callerKitId() };
+          },
+        },
+      },
+      start() {
+        saw.start = handles.callerKitId();
+      },
+      guards: {
+        'probe-check': async () => {
+          saw.guards.push(handles.callerKitId());
+          return { decision: 'allow' };
+        },
+      },
+      events: {
+        'probe.pinged': async () => {
+          saw.events.push(handles.callerKitId());
+        },
+      },
+    };
+  },
+};
+`;
+  interface WhoProbe {
+    whoAmI(ctx: RuntimeContext): Promise<string | undefined>;
+    whoAfterAwait(ctx: RuntimeContext): Promise<string | undefined>;
+    ping(ctx: RuntimeContext): Promise<boolean>;
+    seen(ctx: RuntimeContext): Promise<{ create: unknown; start: unknown; events: unknown[]; guards: unknown[] }>;
+    relay(ctx: RuntimeContext): Promise<{ before: unknown; sink: unknown; after: unknown }>;
+  }
+  /** An in-process kit that only uses `probe@1`, and hands its handles to `capture`. */
+  const consumer = (id: string, capture: (h: RuntimeHandles) => void): KitDefinition => ({
+    manifest: kitManifest({ id, requires: ['probe@1'] }),
+    create(handles) {
+      capture(handles);
+      return {};
+    },
+  });
+  let fx: IsolateFixture;
+  let a: RuntimeHandles;
+  let b: RuntimeHandles;
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE, {
+      extraKits: [consumer('kit-a', (h) => (a = h)), consumer('kit-b', (h) => (b = h))],
+    });
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it('two in-process consumers each read as themselves, also with calls in flight at once', async () => {
+    const ctx = fx.ctx();
+    assert.equal(await a.requirePort<WhoProbe>('probe@1').whoAmI(ctx), 'kit-a');
+    assert.equal(await b.requirePort<WhoProbe>('probe@1').whoAmI(ctx), 'kit-b');
+    const both = await Promise.all([
+      a.requirePort<WhoProbe>('probe@1').whoAfterAwait(ctx),
+      b.requirePort<WhoProbe>('probe@1').whoAfterAwait(ctx),
+      a.requirePort<WhoProbe>('probe@1').whoAfterAwait(ctx),
+    ]);
+    assert.deepEqual(both, ['kit-a', 'kit-b', 'kit-a']);
+  });
+
+  it("the host's own call to the port reads undefined", async () => {
+    const raw = fx.kernel.requirePort<WhoProbe>('probe@1');
+    assert.equal(await raw.whoAmI(fx.ctx()), undefined);
+    assert.equal(await raw.whoAfterAwait(fx.ctx()), undefined);
+  });
+
+  it('the isolated kit reads undefined outside a call to its port: create, start, an event, a guard', async () => {
+    const ctx = fx.ctx();
+    // A kit's call commits the event; the delivery that runs the handler is not that call.
+    await a.requirePort<WhoProbe>('probe@1').ping(ctx);
+    await fx.kernel.drainEvents('tenant-a');
+    assert.equal((await fx.kernel.runGuards('probe.check', ctx, {})).decision, 'allow');
+    const saw = await fx.kernel.requirePort<WhoProbe>('probe@1').seen(ctx);
+    assert.deepEqual(saw, { create: undefined, start: undefined, events: [undefined], guards: [undefined] });
+  });
+
+  it('an isolated consumer of an in-process provider reads as itself, and its own caller is kept around the call', async () => {
+    assert.deepEqual(await a.requirePort<WhoProbe>('probe@1').relay(fx.ctx()), { before: 'kit-a', sink: 'probe', after: 'kit-a' });
+    assert.deepEqual(await fx.kernel.requirePort<WhoProbe>('probe@1').relay(fx.ctx()), {
+      before: undefined,
+      sink: 'probe',
+      after: undefined,
+    });
   });
 });
