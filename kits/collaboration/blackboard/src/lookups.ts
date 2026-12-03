@@ -1,4 +1,4 @@
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import type { RuntimeContext } from '@neusym/sdk';
 import { MIN_LEASE_TTL_MS } from './constants.js';
 import { codedError } from './helpers.js';
@@ -6,7 +6,7 @@ import type { BlackboardRuntime } from './types.js';
 
 export function getRedactor(rt: BlackboardRuntime, ctx: RuntimeContext): ((text: string) => string) | undefined {
   const { handles } = rt;
-  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
   return secrets ? (t: string) => secrets.redactText(ctx, t) : undefined;
 }
 

@@ -14,7 +14,7 @@ Native multi-step LLM agent executor (`executor@1`) supporting versioned `agent_
 | **Minimum Level** | `review` |
 | **Provides Ports** | `executor@1` |
 | **Requires Ports** | `model@1`, `tools@1`, `tasks@1` |
-| **Optional Ports** | `budget@1`, `secrets@1`, `model-router@1`, `blobs@1`, `releases@1` |
+| **Optional Ports** | `budget@1`, `redactor@1`, `model-router@1`, `blobs@1`, `releases@1` |
 
 ## Extension Points
 

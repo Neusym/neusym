@@ -14,7 +14,7 @@ Human-in-the-loop approval kit (`approvals@1`) binding approval requests to exac
 | **Minimum Level** | `commit` |
 | **Provides Ports** | `approvals@1` |
 | **Requires Ports** | `grants@1` |
-| **Optional Ports** | `diagnostics@1`, `goals@1`, `notifier@1`, `scheduler@1`, `scopes@1`, `secrets@1` |
+| **Optional Ports** | `diagnostics@1`, `goals@1`, `notifier@1`, `scheduler@1`, `scopes@1`, `redactor@1` |
 
 ## Extension Points
 

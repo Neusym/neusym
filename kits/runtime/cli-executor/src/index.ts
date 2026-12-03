@@ -5,7 +5,7 @@ import { CLI_HARNESS_CONTRACT } from '@neusym/contract-cli-harness';
 import { EXECUTOR_CONTRACT, EXECUTOR_EVENTS, EXECUTOR_POINTS, EXECUTOR_PORT } from '@neusym/contract-executor';
 import { RELEASES_CONTRACT } from '@neusym/contract-releases';
 import { RUNNER_CONTRACT } from '@neusym/contract-runner';
-import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { TASKS_CONTRACT } from '@neusym/contract-tasks';
 import type { KitDefinition } from '@neusym/sdk';
 import { CLI_EXECUTOR_KIT } from './constants.js';
@@ -34,7 +34,7 @@ export const cliExecutorKit: KitDefinition = {
       ARTIFACTS_CONTRACT,
       BLACKBOARD_CONTRACT,
       BUDGET_CONTRACT,
-      SECRETS_CONTRACT,
+      REDACTOR_CONTRACT,
       RELEASES_CONTRACT,
       EXECUTOR_CONTRACT,
     ],

@@ -28,7 +28,7 @@ import {
   type PlannerPort,
 } from '@neusym/contract-planner';
 import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { EVENT_TASK_CHANGED, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
@@ -1260,7 +1260,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
         id: 'stub-secrets',
         version: '0.1.0',
         needs: { minLevel: 'draft' },
-        provides: [SECRETS_PORT],
+        provides: [REDACTOR_PORT],
         requires: [],
         optional: [],
         owns: [],
@@ -1271,20 +1271,15 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
         events: { publishes: [], listens: [] },
         configSchema: EMPTY_CONFIG_SCHEMA,
       },
-      contracts: { ports: [SECRETS_CONTRACT] },
+      contracts: { ports: [REDACTOR_CONTRACT] },
       create() {
-        const port: SecretsPort = {
-          registerRef: async () => {
-            throw new Error('unused');
-          },
-          leaseForTarget: async () => {
-            throw new Error('unused');
-          },
+        const port: RedactorPort = {
+          warmTenant: async () => {},
           redactText: (_ctx, text) => text.replaceAll('sk_live_planner_secret_777', '[REDACTED]'),
           redactValue: <T,>(_ctx: unknown, value: T): T => value,
           containsSecret: (_ctx, text) => text.includes('sk_live_planner_secret_777'),
         };
-        return { ports: { [SECRETS_PORT]: port } };
+        return { ports: { [REDACTOR_PORT]: port } };
       },
     };
 

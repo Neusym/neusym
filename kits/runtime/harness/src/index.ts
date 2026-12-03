@@ -10,7 +10,7 @@ import {
 import { MODEL_CONTRACT } from '@neusym/contract-model';
 import { MODEL_ROUTER_CONTRACT } from '@neusym/contract-model-router';
 import { RELEASES_CONTRACT } from '@neusym/contract-releases';
-import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { TASKS_CONTRACT } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT } from '@neusym/contract-tools';
 import type { KitDefinition } from '@neusym/sdk';
@@ -53,7 +53,7 @@ export const harnessKit: KitDefinition = {
       TASKS_CONTRACT,
       BUDGET_CONTRACT,
       EXECUTOR_CONTRACT,
-      SECRETS_CONTRACT,
+      REDACTOR_CONTRACT,
       BLOBS_CONTRACT,
       RELEASES_CONTRACT,
     ],

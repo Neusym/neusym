@@ -2,7 +2,7 @@ import { ARTIFACTS_CONTRACT } from '@neusym/contract-artifacts';
 import { CONVERGENCE_CONTRACT, CONVERGENCE_EVENTS, CONVERGENCE_PORT } from '@neusym/contract-convergence';
 import { EXECUTOR_POINTS } from '@neusym/contract-executor';
 import { NOTIFIER_CONTRACT } from '@neusym/contract-notifier';
-import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { TASKS_CONTRACT, TASKS_EVENTS } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_EVENTS } from '@neusym/contract-tools';
 import { WORKING_STATE_CONTRACT } from '@neusym/contract-working-state';
@@ -22,7 +22,7 @@ export const convergenceKit: KitDefinition = {
       CONVERGENCE_CONTRACT,
       TASKS_CONTRACT,
       ARTIFACTS_CONTRACT,
-      SECRETS_CONTRACT,
+      REDACTOR_CONTRACT,
       NOTIFIER_CONTRACT,
       WORKING_STATE_CONTRACT,
       TOOLS_CONTRACT,

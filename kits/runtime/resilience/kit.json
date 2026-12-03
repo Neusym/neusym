@@ -16,7 +16,7 @@
   ],
   "optional": [
     "identity@1",
-    "secrets@1"
+    "redactor@1"
   ],
   "owns": [
     "quarantine_record"

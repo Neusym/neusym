@@ -21,7 +21,7 @@ import {
   type SessionFilter,
   type TagRunDefectInput,
 } from '@neusym/contract-diagnostics';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { captureAllows, captureOf, narrowestCapture, stableHash, type EventInput, type WriteOp } from '@neusym/sdk';
 import { toSession, toSummary } from './classification.js';
 import {
@@ -93,13 +93,13 @@ export function createDiagnosticsPort(rt: DiagnosticsRuntime): DiagnosticsPort {
       if (!FEEDBACK_SOURCES.includes(source)) {
         throw new Error(`Feedback source must be one of ${FEEDBACK_SOURCES.join(', ')}, got "${String(source)}".`);
       }
-      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
       const redact = (text: string | undefined): string | undefined =>
         text === undefined ? undefined : secrets ? secrets.redactText(ctx, text) : text;
       // A process that has leased nothing yet knows no secret values: warm the tenant before any
       // text is redacted, or the first feedback after a restart would be stored in the clear.
       if (input.comment !== undefined || input.correction !== undefined || (input.labels?.length ?? 0) > 0) {
-        await secrets?.warmTenant?.(ctx);
+        await secrets?.warmTenant(ctx);
       }
 
       for (let attempt = 1; ; attempt++) {
@@ -443,10 +443,10 @@ export async function tagRunDefectWithOptions(
   const prior = await priorTag();
   if (prior) return prior;
 
-  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
   let summary: string | undefined;
   if (keepText && input.summary !== undefined) {
-    await secrets?.warmTenant?.(ctx);
+    await secrets?.warmTenant(ctx);
     const redacted = secrets ? secrets.redactText(ctx, input.summary) : input.summary;
     summary = redacted.slice(0, MAX_DEFECT_SUMMARY_CHARS);
   }

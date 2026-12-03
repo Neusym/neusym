@@ -16,7 +16,7 @@
   "optional": [
     "tools@1",
     "artifacts@1",
-    "secrets@1",
+    "redactor@1",
     "convergence@1",
     "constraints@1",
     "blackboard@1"

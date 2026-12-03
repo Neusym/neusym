@@ -16,7 +16,7 @@ Only live work is journaled. An `execute` or `commit` call in `shadow` or `simul
 | **Minimum Level** | `execute` |
 | **Provides Ports** | `operations@1` |
 | **Requires Ports** | — |
-| **Optional Ports** | `secrets@1`, `tools@1`, `notifier@1`, `scheduler@1` |
+| **Optional Ports** | `redactor@1`, `tools@1`, `notifier@1`, `scheduler@1` |
 
 ## Extension Points
 

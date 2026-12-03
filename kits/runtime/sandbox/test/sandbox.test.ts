@@ -7,7 +7,7 @@ import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import { BLOBS_PORT, type BlobsDriver } from '@neusym/contract-blobs';
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { RUNNER_CONTRACT, type RunnerDriver, type RunnerExecRequest } from '@neusym/contract-runner';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import memoryBlobsDriver from '@neusym/driver-blobs-memory';
@@ -552,7 +552,7 @@ process.exit(1);
           id: 'stub-secrets-verify',
           version: '0.1.0',
           needs: { minLevel: 'draft' },
-          provides: [SECRETS_PORT],
+          provides: [REDACTOR_PORT],
           requires: [],
           optional: [],
           owns: [],
@@ -563,20 +563,15 @@ process.exit(1);
           events: { publishes: [], listens: [] },
           configSchema: EMPTY_CONFIG_SCHEMA,
         },
-        contracts: { ports: [SECRETS_CONTRACT] },
+        contracts: { ports: [REDACTOR_CONTRACT] },
         create: () => {
-          const port: SecretsPort = {
-            registerRef: async () => {
-              throw new Error('unused');
-            },
-            leaseForTarget: async () => {
-              throw new Error('unused');
-            },
+          const port: RedactorPort = {
+            warmTenant: async () => {},
             redactText: (_ctx, text) => text.replaceAll('sk_live_verify_leak_999', '[REDACTED]'),
             redactValue: <T,>(_ctx: unknown, v: T): T => v,
             containsSecret: (_ctx, text) => text.includes('sk_live_verify_leak_999'),
           };
-          return { ports: { [SECRETS_PORT]: port } };
+          return { ports: { [REDACTOR_PORT]: port } };
         },
       };
 
@@ -667,7 +662,7 @@ process.exit(1);
         await hStrict.stop();
       }
 
-      // 2. allowBaseDir: true + secrets@1: single archive fails with redacted untrusted logArtifactId; capture='metadata' skips log;
+      // 2. allowBaseDir: true + redactor@1: single archive fails with redacted untrusted logArtifactId; capture='metadata' skips log;
       //    archiveArtifactIds: [artA, artB] passes!
       const hVerify = await bootKitInIsolation(sandboxKit, {
         level: 'draft',

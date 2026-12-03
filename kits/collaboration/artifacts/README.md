@@ -16,7 +16,7 @@ What evaluation work saves (a run in a non-live mode, such as an `evals` replay,
 | **Minimum Level** | `draft` |
 | **Provides Ports** | `artifacts@1` |
 | **Requires Ports** | `blobs@1` |
-| **Optional Ports** | `secrets@1`, `tools@1` |
+| **Optional Ports** | `redactor@1`, `tools@1` |
 
 ## Events
 

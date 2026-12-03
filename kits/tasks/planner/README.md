@@ -14,7 +14,7 @@ Multi-step finite DAG and continuous monitoring plan coordinator (`planner@1`) s
 | **Minimum Level** | `draft` |
 | **Provides Ports** | `planner@1` |
 | **Requires Ports** | `goals@1`, `tasks@1`, `budget@1`, `scheduler@1` |
-| **Optional Ports** | `tools@1`, `artifacts@1`, `secrets@1`, `convergence@1`, `constraints@1`, `blackboard@1` |
+| **Optional Ports** | `tools@1`, `artifacts@1`, `redactor@1`, `convergence@1`, `constraints@1`, `blackboard@1` |
 
 ## Extension Points
 

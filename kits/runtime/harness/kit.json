@@ -14,7 +14,7 @@
   ],
   "optional": [
     "budget@1",
-    "secrets@1",
+    "redactor@1",
     "model-router@1",
     "blobs@1",
     "releases@1"

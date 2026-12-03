@@ -5,7 +5,7 @@ import {
   type QueueFairnessMode,
   type QueuePlatformKitPort,
 } from '@neusym/contract-queue';
-import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { TASKS_CONTRACT, TASKS_EVENTS, type TaskUrgency } from '@neusym/contract-tasks';
 import { TASK_QUEUE, taskQueueForRole, WORKERS_CONTRACT, WORKERS_PORT } from '@neusym/contract-workers';
 import type { KitDefinition } from '@neusym/sdk';
@@ -20,7 +20,7 @@ export { RETRIES_EXHAUSTED, WORKER_POOL_KIT } from './constants.js';
 export const workerPoolKit: KitDefinition = {
   manifest: WORKER_POOL_KIT,
   contracts: {
-    ports: [WORKERS_CONTRACT, JOBS_CONTRACT, TASKS_CONTRACT, QUEUE_CONTRACT, SECRETS_CONTRACT],
+    ports: [WORKERS_CONTRACT, JOBS_CONTRACT, TASKS_CONTRACT, QUEUE_CONTRACT, REDACTOR_CONTRACT],
     events: TASKS_EVENTS,
   },
   create(handles, config) {

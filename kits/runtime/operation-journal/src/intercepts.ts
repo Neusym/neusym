@@ -6,7 +6,7 @@ import {
   type OperationStatus,
 } from '@neusym/contract-operations';
 import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
 import {
   ACTION_OUTCOME_NOT_STARTED,
@@ -65,7 +65,7 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
         });
       }
       const store = handles.storeFor(ctx);
-      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
       const paramsHash = operationParamsHash(input.toolName, input.args);
       // Without an opKey the key binds the write to the work it belongs to: the task run, or, outside
       // any task or run, the trace (one request), so separate requests making the same write are not

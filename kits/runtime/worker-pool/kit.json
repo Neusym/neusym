@@ -19,7 +19,7 @@
     "queue@1"
   ],
   "optional": [
-    "secrets@1"
+    "redactor@1"
   ],
   "requests": {
     "contextIssuer": true

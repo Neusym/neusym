@@ -8,7 +8,7 @@ import { MODEL_CONTRACT } from '@neusym/contract-model';
 import { MODEL_ROUTER_CONTRACT } from '@neusym/contract-model-router';
 import { RULES_CONTRACT } from '@neusym/contract-rules';
 import { SCHEDULER_CONTRACT } from '@neusym/contract-scheduler';
-import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { SKILLS_CONTRACT } from '@neusym/contract-skills';
 import { TASKS_CONTRACT, TASKS_EVENTS, WORKER_ROLE_RE } from '@neusym/contract-tasks';
 import { TOOLS_POINTS } from '@neusym/contract-tools';
@@ -62,7 +62,7 @@ export const evalsKit: KitDefinition = {
     ports: [
       EVALS_CONTRACT,
       TASKS_CONTRACT,
-      SECRETS_CONTRACT,
+      REDACTOR_CONTRACT,
       DIAGNOSTICS_CONTRACT,
       MODEL_CONTRACT,
       BUDGET_CONTRACT,

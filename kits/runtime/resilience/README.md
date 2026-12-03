@@ -16,7 +16,7 @@ Only a transient error is retried and counted against the breaker. An answer the
 | **Minimum Level** | `review` |
 | **Provides Ports** | — |
 | **Requires Ports** | `tasks@1`, `queue@1` |
-| **Optional Ports** | `identity@1`, `secrets@1` |
+| **Optional Ports** | `identity@1`, `redactor@1` |
 | **Required Capabilities** | `store@1`: `fencing` |
 
 ## Extension Points

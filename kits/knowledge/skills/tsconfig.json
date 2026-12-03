@@ -18,7 +18,7 @@
       "path": "../../../contracts/runner"
     },
     {
-      "path": "../../../contracts/secrets"
+      "path": "../../../contracts/redactor"
     },
     {
       "path": "../../../contracts/skills"

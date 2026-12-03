@@ -1,5 +1,5 @@
 import { EXECUTOR_POINTS } from '@neusym/contract-executor';
-import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { TASKS_CONTRACT, TASKS_EVENTS } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT } from '@neusym/contract-tools';
 import { WORKING_STATE_CONTRACT, WORKING_STATE_PORT } from '@neusym/contract-working-state';
@@ -16,7 +16,7 @@ export { WORKING_STATE_KIT } from './constants.js';
 export const workingStateKit: KitDefinition = {
   manifest: WORKING_STATE_KIT,
   contracts: {
-    ports: [WORKING_STATE_CONTRACT, TASKS_CONTRACT, TOOLS_CONTRACT, SECRETS_CONTRACT],
+    ports: [WORKING_STATE_CONTRACT, TASKS_CONTRACT, TOOLS_CONTRACT, REDACTOR_CONTRACT],
     points: [...EXECUTOR_POINTS],
     events: [...TASKS_EVENTS],
   },

@@ -8,7 +8,7 @@ import {
   type RunnerMountSpec,
   type RunnerMountStrategy,
 } from '@neusym/contract-runner';
-import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { TOOLS_CONTRACT } from '@neusym/contract-tools';
 import type { KitDefinition, KitDriverPort } from '@neusym/sdk';
 import { SANDBOX_KIT } from './constants.js';
@@ -39,7 +39,7 @@ export { assertZeroSecretSandboxInputs, isForbiddenSecretEnvName, type SandboxIn
 export const sandboxKit: KitDefinition = {
   manifest: SANDBOX_KIT,
   contracts: {
-    ports: [RUNNER_CONTRACT, BLOBS_CONTRACT, ARTIFACTS_CONTRACT, SECRETS_CONTRACT, TOOLS_CONTRACT],
+    ports: [RUNNER_CONTRACT, BLOBS_CONTRACT, ARTIFACTS_CONTRACT, REDACTOR_CONTRACT, TOOLS_CONTRACT],
   },
   create(handles, config) {
     const runner = handles.requirePort<KitDriverPort<RunnerDriver>>(RUNNER_PORT);

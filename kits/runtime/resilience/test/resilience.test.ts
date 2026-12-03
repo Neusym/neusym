@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_HARNESS_STEP } from '@neusym/contract-executor';
 import { QUEUE_PORT, type QueueDriver } from '@neusym/contract-queue';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { POINT_ACTION_EXECUTE, TOOLS_PORT, isActionNotStarted, type ToolsPort } from '@neusym/contract-tools';
@@ -233,11 +234,13 @@ describe('@neusym/kit-resilience (retry, circuit-breaker, and run-lease guard)',
 
   it('redacts leased secrets before persisting lastErrorMessage in quarantine_records', async () => {
     const SECRET = 'sk-live-secret-999';
-    const fakeSecrets: SecretsPort = {
+    // tool-gateway leases the tool's credential through secrets@1; resilience redacts through redactor@1.
+    const fakeSecrets: SecretsPort & RedactorPort = {
       async registerRef() {},
       async leaseForTarget(_ctx, target) {
         return { leaseId: 'l1', refId: 'r1', target, secretValue: SECRET, expiresAtMs: 999999 };
       },
+      async warmTenant() {},
       redactText: (_ctx, s) => s.split(SECRET).join('[REDACTED]'),
       redactValue: <T>(_ctx: unknown, v: T) => v,
       containsSecret: (_ctx, s) => s.includes(SECRET),
@@ -246,7 +249,7 @@ describe('@neusym/kit-resilience (retry, circuit-breaker, and run-lease guard)',
       level: 'review',
       driverDefinitions: drivers(),
       extraKits: [tasksKit, toolGatewayKit],
-      stubPorts: { [SECRETS_PORT]: fakeSecrets },
+      stubPorts: { [SECRETS_PORT]: fakeSecrets, [REDACTOR_PORT]: fakeSecrets },
       kitConfig: { maxRetries: 0, failureThreshold: 1, quarantineMs: 5_000 },
     });
     try {

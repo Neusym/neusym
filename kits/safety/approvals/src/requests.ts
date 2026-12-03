@@ -15,7 +15,7 @@ import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
 import { NOTIFIER_PORT, type NotifierKitPort } from '@neusym/contract-notifier';
 import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
 import type { RuntimeContext } from '@neusym/sdk';
 import {
@@ -130,7 +130,7 @@ export const buildRequest = async (rt: ApprovalsRuntime, ctx: RuntimeContext, in
     }
 
     const goals = handles.getPort<GoalsPort>(GOALS_PORT);
-    const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+    const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
 
     let goalRevision = input.goalRevision;
     if (input.goalId !== undefined && goals) {

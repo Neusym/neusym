@@ -10,7 +10,7 @@ import { EXECUTOR_EVENTS, HALT_LOOP_DETECTED } from '@neusym/contract-executor';
 import { INTAKE_EVENTS } from '@neusym/contract-intake';
 import { REVIEW_EVENTS } from '@neusym/contract-review';
 import { SAGA_EVENTS } from '@neusym/contract-saga';
-import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { TASKS_EVENTS } from '@neusym/contract-tasks';
 import { TOOLS_EVENTS } from '@neusym/contract-tools';
 import type { KitDefinition } from '@neusym/sdk';
@@ -40,7 +40,7 @@ export {
 export const diagnosticsKit: KitDefinition = {
   manifest: DIAGNOSTICS_KIT,
   contracts: {
-    ports: [DIAGNOSTICS_CONTRACT, SECRETS_CONTRACT],
+    ports: [DIAGNOSTICS_CONTRACT, REDACTOR_CONTRACT],
     events: [
       ...TASKS_EVENTS,
       ...EXECUTOR_EVENTS,

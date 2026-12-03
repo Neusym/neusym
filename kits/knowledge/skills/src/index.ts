@@ -1,7 +1,7 @@
 import { EXECUTOR_POINTS } from '@neusym/contract-executor';
 import { RELEASES_CONTRACT } from '@neusym/contract-releases';
 import { RUNNER_CONTRACT, RUNNER_PORT, type RunnerDriver } from '@neusym/contract-runner';
-import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { SKILLS_CONTRACT, SKILLS_PORT, type SkillPackageConfig, type SkillScriptSpec } from '@neusym/contract-skills';
 import { TASKS_CONTRACT } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT } from '@neusym/contract-tools';
@@ -21,7 +21,7 @@ export type { SkillPackageConfig, SkillScriptSpec };
 export const skillsKit: KitDefinition = {
   manifest: SKILLS_KIT,
   contracts: {
-    ports: [SKILLS_CONTRACT, RELEASES_CONTRACT, RUNNER_CONTRACT, SECRETS_CONTRACT, TASKS_CONTRACT, TOOLS_CONTRACT],
+    ports: [SKILLS_CONTRACT, RELEASES_CONTRACT, RUNNER_CONTRACT, REDACTOR_CONTRACT, TASKS_CONTRACT, TOOLS_CONTRACT],
     points: [...EXECUTOR_POINTS],
   },
   create(handles, config) {
