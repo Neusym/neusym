@@ -28,7 +28,14 @@ import {
   type TasksPort,
   type ToolObservation,
 } from '@neusym/contract-tasks';
-import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import {
+  CODE_ACTION_DENIED,
+  CODE_APPROVAL_REQUIRED,
+  CODE_TOOL_EXECUTION_ERROR,
+  TOOLS_CONTRACT,
+  TOOLS_PORT,
+  type ToolsPort,
+} from '@neusym/contract-tools';
 import { stableJson, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
 import {
   CODE_PROCEDURE_INVALID_ARGS,
@@ -328,14 +335,14 @@ export const procedureExecutorKit: KitDefinition = {
 
       if (result.status === 'require_approval') {
         return tasks.transitionTask(ctx, task.id, 'halted', {
-          haltCode: result.code ?? 'APPROVAL_REQUIRED',
+          haltCode: result.code ?? CODE_APPROVAL_REQUIRED,
           haltReason: result.reason ?? `Tool "${toolName}" requires approval and opened no wait target.`,
         });
       }
 
       if (result.status === 'denied') {
         return tasks.transitionTask(ctx, task.id, 'halted', {
-          haltCode: result.code ?? 'ACTION_DENIED',
+          haltCode: result.code ?? CODE_ACTION_DENIED,
           haltReason: result.reason ?? `Tool "${toolName}" was denied.`,
         });
       }
@@ -368,7 +375,7 @@ export const procedureExecutorKit: KitDefinition = {
           }
         }
         return tasks.transitionTask(ctx, task.id, 'failed', {
-          haltCode: result.code ?? 'TOOL_EXECUTION_ERROR',
+          haltCode: result.code ?? CODE_TOOL_EXECUTION_ERROR,
           haltReason: result.reason ?? `Tool "${toolName}" failed.`,
         });
       }

@@ -1,11 +1,22 @@
 import { APPROVAL_SIGNAL_KIND, APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
+  CODE_ACTION_ARGS_CHANGED,
+  CODE_ACTION_DENIED,
+  CODE_APPROVAL_REQUIRED,
+  CODE_CONTRACT_BREAKING_PAYLOAD,
   CODE_DECLASSIFICATION_SCHEMA_FAILED,
+  CODE_FUTURE_FETCH_TIMESTAMP,
+  CODE_INVALID_TOOL_ARGS,
+  CODE_MISSING_FETCH_TIMESTAMP,
   CODE_OP_KEY_FIELD_MISSING,
   CODE_OPERATION_PROBE_DENIED,
-  findDisallowedDeclassifiedContent,
   CODE_SHADOW_SIDE_EFFECT_BLOCKED,
+  CODE_STALE_CONNECTOR_PAYLOAD,
+  CODE_TARGET_STATE_UNREADABLE,
+  CODE_TOOL_EXECUTION_ERROR,
+  CODE_UNKNOWN_TOOL,
+  findDisallowedDeclassifiedContent,
   findUnsafeDeclassificationSchema,
   POINT_ACTION_AUTHORIZE,
   POINT_ACTION_EXECUTE,
@@ -104,7 +115,7 @@ export const probeRegisteredTool = async (
       ),
       {
         code: CODE_OPERATION_PROBE_DENIED,
-        guardCode: denied.code ?? 'ACTION_DENIED',
+        guardCode: denied.code ?? CODE_ACTION_DENIED,
         ...(denied.decidedBy !== undefined ? { decidedBy: denied.decidedBy } : {}),
       }
     );
@@ -225,7 +236,7 @@ export const invokeTool = async (
     if (!registered || !tool) {
       return {
         status: 'invalid_args',
-        code: 'UNKNOWN_TOOL',
+        code: CODE_UNKNOWN_TOOL,
         reason: `Unknown tool "${request.toolName}".`,
       };
     }
@@ -235,7 +246,7 @@ export const invokeTool = async (
     if (argErrors.length > 0) {
       return {
         status: 'invalid_args',
-        code: 'INVALID_TOOL_ARGS',
+        code: CODE_INVALID_TOOL_ARGS,
         reason: argErrors.join(' '),
       };
     }
@@ -282,7 +293,7 @@ export const invokeTool = async (
       if (precheck) {
         return {
           status: 'denied',
-          code: precheck.code ?? 'ACTION_DENIED',
+          code: precheck.code ?? CODE_ACTION_DENIED,
           reason: precheck.reason,
           ...(precheck.decidedBy !== undefined ? { decidedBy: precheck.decidedBy } : {}),
         };
@@ -294,7 +305,7 @@ export const invokeTool = async (
         const raw = err instanceof Error ? err.message : String(err);
         return {
           status: 'error',
-          code: 'TARGET_STATE_UNREADABLE',
+          code: CODE_TARGET_STATE_UNREADABLE,
           reason: `The state of what "${tool.name}" would change could not be read: ${secrets ? secrets.redactText(ctx, raw) : raw}`,
         };
       }
@@ -307,7 +318,7 @@ export const invokeTool = async (
     if (auth.decision === 'deny') {
       return {
         status: 'denied',
-        code: auth.code ?? 'ACTION_DENIED',
+        code: auth.code ?? CODE_ACTION_DENIED,
         reason: auth.reason,
         ...(auth.decidedBy !== undefined ? { decidedBy: auth.decidedBy } : {}),
       };
@@ -320,7 +331,7 @@ export const invokeTool = async (
         keyedRequest,
         {
           status: 'require_approval',
-          code: auth.code ?? 'APPROVAL_REQUIRED',
+          code: auth.code ?? CODE_APPROVAL_REQUIRED,
           reason: auth.reason,
           ...(auth.decidedBy !== undefined ? { decidedBy: auth.decidedBy } : {}),
         },
@@ -353,7 +364,7 @@ export const invokeTool = async (
                 new Error(
                   `An action.execute intercept changed the arguments of "${tool.name}" after they were authorized; refused.`
                 ),
-                { code: 'ACTION_ARGS_CHANGED' }
+                { code: CODE_ACTION_ARGS_CHANGED }
               )
             );
           }
@@ -412,7 +423,7 @@ export const invokeTool = async (
       if (!isPlainObject(rawResult) || !isPlainObject(rawResult.data)) {
         return {
           status: 'quarantined',
-          code: 'CONTRACT_BREAKING_PAYLOAD',
+          code: CODE_CONTRACT_BREAKING_PAYLOAD,
           reason: 'Connector payload must be an object with an object "data" field.',
         };
       }
@@ -422,7 +433,7 @@ export const invokeTool = async (
           if (typeof rawResult.fetchedAtMs !== 'number' || !Number.isFinite(rawResult.fetchedAtMs)) {
             return {
               status: 'quarantined',
-              code: 'MISSING_FETCH_TIMESTAMP',
+              code: CODE_MISSING_FETCH_TIMESTAMP,
               reason: `Connector payload carries no "fetchedAtMs" but the tool declares maxAgeMs ${tool.dataContract.maxAgeMs}ms.`,
             };
           }
@@ -432,7 +443,7 @@ export const invokeTool = async (
           if (rawAgeMs < -maxClockSkewMs) {
             return {
               status: 'quarantined',
-              code: 'FUTURE_FETCH_TIMESTAMP',
+              code: CODE_FUTURE_FETCH_TIMESTAMP,
               reason: `Connector payload fetchedAtMs (${rawResult.fetchedAtMs}) is ${-rawAgeMs}ms in the future (now ${ctx.nowMs()}), beyond the ${maxClockSkewMs}ms clock-skew tolerance.`,
             };
           }
@@ -440,7 +451,7 @@ export const invokeTool = async (
           if (ageMs > tool.dataContract.maxAgeMs) {
             return {
               status: 'quarantined',
-              code: 'STALE_CONNECTOR_PAYLOAD',
+              code: CODE_STALE_CONNECTOR_PAYLOAD,
               reason: `Connector payload age ${ageMs}ms exceeds maxAgeMs ${tool.dataContract.maxAgeMs}ms.`,
             };
           }
@@ -449,7 +460,7 @@ export const invokeTool = async (
           if (!Object.hasOwn(rawResult.data, reqField) || rawResult.data[reqField] === undefined) {
             return {
               status: 'quarantined',
-              code: 'CONTRACT_BREAKING_PAYLOAD',
+              code: CODE_CONTRACT_BREAKING_PAYLOAD,
               reason: `Connector payload missing required field "${reqField}".`,
             };
           }
@@ -466,7 +477,7 @@ export const invokeTool = async (
         ) {
           return {
             status: 'quarantined',
-            code: 'CONTRACT_BREAKING_PAYLOAD',
+            code: CODE_CONTRACT_BREAKING_PAYLOAD,
             reason: 'Tool payload carried a malformed wait target: expected non-empty string "kind" and "ref".',
           };
         }
@@ -551,7 +562,7 @@ export const invokeTool = async (
       const errCode =
         err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string' && (err as { code: string }).code.length > 0
           ? (err as { code: string }).code
-          : 'TOOL_EXECUTION_ERROR';
+          : CODE_TOOL_EXECUTION_ERROR;
       return {
         status: 'error',
         code: errCode,

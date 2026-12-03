@@ -6,7 +6,7 @@ import {
   type OperationsPort,
 } from '@neusym/contract-operations';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
-import type { ToolDescriptor, ToolInvocationResult } from '@neusym/contract-tools';
+import { CODE_ACTION_DENIED, type ToolDescriptor, type ToolInvocationResult } from '@neusym/contract-tools';
 import type { RuntimeContext } from '@neusym/sdk';
 import { deepFreeze, isPlainObject, matchesToolPattern } from './helpers.js';
 import { precheckTargetRead } from './precheck.js';
@@ -84,7 +84,7 @@ export async function replayConfirmed(
   if (denied) {
     return {
       status: 'denied',
-      code: denied.code ?? 'ACTION_DENIED',
+      code: denied.code ?? CODE_ACTION_DENIED,
       ...(denied.reason !== undefined ? { reason: denied.reason } : {}),
       ...(denied.decidedBy !== undefined ? { decidedBy: denied.decidedBy } : {}),
     };
