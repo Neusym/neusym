@@ -684,6 +684,17 @@ export default {
     }
   });
 
+  it('stopping the kernel fails the calls still waiting on an isolated kit at once', async () => {
+    const fx = await bootIsolatedProbe(PROBE_SOURCE, { isolate: { callTimeoutMs: 10_000 } });
+    const probe = fx.kernel.requirePort<StuckProbe>('probe@1');
+    const waiting = probe.wait(fx.ctx()).catch((err: unknown) => codeOf(err));
+    await probe.echo(fx.ctx(), 'the wait is in flight');
+    const stopping = Date.now();
+    await fx.close();
+    assert.equal(await waiting, 'ISOLATE_CRASHED');
+    assert.ok(Date.now() - stopping < 2_000, `failed ${Date.now() - stopping} ms after stop, not at its timeout`);
+  });
+
   it('a crashed isolate fails the calls waiting on it and every later call at once', async () => {
     const fx = await bootIsolatedProbe(PROBE_SOURCE, { isolate: { callTimeoutMs: 5_000 } });
     try {
