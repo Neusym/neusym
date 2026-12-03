@@ -9,7 +9,7 @@
   ],
   "requires": [],
   "optional": [
-    "secrets@1",
+    "redactor@1",
     "tools@1",
     "notifier@1",
     "scheduler@1"

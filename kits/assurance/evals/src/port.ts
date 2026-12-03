@@ -32,7 +32,7 @@ import {
 import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@neusym/contract-model-router';
 import { RULES_PORT, type RulesPort } from '@neusym/contract-rules';
 import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { SKILLS_PORT, type SkillsPort } from '@neusym/contract-skills';
 import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, WORKER_ROLE_RE, type TasksPort } from '@neusym/contract-tasks';
 import { captureAllows, captureOf, compareText, stableHash, type RuntimeContext } from '@neusym/sdk';
@@ -131,7 +131,7 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
         throw new Error('Trial case sourceRunId must be a non-empty string when provided.');
       }
       const sourceRunId = input.sourceRunId?.trim();
-      await handles.getPort<SecretsPort>(SECRETS_PORT)?.warmTenant?.(ctx);
+      await handles.getPort<RedactorPort>(REDACTOR_PORT)?.warmTenant(ctx);
       const redactedInput: TrialCase['input'] = {
         prompt: redactValue(rt, ctx, input.input.prompt),
         ...(input.input.contextItems !== undefined

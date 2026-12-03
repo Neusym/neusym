@@ -16,7 +16,7 @@ The ledger is untrusted (`modelWritten`, sticky) once any update touches it that
 | **Minimum Level** | `review` |
 | **Provides Ports** | `working-state@1` |
 | **Requires Ports** | `tasks@1` |
-| **Optional Ports** | `tools@1`, `secrets@1` |
+| **Optional Ports** | `tools@1`, `redactor@1` |
 
 ## Extension Points
 

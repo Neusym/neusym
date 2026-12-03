@@ -2,14 +2,39 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_OUTPUT_RELEASE } from '@neusym/contract-tasks';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { buildRedactorContractCases, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { buildSecretsContractCases, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
 import envVaultDriver from '@neusym/driver-vault-env';
 import type { VaultDriver } from '@neusym/contract-vault';
-import type { DriverDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import secretsKit from '../src/index.js';
+
+/** A kit (`id`) that asks for `port` and keeps the facade the kernel hands it. */
+function probeKit(id: string, port: string, keep: (facade: unknown) => void): KitDefinition {
+  return {
+    manifest: {
+      id,
+      version: '0.1.0',
+      needs: { minLevel: 'review' },
+      provides: [],
+      requires: [port],
+      optional: [],
+      owns: [],
+      collections: [],
+      runs: [],
+      contributes: [],
+      events: { publishes: [], listens: [] },
+      configSchema: EMPTY_CONFIG_SCHEMA,
+    },
+    create(handles) {
+      keep(handles.requirePort(port));
+      return {};
+    },
+  };
+}
 
 function drivers(): Map<string, DriverDefinition> {
   return new Map<string, DriverDefinition>([
@@ -36,6 +61,45 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
   })) {
     it(`contract: ${tc.name}`, () => tc.run());
   }
+
+  for (const tc of buildRedactorContractCases(async () => {
+    const h = await bootKitInIsolation(secretsKit, {
+      driverDefinitions: drivers(),
+      runtimeOverrides: { vault: { env: { API_TOKEN: 'sk-test-999' } } },
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    // A static ref the tenant registered: warming the tenant leases it, so the redactor knows its value.
+    await h.kernel.requirePort<SecretsPort>(SECRETS_PORT).registerRef(ctx, { id: 'ref-1', target: 'api-a', vaultKey: 'API_TOKEN' });
+    return {
+      redactor: h.kernel.requirePort<RedactorPort>(REDACTOR_PORT),
+      ctx,
+      otherTenantCtx: h.kernel.createContext({ tenantId: 't2' }),
+      expectedSecret: 'sk-test-999',
+      cleanup: () => h.stop(),
+    };
+  })) {
+    it(`redactor@1 contract: ${tc.name}`, () => tc.run());
+  }
+
+  it('hands kits no registerRef (hostMembers), and redactor@1 only its four redaction members', async () => {
+    let secretsFacade: SecretsPort | undefined;
+    let redactorFacade: RedactorPort | undefined;
+    const h = await bootKitInIsolation(secretsKit, {
+      driverDefinitions: drivers(),
+      extraKits: [
+        probeKit('probe-secrets', SECRETS_PORT, (p) => (secretsFacade = p as SecretsPort)),
+        probeKit('probe-redactor', REDACTOR_PORT, (p) => (redactorFacade = p as RedactorPort)),
+      ],
+    });
+    try {
+      assert.equal(secretsFacade?.registerRef, undefined);
+      assert.equal(typeof secretsFacade?.leaseForTarget, 'function');
+      assert.equal(typeof h.kernel.requirePort<SecretsPort>(SECRETS_PORT).registerRef, 'function');
+      assert.deepEqual(Object.keys(redactorFacade ?? {}).sort(), ['containsSecret', 'redactText', 'redactValue', 'warmTenant']);
+    } finally {
+      await h.stop();
+    }
+  });
 
   it('review #11: with allowedVaultKeys set, refs may name only those vault keys', async () => {
     const h = await bootKitInIsolation(secretsKit, {

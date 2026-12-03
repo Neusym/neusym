@@ -1,6 +1,6 @@
 # @neusym/kit-secrets
 
-Scoped secret leasing and redaction kit (`secrets@1`) warming tenant refs from `vault@1`, revoking dynamic leases on call settlement (`releaseLease`, on any process sharing the store: only the lease id, ref id and expiry are stored, never the value), enforcing `allowedVaultKeys` (per tenant with `{tenantId}`, for example `tenants/{tenantId}/*`), scrubbing leased values (plus built-in and `redactPatterns` secret formats) across strings and nested structures, and blocking `output.release` of any output carrying one (`SECRET_LEAK_BLOCKED`, or `SECRETS_NOT_WARMED` while the tenant's static secrets are not warmed on this process, or another process registered a ref since this one warmed up).
+Scoped secret leasing and redaction kit (`secrets@1`) warming tenant refs from `vault@1`, revoking dynamic leases on call settlement (`releaseLease`, on any process sharing the store: only the lease id, ref id and expiry are stored, never the value), enforcing `allowedVaultKeys` (per tenant with `{tenantId}`, for example `tenants/{tenantId}/*`), scrubbing leased values (plus built-in and `redactPatterns` secret formats) across strings and nested structures, and blocking `output.release` of any output carrying one (`SECRET_LEAK_BLOCKED`, or `SECRETS_NOT_WARMED` while the tenant's static secrets are not warmed on this process, or another process registered a ref since this one warmed up). It also provides `redactor@1`: the warm-up, scrubbing and detection members alone, over the same values, for kits that only redact and so never get the members that lease or register credentials.
 
 ## Manifest Overview
 
@@ -12,7 +12,7 @@ Scoped secret leasing and redaction kit (`secrets@1`) warming tenant refs from `
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `review` |
-| **Provides Ports** | `secrets@1` |
+| **Provides Ports** | `secrets@1`, `redactor@1` |
 | **Requires Ports** | `vault@1` |
 | **Optional Ports** | — |
 

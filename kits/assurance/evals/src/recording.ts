@@ -15,7 +15,7 @@ import {
   toolContextSource,
   type ContextBuildInput,
 } from '@neusym/contract-executor';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import type { ActionExecuteInput, ToolInvocationResult } from '@neusym/contract-tools';
 import { captureAllows, captureOf, narrowestCapture, type ContextItem, type RuntimeContext } from '@neusym/sdk';
@@ -40,12 +40,12 @@ import type { EvalBinding, EvalsRuntime, StoredRecording, StoredSuite } from './
 
 export const redact = (rt: EvalsRuntime, ctx: RuntimeContext, text: string): string => {
   const { handles } = rt;
-  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
   return (secrets ? secrets.redactText(ctx, text) : text).slice(0, MAX_ERROR_CHARS);
 };
 export const redactValue = <T>(rt: EvalsRuntime, ctx: RuntimeContext, value: T): T => {
   const { handles } = rt;
-  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
   return secrets ? secrets.redactValue(ctx, value) : value;
 };
 /** An outcome as a case or report keeps it: the answer redacted. */

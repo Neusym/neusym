@@ -14,7 +14,7 @@ Concurrent normalized path-prefix lease coordinator (`blackboard@1`) preventing 
 | **Minimum Level** | `review` |
 | **Provides Ports** | `blackboard@1` |
 | **Requires Ports** | `tasks@1` |
-| **Optional Ports** | `tools@1`, `secrets@1` |
+| **Optional Ports** | `tools@1`, `redactor@1` |
 
 ## Extension Points
 

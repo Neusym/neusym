@@ -21,7 +21,7 @@
       "path": "../../../contracts/tools"
     },
     {
-      "path": "../../../contracts/secrets"
+      "path": "../../../contracts/redactor"
     },
     {
       "path": "../../../core/testkit"

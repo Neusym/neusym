@@ -15,7 +15,8 @@
     "intake_record",
     "trigger_state",
     "intake_rate_bucket",
-    "intake_intent_head"
+    "intake_intent_head",
+    "intake_producer"
   ],
   "collections": [
     {
@@ -60,6 +61,10 @@
     },
     {
       "name": "intake_intent_heads",
+      "indexes": []
+    },
+    {
+      "name": "intake_producers",
       "indexes": []
     }
   ],

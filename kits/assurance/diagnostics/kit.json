@@ -9,7 +9,7 @@
   ],
   "requires": [],
   "optional": [
-    "secrets@1"
+    "redactor@1"
   ],
   "owns": [
     "run_summary",

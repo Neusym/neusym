@@ -234,16 +234,21 @@ export function describeDeliveryIssue(issue: DeliveryIssue): string {
   return `event delivery for tenant "${issue.tenantId}": ${parts.length > 0 ? parts.join('; ') : 'failed'}${retry}`;
 }
 
-/** Registers every configured webhook source's producer token on `intake@1` when loaded. */
-export function registerWebhookProducers(
+/**
+ * Registers every configured webhook source's producer token on `intake@1` when loaded, in the
+ * tenant the source admits into. The configured token is the source's only one (`replace`), so a
+ * rotated token ends the old one once every replica runs the new configuration.
+ */
+export async function registerWebhookProducers(
   kernel: Kernel,
   webhooks: Readonly<Record<string, WebhookSourceConfig>>
-): number {
+): Promise<number> {
   const intake = kernel.getPort<IntakePort>(INTAKE_PORT);
   if (!intake) return 0;
   let count = 0;
   for (const [source, cfg] of Object.entries(webhooks)) {
-    intake.registerTrustedProducer(source, cfg.producerToken);
+    const ctx = kernel.createContext({ tenantId: cfg.tenantId, actorId: 'system:webhooks' });
+    await intake.registerTrustedProducer(ctx, source, cfg.producerToken, { replace: true });
     count++;
   }
   return count;
@@ -336,7 +341,7 @@ async function main(): Promise<void> {
       });
       if (webhooks !== undefined) {
         try {
-          registerWebhookProducers(opened.kernel, webhooks);
+          await registerWebhookProducers(opened.kernel, webhooks);
         } catch (err) {
           await opened.close().catch(() => undefined);
           throw err;

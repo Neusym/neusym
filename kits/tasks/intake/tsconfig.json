@@ -15,6 +15,9 @@
       "path": "../../../contracts/tasks"
     },
     {
+      "path": "../../../libs/kit-helpers"
+    },
+    {
       "path": "../../../core/testkit"
     },
     {

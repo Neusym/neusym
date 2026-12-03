@@ -16,7 +16,7 @@ The tool's arguments are the task's `procedureInput`, so the call is tainted whe
 | **Minimum Level** | `review` |
 | **Provides Ports** | `executor@1` |
 | **Requires Ports** | `tasks@1`, `tools@1` |
-| **Optional Ports** | `operations@1`, `artifacts@1`, `secrets@1` |
+| **Optional Ports** | `operations@1`, `artifacts@1`, `redactor@1` |
 
 ## Extension Points
 

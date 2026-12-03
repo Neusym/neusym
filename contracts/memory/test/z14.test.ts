@@ -41,7 +41,7 @@ describe('@neusym/contract-memory Z14 (contract review #16)', () => {
     });
     const gate = kit('memory-gate', {
       optional: ['retrieval@1'],
-      contributes: [{ point: 'action.execute', kind: 'intercept', stage: 'g', phase: 'gate' }],
+      contributes: [{ point: 'action.execute', kind: 'intercept', stage: 'g', phase: 'mode-gate' }],
     });
     const collector = kit('memory-collector', {
       requires: ['memory@1'],

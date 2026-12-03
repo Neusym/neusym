@@ -20,7 +20,7 @@
     "@neusym/contract-model": "^0.1.0",
     "@neusym/contract-model-router": "^0.1.0",
     "@neusym/contract-releases": "^0.1.0",
-    "@neusym/contract-secrets": "^0.1.0",
+    "@neusym/contract-redactor": "^0.1.0",
     "@neusym/contract-tasks": "^0.1.0",
     "@neusym/contract-tools": "^0.1.0"
   },

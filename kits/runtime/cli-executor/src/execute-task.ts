@@ -10,7 +10,10 @@ import {
   BUDGET_PORT,
   budgetScopeFor,
   countableModelUsage,
+  HALT_BUDGET_COST_EXCEEDED,
   HALT_BUDGET_DURATION_EXCEEDED,
+  HALT_BUDGET_STEPS_EXCEEDED,
+  HALT_BUDGET_TOKENS_EXCEEDED,
   HALT_KILL_SWITCH_ACTIVE,
   HALT_TOKENS_RESERVED,
   type BudgetPort,
@@ -46,8 +49,10 @@ import {
   type RunnerSessionArchive,
   type RunnerSessionHandle,
 } from '@neusym/contract-runner';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
+  CODE_COMPLETION_DENIED,
+  CODE_OUTPUT_SCHEMA_INVALID,
   TASK_PROMPT_CONTEXT_KIND,
   TASK_PROMPT_ITEM_ID_PREFIX,
   TASKS_PORT,
@@ -129,7 +134,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
   const artifacts = handles.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
   const budget = handles.getPort<BudgetPort>(BUDGET_PORT);
   const blackboard = handles.getPort<BlackboardPort>(BLACKBOARD_PORT);
-  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
 
   // 1. State format check
   const resumed = readState(run.checkpoint);
@@ -634,7 +639,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
             if (ledger.limits.maxTokens !== undefined && ledger.usedTokens >= ledger.limits.maxTokens) {
               triggerAbort({
                 kind: 'budget',
-                code: 'BUDGET_TOKENS_EXCEEDED',
+                code: HALT_BUDGET_TOKENS_EXCEEDED,
                 reason: `Token budget exhausted on scope "${budgetScopeId}" (${ledger.usedTokens}/${ledger.limits.maxTokens}).`,
               });
               return;
@@ -642,7 +647,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
             if (ledger.limits.maxCostUsd !== undefined && ledger.usedCostUsd >= ledger.limits.maxCostUsd) {
               triggerAbort({
                 kind: 'budget',
-                code: 'BUDGET_COST_EXCEEDED',
+                code: HALT_BUDGET_COST_EXCEEDED,
                 reason: `Cost budget exhausted on scope "${budgetScopeId}" ($${ledger.usedCostUsd}/$${ledger.limits.maxCostUsd}).`,
               });
               return;
@@ -650,7 +655,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
             if (ledger.limits.maxSteps !== undefined && ledger.usedSteps > ledger.limits.maxSteps) {
               triggerAbort({
                 kind: 'budget',
-                code: 'BUDGET_STEPS_EXCEEDED',
+                code: HALT_BUDGET_STEPS_EXCEEDED,
                 reason: `Step budget exceeded on scope "${budgetScopeId}" (${ledger.usedSteps}/${ledger.limits.maxSteps}).`,
               });
               return;
@@ -1029,7 +1034,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       const structured = task.outputSchema !== undefined ? structuredOutputOf(runResult.output) : undefined;
       if (task.outputSchema !== undefined && structured === undefined) {
         return tasks.transitionTask(ctx, task.id, 'failed', {
-          haltCode: 'OUTPUT_SCHEMA_INVALID',
+          haltCode: CODE_OUTPUT_SCHEMA_INVALID,
           haltReason: "The agent's final reply held no JSON value for the task outputSchema.",
         });
       }
@@ -1047,7 +1052,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
         return completion.task;
       }
       return tasks.transitionTask(ctx, task.id, 'failed', {
-        haltCode: completion.code ?? 'COMPLETION_DENIED',
+        haltCode: completion.code ?? CODE_COMPLETION_DENIED,
         haltReason: completion.reason ?? 'Completion was refused.',
       });
     }

@@ -12,7 +12,7 @@ import {
 } from '@neusym/contract-executor';
 import { IDENTITY_CONTRACT } from '@neusym/contract-identity';
 import { QUEUE_CONTRACT, QUEUE_PORT, type QueueKitPort } from '@neusym/contract-queue';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { TASKS_CONTRACT, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import {
   ACTION_OUTCOME_NOT_STARTED,
@@ -97,7 +97,7 @@ function isIdempotentCall(input: ActionExecuteInput): boolean {
 export const resilienceKit: KitDefinition = {
   manifest: RESILIENCE_KIT,
   contracts: {
-    ports: [TASKS_CONTRACT, QUEUE_CONTRACT, IDENTITY_CONTRACT, SECRETS_CONTRACT],
+    ports: [TASKS_CONTRACT, QUEUE_CONTRACT, IDENTITY_CONTRACT, REDACTOR_CONTRACT],
     points: [...TOOLS_POINTS, ...EXECUTOR_POINTS],
     events: PLATFORM_EVENTS,
   },
@@ -230,7 +230,7 @@ export const resilienceKit: KitDefinition = {
 
           const errCode = errorCodeOf(lastError);
           const rawErrMessage = lastError instanceof Error ? lastError.message : String(lastError);
-          const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+          const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
           const errMessage = secrets ? secrets.redactText(ctx, rawErrMessage) : rawErrMessage;
           await updateQuarantine(ctx, input.toolName, (curr) => {
             const failures = (curr?.consecutiveFailures ?? 0) + 1;

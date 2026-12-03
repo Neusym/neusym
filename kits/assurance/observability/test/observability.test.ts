@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { EVENT_MODEL_CALLED } from '@neusym/contract-executor';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
   TELEMETRY_CONTRACT,
   TELEMETRY_PORT,
@@ -106,13 +106,10 @@ describe('@neusym/kit-observability (standalone)', () => {
     }
   });
 
-  it('records wildcard events and model.called cost metrics, scrubbing secrets when secrets@1 is bound', async () => {
+  it('records wildcard events and model.called cost metrics, scrubbing secrets when redactor@1 is bound', async () => {
     const SECRET = 'sk-obs-secret-42';
-    const fakeSecrets: SecretsPort = {
-      async registerRef() {},
-      async leaseForTarget() {
-        throw new Error('unused');
-      },
+    const fakeSecrets: RedactorPort = {
+      warmTenant: async () => {},
       redactText: (_ctx, s) => s.split(SECRET).join('[REDACTED]'),
       redactValue: <T>(_ctx: unknown, v: T) => JSON.parse(JSON.stringify(v).split(SECRET).join('[REDACTED]')) as T,
       containsSecret: (_ctx, s) => s.includes(SECRET),
@@ -120,7 +117,7 @@ describe('@neusym/kit-observability (standalone)', () => {
 
     const h = await bootKitInIsolation(observabilityKit, {
       driverDefinitions: drivers(),
-      stubPorts: { [SECRETS_PORT]: fakeSecrets },
+      stubPorts: { [REDACTOR_PORT]: fakeSecrets },
     });
     const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
 
@@ -252,15 +249,11 @@ describe('@neusym/kit-observability (standalone)', () => {
 
   it('warms a cold secrets cache before it redacts an exported payload (a freshly started process)', async () => {
     const SECRET = 'sk-cold-start-7';
-    // Like secrets@1 right after a restart: it knows no secret value until the tenant is warmed.
+    // Like redactor@1 right after a restart: it knows no secret value until the tenant is warmed.
     const known = new Set<string>();
     const warmed: string[] = [];
     const scrub = (s: string) => [...known].reduce((t, v) => t.split(v).join('[REDACTED]'), s);
-    const coldSecrets: SecretsPort = {
-      async registerRef() {},
-      async leaseForTarget() {
-        throw new Error('unused');
-      },
+    const coldSecrets: RedactorPort = {
       async warmTenant(ctx) {
         warmed.push(ctx.tenantId);
         known.add(SECRET);
@@ -271,7 +264,7 @@ describe('@neusym/kit-observability (standalone)', () => {
     };
     const h = await bootKitInIsolation(observabilityKit, {
       driverDefinitions: drivers(),
-      stubPorts: { [SECRETS_PORT]: coldSecrets },
+      stubPorts: { [REDACTOR_PORT]: coldSecrets },
     });
     const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
     await h.store.commit({
@@ -288,7 +281,7 @@ describe('@neusym/kit-observability (standalone)', () => {
     await h.stop();
   });
 
-  it('works cleanly when optional secrets@1 is absent', async () => {
+  it('works cleanly when optional redactor@1 is absent', async () => {
     const h = await bootKitInIsolation(observabilityKit, { driverDefinitions: drivers() });
     const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
     await h.store.commit({

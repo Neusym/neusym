@@ -1,4 +1,5 @@
 import {
+  CODE_UNTRUSTED_SCOPE_ID,
   INTAKE_PORT,
   type IntakeDecision,
   type IntakePort,
@@ -16,40 +17,32 @@ export type TaskCreateRequest = Readonly<Omit<CreateTaskInput, 'id' | 'evalTrial
 
 /** Request fields an `intake@1` trigger also has, which intake hands on to `tasks@1`. */
 type CarriedField = keyof TaskCreateRequest & keyof TriggerInput;
-/** Request fields an `intake@1` trigger has no field for. */
-type UncarriedField = Exclude<keyof TaskCreateRequest, keyof TriggerInput>;
 
-const INTAKE_CARRIED_TASK_FIELDS = [
+/** The request's fields, each one intake carries: what is handed on, through intake or not. */
+const TASK_REQUEST_FIELDS = [
   'prompt',
   'contextItems',
   'goalId',
+  'scopeId',
   'workerRole',
   'priority',
   'urgency',
   'agentDefId',
   'procedureInput',
   'outputSchema',
+  'acceptanceCriteria',
 ] as const satisfies readonly CarriedField[];
 
 /**
- * Request fields an admission through `intake@1` cannot carry: its trigger has no such field, so the
- * task it created would lack them without a word. A request naming one is refused while intake is
- * bound, rather than admitted without it or created around intake (which would let any caller skip
- * admission by adding the field). When the intake contract gains one of them, this list stops
- * compiling until the field moves to `INTAKE_CARRIED_TASK_FIELDS`.
+ * Every request field is one intake carries: a field `tasks@1` adds and the `intake@1` trigger does
+ * not have fails the build here. Admitting such a request through intake would create the task
+ * without it, and creating it around intake would let any caller skip admission by adding the
+ * field, so the trigger has to gain the field (or a request naming it be refused) first.
  */
-export const INTAKE_UNCARRIED_TASK_FIELDS = ['scopeId', 'acceptanceCriteria'] as const satisfies readonly UncarriedField[];
+type UncarriedField = Exclude<keyof TaskCreateRequest, (typeof TASK_REQUEST_FIELDS)[number]>;
+const everyRequestFieldCarried: [UncarriedField] extends [never] ? true : UncarriedField = true;
+void everyRequestFieldCarried;
 
-/** Every request field is in one of the two lists: a field `tasks@1` adds must be placed in one. */
-type UnplacedField = Exclude<
-  keyof TaskCreateRequest,
-  (typeof INTAKE_CARRIED_TASK_FIELDS)[number] | (typeof INTAKE_UNCARRIED_TASK_FIELDS)[number]
->;
-const everyRequestFieldPlaced: [UnplacedField] extends [never] ? true : UnplacedField = true;
-void everyRequestFieldPlaced;
-
-/** A request intake cannot carry (`INTAKE_UNCARRIED_TASK_FIELDS`). Thrown before anything is admitted. */
-export const CODE_TASK_FIELD_NOT_ADMISSIBLE = 'TASK_FIELD_NOT_ADMISSIBLE' as const;
 /** A port the call needs is not loaded. */
 export const CODE_PORT_UNAVAILABLE = 'PORT_UNAVAILABLE' as const;
 
@@ -62,17 +55,6 @@ export class PortUnavailableError extends Error {
   ) {
     super(message);
     this.name = 'PortUnavailableError';
-  }
-}
-
-export class TaskFieldNotAdmissibleError extends Error {
-  readonly code = CODE_TASK_FIELD_NOT_ADMISSIBLE;
-
-  constructor(readonly fields: readonly string[]) {
-    super(
-      `${fields.map((f) => `"${f}"`).join(' and ')} cannot be admitted through ${INTAKE_PORT}, which has no such trigger field; leave ${fields.length === 1 ? 'it' : 'them'} out.`
-    );
-    this.name = 'TaskFieldNotAdmissibleError';
   }
 }
 
@@ -101,12 +83,27 @@ export interface TaskProducer {
   /** The intake source: `cli`, or one per tenant and actor on a server (`api:<tenant>:<actor>`). */
   readonly source: string;
   /**
-   * The source's token as `intake` holds it, registered on that intake first when it does not hold
-   * it yet (a reload boots a new kernel whose intake holds none). Awaited, so a registration that is
-   * persisted has landed before the token is presented. `createTrustedProducerTokens` makes these.
+   * The source's token in `ctx`'s tenant, registered there first (`registerTrustedProducer` with
+   * `ctx`, which binds its tenant) when this process has not registered it on `intake` yet (a reload
+   * boots a new kernel whose intake this process registered nothing on). Awaited, so the persisted
+   * registration has landed before the token is presented. `createTrustedProducerTokens` makes these.
    */
-  token(intake: IntakePort): string | Promise<string>;
+  token(intake: IntakePort, ctx: RuntimeContext): string | Promise<string>;
+  /**
+   * Told when intake did not authenticate the token `token` gave (`UNKNOWN_PRODUCER`,
+   * `SPOOFED_PRODUCER`, or `UNTRUSTED_SCOPE_ID` from an intake that admits unregistered producers):
+   * the next `token` call registers it again. Present, `admitOrCreateTask`
+   * then asks for the token and admits once more.
+   */
+  forget?(intake: IntakePort, ctx: RuntimeContext): void;
 }
+
+/** Codes by which intake says it did not authenticate the producer's token. */
+const PRODUCER_NOT_AUTHENTICATED: ReadonlySet<string> = new Set([
+  'UNKNOWN_PRODUCER',
+  'SPOOFED_PRODUCER',
+  CODE_UNTRUSTED_SCOPE_ID,
+]);
 
 export interface AdmitOrCreateTaskOptions {
   /** Used only while `intake@1` is bound. */
@@ -142,8 +139,8 @@ export type AdmissionKernel = Pick<Kernel, 'getPort'>;
  * only: running it is the host's (or the workers'). `ctx` is the context of the request, whose
  * tenant, actor and session the task gets.
  *
- * Throws `PortUnavailableError` without `tasks@1`; with intake bound, `TaskFieldNotAdmissibleError`
- * for a field intake cannot carry and `TaskAdmissionRejectedError` when intake refuses.
+ * Throws `PortUnavailableError` without `tasks@1`, and `TaskAdmissionRejectedError` when intake
+ * refuses (`UNTRUSTED_SCOPE_ID` for a `scopeId` from a producer intake did not authenticate).
  */
 export async function admitOrCreateTask(
   kernel: AdmissionKernel,
@@ -155,20 +152,28 @@ export async function admitOrCreateTask(
   if (!tasks) throw new PortUnavailableError(TASKS_PORT, `Port "${TASKS_PORT}" is not loaded.`);
   const intake = kernel.getPort<IntakePort>(INTAKE_PORT);
   if (!intake) {
-    const input = pickDefined(request, [...INTAKE_CARRIED_TASK_FIELDS, ...INTAKE_UNCARRIED_TASK_FIELDS]);
+    const input = pickDefined(request, TASK_REQUEST_FIELDS);
     return { task: await tasks.createTask(ctx, input), via: 'tasks', deduplicated: false };
   }
 
-  const uncarried = INTAKE_UNCARRIED_TASK_FIELDS.filter((field) => request[field] !== undefined);
-  if (uncarried.length > 0) throw new TaskFieldNotAdmissibleError(uncarried);
-  const producerToken = await options.producer.token(intake);
-  const decision = await intake.admit(ctx, {
-    ...pickDefined(request, INTAKE_CARRIED_TASK_FIELDS),
-    source: options.producer.source,
-    producerToken,
-    eventId: options.eventId ?? options.ids.next('task-request'),
-    declaredTenantId: ctx.tenantId,
-  });
+  const { producer } = options;
+  const eventId = options.eventId ?? options.ids.next('task-request');
+  const admit = async (): Promise<IntakeDecision> =>
+    intake.admit(ctx, {
+      ...pickDefined(request, TASK_REQUEST_FIELDS),
+      source: producer.source,
+      producerToken: await producer.token(intake, ctx),
+      eventId,
+      declaredTenantId: ctx.tenantId,
+    });
+  let decision = await admit();
+  // Intake no longer knows the token this process registered (its live set moved past it, and the
+  // intake no longer remembers its own): register it again and ask once more. A refused trigger
+  // claimed nothing, so the second admission is the request's first.
+  if (decision.code !== undefined && PRODUCER_NOT_AUTHENTICATED.has(decision.code) && producer.forget) {
+    producer.forget(intake, ctx);
+    decision = await admit();
+  }
   if ((decision.status !== 'accepted' && decision.status !== 'deduplicated') || decision.taskId === undefined) {
     throw new TaskAdmissionRejectedError(decision);
   }

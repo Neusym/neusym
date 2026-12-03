@@ -11,7 +11,7 @@
     "tasks@1"
   ],
   "optional": [
-    "secrets@1",
+    "redactor@1",
     "diagnostics@1",
     "model@1",
     "budget@1",
@@ -106,14 +106,14 @@
       "point": "action.execute",
       "kind": "intercept",
       "stage": "record-calls",
-      "phase": "gate",
+      "phase": "observe",
       "optional": true
     },
     {
       "point": "action.execute",
       "kind": "intercept",
       "stage": "replay-recorded",
-      "phase": "gate",
+      "phase": "replay",
       "optional": true
     }
   ],

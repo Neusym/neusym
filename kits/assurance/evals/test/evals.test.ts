@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_ACTION_EXECUTE, TOOLS_POINTS, type ToolRawResult } from '@neusym/contract-tools';
+import { CODE_SHADOW_SIDE_EFFECT_BLOCKED, POINT_ACTION_EXECUTE, TOOLS_POINTS, type ToolRawResult } from '@neusym/contract-tools';
 import { DIAGNOSTICS_EVENTS, EVENT_FEEDBACK_RECORDED, type FeedbackRecordedPayload } from '@neusym/contract-diagnostics';
 import { buildEvalsContractCases, EVAL_CAPTURE_NOT_ALLOWED, type EvalCompletedPayload, EVALS_PORT, type EvalsPort, type EvalsScriptTurn, EVENT_EVAL_COMPLETED } from '@neusym/contract-evals';
 import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
 import { EXECUTOR_POINTS, POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
-import { CODE_EVAL_SHADOW_SIDE_EFFECT_BLOCKED as CODE_SHADOW_SIDE_EFFECT_BLOCKED } from '@neusym/contract-evals';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { RULES_PORT } from '@neusym/contract-rules';
 import { SKILLS_PORT } from '@neusym/contract-skills';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
@@ -229,8 +228,8 @@ function throwingFilterKit(): KitDefinition {
   };
 }
 
-/** A `secrets@1` stand-in that scrubs one leased value. */
-function fakeSecrets(secret: string): SecretsPort {
+/** A `redactor@1` stand-in that scrubs one leased value. */
+function fakeSecrets(secret: string): RedactorPort {
   const scrub = (text: string) => text.split(secret).join('[REDACTED]');
   const scrubValue = (value: unknown): unknown =>
     typeof value === 'string'
@@ -241,10 +240,7 @@ function fakeSecrets(secret: string): SecretsPort {
           ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubValue(v)]))
           : value;
   return {
-    async registerRef() {},
-    async leaseForTarget() {
-      throw new Error('unused');
-    },
+    warmTenant: async () => {},
     redactText: (_ctx, text) => scrub(text),
     redactValue: <T>(_ctx: RuntimeContext, value: T) => scrubValue(value) as T,
     containsSecret: (_ctx, text) => text.includes(secret),
@@ -495,7 +491,7 @@ describe('@neusym/kit-evals (standalone + evals@1 contract suite)', () => {
     const SECRET = 'sk-live-77';
     const { h, world, evals } = await bootEvals(
       { autoCaptureSuite: 'rated-down' },
-      { stubPorts: { [SECRETS_PORT]: fakeSecrets(SECRET) } }
+      { stubPorts: { [REDACTOR_PORT]: fakeSecrets(SECRET) } }
     );
     const ctx = h.kernel.createContext({ tenantId: 't1' });
     const task = await world.tasksPort.createTask(ctx, {

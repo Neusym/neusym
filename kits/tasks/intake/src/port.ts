@@ -1,9 +1,11 @@
 import {
   CODE_EVENT_TIMESTAMP_IN_FUTURE,
   CODE_TENANT_MISMATCH,
+  CODE_UNTRUSTED_SCOPE_ID,
   EVENT_EXTERNAL_EVENT_RECEIVED,
   EVENT_INTAKE_ACCEPTED,
   EVENT_INTAKE_REJECTED,
+  MAX_LIVE_PRODUCER_TOKENS,
   POINT_TRIGGER_ADMIT,
   type ExternalEventDecision,
   type ExternalEventInput,
@@ -22,12 +24,36 @@ import {
   type TaskRecord,
   type TasksPort,
 } from '@neusym/contract-tasks';
+import { withCasRetry } from '@neusym/lib-kit-helpers';
 import type { RuntimeContext } from '@neusym/sdk';
 import { claimRateBucketSlot, stampContextItems, verifyProducerAuth } from './auth.js';
-import { ADMIT_SPAN, INGEST_SPAN, INTAKE_KIT, INTAKE_RECORDS_COLLECTION, MAX_CLAIM_CAS_RETRIES } from './constants.js';
+import {
+  ADMIT_SPAN,
+  INGEST_SPAN,
+  INTAKE_KIT,
+  INTAKE_RECORDS_COLLECTION,
+  MAX_CLAIM_CAS_RETRIES,
+  MAX_LOCAL_PRODUCERS,
+  MAX_REGISTER_CAS_ATTEMPTS,
+  PRODUCERS_COLLECTION,
+} from './constants.js';
 import { intentHeadWrite, readIntentHead } from './intent.js';
-import { externalEventRecordId, intakeRecordId, isCasConflict, isNonEmptyString } from './helpers.js';
-import type { AdmitInternalOptions, IntakeRuntime, InternalIntakePort, StoredIntakeRecord } from './types.js';
+import {
+  externalEventRecordId,
+  intakeRecordId,
+  isCasConflict,
+  isNonEmptyString,
+  producerKey,
+  producerTokenHash,
+  touchBounded,
+} from './helpers.js';
+import type {
+  AdmitInternalOptions,
+  IntakeRuntime,
+  InternalIntakePort,
+  StoredIntakeRecord,
+  StoredTrustedProducer,
+} from './types.js';
 
 const tenantMismatchReason = (declared: unknown, tenantId: string): string =>
   `Envelope declared tenant "${typeof declared === 'string' && declared.length > 0 ? declared : '(none)'}", not the tenant "${tenantId}" it was sent to.`;
@@ -38,18 +64,33 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
     admit(ctx: RuntimeContext, trigger: TriggerInput, opts: AdmitInternalOptions): Promise<IntakeDecision>;
     ingestEvent(ctx: RuntimeContext, event: ExternalEventInput): Promise<ExternalEventDecision>;
   } = {
-    registerTrustedProducer(producerId, token, options) {
+    async registerTrustedProducer(ctx, producerId, token, options) {
       if (!isNonEmptyString(producerId) || !isNonEmptyString(token)) {
         throw new Error('registerTrustedProducer requires a non-empty producerId and token.');
       }
-      const tenantIds = options?.tenantIds;
-      if (tenantIds !== undefined && (!Array.isArray(tenantIds) || !tenantIds.every(isNonEmptyString))) {
-        throw new Error('registerTrustedProducer tenantIds must be a list of non-empty tenant ids.');
-      }
-      trustedProducers.set(producerId, {
-        token,
-        ...(tenantIds !== undefined ? { tenantIds: new Set(tenantIds) } : {}),
+      const store = handles.storeFor(ctx);
+      const tokenHash = producerTokenHash(store.tenantId, producerId, token);
+      // The producer's live tokens, this one newest: registered again, a token moves to the end.
+      // Past MAX_LIVE_PRODUCER_TOKENS the oldest registration ends (a process's own token still
+      // authenticates there, from `trustedProducers`).
+      await withCasRetry({ attempts: MAX_REGISTER_CAS_ATTEMPTS, seed: `${ctx.traceId}:${producerId}` }, async () => {
+        const existing = await store.get<StoredTrustedProducer>(PRODUCERS_COLLECTION, producerId);
+        const kept = options?.replace === true ? [] : (existing?.data.tokens ?? []).filter((t) => t.tokenHash !== tokenHash);
+        const tokens = [...kept, { tokenHash, registeredAtMs: ctx.nowMs() }].slice(-MAX_LIVE_PRODUCER_TOKENS);
+        const doc: StoredTrustedProducer = { producerId, tokens };
+        await store.commit({
+          writes: [
+            {
+              kind: 'put',
+              collection: PRODUCERS_COLLECTION,
+              id: producerId,
+              data: doc as unknown as Record<string, unknown>,
+              expectedVersion: existing?.version ?? 0,
+            },
+          ],
+        });
       });
+      touchBounded(trustedProducers, producerKey(store.tenantId, producerId), tokenHash, MAX_LOCAL_PRODUCERS);
     },
 
     async admit(
@@ -98,6 +139,8 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
         ...(trigger.agentDefId !== undefined ? { agentDefId: trigger.agentDefId } : {}),
         ...(trigger.procedureInput !== undefined ? { procedureInput: trigger.procedureInput } : {}),
         ...(trigger.outputSchema !== undefined ? { outputSchema: trigger.outputSchema } : {}),
+        ...(trigger.scopeId !== undefined ? { scopeId: trigger.scopeId } : {}),
+        ...(trigger.acceptanceCriteria !== undefined ? { acceptanceCriteria: trigger.acceptanceCriteria } : {}),
       });
 
       const createTaskOnce = async (taskId: string): Promise<TaskRecord> => {
@@ -146,11 +189,12 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
         (trigger.eventTimestampMs !== undefined && !Number.isFinite(trigger.eventTimestampMs)) ||
         // contract review #1: a blank goal id would stand in for the task's own budget scope.
         (trigger.goalId !== undefined && (typeof trigger.goalId !== 'string' || trigger.goalId.trim().length === 0)) ||
+        (trigger.scopeId !== undefined && (typeof trigger.scopeId !== 'string' || trigger.scopeId.trim().length === 0)) ||
         contextItemsInvalid
       ) {
         return reject(
           'MALFORMED_TRIGGER',
-          'Trigger must carry a non-empty source and eventId, a prompt, a numeric eventTimestampMs if any, a non-blank goalId if any, and contextItems as a list of objects if any.'
+          'Trigger must carry a non-empty source and eventId, a prompt, a numeric eventTimestampMs if any, a non-blank goalId and scopeId if any, and contextItems as a list of objects if any.'
         );
       }
 
@@ -163,9 +207,17 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
       //    kit's own trigger rules come from the event log, not a producer, and skip it; an outside
       //    producer can never use their reserved source.
       if (opts.verifyProducer) {
-        const auth = verifyProducerAuth(rt, ctx, trigger.source, trigger.producerToken);
+        const auth = await verifyProducerAuth(rt, ctx, trigger.source, trigger.producerToken);
         if (!auth.ok) return reject(auth.code, auth.reason);
         authenticated = auth.authenticated;
+      }
+      // Choosing the budget a task is charged to is privileged: only a producer that proved it is
+      // the one the host registered may, never an unauthenticated one nor a trigger rule.
+      if (trigger.scopeId !== undefined && !authenticated) {
+        return reject(
+          CODE_UNTRUSTED_SCOPE_ID,
+          `Trigger from "${trigger.source}" names a budget scope, which only an authenticated producer may.`
+        );
       }
 
       // 2. Run `trigger.admit` guards (tenancy check, admission rules; v5-13). The producer's token
@@ -359,7 +411,7 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
         return reject(CODE_TENANT_MISMATCH, tenantMismatchReason(event.declaredTenantId, ctx.tenantId));
       }
 
-      const auth = verifyProducerAuth(rt, ctx, event.source, event.producerToken);
+      const auth = await verifyProducerAuth(rt, ctx, event.source, event.producerToken);
       if (!auth.ok) return reject(auth.code, auth.reason);
 
       const admitInput: TriggerAdmitInput = {

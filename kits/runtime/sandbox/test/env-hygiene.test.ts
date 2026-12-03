@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import memoryBlobsDriver from '@neusym/driver-blobs-memory';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
@@ -99,11 +99,8 @@ describe('@neusym/kit-sandbox zero-secret environment hygiene module', () => {
   });
 
   it('refuses sandbox.exec calls that attempt to inject secret env names or leased secrets', async () => {
-    const secretsStub: SecretsPort = {
-      async registerRef() {},
-      async leaseForTarget() {
-        throw new Error('unused');
-      },
+    const secretsStub: RedactorPort = {
+      async warmTenant() {},
       redactText(_ctx, text) {
         return text.replaceAll('leased-secret-val', '[REDACTED]');
       },
@@ -124,7 +121,7 @@ describe('@neusym/kit-sandbox zero-secret environment hygiene module', () => {
         ['runner', processRunnerDriver],
       ]),
       extraKits: [toolGatewayKit],
-      stubPorts: { [SECRETS_PORT]: secretsStub },
+      stubPorts: { [REDACTOR_PORT]: secretsStub },
       kitConfig: { allowedCommands: [process.execPath] },
     });
     try {

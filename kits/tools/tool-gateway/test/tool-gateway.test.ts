@@ -15,6 +15,7 @@ import {
   findUnsafeDeclassificationSchema,
   isActionNotStarted,
   POINT_ACTION_AUTHORIZE,
+  POINT_ACTION_EXECUTE,
   TOOLS_PORT,
   type ToolProbeResult,
   type ToolsPort,
@@ -200,7 +201,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
             owns: [],
             collections: [],
             runs: [],
-            contributes: [{ point: 'action.execute', kind: 'intercept', stage: 'observe', phase: 'gate' }],
+            contributes: [{ point: 'action.execute', kind: 'intercept', stage: 'observe', phase: 'observe' }],
             events: { publishes: [], listens: [] },
             configSchema: { type: 'object', additionalProperties: false, properties: {} },
           },
@@ -299,7 +300,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
         collections: [],
         runs: [],
         contributes: [
-          { point: 'action.execute', kind: 'intercept', stage: 'dry-run', phase: 'gate' },
+          { point: 'action.execute', kind: 'intercept', stage: 'dry-run', phase: 'mode-gate' },
           { point: 'action.execute', kind: 'intercept', stage: 'observe', phase: 'journal' },
         ],
         events: { publishes: [], listens: [] },
@@ -394,6 +395,93 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
         assert.equal(res.status, 'ok', `live ${effect}: ${res.code} ${res.reason}`);
       }
       assert.deepEqual(ran, ['read', 'read', 'draft', 'execute', 'commit']);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('runs the action.execute phases in their contract order whatever the kit ids, and still refuses a non-live write at the end', async () => {
+    const allowAll: KitDefinition = {
+      manifest: {
+        id: 'allow-all-authority',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        authorityFor: ['action.authorize'],
+        contributes: [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'allow', phase: 'policy' }],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      create: () => ({ guards: { allow: () => ({ decision: 'allow' }) } }),
+    };
+    const order: string[] = [];
+    /** A kit whose one stage sits in `phase`, notes that it ran and passes the call on. */
+    const stageKit = (id: string, phase: string): KitDefinition => ({
+      manifest: {
+        id,
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [{ point: POINT_ACTION_EXECUTE, kind: 'intercept', stage: 'pass', phase }],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      create: () => ({
+        intercepts: {
+          pass: async (ctx, input, next) => {
+            order.push(phase);
+            return next(ctx, input);
+          },
+        },
+      }),
+    });
+    // Kit ids in the opposite order to the phases: the order must come from the phases alone.
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      level: 'commit',
+      driverDefinitions: drivers(),
+      extraKits: [
+        allowAll,
+        stageKit('a-resilience', 'resilience'),
+        stageKit('b-journal', 'journal'),
+        stageKit('c-mode-gate', 'mode-gate'),
+        stageKit('d-replay', 'replay'),
+        stageKit('e-observe', 'observe'),
+      ],
+    });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      let ran = 0;
+      tools.registerTool({
+        name: 'doc.write',
+        description: 'A write',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: {} },
+        execute: () => {
+          ran++;
+          return { data: {}, untrusted: false };
+        },
+      });
+      const live = await tools.invoke(h.kernel.createContext({ tenantId: 't1', actorId: 'a' }), { toolName: 'doc.write', args: {}, opKey: 'op-live' });
+      assert.equal(live.status, 'ok', live.code ?? '');
+      assert.deepEqual(order, ['observe', 'replay', 'mode-gate', 'journal', 'resilience']);
+      // Every stage passed a shadow write on: the gateway's own end of the chain refuses it.
+      const shadow = await tools.invoke(h.kernel.createContext({ tenantId: 't1', actorId: 'a', mode: 'shadow' }), {
+        toolName: 'doc.write',
+        args: {},
+        opKey: 'op-shadow',
+      });
+      assert.equal(shadow.code, 'SHADOW_SIDE_EFFECT_BLOCKED');
+      assert.equal(ran, 1);
     } finally {
       await h.stop();
     }
@@ -523,7 +611,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
             collections: [],
             runs: [],
             contributes: [
-              { point: 'action.execute', kind: 'intercept', stage: 'norm', phase: 'gate' },
+              { point: 'action.execute', kind: 'intercept', stage: 'norm', phase: 'observe' },
               { point: 'action.authorize', kind: 'guard', stage: 'meddle', phase: 'precheck' },
             ],
             events: { publishes: [], listens: [] },

@@ -1,5 +1,5 @@
 import { EVENT_MODEL_CALLED, EXECUTOR_EVENTS, type ModelCalledPayload } from '@neusym/contract-executor';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { TELEMETRY_CONTRACT, TELEMETRY_PORT, type TelemetryKitPort } from '@neusym/contract-telemetry';
 import {
   captureAllows,
@@ -20,7 +20,7 @@ const MAX_PENDING_COSTS = 1_000;
 export const observabilityKit: KitDefinition = {
   manifest: OBSERVABILITY_KIT,
   contracts: {
-    ports: [TELEMETRY_CONTRACT, SECRETS_CONTRACT],
+    ports: [TELEMETRY_CONTRACT, REDACTOR_CONTRACT],
     events: EXECUTOR_EVENTS,
   },
   create(handles, config) {
@@ -43,7 +43,7 @@ export const observabilityKit: KitDefinition = {
         eventId: ev.id,
         ...(withPayload ? { payload: ev.payload } : {}),
       };
-      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
       // A process that has leased nothing yet knows no secret values: warm the tenant first, or the
       // payloads exported right after a restart (or on a delivery-only worker) leave unredacted.
       if (withPayload && secrets) await secrets.warmTenant?.(ctx);

@@ -13,7 +13,7 @@ import {
   type ModelRouteDecision,
   type ModelRouterPort,
 } from '@neusym/contract-model-router';
-import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
   TASKS_PORT,
   type CreateTaskInput,
@@ -143,11 +143,8 @@ function makeStubs(opts?: { readonly refuseCompletion?: boolean; readonly redact
     },
   };
 
-  const secretsPort: SecretsPort = {
-    async registerRef() {},
-    async leaseForTarget() {
-      throw new Error('unused');
-    },
+  const secretsPort: RedactorPort = {
+    async warmTenant() {},
     containsSecret(_ctx, text) {
       return opts?.redactSecret ? text.includes(opts.redactSecret) : false;
     },
@@ -176,7 +173,7 @@ describe('@neusym/kit-harness multimodal attachments and streaming (R1-5A)', () 
     const turns: ScriptedTurn[] = [{ text: 'Invoice #42 total is $199.' }];
     const h = await bootKitInIsolation(harnessKit, {
       driverDefinitions: makeDrivers(),
-      stubPorts: { [TASKS_PORT]: stubs.tasksPort, [TOOLS_PORT]: stubs.toolsPort, [SECRETS_PORT]: stubs.secretsPort },
+      stubPorts: { [TASKS_PORT]: stubs.tasksPort, [TOOLS_PORT]: stubs.toolsPort, [REDACTOR_PORT]: stubs.secretsPort },
       runtimeOverrides: { model: { turns } },
     });
     stubs.bind(h);
@@ -316,12 +313,12 @@ describe('@neusym/kit-harness multimodal attachments and streaming (R1-5A)', () 
     }
   });
 
-  it('redacts streamed deltas via secrets@1 and still enforces output.release on completion', async () => {
+  it('redacts streamed deltas via redactor@1 and still enforces output.release on completion', async () => {
     const secretVal = 'sk-secret-token-999';
     const stubs = makeStubs({ refuseCompletion: true, redactSecret: secretVal });
     const h = await bootKitInIsolation(harnessKit, {
       driverDefinitions: makeDrivers(),
-      stubPorts: { [TASKS_PORT]: stubs.tasksPort, [TOOLS_PORT]: stubs.toolsPort, [SECRETS_PORT]: stubs.secretsPort },
+      stubPorts: { [TASKS_PORT]: stubs.tasksPort, [TOOLS_PORT]: stubs.toolsPort, [REDACTOR_PORT]: stubs.secretsPort },
       runtimeOverrides: { model: { turns: [{ text: `Answer with ${secretVal} inside` }] } },
     });
     stubs.bind(h);

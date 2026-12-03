@@ -11,6 +11,7 @@
     { "path": "../../../contracts/executor" },
     { "path": "../../../contracts/identity" },
     { "path": "../../../contracts/queue" },
+    { "path": "../../../contracts/redactor" },
     { "path": "../../../contracts/secrets" },
     { "path": "../../../contracts/tasks" },
     { "path": "../../../contracts/tools" },

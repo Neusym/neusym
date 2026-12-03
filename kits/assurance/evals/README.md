@@ -14,7 +14,7 @@ Replay and live metered sandbox trial evaluation kit (`evals@1`) supporting shad
 | **Minimum Level** | `review` |
 | **Provides Ports** | `evals@1` |
 | **Requires Ports** | `tasks@1` |
-| **Optional Ports** | `secrets@1`, `diagnostics@1`, `model@1`, `budget@1`, `artifacts@1`, `scheduler@1`, `skills@1`, `rules@1`, `model-router@1`, `constraints@1` |
+| **Optional Ports** | `redactor@1`, `diagnostics@1`, `model@1`, `budget@1`, `artifacts@1`, `scheduler@1`, `skills@1`, `rules@1`, `model-router@1`, `constraints@1` |
 
 ## Extension Points
 
@@ -22,8 +22,8 @@ Replay and live metered sandbox trial evaluation kit (`evals@1`) supporting shad
 
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
-| `action.execute` | `intercept` | `record-calls` | `gate` | Yes |
-| `action.execute` | `intercept` | `replay-recorded` | `gate` | Yes |
+| `action.execute` | `intercept` | `record-calls` | `observe` | Yes |
+| `action.execute` | `intercept` | `replay-recorded` | `replay` | Yes |
 
 ## Events
 

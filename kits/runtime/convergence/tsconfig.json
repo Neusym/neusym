@@ -11,7 +11,7 @@
     { "path": "../../../contracts/executor" },
     { "path": "../../../contracts/tools" },
     { "path": "../../../contracts/artifacts" },
-    { "path": "../../../contracts/secrets" },
+    { "path": "../../../contracts/redactor" },
     { "path": "../../../contracts/notifier" },
     { "path": "../../../contracts/working-state" },
     { "path": "../../../core/testkit" },
