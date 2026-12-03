@@ -152,6 +152,7 @@
     },
     "apps/tui": {
       "allowImports": [
+        "@neusym/loader",
         "@neusym/server",
         "declared:@neusym/lib-*",
         "node:fs",
@@ -161,7 +162,7 @@
       ],
       "allowNetwork": "from-manifest",
       "allowNonDeterminism": true,
-      "description": "The terminal UI is a client of @neusym/server: it reaches a workspace only through the server's Bearer HTTP API. Its one import of the server is the launcher (main.ts), which opens a workspace and a loopback-only server for a one-process session; every other module imports nothing from neusym but the declared libs it uses (libs/*)."
+      "description": "The terminal UI is a client of @neusym/server: it reaches a workspace only through the server's Bearer HTTP API. Its one import of the server is the launcher (main.ts), which opens a workspace and a loopback-only server for a one-process session, and finds the package folder it resolves that workspace's packages from with @neusym/loader's packageRoot; every other module imports nothing from neusym but the declared libs it uses (libs/*)."
     },
     "apps/builder": {
       "allowImports": [

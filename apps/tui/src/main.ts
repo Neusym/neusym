@@ -4,12 +4,12 @@ import { realpathSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detectColorDepth, processTerminal } from '@neusym/lib-tui-primitives';
+import { packageRoot } from '@neusym/loader';
 import { createOperatorServer, openServerWorkspace, type ServerPrincipal } from '@neusym/server';
 import { App } from './app.js';
 import { USAGE, parseTuiArgs } from './args.js';
 import { NeusymClient } from './client.js';
 import { defaultEnvFile, fileEnvStore } from './envstore.js';
-import { packageRoot } from './package-root.js';
 
 function die(message: string): never {
   process.stderr.write(`${message}\n`);

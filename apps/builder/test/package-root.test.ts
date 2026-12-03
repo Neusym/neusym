@@ -4,9 +4,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolvePackagePath } from '@neusym/loader';
+import { packageRoot, resolvePackagePath } from '@neusym/loader';
 import { loadKitCatalog } from '../src/catalog.js';
-import { packageRoot } from '../src/package-root.js';
 
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'neusym-build-root-')));
 after(() => rmSync(tmp, { recursive: true, force: true }));

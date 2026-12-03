@@ -1,7 +1,7 @@
 // The package's exports, from the modules that hold them: package resolution (resolve), checks before
 // import (verify), contract packages (contracts), packs and connectors (packs), kits (kits), drivers
 // (drivers), lib packages (libs), the digest lock (lockfile), declarative domain assets (domain-packs),
-// opening a workspace (session) and the rest.
+// opening a workspace (session), a host's own package folder (package-root) and the rest.
 
 export {
   loadWorkspaceContracts,
@@ -61,6 +61,7 @@ export {
   type ComputeWorkspaceDigestLockOptions,
   type PackageDigestLock,
 } from './lockfile.js';
+export { packageRoot } from './package-root.js';
 export {
   loadConnectorDefinition,
   loadConnectorManifestByPackage,
