@@ -130,12 +130,12 @@ function scopeDirsFrom(dir: string): string[] {
 
 /**
  * The kits installed where a workspace in `workspaceDir` resolves packages from (its `node_modules`
- * folders, then each fallback root's). A catalog is discovery, so it lists folders; planning and
- * booting still resolve each kit by package name.
+ * folders, then those Node searches from each fallback root, as the loader does). A catalog is
+ * discovery, so it lists folders; planning and booting still resolve each kit by package name.
  */
 export function loadKitCatalog(workspaceDir: string, fallbackRoots: readonly string[] = []): KitCatalog {
   const byPackage = new Map<string, KitInfo>();
-  const scopes = [...scopeDirsFrom(workspaceDir), ...fallbackRoots.map((r) => join(resolve(r), 'node_modules', '@neusym'))];
+  const scopes = [...new Set([workspaceDir, ...fallbackRoots].flatMap(scopeDirsFrom))];
   for (const scope of scopes) {
     if (!existsSync(scope)) continue;
     for (const entry of readdirSync(scope).sort()) {

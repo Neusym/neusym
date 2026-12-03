@@ -111,7 +111,7 @@ A failed `draft_plan` returns an error, which `injection-guard` treats as untrus
 
 The conversation so far and the environment's current state go into each task's prompt. Nothing of a builder session is kept after you quit; everything it made is in the folder.
 
-The kit catalog lists the kits installed where the workspace resolves packages (its `node_modules` folders, then the repository root in a checkout). Planning and booting still load each kit by package name. A level's baseline is computed from the level policy in `@neusym/contract-levels` and the installed kit manifests; `neusym plan` stays the judge.
+The kit catalog lists the kits installed where the workspace resolves packages: its `node_modules` folders, then those the builder's own package resolves from (in a checkout, the repository's; installed, the builder's dependencies and the `node_modules` folders above it). Planning and booting still load each kit by package name. A level's baseline is computed from the level policy in `@neusym/contract-levels` and the installed kit manifests; `neusym plan` stays the judge.
 
 ## Exports & Boundaries
 
