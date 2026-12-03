@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -265,6 +265,78 @@ describe('CoW snapshot pool & optional jj workspace mode (PR 3.1)', () => {
       assert.match(mergedPy, /def fn_a/);
       assert.match(mergedPy, /def fn_b/);
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('runs jj without blocking the event loop while a session is opened and taken over', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-jj-async-'));
+    const savedPath = process.env.PATH;
+    try {
+      const baseDir = join(root, 'base');
+      const binDir = join(root, 'bin');
+      mkdirSync(baseDir, { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+      writeFileSync(join(baseDir, 'code.js'), 'export const x = 1;\n', 'utf8');
+      // A slow stand-in for jj on PATH: every call takes 300ms.
+      const log = join(root, 'jj-calls.log');
+      writeFileSync(
+        join(binDir, 'jj'),
+        [
+          '#!/bin/sh',
+          `printf '%s\\n' "$*" >> '${log}'`,
+          'sleep 0.3',
+          'case "$1" in',
+          '  --version) echo "jj 0.0.0-fake" ;;',
+          '  git) mkdir -p .jj ;;',
+          '  op) if [ "$2" = log ]; then echo op_fake_1; else echo restored; fi ;;',
+          'esac',
+          'exit 0',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+      chmodSync(join(binDir, 'jj'), 0o755);
+      process.env.PATH = `${binDir}:${savedPath ?? '/usr/bin:/bin'}`;
+
+      const mgr = createSessionManager(
+        {
+          sessionRootDir: join(root, 'sessions'),
+          sessionTtlMs: 60_000,
+          maxSessionArchiveBytes: 1 << 20,
+          maxSessionFiles: 1000,
+          defaultImage: 'node:22-alpine',
+          allowWritableMounts: false,
+          allowedMountRoots: [root],
+          workspaces: {},
+          clock: { nowMs: () => Date.now(), nowIso: () => new Date().toISOString() },
+        },
+        { stopSession: async () => {}, execCommand: async () => okResult() }
+      );
+
+      let ticks = 0;
+      const ticker = setInterval(() => {
+        ticks++;
+      }, 20);
+      try {
+        const h1 = await mgr.openSession({ tenantId: 't1', sessionKey: 'jj', claimEpoch: 1, baseDir, vcsMode: 'jj' });
+        const afterOpen = ticks;
+        // Three jj calls of 300ms each: a synchronous spawn would have let no timer run.
+        assert.ok(afterOpen >= 15, `the event loop ran only ${afterOpen} ticks during the open`);
+        await mgr.openSession({ tenantId: 't1', sessionKey: 'jj', claimEpoch: 2, baseDir, vcsMode: 'jj' });
+        assert.ok(ticks - afterOpen >= 5, 'the takeover restore ran without blocking either');
+        assert.equal(h1.claimEpoch, 1);
+      } finally {
+        clearInterval(ticker);
+      }
+      assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), [
+        '--version',
+        'git init --colocate',
+        'op log --no-graph -T id ++ "\\n" -n 1',
+        'op restore op_fake_1',
+      ]);
+    } finally {
+      process.env.PATH = savedPath;
       rmSync(root, { recursive: true, force: true });
     }
   });
