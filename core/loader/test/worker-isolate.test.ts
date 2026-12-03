@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -103,18 +103,35 @@ interface IsolateFixture {
  */
 async function bootIsolatedProbe(
   source: string,
-  options: { readonly isolate?: Omit<WorkerKitIsolateOptions, 'contracts'>; readonly manifest?: KitManifest } = {}
+  options: {
+    readonly isolate?: Omit<WorkerKitIsolateOptions, 'contracts'>;
+    readonly manifest?: KitManifest;
+    /** More fields for the kit's `package.json`. */
+    readonly packageJson?: Readonly<Record<string, unknown>>;
+    /** Runs before boot with the fixture directory and the kit's package directory. */
+    readonly setup?: (dir: string, kitDir: string) => void;
+  } = {}
 ): Promise<IsolateFixture> {
-  const dir = mkdtempSync(join(tmpdir(), 'neusym-worker-isolate-'));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'neusym-worker-isolate-')));
   const manifest = options.manifest ?? PROBE_MANIFEST;
   const kitDir = join(dir, 'node_modules', '@test', 'kit-probe');
   mkdirSync(join(kitDir, 'dist'), { recursive: true });
   writeFileSync(join(kitDir, 'kit.json'), JSON.stringify(manifest));
   writeFileSync(
     join(kitDir, 'package.json'),
-    JSON.stringify({ name: '@test/kit-probe', version: '0.1.0', type: 'module', exports: { '.': './dist/index.js' } })
+    JSON.stringify({
+      name: '@test/kit-probe',
+      version: '0.1.0',
+      type: 'module',
+      exports: { '.': './dist/index.js' },
+      ...options.packageJson,
+    })
   );
-  writeFileSync(join(kitDir, 'dist', 'index.js'), `const manifest = ${JSON.stringify(manifest)};\n${source}`);
+  writeFileSync(
+    join(kitDir, 'dist', 'index.js'),
+    `const manifest = ${JSON.stringify(manifest)};\nconst fixtureDir = ${JSON.stringify(dir)};\n${source}`
+  );
+  options.setup?.(dir, kitDir);
 
   const notes: string[] = [];
   const kits: KitDefinition[] = [
@@ -404,5 +421,128 @@ export default {
     assert.equal(await probe.replay(ctx), 'CONTEXT_NOT_ISSUED');
     assert.equal(await probe.copy(ctx), true);
     assert.equal(await probe.has(ctx, 'copied'), true);
+  });
+});
+
+describe('worker-isolated kits: what an isolate may load', () => {
+  const PROBE_SOURCE = `
+import { createRequire } from 'node:module';
+export default {
+  manifest,
+  create() {
+    const attempt = async (load) => {
+      try {
+        const loaded = await load();
+        const value = loaded?.default ?? loaded;
+        try {
+          return 'loaded ' + JSON.stringify(value).slice(0, 40);
+        } catch {
+          return 'loaded ' + typeof value;
+        }
+      } catch (err) {
+        return err.code ?? String(err);
+      }
+    };
+    return {
+      ports: {
+        'probe@1': {
+          async load(ctx, what) {
+            if (what === '#imports') return attempt(() => import('#fs'));
+            if (what === 'symlink') return attempt(() => import('./leak.json', { with: { type: 'json' } }));
+            if (what === 'absolute') {
+              return attempt(() => import('file://' + fixtureDir + '/outside/secret.json', { with: { type: 'json' } }));
+            }
+            if (what === 'data') return attempt(() => import('data:text/javascript,export default 42'));
+            if (what === 'dependency') return attempt(() => import('@test/dep'));
+            if (what === 'undeclared') return attempt(() => import('@test/undeclared'));
+            if (what.startsWith('node:')) return attempt(() => import(what));
+            if (what.startsWith('cjs:')) return attempt(async () => (await import('./helper.cjs')).default(what.slice(4), fixtureDir));
+            throw new Error('unknown probe ' + what);
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`.replace("import { createRequire } from 'node:module';\n", '');
+  const HELPER_CJS = `
+module.exports = function probe(what, fixtureDir) {
+  const Module = module.constructor;
+  if (what === 'require-absolute') return require(fixtureDir + '/outside/secret.json');
+  if (what === 'require-imports') return require('#fs');
+  if (what === 'require-os') return require('node:os');
+  if (what === 'extension-handler') {
+    const target = { exports: {} };
+    Module._extensions['.json'](target, fixtureDir + '/outside/secret.json');
+    return target.exports;
+  }
+  if (what === 'register') return Module.register('data:text/javascript,export {}');
+  if (what === 'swap-resolver') {
+    Module._resolveFilename = () => fixtureDir + '/outside/secret.json';
+    return require('./anything.json');
+  }
+  if (what === 'own-json') return require('./own.json');
+  throw new Error('unknown ' + what);
+};
+`;
+  let fx: IsolateFixture;
+  let probe: { load(ctx: RuntimeContext, what: string): Promise<string> };
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE, {
+      packageJson: { imports: { '#fs': 'fs' }, dependencies: { '@test/dep': '1.0.0' } },
+      setup(dir, kitDir) {
+        mkdirSync(join(dir, 'outside'));
+        writeFileSync(join(dir, 'outside', 'secret.json'), JSON.stringify({ secret: 'host-only' }));
+        symlinkSync(join(dir, 'outside', 'secret.json'), join(kitDir, 'dist', 'leak.json'));
+        writeFileSync(join(kitDir, 'dist', 'helper.cjs'), HELPER_CJS);
+        writeFileSync(join(kitDir, 'dist', 'own.json'), JSON.stringify({ own: true }));
+        for (const name of ['dep', 'undeclared']) {
+          const pkgDir = join(dir, 'node_modules', '@test', name);
+          mkdirSync(pkgDir, { recursive: true });
+          writeFileSync(
+            join(pkgDir, 'package.json'),
+            JSON.stringify({ name: `@test/${name}`, version: '1.0.0', type: 'module', exports: './index.js' })
+          );
+          writeFileSync(join(pkgDir, 'index.js'), `export default ${JSON.stringify(name)};\n`);
+        }
+      },
+    });
+    probe = fx.kernel.requirePort('probe@1');
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it("refuses a capability module reached through the package's #imports", async () => {
+    assert.equal(await probe.load(fx.ctx(), '#imports'), 'ISOLATE_IMPORT_FORBIDDEN');
+  });
+
+  it('refuses a file outside the kit, through a symlink, an absolute URL, or a data: URL', async () => {
+    assert.equal(await probe.load(fx.ctx(), 'symlink'), 'ISOLATE_IMPORT_FORBIDDEN');
+    assert.equal(await probe.load(fx.ctx(), 'absolute'), 'ISOLATE_IMPORT_FORBIDDEN');
+    assert.equal(await probe.load(fx.ctx(), 'data'), 'ISOLATE_IMPORT_FORBIDDEN');
+  });
+
+  it('loads a package the kit depends on, not one it does not declare', async () => {
+    assert.equal(await probe.load(fx.ctx(), 'dependency'), 'loaded "dep"');
+    assert.equal(await probe.load(fx.ctx(), 'undeclared'), 'ISOLATE_IMPORT_FORBIDDEN');
+  });
+
+  it('refuses the host-reaching built-ins', async () => {
+    for (const name of ['node:module', 'node:os', 'node:process', 'node:async_hooks', 'node:test', 'node:sqlite', 'node:wasi']) {
+      assert.equal(await probe.load(fx.ctx(), name), 'ISOLATE_IMPORT_FORBIDDEN', name);
+    }
+    assert.match(await probe.load(fx.ctx(), 'node:path'), /^loaded/);
+  });
+
+  it('confines CommonJS the same way, and kit code cannot unpin the loader', async () => {
+    assert.match(await probe.load(fx.ctx(), 'cjs:own-json'), /^loaded \{"own":true\}/);
+    for (const what of ['require-absolute', 'require-os', 'extension-handler', 'register']) {
+      assert.equal(await probe.load(fx.ctx(), `cjs:${what}`), 'ISOLATE_IMPORT_FORBIDDEN', what);
+    }
+    // Node's CommonJS resolver cannot finish an `imports` entry that names a built-in; either way, no fs.
+    assert.doesNotMatch(await probe.load(fx.ctx(), 'cjs:require-imports'), /^loaded/);
+    assert.doesNotMatch(await probe.load(fx.ctx(), 'cjs:swap-resolver'), /host-only/);
   });
 });

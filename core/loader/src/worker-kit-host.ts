@@ -1,4 +1,6 @@
 import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { Worker, type ResourceLimits } from 'node:worker_threads';
 import {
   currentDeliveryDepth,
@@ -72,9 +74,67 @@ interface WorkerInitShape {
   readonly hasStop: boolean;
 }
 
+function readPackageJson(dir: string): { name?: unknown; dependencies?: unknown; optionalDependencies?: unknown; peerDependencies?: unknown } | undefined {
+  const file = join(dir, 'package.json');
+  if (!existsSync(file)) return undefined;
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The directory of the nearest `package.json` above `file` that names its package. */
+function namedPackageRoot(file: string): string | undefined {
+  for (let dir = dirname(file); ; dir = dirname(dir)) {
+    if (typeof readPackageJson(dir)?.name === 'string') return dir;
+    if (dirname(dir) === dir) return undefined;
+  }
+}
+
+/** Where Node's resolver finds package `name` from `fromDir`: the first `node_modules/<name>` up the tree. */
+function dependencyDir(name: string, fromDir: string): string | undefined {
+  for (let dir = fromDir; ; dir = dirname(dir)) {
+    const candidate = join(dir, 'node_modules', name);
+    if (existsSync(join(candidate, 'package.json'))) return realpathSync(candidate);
+    if (dirname(dir) === dir) return undefined;
+  }
+}
+
+/**
+ * The directories an isolated kit may load files from (real paths): its own package and, transitively,
+ * every package its `package.json` depends on (`dependencies`, `optionalDependencies`,
+ * `peerDependencies`), each found as Node's resolver finds it.
+ */
+function isolatePackageRoots(entryPath: string, kitId: string): readonly string[] {
+  const kitRoot = namedPackageRoot(realpathSync(entryPath));
+  if (kitRoot === undefined) {
+    throw new Error(`Isolated kit "${kitId}" entry "${entryPath}" is not inside a package with a named package.json.`);
+  }
+  const roots = new Set<string>();
+  const queue = [kitRoot];
+  while (queue.length > 0) {
+    const dir = queue.pop()!;
+    if (roots.has(dir)) continue;
+    roots.add(dir);
+    const pkg = readPackageJson(dir);
+    const names = new Set<string>();
+    for (const field of [pkg?.dependencies, pkg?.optionalDependencies, pkg?.peerDependencies]) {
+      if (field !== null && typeof field === 'object') for (const name of Object.keys(field)) names.add(name);
+    }
+    for (const name of names) {
+      const found = dependencyDir(name, dir);
+      if (found !== undefined) queue.push(found);
+    }
+  }
+  return [...roots];
+}
+
 /**
  * Wraps an untrusted 3rd-party kit entrypoint in a dedicated `node:worker_threads` isolate with:
- * - ESM + CJS module resolution firewall (`fs`, `net`, `http`, `child_process`, `vm` blocked),
+ * - ESM + CJS module resolution firewall (`fs`, `net`, `http`, `child_process`, `vm`, `module`, `os` and
+ *   other capability modules blocked, by name and by what a name resolves to), loading files only from
+ *   the kit's own package and the packages it depends on,
  * - stripped `process.env` and disabled `fetch`/`WebSocket` globals,
  * - V8 heap `resourceLimits`, and
  * - host-side `RuntimeContext` & Phase-1 read-only guard store enforcement (never trusting worker-echoed tenant/actor IDs).
@@ -101,6 +161,7 @@ export function createWorkerIsolatedKitDefinition(
           manifest,
           config,
           deployment: handles.deployment,
+          packageRoots: isolatePackageRoots(entryPath, manifest.id),
         },
         resourceLimits,
       });

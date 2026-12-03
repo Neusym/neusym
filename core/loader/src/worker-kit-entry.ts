@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import Module, { register } from 'node:module';
+import { sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
 import { stableJson } from '@neusym/sdk';
@@ -15,6 +16,20 @@ import type {
   StoredEvent,
   TenantCommitRequest,
 } from '@neusym/sdk';
+
+interface WorkerInitData {
+  readonly entryPath: string;
+  readonly manifest: KitManifest;
+  readonly config: Record<string, unknown>;
+  readonly deployment: RuntimeHandles['deployment'];
+  /**
+   * Real paths of the directories the kit may load files from: its own package and the packages it
+   * depends on, transitively (computed by the host before the worker starts).
+   */
+  readonly packageRoots: readonly string[];
+}
+
+const init = workerData as WorkerInitData;
 
 const FORBIDDEN_BARE_MODULES = [
   'fs',
@@ -32,6 +47,23 @@ const FORBIDDEN_BARE_MODULES = [
   'v8',
   'inspector',
   'undici',
+  // `createRequire` and `register` (loader hooks that resolve before this firewall), the host's
+  // process and system, files through SQLite and WASI preopens, and what a kit could watch or
+  // tamper with in this realm (async contexts, diagnostics channels, traces) or reach through a
+  // terminal. `test` runs test files in child processes.
+  'module',
+  'process',
+  'os',
+  'sqlite',
+  'wasi',
+  'diagnostics_channel',
+  'async_hooks',
+  'perf_hooks',
+  'trace_events',
+  'repl',
+  'readline',
+  'tty',
+  'test',
 ] as const;
 const FORBIDDEN_MODULE_ROOTS = new Set<string>(FORBIDDEN_BARE_MODULES);
 
@@ -40,36 +72,113 @@ function extractBuiltinRoot(specifier: string): string {
   return bare.split('/')[0] ?? bare;
 }
 
-// Register ESM module resolution firewall inside this Worker isolate BEFORE importing untrusted code
+function isInsidePackageRoots(path: string): boolean {
+  return init.packageRoots.some((root) => path === root || path.startsWith(root + sep));
+}
+
+function importForbidden(specifier: string, why: string): Error {
+  return Object.assign(new Error(`Worker isolate forbids loading "${specifier}": ${why}.`), {
+    code: 'ISOLATE_IMPORT_FORBIDDEN',
+  });
+}
+
+// Register ESM module resolution firewall inside this Worker isolate BEFORE importing untrusted code.
+// The specifier is checked, and so is what it resolves to: a `package.json` `imports` entry
+// (`#fs` -> `node:fs`), a symlink, or an absolute path can lead anywhere, so only an allowed built-in
+// or a file inside the kit's own package or a package it depends on loads (no `data:` code either).
 const RESOLVE_HOOK_SOURCE = `
-const BLOCKED = new Set(${JSON.stringify(FORBIDDEN_BARE_MODULES)});
+import { sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+let BLOCKED = new Set();
+let ROOTS = [];
+export function initialize(data) {
+  BLOCKED = new Set(data.blocked);
+  ROOTS = data.roots;
+}
+function refuse(specifier, why) {
+  const err = new Error('Worker isolate forbids loading "' + specifier + '": ' + why + '.');
+  err.code = 'ISOLATE_IMPORT_FORBIDDEN';
+  throw err;
+}
+function builtinRoot(name) {
+  const bare = name.startsWith('node:') ? name.slice(5) : name;
+  return bare.split('/')[0] || bare;
+}
 export async function resolve(specifier, context, nextResolve) {
-  const bare = specifier.startsWith('node:') ? specifier.slice(5) : specifier;
-  const root = bare.split('/')[0] || bare;
-  if (BLOCKED.has(root)) {
-    const err = new Error('Worker isolate forbids importing capability module "' + specifier + '".');
-    err.code = 'ISOLATE_IMPORT_FORBIDDEN';
-    throw err;
+  if (BLOCKED.has(builtinRoot(specifier))) refuse(specifier, 'it is a capability module');
+  const resolved = await nextResolve(specifier, context);
+  const url = resolved.url;
+  if (url.startsWith('node:')) {
+    if (BLOCKED.has(builtinRoot(url))) refuse(specifier, 'it resolves to the capability module ' + url);
+    return resolved;
   }
-  return nextResolve(specifier, context);
+  if (!url.startsWith('file:')) refuse(specifier, 'only files and built-in modules load in an isolate');
+  const path = fileURLToPath(url);
+  if (!ROOTS.some((root) => path === root || path.startsWith(root + sep))) {
+    refuse(specifier, 'it resolves outside the kit and the packages it depends on');
+  }
+  return resolved;
 }
 `;
-register(`data:text/javascript,${encodeURIComponent(RESOLVE_HOOK_SOURCE)}`);
+register(`data:text/javascript,${encodeURIComponent(RESOLVE_HOOK_SOURCE)}`, {
+  data: { blocked: [...FORBIDDEN_BARE_MODULES], roots: [...init.packageRoots] },
+});
 
-// Block CommonJS require() of forbidden capability modules as well
-const origLoad = (Module as unknown as { _load: (req: string, parent: unknown, isMain: boolean) => unknown })._load;
-(Module as unknown as { _load: (req: string, parent: unknown, isMain: boolean) => unknown })._load = function patchedLoad(
-  request: string,
-  parent: unknown,
-  isMain: boolean
-): unknown {
+// Block CommonJS require() of forbidden capability modules as well, by name and by what the name
+// resolves to, and confine the files CommonJS reads to the same package roots. The loader's own
+// functions are pinned, so kit code cannot swap in a resolver that answers this check one way and
+// the load another, register loader hooks of its own, or read a file through an extension handler.
+interface CjsLoader {
+  _load(request: string, parent: unknown, isMain: boolean): unknown;
+  _resolveFilename(request: string, parent: unknown, isMain: boolean): string;
+  _extensions: Record<string, (module: unknown, filename: string) => unknown>;
+  isBuiltin(name: string): boolean;
+}
+const cjs = Module as unknown as CjsLoader;
+const origLoad = cjs._load;
+const origResolveFilename = cjs._resolveFilename;
+const pin = (target: object, key: string, value: unknown): void => {
+  Object.defineProperty(target, key, { value, writable: false, configurable: false, enumerable: true });
+};
+function assertRequireAllowed(request: string, parent: unknown, isMain: boolean): void {
   if (FORBIDDEN_MODULE_ROOTS.has(extractBuiltinRoot(request))) {
     throw Object.assign(new Error(`Worker isolate forbids requiring capability module "${request}".`), {
       code: 'ISOLATE_IMPORT_FORBIDDEN',
     });
   }
+  const filename = origResolveFilename.call(Module, request, parent, isMain);
+  if (cjs.isBuiltin(filename)) {
+    if (FORBIDDEN_MODULE_ROOTS.has(extractBuiltinRoot(filename))) {
+      throw importForbidden(request, `it resolves to the capability module ${filename}`);
+    }
+    return;
+  }
+  if (!isInsidePackageRoots(filename)) {
+    throw importForbidden(request, 'it resolves outside the kit and the packages it depends on');
+  }
+}
+pin(Module, '_load', function patchedLoad(this: unknown, request: string, parent: unknown, isMain: boolean): unknown {
+  assertRequireAllowed(request, parent, isMain);
   return origLoad.call(this, request, parent, isMain);
-};
+});
+for (const key of ['_resolveFilename', '_findPath', '_nodeModulePaths', '_resolveLookupPaths']) {
+  pin(Module, key, (Module as unknown as Record<string, unknown>)[key]);
+}
+const confinedExtensions: Record<string, (module: unknown, filename: string) => unknown> = Object.create(null);
+for (const [ext, handler] of Object.entries(cjs._extensions)) {
+  confinedExtensions[ext] = (module: unknown, filename: string) => {
+    if (!isInsidePackageRoots(filename)) throw importForbidden(filename, 'it is outside the kit and the packages it depends on');
+    return handler(module, filename);
+  };
+}
+pin(Module, '_extensions', Object.freeze(confinedExtensions));
+for (const key of ['register', 'registerHooks']) {
+  if (key in Module) {
+    pin(Module, key, () => {
+      throw importForbidden('node:module', `${key}() would let kit code resolve modules before the isolate's checks`);
+    });
+  }
+}
 
 // Strip ambient environment secrets & network/process escape globals inside the isolate
 for (const key of Object.keys(process.env)) {
@@ -87,13 +196,6 @@ for (const capName of ['fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest']) {
 (process as unknown as Record<string, unknown>).binding = denyCapability('process.binding');
 (process as unknown as Record<string, unknown>).getBuiltinModule = denyCapability('process.getBuiltinModule');
 
-interface WorkerInitData {
-  readonly entryPath: string;
-  readonly manifest: KitManifest;
-  readonly config: Record<string, unknown>;
-  readonly deployment: RuntimeHandles['deployment'];
-}
-
 interface SerializedCtxMeta {
   readonly callToken: string;
   readonly tenantId: string;
@@ -110,7 +212,6 @@ interface SerializedCtxMeta {
 }
 
 const port = parentPort!;
-const init = workerData as WorkerInitData;
 
 let nextW2hId = 1;
 const pendingW2h = new Map<
