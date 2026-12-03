@@ -7,23 +7,9 @@ import {
   type SupplyChainPort,
 } from '@neusym/contract-supply-chain';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
-import { bootKernel, type DeliveryIssue, type Kernel } from '@neusym/kernel';
+import type { DeliveryIssue, Kernel } from '@neusym/kernel';
 import {
-  collectWorkspaceDomainLockFiles,
-  composePackageVerifiers,
-  createDigestLockVerifier,
-  loadDriversFromProfile,
-  loadKitDefinition,
-  loadProfileBySpec,
-  loadWorkspaceConfig,
-  loadWorkspacePackConnectors,
-  loadWorkspacePackManifests,
-  parseTrustedPublicKeys,
-  readPackageDigestLock,
-  resolveWorkspaceDomain,
-  verifyPackageDigestLockSignature,
-  verifyWorkspaceDomainLock,
-  verifyWorkspacePackPackages,
+  openWorkspaceSession,
   type ResolvedDomainSeeds,
   type SecretRefreshSettings,
   type VerifyPackageFn,
@@ -95,165 +81,79 @@ export interface ServerWorkspace {
 }
 
 /**
- * Boots a workspace directory for `@neusym/server` purely by package names via `@neusym/loader`,
- * with automatic event delivery enabled so approval decisions and webhooks settle promptly.
+ * Boots a workspace directory for `@neusym/server` purely by package names via `@neusym/loader`
+ * (`openWorkspaceSession`, the one way every host opens a workspace), with automatic event delivery
+ * enabled so approval decisions and webhooks settle promptly.
  */
 export async function openServerWorkspace(
   workspaceDir: string,
   options: OpenServerWorkspaceOptions = {}
 ): Promise<ServerWorkspace> {
-  const wsDir = resolve(workspaceDir);
-  const fallbackDirs = options.fallbackRoot ? [resolve(options.fallbackRoot)] : [];
   const env = options.env ?? process.env;
-  const lockPath = (options.packageLockPath ?? env.NEUSYM_PACKAGE_LOCK)?.trim() || undefined;
-  const parsedLock = lockPath ? readPackageDigestLock(resolve(lockPath)) : undefined;
-  const trustedKeys = options.trustedPublicKeys ?? parseTrustedPublicKeys(env.NEUSYM_TRUSTED_PUBKEYS);
-  verifyPackageDigestLockSignature(parsedLock, trustedKeys);
-  const lockVerifier = parsedLock ? createDigestLockVerifier(parsedLock) : undefined;
-  const packageVerifier = composePackageVerifiers(options.verifyPackage, lockVerifier);
-  const verifiedContracts = new Set<string>();
-
-  const ws = loadWorkspaceConfig(wsDir);
-  const profile = loadProfileBySpec(ws.profile, wsDir, fallbackDirs);
-  const kits = await Promise.all(
-    ws.kits.map((spec) =>
-      loadKitDefinition(spec, wsDir, fallbackDirs, {
-        ...(packageVerifier ? { verifyPackage: packageVerifier, verifiedContracts } : {}),
-        ...(ws.isolation ? { isolation: ws.isolation } : {}),
-      })
-    )
-  );
-  const packManifests = loadWorkspacePackManifests(wsDir, ws.packs, fallbackDirs);
-  await verifyWorkspacePackPackages(packManifests, packageVerifier);
-  const resolvedDomain = resolveWorkspaceDomain({
-    workspaceDir: wsDir,
-    workspace: ws,
-    packs: packManifests,
-    loadedKitIds: new Set(kits.map((k) => k.manifest.id)),
-  });
-  if (parsedLock) {
-    verifyWorkspaceDomainLock(
-      parsedLock,
-      wsDir,
-      collectWorkspaceDomainLockFiles(wsDir, ws, packManifests, resolvedDomain.files)
-    );
-  }
-  const mergedKitConfigs = resolvedDomain.kitConfigs;
   const clock = options.clock ?? serverSystemClock;
   const ids = options.ids ?? createServerIds();
-
-  const loaded = await loadDriversFromProfile({
-    profile,
-    level: ws.level,
-    levelPolicy: PLATFORM_LEVEL_POLICY,
-    kits: kits.map((k) => k.manifest),
-    fromDir: wsDir,
-    fallbackDirs,
-    extraPorts: ['identity'],
-    packs: packManifests,
-    ...(ws.bindingOverrides ? { bindingOverrides: ws.bindingOverrides } : {}),
-    ...(ws.observe ? { observe: ws.observe } : {}),
-    ...(packageVerifier ? { verifyPackage: packageVerifier, verifiedContracts } : {}),
-    clock,
-    ids,
-    bootstrapSecrets: env,
-    runtimeOverrides: {
-      ...options.runtimeOverrides,
-      vault: { env, ...options.runtimeOverrides?.vault },
-    },
-    ...(options.secretRefresh ? { secretRefresh: options.secretRefresh } : {}),
-  });
   const vettingTenantId =
     options.supplyChainTenantId ?? env.NEUSYM_SUPPLY_CHAIN_TENANT_ID ?? env.NEUSYM_TENANT_ID ?? 'default';
+  const seedTenants = options.seedTenants ?? [vettingTenantId];
+  const registry = options.supplyChainRegistry ?? env.NEUSYM_SUPPLY_CHAIN_REGISTRY;
 
-  let kernel: Kernel;
-  try {
-    kernel = await bootKernel({
-      level: ws.level,
-      profile,
-      kits,
-      drivers: loaded.drivers,
-      driverOrder: loaded.orderedPorts,
-      clock,
-      ids,
-      levelRules: PLATFORM_LEVEL_RULES,
-      ...(ws.grants ? { grants: ws.grants } : {}),
-      ...(Object.keys(mergedKitConfigs).length > 0 ? { kitConfigs: mergedKitConfigs } : {}),
-      ...(ws.observe ? { observe: ws.observe } : {}),
-      ...(ws.resilience ? { resilience: ws.resilience } : {}),
-      migrationTenants: options.seedTenants ?? [vettingTenantId],
+  // The session checks the digest lock and its signature, loads the kits, packs and drivers, boots the
+  // kernel (closing the drivers if that fails), and loads the packs' connectors; `prepare` registers
+  // their tools and seeds the seed tenants. A failure after boot closes the session as `close()` does.
+  const session = await openWorkspaceSession<ToolDefinition>({
+    workspaceDir,
+    ...(options.fallbackRoot ? { fallbackDirs: [resolve(options.fallbackRoot)] } : {}),
+    levelPolicy: PLATFORM_LEVEL_POLICY,
+    levelRules: PLATFORM_LEVEL_RULES,
+    clock,
+    ids,
+    env,
+    ...(options.verifyPackage ? { verifyPackage: options.verifyPackage } : {}),
+    ...(options.packageLockPath !== undefined ? { packageLockPath: options.packageLockPath } : {}),
+    ...(options.trustedPublicKeys ? { trustedPublicKeys: options.trustedPublicKeys } : {}),
+    extraPorts: ['identity'],
+    ...(options.runtimeOverrides ? { runtimeOverrides: options.runtimeOverrides } : {}),
+    ...(options.secretRefresh ? { secretRefresh: options.secretRefresh } : {}),
+    kernel: {
+      migrationTenants: seedTenants,
       eventDelivery: 'auto',
       ...(options.onDeliveryIssue ? { onDeliveryIssue: options.onDeliveryIssue } : {}),
-    });
-  } catch (err) {
-    await loaded.stop().catch(() => undefined);
-    throw err;
-  }
-
-  /**
-   * Ends the secret refresher (it hands new secrets to the drivers), then stops the kernel: its own
-   * parts (delivery, kits) with the drivers still open, then the drivers, once each, in reverse
-   * dependency order. The kernel owns the drivers from boot on, so `loaded.stop()`, which would close
-   * them a second time, is only for a failed boot.
-   */
-  const close = async (): Promise<void> => {
-    await loaded.stopSecretRefresh();
-    await kernel.stop();
-  };
-
-  try {
-    const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
-    const supplyChain = kernel.getPort<SupplyChainPort>(SUPPLY_CHAIN_PORT);
-    const registry = options.supplyChainRegistry ?? env.NEUSYM_SUPPLY_CHAIN_REGISTRY;
-    const supplyChainVerifier: VerifyPackageFn | undefined = supplyChain
-      ? supplyChainInstallCheck(
-          supplyChain,
-          () => kernel.createContext({ tenantId: vettingTenantId, actorId: 'loader' }),
-          registry
-        )
-      : undefined;
-    const connectorVerifier = composePackageVerifiers(options.verifyPackage, lockVerifier, supplyChainVerifier);
-    const dynamicOverrides = options.createConnectorRuntimes?.(kernel);
-    const mergedConnectorOverrides: Record<string, Readonly<Record<string, unknown>>> = {};
-    for (const [id, vals] of Object.entries(options.connectorRuntimeOverrides ?? {})) {
-      mergedConnectorOverrides[id] = { ...vals };
-    }
-    for (const [id, vals] of Object.entries(dynamicOverrides ?? {})) {
-      mergedConnectorOverrides[id] = { ...(mergedConnectorOverrides[id] ?? {}), ...vals };
-    }
-    const packTools = await loadWorkspacePackConnectors<ToolDefinition>({
-      workspaceDir: wsDir,
-      level: kernel.plan.level,
-      portProviders: kernel.plan.portProviders,
-      packs: ws.packs,
-      connectorConfigs: ws.connectorConfigs,
-      fallbackDirs,
-      ...(Object.keys(mergedConnectorOverrides).length > 0
-        ? { connectorRuntimeOverrides: mergedConnectorOverrides }
-        : {}),
-      ...(connectorVerifier ? { verifyPackage: connectorVerifier } : {}),
-    });
-    if (tools) {
-      for (const tool of packTools) {
-        tools.registerTool(tool);
+    },
+    // supply-chain@1, when loaded, vets each pack connector before it is imported, as
+    // actor `loader` of the vetting tenant.
+    connectorVerifier: (kernel) => {
+      const supplyChain = kernel.getPort<SupplyChainPort>(SUPPLY_CHAIN_PORT);
+      return supplyChain
+        ? supplyChainInstallCheck(
+            supplyChain,
+            () => kernel.createContext({ tenantId: vettingTenantId, actorId: 'loader' }),
+            registry
+          )
+        : undefined;
+    },
+    ...(options.connectorRuntimeOverrides ? { connectorRuntimeOverrides: options.connectorRuntimeOverrides } : {}),
+    ...(options.createConnectorRuntimes ? { createConnectorRuntimes: options.createConnectorRuntimes } : {}),
+    prepare: async ({ kernel, connectorItems, seeds }) => {
+      const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
+      if (tools) {
+        for (const tool of connectorItems) {
+          tools.registerTool(tool);
+        }
       }
-    }
-    if (hasDomainSeeds(resolvedDomain.seeds)) {
-      const targetTenants = options.seedTenants ?? [vettingTenantId];
-      for (const tenantId of targetTenants) {
-        const seedCtx = kernel.createContext({ tenantId, actorId: 'loader' });
-        await applyDomainSeeds(kernel, seedCtx, resolvedDomain.seeds);
+      if (hasDomainSeeds(seeds)) {
+        for (const tenantId of seedTenants) {
+          const seedCtx = kernel.createContext({ tenantId, actorId: 'loader' });
+          await applyDomainSeeds(kernel, seedCtx, seeds);
+        }
       }
-    }
-  } catch (err) {
-    await close().catch(() => undefined);
-    throw err;
-  }
+    },
+  });
+  const { kernel, workspace: ws, profile } = session;
 
   const identityDriver = ws.bindingOverrides?.identity?.driver ?? profile.bindings.identity?.driver;
   const roleNames = (value: unknown): string[] =>
     Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v !== '*') : [];
-  const kitConfigs = mergedKitConfigs as Readonly<Record<string, Readonly<Record<string, unknown>> | undefined>>;
+  const kitConfigs = session.kitConfigs as Readonly<Record<string, Readonly<Record<string, unknown>> | undefined>>;
   const queueRoles = [
     ...new Set([...roleNames(kitConfigs['worker-pool']?.allowedRoles), ...roleNames(kitConfigs.tasks?.allowedCreateRoles)]),
   ];
@@ -264,14 +164,16 @@ export async function openServerWorkspace(
     clock,
     ids,
     queueRoles,
-    seeds: resolvedDomain.seeds,
+    seeds: session.seeds,
     applyDomainSeeds: async (tenantId: string) => {
       const seedCtx = kernel.createContext({ tenantId, actorId: 'loader' });
-      return applyDomainSeeds(kernel, seedCtx, resolvedDomain.seeds);
+      return applyDomainSeeds(kernel, seedCtx, session.seeds);
     },
     ...(identityDriver !== undefined ? { identityDriver } : {}),
+    // The session's close ends the secret refresher, then stops the kernel: its own parts (delivery,
+    // kits) with the drivers still open, then the drivers, once each, in reverse dependency order.
     // Without the refresher stopped, every closed workspace (each generation a reload retires, too)
     // kept renewing its drivers' vault leases on its timers, against drivers already closed.
-    close,
+    close: session.close,
   };
 }
