@@ -35,11 +35,9 @@ import {
 import {
   CODE_SESSION_NOT_FOUND,
   RUNNER_PORT,
-  validateSessionArchive,
   type RunnerArchiveEntry,
   type RunnerDriver,
   type RunnerOpenSessionRequest,
-  type RunnerSessionArchive,
   type RunnerSessionHandle,
 } from '@neusym/contract-runner';
 import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
@@ -63,6 +61,7 @@ import {
   type KitDriverPort,
   type RuntimeContext,
 } from '@neusym/sdk';
+import { loadPreApplyArchives } from './archives.js';
 import { addUsage, snapshot, type CliRun } from './cli-run.js';
 import {
   ARCHIVE_CONTENT_TYPE,
@@ -71,7 +70,6 @@ import {
   CLI_OBSERVATION_TOOL,
   CLI_RUN_SPAN,
   CLI_TOOL_CALL_SPAN,
-  CODE_ARCHIVE_ARTIFACT_NOT_FOUND,
   CODE_CLI_LEASE_INVALID,
   CODE_CLI_LEASE_REQUIRED,
   CODE_CLI_LEASE_SCOPE_VIOLATION,
@@ -247,53 +245,9 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     });
   }
 
-  const preApplyArchiveIds: readonly string[] =
-    sessionSource.applyArchiveArtifactId !== undefined
-      ? [sessionSource.applyArchiveArtifactId]
-      : (sessionSource.applyArchiveArtifactIds ?? []);
-  const preApplyArchives: RunnerSessionArchive[] = [];
-  const preAppliedEntries = new Map<string, RunnerArchiveEntry>();
-  const preAppliedMayBeAbsent = new Set<string>();
-  for (const archiveArtifactId of preApplyArchiveIds) {
-    const loaded = await artifacts.getArtifactContent(ctx, archiveArtifactId);
-    if (!loaded) {
-      return tasks.transitionTask(ctx, task.id, 'failed', {
-        haltCode: CODE_ARCHIVE_ARTIFACT_NOT_FOUND,
-        haltReason: `Archive artifact "${archiveArtifactId}" was not found.`,
-      });
-    }
-    const mime = loaded.artifact.contentType.split(';', 1)[0]!.trim().toLowerCase();
-    if (mime !== ARCHIVE_CONTENT_TYPE) {
-      return tasks.transitionTask(ctx, task.id, 'failed', {
-        haltCode: CODE_INVALID_ARCHIVE_ARTIFACT,
-        haltReason: `Artifact "${archiveArtifactId}" has contentType "${loaded.artifact.contentType}", expected "${ARCHIVE_CONTENT_TYPE}".`,
-      });
-    }
-    const rawText =
-      loaded.text !== undefined
-        ? loaded.text
-        : new TextDecoder('utf-8', { fatal: false }).decode(loaded.content);
-    let parsedArchive: RunnerSessionArchive;
-    try {
-      parsedArchive = JSON.parse(rawText) as RunnerSessionArchive;
-      validateSessionArchive(parsedArchive);
-    } catch (err) {
-      return tasks.transitionTask(ctx, task.id, 'failed', {
-        haltCode: CODE_INVALID_ARCHIVE_ARTIFACT,
-        haltReason: `Artifact "${archiveArtifactId}" is not a valid RunnerSessionArchive: ${err instanceof Error ? err.message : String(err)}`,
-      });
-    }
-    preApplyArchives.push(parsedArchive);
-    for (const entry of parsedArchive.entries) {
-      const prev = preAppliedEntries.get(entry.path);
-      if (prev !== undefined && prev.kind !== 'deleted' && entry.kind === 'deleted') {
-        preAppliedMayBeAbsent.add(entry.path);
-      } else {
-        preAppliedMayBeAbsent.delete(entry.path);
-      }
-      preAppliedEntries.set(entry.path, entry);
-    }
-  }
+  const loadedArchives = await loadPreApplyArchives(cliRun, artifacts, sessionSource);
+  if ('refused' in loadedArchives) return loadedArchives.refused;
+  const { preApplyArchives, preAppliedEntries, preAppliedMayBeAbsent } = loadedArchives;
 
   // 4.5. Acquire blackboard path lease (when configured or supplied in procedureInput.lease)
   const effectiveLeaseTtlMs = leaseSpec !== undefined ? (leaseSpec.ttlMs ?? leaseTtlMs) : undefined;
