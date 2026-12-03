@@ -90,7 +90,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     const crmProducerToken = 'prod_crm_secret';
 
     const intake = ws.kernel.requirePort<IntakePort>(INTAKE_PORT);
-    intake.registerTrustedProducer('crm', crmProducerToken);
+    await intake.registerTrustedProducer(ws.kernel.createContext({ tenantId: 'tenant-a' }), 'crm', crmProducerToken);
 
     const srv = createOperatorServer({
       kernel: ws.kernel,
@@ -890,7 +890,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     assert.ok(ws.kernel.getPort<IdentityDriver>(IDENTITY_PORT), 'expected openServerWorkspace to load identity@1');
 
     const intake = ws.kernel.requirePort<IntakePort>(INTAKE_PORT);
-    intake.registerTrustedProducer('stripe', 'prod_stripe');
+    await intake.registerTrustedProducer(ws.kernel.createContext({ tenantId: 'tenant-id' }), 'stripe', 'prod_stripe');
 
     const srv = createOperatorServer({
       kernel: ws.kernel,
@@ -1318,7 +1318,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       }),
       'tenant-a'
     );
-    assert.equal(registerWebhookProducers(ws.kernel, webhooks), 1);
+    assert.equal(await registerWebhookProducers(ws.kernel, webhooks), 1);
 
     const srv = createOperatorServer({
       kernel: ws.kernel,
@@ -1681,7 +1681,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       clock: fakeClock,
       runtimeOverrides: { model: { turns: [{ text: 'ok' }] }, vault: { env: {} } },
     });
-    assert.equal(registerWebhookProducers(ws.kernel, parsed), 1);
+    assert.equal(await registerWebhookProducers(ws.kernel, parsed), 1);
     const srv = createOperatorServer({ kernel: ws.kernel, clock: fakeClock, webhooks: parsed });
     try {
       const { url } = await srv.listen(0, '127.0.0.1');

@@ -254,9 +254,15 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
   let cliProducerToken: string | undefined;
   try {
     const intake = kernel.getPort<IntakePort>(INTAKE_PORT);
-    if (intake) {
+    // The registration is kept in the tenant's store, which a session that skips its migrations
+    // must not write: such a session registers when it first admits a task, if ever.
+    if (intake && !options.skipBootMigrations) {
       cliProducerToken = `cli-${ids.next('token')}`;
-      intake.registerTrustedProducer('cli', cliProducerToken);
+      await intake.registerTrustedProducer(
+        kernel.createContext({ tenantId: options.tenantId ?? 'default', actorId: 'cli' }),
+        'cli',
+        cliProducerToken
+      );
     }
     const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
     const supplyChain = kernel.getPort<SupplyChainPort>(SUPPLY_CHAIN_PORT);

@@ -66,11 +66,16 @@ async function bootLearningWorkspace(opts: { turns?: ScriptedTurn[]; kitConfigs?
     grants: { systemStore: ['tenancy'] },
   });
   const intake = harness.kernel.requirePort<IntakePort>(INTAKE_PORT);
-  intake.registerTrustedProducer(PRODUCER.id, PRODUCER.token);
+  /** The tenants the producer is registered in (a registration authenticates it in one tenant). */
+  const registeredIn = new Set<string>();
   const tasks = harness.kernel.requirePort<TasksPort>(TASKS_PORT);
 
   /** Admits a prompt as the CLI producer, runs it, delivers its events, and returns task and run. */
   const runPrompt = async (ctx: RuntimeContext, prompt: string, eventId: string) => {
+    if (!registeredIn.has(ctx.tenantId)) {
+      await intake.registerTrustedProducer(ctx, PRODUCER.id, PRODUCER.token);
+      registeredIn.add(ctx.tenantId);
+    }
     const admitted = await intake.admit(ctx, {
       source: PRODUCER.id,
       producerToken: PRODUCER.token,

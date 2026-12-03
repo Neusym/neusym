@@ -101,12 +101,22 @@ export interface TaskProducer {
   /** The intake source: `cli`, or one per tenant and actor on a server (`api:<tenant>:<actor>`). */
   readonly source: string;
   /**
-   * The source's token as `intake` holds it, registered on that intake first when it does not hold
-   * it yet (a reload boots a new kernel whose intake holds none). Awaited, so a registration that is
-   * persisted has landed before the token is presented. `createTrustedProducerTokens` makes these.
+   * The source's token in `ctx`'s tenant, registered there first (`registerTrustedProducer` with
+   * `ctx`, which binds its tenant) when this process has not registered it on `intake` yet (a reload
+   * boots a new kernel whose intake this process registered nothing on). Awaited, so the persisted
+   * registration has landed before the token is presented. `createTrustedProducerTokens` makes these.
    */
-  token(intake: IntakePort): string | Promise<string>;
+  token(intake: IntakePort, ctx: RuntimeContext): string | Promise<string>;
+  /**
+   * Told when intake did not authenticate the token `token` gave (`UNKNOWN_PRODUCER`,
+   * `SPOOFED_PRODUCER`): the next `token` call registers it again. Present, `admitOrCreateTask`
+   * then asks for the token and admits once more.
+   */
+  forget?(intake: IntakePort, ctx: RuntimeContext): void;
 }
+
+/** Codes by which intake says it did not authenticate the producer's token. */
+const PRODUCER_NOT_AUTHENTICATED: ReadonlySet<string> = new Set(['UNKNOWN_PRODUCER', 'SPOOFED_PRODUCER']);
 
 export interface AdmitOrCreateTaskOptions {
   /** Used only while `intake@1` is bound. */
@@ -161,14 +171,24 @@ export async function admitOrCreateTask(
 
   const uncarried = INTAKE_UNCARRIED_TASK_FIELDS.filter((field) => request[field] !== undefined);
   if (uncarried.length > 0) throw new TaskFieldNotAdmissibleError(uncarried);
-  const producerToken = await options.producer.token(intake);
-  const decision = await intake.admit(ctx, {
-    ...pickDefined(request, INTAKE_CARRIED_TASK_FIELDS),
-    source: options.producer.source,
-    producerToken,
-    eventId: options.eventId ?? options.ids.next('task-request'),
-    declaredTenantId: ctx.tenantId,
-  });
+  const { producer } = options;
+  const eventId = options.eventId ?? options.ids.next('task-request');
+  const admit = async (): Promise<IntakeDecision> =>
+    intake.admit(ctx, {
+      ...pickDefined(request, INTAKE_CARRIED_TASK_FIELDS),
+      source: producer.source,
+      producerToken: await producer.token(intake, ctx),
+      eventId,
+      declaredTenantId: ctx.tenantId,
+    });
+  let decision = await admit();
+  // Intake no longer knows the token this process registered (its live set moved past it, and the
+  // intake no longer remembers its own): register it again and ask once more. A refused trigger
+  // claimed nothing, so the second admission is the request's first.
+  if (decision.code !== undefined && PRODUCER_NOT_AUTHENTICATED.has(decision.code) && producer.forget) {
+    producer.forget(intake, ctx);
+    decision = await admit();
+  }
   if ((decision.status !== 'accepted' && decision.status !== 'deduplicated') || decision.taskId === undefined) {
     throw new TaskAdmissionRejectedError(decision);
   }

@@ -5,6 +5,9 @@
   "hasContractSuite": true,
   "description": "Trigger admission, delivery deduplication, and business-intent correlation.",
   "capabilities": [],
+  "hostMembers": [
+    "registerTrustedProducer"
+  ],
   "points": [
     {
       "point": "trigger.admit",

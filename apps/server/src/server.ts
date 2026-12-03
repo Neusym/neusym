@@ -5214,7 +5214,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             apiProducersRegistered.set(intake, registered);
           }
           if (registered.get(source) !== tok) {
-            intake.registerTrustedProducer(source, tok, { tenantIds: [principal.tenantId] });
+            await intake.registerTrustedProducer(makeContext(principal, req), source, tok);
           }
           touchBounded(registered, source, tok, MAX_API_PRODUCER_TOKENS);
           producerToken = tok;

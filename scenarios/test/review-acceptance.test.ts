@@ -130,8 +130,12 @@ async function bootReviewWorkspace(opts: {
 
   const intake = harness.kernel.getPort<IntakePort>(INTAKE_PORT);
   if (intake) {
-    for (const [producerId, token] of Object.entries(PRODUCER_TOKENS)) {
-      intake.registerTrustedProducer(producerId, token);
+    // A registration authenticates a producer in one tenant: the test producers send to these.
+    for (const tenantId of ['t1', 't2', 'tenant-a', 'tenant-b']) {
+      const ctx = harness.kernel.createContext({ tenantId });
+      for (const [producerId, token] of Object.entries(PRODUCER_TOKENS)) {
+        await intake.registerTrustedProducer(ctx, producerId, token);
+      }
     }
   }
 
@@ -224,8 +228,8 @@ describe('Level `review` (M1): 9 acceptance scenarios (v5)', () => {
 
   it('v5-13: event from spoofed producer or wrong tenant is rejected', async () => {
     const ws = await bootReviewWorkspace();
-    ws.intake.registerTrustedProducer('trusted-hook', 'valid-hmac-token');
     const ctx = ws.kernel.createContext({ tenantId: 'tenant-a' });
+    await ws.intake.registerTrustedProducer(ctx, 'trusted-hook', 'valid-hmac-token');
 
     const spoofed = await ws.intake.admit(ctx, {
       source: 'trusted-hook',
@@ -1262,9 +1266,9 @@ describe('Plug-in / Plug-out proofs: kernel level sockets, unplug (data preserve
     for (const tool of await connector.create({})) tools.registerTool(tool);
 
     const intake = kernel.requirePort<IntakePort>(INTAKE_PORT);
-    intake.registerTrustedProducer('cli', 'tok');
     const tasks = kernel.requirePort<TasksPort>(TASKS_PORT);
     const ctx = kernel.createContext({ tenantId: 't1' });
+    await intake.registerTrustedProducer(ctx, 'cli', 'tok');
 
     const admitted = await intake.admit(ctx, {
       source: 'cli',
