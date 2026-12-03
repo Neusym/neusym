@@ -28,13 +28,12 @@ import {
   RUNNER_RELAY_SOCKET_TARGET,
   type RunnerExecResult,
 } from '@neusym/contract-runner';
-import { applySessionArchiveToDir } from '@neusym/lib-runner-sessions';
+import { applySessionArchiveToDir, type RelaySocketCloseContext } from '@neusym/lib-runner-sessions';
 import {
   buildDockerRunArgs,
   createDockerRunnerDriver,
   selectSessionContainersUpToEpoch,
   stopDockerSessionContainers,
-  type RelaySocketCloseContext,
 } from '../src/index.js';
 import { DOCKER_PROBE_TIMEOUT_MS, withLoadTolerantTimeouts } from './load-tolerant.js';
 

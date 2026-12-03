@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { buildRunnerContractCases, buildRunnerSessionContractCases, CODE_FENCE_STALE } from '@neusym/contract-runner';
-import { applySessionArchiveToDir } from '@neusym/driver-runner-docker';
+import { applySessionArchiveToDir } from '@neusym/lib-runner-sessions';
 import { createProcessRunnerDriver } from '../src/index.js';
 
 describe('@neusym/driver-runner-process (runner@1 contract)', () => {
