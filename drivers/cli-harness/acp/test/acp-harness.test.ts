@@ -177,6 +177,46 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
     }
   });
 
+  it('sends a prompt far past the stdin pipe high-water mark (backpressure is not a failed write)', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-big-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({
+        testOnly: true,
+        sessionRootDir: join(tmpRoot, 'sessions'),
+        allowedMountRoots: [tmpRoot],
+      });
+      try {
+        const driver = createAcpCliHarness({
+          runner,
+          adapters: { big: { command: process.execPath, args: [MOCK_AGENT_PATH] } },
+        });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-big', claimEpoch: 1, baseDir });
+        // 512 KiB: a single stdin write this large returns false from the pipe.
+        const prompt = 'p'.repeat(512 * 1024);
+        const instructions = 'Large prompt.';
+        const res = await driver.run({
+          tenantId: 't1',
+          adapter: 'big',
+          sessionId: ses.sessionId,
+          claimEpoch: 1,
+          prompt,
+          instructions,
+          instructionsSha256: sha256Hex(instructions),
+          timeoutMs: 15_000,
+        });
+        assert.equal(res.status, 'ok', res.output ?? '');
+        assert.ok(res.output?.includes(`promptChars=${prompt.length}`), res.output ?? '');
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   it('enforces session/request_permission policies (rejects path traversal and enforces read-only)', async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-perm-'));
     try {
