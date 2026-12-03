@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkSourceFile, parseForbiddenGlobals } from './source-scan.mjs';
-import { checkKitLayout } from './kit-layout.mjs';
+import { checkFileLines, checkKitLayout } from './kit-layout.mjs';
 import { portMethodsWithoutContext } from './port-methods.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -891,6 +891,23 @@ for (const info of kitMap.values()) {
     code: readFileSync(full, 'utf8'),
   }));
   for (const msg of checkKitLayout(files, boundaryRules.kitLayout)) fail(msg);
+}
+
+// -------------------------------------------------------------------------
+// GATE 4c: File-length ceiling for core/* and apps/* (rules.json `sourceLayout`)
+// -------------------------------------------------------------------------
+{
+  const { sourceLayout } = boundaryRules;
+  const covered = (rel) =>
+    sourceLayout.packages.some((pattern) => (pattern.endsWith('/*') ? rel.startsWith(pattern.slice(0, -1)) && !rel.slice(pattern.length - 1).includes('/') : rel === pattern));
+  const files = [];
+  for (const [, { rel }] of allPackages) {
+    if (!covered(rel)) continue;
+    for (const full of walkCodeFiles(join(ROOT, rel, 'src'))) {
+      files.push({ rel: relative(ROOT, full).split(sep).join('/'), code: readFileSync(full, 'utf8') });
+    }
+  }
+  for (const msg of checkFileLines(files, sourceLayout)) fail(msg);
 }
 
 // -------------------------------------------------------------------------
