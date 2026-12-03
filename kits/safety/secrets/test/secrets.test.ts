@@ -475,6 +475,56 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     }
   });
 
+  it('a ref registered on another process is warmed and blocked here at once, not when warmCacheTtlMs ends', async () => {
+    const FIRST = 'sk-first-ref-value-1';
+    const PEER = 'sk-peer-ref-value-2';
+    const env = { vault: { env: { FIRST_KEY: FIRST, PEER_KEY: PEER } } };
+    const procA = await bootKitInIsolation(secretsKit, { driverDefinitions: drivers(), runtimeOverrides: env });
+    const sharedStore = procA.store;
+    const procB = await bootKitInIsolation(secretsKit, {
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', { ...memoryStoreDriver, create: () => sharedStore }],
+        ['bus', inprocBusDriver],
+        ['vault', envVaultDriver],
+      ]),
+      runtimeOverrides: env,
+      // A long cache: only the refs epoch can tell process B that its warm-up is out of date.
+      kitConfig: { warmCacheTtlMs: 3_600_000 },
+    });
+    try {
+      const secretsA = procA.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+      const secretsB = procB.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+      const ctxA = procA.kernel.createContext({ tenantId: 't1' });
+      const ctxB = procB.kernel.createContext({ tenantId: 't1' });
+      await secretsA.registerRef(ctxA, { id: 'first', target: 'first', vaultKey: 'FIRST_KEY' });
+      await secretsB.warmTenant!(ctxB);
+      assert.equal((await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, { text: 'clean' })).decision, 'allow');
+
+      // Process A registers another static ref; no time passes on process B.
+      await secretsA.registerRef(ctxA, { id: 'peer', target: 'peer', vaultKey: 'PEER_KEY' });
+      const stale = await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, { text: `peer=${PEER}` });
+      assert.equal(stale.decision, 'deny');
+      assert.equal(stale.code, 'SECRETS_NOT_WARMED', 'a release on a process that missed the new ref fails closed');
+
+      // The next warm-up (as tasks runs before release) catches up instead of serving its cache.
+      await secretsB.warmTenant!(ctxB);
+      assert.equal((await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, { text: `peer=${PEER}` })).code, 'SECRET_LEAK_BLOCKED');
+      assert.equal((await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, { text: 'clean' })).decision, 'allow');
+      const filtered = await procB.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctxB, {}, [
+        { id: 'i1', source: 'tool:x', tenantId: 't1', kind: 'tool_output', content: `token=${PEER}` },
+      ]);
+      assert.equal(filtered[0]?.content, 'token=[REDACTED]');
+
+      // Another tenant's refs never make t1's cache stale.
+      const otherA = procA.kernel.createContext({ tenantId: 't2' });
+      await secretsA.registerRef(otherA, { id: 'other', target: 'other', vaultKey: 'FIRST_KEY' });
+      assert.equal((await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, { text: 'clean' })).decision, 'allow');
+    } finally {
+      await procB.stop();
+      await procA.stop();
+    }
+  });
+
   it('redacts and blocks unleased high-confidence secret patterns and custom redactPatterns', async () => {
     // The fake key, provider key and token are assembled at runtime so the source never holds a literal
     // that repository secret scanners (GitHub push protection, gitleaks) report as a leaked credential.

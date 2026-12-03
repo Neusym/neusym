@@ -15,6 +15,7 @@ import {
   type KitDefinition,
   type KitDriverPort,
   type KitManifest,
+  type ReadOnlyTenantStoreView,
   type RuntimeContext,
 } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
@@ -24,6 +25,14 @@ export const SECRETS_KIT: KitManifest = kitJson as KitManifest;
 
 /** A ref as stored: with its tenant, so a tenant's refs can be listed to lease again after a restart. */
 type StoredCredentialRef = CredentialRef & { readonly tenantId?: string };
+
+/**
+ * One document per tenant, written in the same commit as every `registerRef`. Its store version is
+ * the tenant's refs epoch: a process whose warm-up read an older epoch has not seen a ref another
+ * process registered since, and its warm cache is stale whatever `warmCacheTtlMs` says.
+ */
+const REFS_META_COLLECTION = 'credential_refs_meta';
+const REFS_META_ID = 'refs';
 
 /**
  * High-confidence secret format detectors that apply identically across every tenant (zero
@@ -152,20 +161,30 @@ export const secretsKit: KitDefinition = {
      * with its lease anyway. A failed warm-up fails the step (it is tried again next time), since
      * the filter cannot redact what it does not know.
      */
-    const warmed = new Map<string, { promise: Promise<void>; settledAtMs?: number }>();
-    const isWarmAndFresh = (tenantId: string, nowMs: number): boolean => {
+    const warmed = new Map<string, { promise: Promise<void>; settledAtMs?: number; refsEpoch: number }>();
+    /**
+     * The tenant's refs epoch (see `REFS_META_COLLECTION`): one point read, so a ref registered on
+     * another process is seen on the next warm-up or release check here, not when the cache expires.
+     */
+    const refsEpochOf = async (store: ReadOnlyTenantStoreView): Promise<number> =>
+      (await store.get(REFS_META_COLLECTION, REFS_META_ID))?.version ?? 0;
+    const isWarmAndFresh = (tenantId: string, nowMs: number, refsEpoch: number): boolean => {
       const existing = warmed.get(tenantId);
       if (!existing || existing.settledAtMs === undefined) return false;
+      if (existing.refsEpoch < refsEpoch) return false;
       if (warmCacheTtlMs === 0) return false;
       return nowMs - existing.settledAtMs < warmCacheTtlMs;
     };
 
-    const warmTenant = (ctx: RuntimeContext): Promise<void> => {
+    const warmTenant = async (ctx: RuntimeContext): Promise<void> => {
       const store = handles.storeFor(ctx);
       const tenantId = store.tenantId;
+      // Read before the refs, so the refs the warm-up lists include every one up to this epoch.
+      const refsEpoch = await refsEpochOf(store);
       const nowMs = ctx.nowMs();
+      // Checked after the read: of two calls racing here, the second finds the first one's warm-up.
       const existing = warmed.get(tenantId);
-      if (existing) {
+      if (existing && existing.refsEpoch >= refsEpoch) {
         if (existing.settledAtMs === undefined) {
           return existing.promise;
         }
@@ -173,8 +192,9 @@ export const secretsKit: KitDefinition = {
           return existing.promise;
         }
       }
-      const entry: { promise: Promise<void>; settledAtMs?: number } = {
+      const entry: { promise: Promise<void>; settledAtMs?: number; refsEpoch: number } = {
         promise: Promise.resolve(),
+        refsEpoch,
       };
       entry.promise = (async () => {
         const docs = await store.query<StoredCredentialRef>('credential_refs', { index: 'by_tenant', values: [tenantId] });
@@ -310,6 +330,9 @@ export const secretsKit: KitDefinition = {
               id: ref.id,
               data: { ...ref, tenantId: ctx.tenantId } satisfies StoredCredentialRef as unknown as Record<string, unknown>,
             },
+            // Moves the tenant's refs epoch in the same commit, so every other process sharing the
+            // store knows its warm cache is missing this ref (a put always bumps the version).
+            { kind: 'put', collection: REFS_META_COLLECTION, id: REFS_META_ID, data: { lastRefId: ref.id } },
           ],
         });
         // Invalidate local warm cache so subsequent checks pick up the new static ref immediately.
@@ -382,7 +405,10 @@ export const secretsKit: KitDefinition = {
           // Guard Phase 1 is read-only (vault.lease is forbidden here). If this tenant has static
           // credential refs and this process has not warmed (or its warm cache expired), fail
           // closed instead of letting unknown static secrets pass through unblocked.
-          if (!isWarmAndFresh(ctx.tenantId, ctx.nowMs())) {
+          // A ref registered on another process since this one warmed up makes the cache stale too:
+          // the epoch read costs one point read per release, and `warmTenant` (which `tasks` calls
+          // just before release) has already caught up, so only a ref registered in between denies.
+          if (!isWarmAndFresh(ctx.tenantId, ctx.nowMs(), await refsEpochOf(store))) {
             const docs = await store.query<StoredCredentialRef>('credential_refs', {
               index: 'by_tenant',
               values: [ctx.tenantId],
