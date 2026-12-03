@@ -51,6 +51,8 @@ import {
 } from '@neusym/contract-runner';
 import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
+  CODE_COMPLETION_DENIED,
+  CODE_OUTPUT_SCHEMA_INVALID,
   TASK_PROMPT_CONTEXT_KIND,
   TASK_PROMPT_ITEM_ID_PREFIX,
   TASKS_PORT,
@@ -1032,7 +1034,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       const structured = task.outputSchema !== undefined ? structuredOutputOf(runResult.output) : undefined;
       if (task.outputSchema !== undefined && structured === undefined) {
         return tasks.transitionTask(ctx, task.id, 'failed', {
-          haltCode: 'OUTPUT_SCHEMA_INVALID',
+          haltCode: CODE_OUTPUT_SCHEMA_INVALID,
           haltReason: "The agent's final reply held no JSON value for the task outputSchema.",
         });
       }
@@ -1050,7 +1052,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
         return completion.task;
       }
       return tasks.transitionTask(ctx, task.id, 'failed', {
-        haltCode: completion.code ?? 'COMPLETION_DENIED',
+        haltCode: completion.code ?? CODE_COMPLETION_DENIED,
         haltReason: completion.reason ?? 'Completion was refused.',
       });
     }

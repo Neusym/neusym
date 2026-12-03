@@ -18,6 +18,7 @@ import {
 } from '@neusym/contract-operations';
 import { REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
+  CODE_COMPLETION_DENIED,
   TASKS_CONTRACT,
   TASKS_PORT,
   TERMINAL_TASK_STATUSES,
@@ -215,7 +216,7 @@ export const procedureExecutorKit: KitDefinition = {
           return completion.task;
         }
         return tasks.transitionTask(ctx, task.id, 'failed', {
-          haltCode: completion.code ?? 'COMPLETION_DENIED',
+          haltCode: completion.code ?? CODE_COMPLETION_DENIED,
           haltReason: completion.reason ?? 'Completion was refused.',
         });
       };

@@ -1,6 +1,7 @@
 import { EXECUTOR_PORT, type ExecutorPort } from '@neusym/contract-executor';
 import {
   CODE_EVAL_TRIAL_LEVEL_DENIED,
+  CODE_TASK_NOT_FOUND,
   EVENT_TASK_CHANGED,
   TERMINAL_TASK_STATUSES,
   type RunRecord,
@@ -32,7 +33,7 @@ export const executeRun = async (runtime: TasksRuntime, ctx: RuntimeContext, tas
   }
   const store = handles.storeFor(ctx);
   const taskDoc = await store.get<TaskRecord>('tasks', taskId);
-  if (!taskDoc) throw Object.assign(new Error(`Task "${taskId}" not found.`), { code: 'TASK_NOT_FOUND' });
+  if (!taskDoc) throw Object.assign(new Error(`Task "${taskId}" not found.`), { code: CODE_TASK_NOT_FOUND });
   const task = taskDoc.data;
 
   // Finished, parked on a signal, or reconciling: only its signal wakes a waiting task, and a

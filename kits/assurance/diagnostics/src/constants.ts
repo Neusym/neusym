@@ -1,3 +1,9 @@
+import {
+  CODE_COMPLETION_BLOCKED,
+  CODE_COMPLETION_DENIED,
+  CODE_EMPTY_OUTPUT,
+  CODE_EVIDENCE_NOT_OBSERVED,
+} from '@neusym/contract-tasks';
 import type { KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
@@ -39,10 +45,10 @@ export const NO_KEY = '(none)';
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const COMPLETION_REFUSALS: ReadonlySet<string> = new Set([
-  'COMPLETION_DENIED',
-  'COMPLETION_BLOCKED',
-  'EVIDENCE_NOT_OBSERVED',
-  'EMPTY_OUTPUT',
+  CODE_COMPLETION_DENIED,
+  CODE_COMPLETION_BLOCKED,
+  CODE_EVIDENCE_NOT_OBSERVED,
+  CODE_EMPTY_OUTPUT,
 ]);
 
 /**
