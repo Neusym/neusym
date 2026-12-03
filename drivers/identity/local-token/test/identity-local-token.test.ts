@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildIdentityContractCases } from '@neusym/contract-identity';
+import { buildIdentityContractCases, createWebhookReplayRecord } from '@neusym/contract-identity';
 import { FakeClock, SeqIdGenerator } from '@neusym/testkit';
 import localTokenIdentityDriver, {
   createLocalTokenIdentityDriver,
@@ -144,5 +144,37 @@ describe('@neusym/driver-identity-local-token (identity@1 contract + secrets wir
     const atBound = 'y'.repeat(16_384);
     const bounded = createLocalTokenIdentityDriver({ tokens: { [atBound]: { tenantId: 't1', actorId: 'a', roles: [] } } });
     assert.equal((await bounded.verifyBearer(atBound)).authenticated, true);
+  });
+
+  it('remembers admitted webhook event ids in the record the host injects, shared by every process', async () => {
+    const clock = new FakeClock(1_700_000_000_000);
+    const shared = createWebhookReplayRecord({ windowMs: 300_000, maxEntriesPerSource: 100 });
+    const replica = () =>
+      localTokenIdentityDriver.create(
+        {
+          clock,
+          ids: new SeqIdGenerator(),
+          secrets: { webhookSecret: 'whsec-shared' },
+          requireDriver: () => {
+            throw new Error('unused');
+          },
+          getDriver: () => undefined,
+          runtime: { webhookReplayRecord: shared },
+        },
+        {}
+      );
+    const [a, b] = await Promise.all([replica(), replica()]);
+    const ts = clock.nowMs();
+    const delivery = {
+      source: 'default',
+      timestampMs: ts,
+      eventId: 'evt-1',
+      rawBody: '{}',
+      signature: signLocalWebhookPayload('whsec-shared', ts, '{}', { source: 'default', eventId: 'evt-1' }),
+    };
+    assert.equal((await a.verifyWebhook(delivery)).valid, true);
+    const again = await b.verifyWebhook(delivery);
+    assert.equal(again.valid, false);
+    assert.equal(again.valid ? undefined : again.code, 'WEBHOOK_REPLAY');
   });
 });

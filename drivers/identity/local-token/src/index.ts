@@ -6,6 +6,7 @@ import {
   type BearerAuthResult,
   type IdentityDriver,
   type IdentityPrincipal,
+  type WebhookReplayRecord,
   type WebhookVerifyInput,
   type WebhookVerifyResult,
 } from '@neusym/contract-identity';
@@ -59,6 +60,12 @@ export interface LocalTokenIdentityOptions {
   readonly tokens?: Readonly<Record<string, IdentityPrincipal>>;
   readonly webhooks?: Readonly<Record<string, LocalWebhookSource>>;
   readonly webhookReplayWindowMs?: number;
+  /**
+   * Where admitted webhook event ids are remembered (default: this process's memory). Processes that
+   * share webhook traffic pass one shared record (host runtime injection `webhookReplayRecord`), so a
+   * delivery admitted by one is a replay for the others.
+   */
+  readonly webhookReplayRecord?: WebhookReplayRecord;
   readonly clock?: Clock;
 }
 
@@ -69,7 +76,8 @@ export function createLocalTokenIdentityDriver(options: LocalTokenIdentityOption
   const nowMs = (): number => (options.clock ? options.clock.nowMs() : Date.now());
   // contract review #7: ids are kept until the delivery's own timestamp is stale, per source, and a
   // full record refuses instead of evicting an id that could still be replayed.
-  const replayRecord = createWebhookReplayRecord({ windowMs: replayWindowMs, maxEntriesPerSource: MAX_REPLAY_ENTRIES });
+  const replayRecord =
+    options.webhookReplayRecord ?? createWebhookReplayRecord({ windowMs: replayWindowMs, maxEntriesPerSource: MAX_REPLAY_ENTRIES });
 
   return {
     async verifyBearer(token: string): Promise<BearerAuthResult> {
@@ -213,6 +221,9 @@ export const localTokenIdentityDriver: DriverDefinition<IdentityDriver> = {
       tokens,
       webhooks,
       webhookReplayWindowMs,
+      ...(env.runtime?.webhookReplayRecord !== undefined
+        ? { webhookReplayRecord: env.runtime.webhookReplayRecord as WebhookReplayRecord }
+        : {}),
       clock: env.clock,
     });
   },
