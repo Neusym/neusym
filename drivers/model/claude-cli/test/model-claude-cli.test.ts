@@ -72,9 +72,17 @@ function model(mode: string, extra: Record<string, string> = {}, timeoutMs?: num
     passEnv: ['FAKE_*'],
   });
   const seen = () => JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; input: string; cwd: string; env: Record<string, string>; system: string };
+  // The stand-in writes the file with writeFileSync, so it can exist before it holds the list.
   const pids = async (): Promise<number[]> => {
-    for (let i = 0; i < 500 && !existsSync(`${record}.pids`); i++) await new Promise((r) => setTimeout(r, 20));
-    return JSON.parse(readFileSync(`${record}.pids`, 'utf8')) as number[];
+    for (let i = 0; ; i++) {
+      try {
+        if (existsSync(`${record}.pids`)) return JSON.parse(readFileSync(`${record}.pids`, 'utf8')) as number[];
+      } catch (err) {
+        if (i >= 500) throw err;
+      }
+      if (i >= 500) throw new Error('the stand-in CLI never wrote its pids');
+      await new Promise((r) => setTimeout(r, 20));
+    }
   };
   return { m, seen, pids };
 }
