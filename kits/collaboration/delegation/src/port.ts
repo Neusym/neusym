@@ -16,7 +16,7 @@ import {
   type SpawnDelegationInput,
   type SpawnDelegationResult,
 } from '@neusym/contract-delegation';
-import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
+import { CODE_TASK_NOT_FOUND, EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
 import { casRetryDelay, isCasConflict } from '@neusym/lib-kit-helpers';
 import { compareText, stableHash, type RuntimeContext } from '@neusym/sdk';
 import { finishDispatchingBatchesForParent, loadDelegationsInOrder, spawnBatchInternal } from './batches.js';
@@ -240,7 +240,7 @@ export function createDelegationPort(rt: DelegationRuntime): DelegationPort {
       const topic = requireNonEmptyString(input.topic, 'topic');
       const task = await tasks.getTask(ctx, taskId);
       if (!task) {
-        throw codedError('TASK_NOT_FOUND', `Task "${taskId}" not found.`);
+        throw codedError(CODE_TASK_NOT_FOUND, `Task "${taskId}" not found.`);
       }
       if (!Array.isArray(input.positions) || input.positions.length < 2) {
         throw codedError('INVALID_DISPUTE', 'A dispute requires at least 2 competing positions.');
