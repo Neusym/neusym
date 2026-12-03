@@ -15,8 +15,13 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { buildRunnerContractCases, buildRunnerSessionContractCases, CODE_FENCE_STALE } from '@neusym/contract-runner';
-import { applySessionArchiveToDir } from '@neusym/driver-runner-docker';
+import {
+  buildRunnerContractCases,
+  buildRunnerSessionContractCases,
+  CODE_FENCE_STALE,
+  type RunnerMountSpec,
+} from '@neusym/contract-runner';
+import { applySessionArchiveToDir } from '@neusym/lib-runner-sessions';
 import { createProcessRunnerDriver } from '../src/index.js';
 
 describe('@neusym/driver-runner-process (runner@1 contract)', () => {
@@ -435,6 +440,95 @@ describe('@neusym/driver-runner-process (session takeover)', () => {
         await runner.close?.();
       }
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('@neusym/driver-runner-process (a request is read once)', () => {
+  /** A mount whose target reads `first` once, and `then` every time after. */
+  const shiftingMount = (hostPath: string, first: string, then: string): RunnerMountSpec => {
+    let reads = 0;
+    return {
+      hostPath,
+      readOnly: true,
+      get target() {
+        return reads++ === 0 ? first : then;
+      },
+    };
+  };
+
+  it('writes only the files whose paths it checked, and lays out only the mount targets it checked', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-proc-read-once-'));
+    const escapeName = `neusym-escape-${process.pid}-${Date.now()}.txt`;
+    const victim = mkdtempSync(join(tmpdir(), 'neusym-victim-'));
+    writeFileSync(join(victim, 'keep.txt'), 'host file', 'utf8');
+    const runner = createProcessRunnerDriver({ testOnly: true, allowedMountRoots: [root] });
+    try {
+      const ref = join(root, 'ref');
+      mkdirSync(ref);
+      writeFileSync(join(ref, 'r.txt'), 'ref', 'utf8');
+      // Lists "ok.txt" the first time its keys are read, and a path out of the work tree after that.
+      let keyReads = 0;
+      const files = new Proxy({} as Record<string, string>, {
+        ownKeys: () => (keyReads++ === 0 ? ['ok.txt'] : ['ok.txt', `../${escapeName}`]),
+        getOwnPropertyDescriptor: () => ({ value: 'x', enumerable: true, configurable: true, writable: true }),
+        get: () => 'x',
+      });
+      const res = await runner.exec({
+        command: process.execPath,
+        args: ['-e', "process.stdout.write(require('fs').readdirSync('.').sort().join(','))"],
+        files,
+        mounts: [shiftingMount(ref, 'ref', `../${victim.split('/').pop()!}`)],
+      });
+      assert.equal(res.exitCode, 0, res.stderr);
+      assert.equal(res.stdout, 'ok.txt,ref');
+      assert.equal(existsSync(join(tmpdir(), escapeName)), false, 'a file was written outside the work tree');
+      assert.equal(readFileSync(join(victim, 'keep.txt'), 'utf8'), 'host file', 'a host folder was replaced');
+    } finally {
+      await runner.close?.();
+      rmSync(join(tmpdir(), escapeName), { force: true });
+      rmSync(victim, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('opens a session at the mount targets it checked', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-proc-read-once-ses-'));
+    const runner = createProcessRunnerDriver({
+      testOnly: true,
+      allowedMountRoots: [root],
+      sessionRootDir: join(root, 'sessions'),
+    });
+    try {
+      const baseDir = join(root, 'base');
+      const ref = join(root, 'ref');
+      const victim = join(root, 'victim');
+      mkdirSync(baseDir);
+      mkdirSync(ref);
+      mkdirSync(victim);
+      writeFileSync(join(baseDir, 'a.txt'), 'a', 'utf8');
+      writeFileSync(join(victim, 'keep.txt'), 'host file', 'utf8');
+      // From <root>/sessions/<id>/work, "../../../victim" is <root>/victim.
+      const handle = await runner.openSession!({
+        tenantId: 't1',
+        sessionKey: 'read-once',
+        claimEpoch: 1,
+        baseDir,
+        mounts: [shiftingMount(ref, 'ref', '../../../victim')],
+      });
+      assert.equal(readFileSync(join(victim, 'keep.txt'), 'utf8'), 'host file', 'a host folder was replaced');
+      const ls = await runner.execInSession!({
+        tenantId: 't1',
+        sessionId: handle.sessionId,
+        claimEpoch: 1,
+        command: process.execPath,
+        args: ['-e', "process.stdout.write(require('fs').readdirSync('.').sort().join(','))"],
+      });
+      assert.equal(ls.stdout, 'a.txt,ref');
+      await runner.closeSession!({ tenantId: 't1', sessionId: handle.sessionId, claimEpoch: 1 });
+    } finally {
+      await runner.close?.();
       rmSync(root, { recursive: true, force: true });
     }
   });

@@ -32,7 +32,13 @@ export interface RunnerMountSpec {
   readonly hostPath: string;
   readonly target: string;
   readonly readOnly?: boolean;
-  /** How a process runner materializes a read-only mount ('copy' default, or zero-copy 'link'). */
+  /**
+   * How a runner whose command may run on the host (runner-process, runner-firecracker) puts a
+   * read-only, workspace-relative mount in the work tree: as a private copy either way, never a
+   * link to the host folder. 'link' keeps the symlinks that stay inside the mount; 'copy' (the
+   * default) need not (a one-shot run leaves them out). A container runner bind-mounts the folder
+   * read-only whatever the strategy. 'link' requires `readOnly`.
+   */
   readonly strategy?: RunnerMountStrategy;
 }
 
@@ -83,6 +89,12 @@ export interface RunnerExecRequest {
   readonly image?: string;
   /** When true, diff workspace files after execution and return `patches`. */
   readonly extractPatch?: boolean;
+  /**
+   * Stops the run: the runner kills its command (process group, container or VM) and returns once
+   * it is gone, with a null exit code, `timedOut: false` and no `patches` (a tree stopped
+   * mid-write is not trusted). Already aborted, the command never starts.
+   */
+  readonly signal?: AbortSignal;
 }
 
 export interface RunnerFilePatch {
@@ -274,6 +286,11 @@ export interface RunnerReadSessionFilesRequest {
 }
 
 export interface RunnerDriver extends DriverInstance {
+  /**
+   * Runs one command in a fresh copy of its workspace and returns its output (and patches). Kits
+   * call it context-first, `exec(ctx, request)`, and it binds no tenant (`tenantBinding` "none"):
+   * a run keeps nothing once it returns, and the workspaces it may copy are the operator's.
+   */
   exec(request: RunnerExecRequest): Promise<RunnerExecResult>;
   openSession?(request: RunnerOpenSessionRequest): Promise<RunnerSessionHandle>;
   execInSession?(request: RunnerSessionExecRequest): Promise<RunnerExecResult>;
@@ -879,6 +896,49 @@ export function buildRunnerContractCases(
               }),
             /allowedMountRoots|mount root/i
           );
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: 'stops a run when its signal aborts, and never starts one whose signal already has',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          const command = {
+            command: fixture.nodeCommand ?? process.execPath,
+            ...(fixture.image !== undefined ? { image: fixture.image } : {}),
+          };
+          const aborted = new AbortController();
+          aborted.abort();
+          const notStarted = await fixture.runner.exec({
+            ...command,
+            args: ['-e', "require('fs').writeFileSync('ran.txt', 'x'); console.log('ran')"],
+            extractPatch: true,
+            signal: aborted.signal,
+          });
+          assert.equal(notStarted.exitCode, null);
+          assert.equal(notStarted.timedOut, false);
+          assert.equal(notStarted.stdout, '', 'the command ran although its signal was aborted');
+          assert.equal(notStarted.patches, undefined);
+
+          const stop = new AbortController();
+          const timer = setTimeout(() => stop.abort(), 300);
+          try {
+            const stopped = await fixture.runner.exec({
+              ...command,
+              args: ['-e', "require('fs').writeFileSync('partial.txt', 'x'); setTimeout(() => {}, 60000)"],
+              timeoutMs: 60_000,
+              extractPatch: true,
+              signal: stop.signal,
+            });
+            assert.equal(stopped.exitCode, null);
+            assert.equal(stopped.timedOut, false, 'the run ended by its timeout, not its signal');
+            assert.equal(stopped.patches, undefined, 'a stopped run reported patches');
+          } finally {
+            clearTimeout(timer);
+          }
         } finally {
           await fixture.cleanup?.();
         }

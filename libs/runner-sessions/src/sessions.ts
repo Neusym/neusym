@@ -57,6 +57,7 @@ import {
   type FileLockTiming,
   type HeldFileLock,
 } from './file-lock.js';
+import { readMountSpecs } from './one-shot.js';
 import {
   applySessionArchivesToDir,
   diffTrees,
@@ -65,7 +66,7 @@ import {
   snapshotTree,
   type ExternalStructuredMerger,
 } from './session-tree.js';
-import { materializeFromSnapshotPool } from './snapshot-pool.js';
+import { materializeFromSnapshotPool, sweepSnapshotPool } from './snapshot-pool.js';
 
 export const DEFAULT_SESSION_TTL_MS = 3_600_000;
 export const DEFAULT_MAX_SESSION_ARCHIVE_BYTES = 33_554_432;
@@ -677,6 +678,11 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
         }
       }
       sweepAbandonedLocks(rootDir);
+      try {
+        sweepSnapshotPool(config.snapshotPoolDir ?? join(rootDir, '.snapshot-pool'));
+      } catch {
+        // best effort: the next sweep, or the next new pool entry, tries again
+      }
       return { removed };
     } finally {
       reapRunning = false;
@@ -757,7 +763,10 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
     const validatedMounts: RunnerMountSpec[] = [];
     const relativeMountTargets = new Set<string>();
     const seenTargets = new Set<string>();
-    const registerMounts = (list: readonly RunnerMountSpec[] | undefined, requireRootCheck: boolean): void => {
+    const registerMounts = (given: readonly RunnerMountSpec[] | undefined, requireRootCheck: boolean): void => {
+      // Each mount is read once (readMountSpecs): the targets checked here are the ones the tree is
+      // laid out at, and the session folder deletes and copies into, on the host.
+      const list = given === undefined ? undefined : readMountSpecs(given);
       const validateMounts = config.validateMounts;
       if (list && validateMounts) {
         withCode(CODE_SESSION_SOURCE_INVALID, () => validateMounts(list, requireRootCheck));
