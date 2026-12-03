@@ -2,7 +2,9 @@ import { BLOBS_PORT, type BlobsKitPort } from '@neusym/contract-blobs';
 import {
   BUDGET_PORT,
   budgetScopeFor,
+  HALT_BUDGET_COST_EXCEEDED,
   HALT_BUDGET_DURATION_EXCEEDED,
+  HALT_BUDGET_TOKENS_EXCEEDED,
   HALT_KILL_SWITCH_ACTIVE,
   HALT_TOKENS_RESERVED,
   modelCallAllowance,
@@ -908,7 +910,7 @@ export const executeTask = async (
                 if (ledger.limits.maxTokens !== undefined && ledger.usedTokens >= ledger.limits.maxTokens) {
                   triggerAbort({
                     kind: 'budget',
-                    code: 'BUDGET_TOKENS_EXCEEDED',
+                    code: HALT_BUDGET_TOKENS_EXCEEDED,
                     reason: `Token budget exhausted on scope "${budgetScopeId}" (${ledger.usedTokens}/${ledger.limits.maxTokens}) while model call was in progress.`,
                   });
                   return;
@@ -916,7 +918,7 @@ export const executeTask = async (
                 if (ledger.limits.maxCostUsd !== undefined && ledger.usedCostUsd >= ledger.limits.maxCostUsd) {
                   triggerAbort({
                     kind: 'budget',
-                    code: 'BUDGET_COST_EXCEEDED',
+                    code: HALT_BUDGET_COST_EXCEEDED,
                     reason: `Cost budget exhausted on scope "${budgetScopeId}" ($${ledger.usedCostUsd}/$${ledger.limits.maxCostUsd}) while model call was in progress.`,
                   });
                   return;

@@ -1,7 +1,13 @@
 import {
   budgetScopeFor,
+  CODE_BUDGET_EXCEEDED,
   EVENT_BUDGET_EXCEEDED,
+  HALT_BUDGET_ACTIONS_EXCEEDED,
+  HALT_BUDGET_COST_EXCEEDED,
+  HALT_BUDGET_COST_UNPRICED,
   HALT_BUDGET_DURATION_EXCEEDED,
+  HALT_BUDGET_STEPS_EXCEEDED,
+  HALT_BUDGET_TOKENS_EXCEEDED,
   HALT_BUDGET_VELOCITY_EXCEEDED,
   HALT_KILL_SWITCH_ACTIVE,
   HALT_TOKENS_RESERVED,
@@ -43,21 +49,21 @@ export function createBudgetGuards(rt: BudgetRuntime): NonNullable<KitInstance['
       if (l.limits.maxSteps !== undefined && l.usedSteps >= l.limits.maxSteps) {
         return {
           decision: 'deny',
-          code: 'BUDGET_STEPS_EXCEEDED',
+          code: HALT_BUDGET_STEPS_EXCEEDED,
           reason: `Scope "${scopeId}" reached maxSteps (${l.limits.maxSteps}).`,
         };
       }
       if (l.limits.maxTokens !== undefined && l.usedTokens >= l.limits.maxTokens) {
         return {
           decision: 'deny',
-          code: 'BUDGET_TOKENS_EXCEEDED',
+          code: HALT_BUDGET_TOKENS_EXCEEDED,
           reason: `Scope "${scopeId}" reached maxTokens (${l.limits.maxTokens}).`,
         };
       }
       if (l.limits.maxCostUsd !== undefined && l.usedCostUsd >= l.limits.maxCostUsd) {
         return {
           decision: 'deny',
-          code: 'BUDGET_COST_EXCEEDED',
+          code: HALT_BUDGET_COST_EXCEEDED,
           reason: `Scope "${scopeId}" reached maxCostUsd (${l.limits.maxCostUsd}).`,
         };
       }
@@ -89,7 +95,7 @@ export function createBudgetGuards(rt: BudgetRuntime): NonNullable<KitInstance['
       if (!input?.skipReservation && swept.limits.maxCostUsd !== undefined && input?.modelUnpriced === true) {
         return {
           decision: 'deny',
-          code: 'BUDGET_COST_UNPRICED',
+          code: HALT_BUDGET_COST_UNPRICED,
           reason: `Scope "${scopeId}" caps cost at maxCostUsd ${swept.limits.maxCostUsd}, but no price is known for the step's model; configure one on the model driver's binding.`,
         };
       }
@@ -126,12 +132,12 @@ export function createBudgetGuards(rt: BudgetRuntime): NonNullable<KitInstance['
           return withoutActive.limit === 'cost'
             ? {
                 decision: 'deny',
-                code: 'BUDGET_COST_EXCEEDED',
+                code: HALT_BUDGET_COST_EXCEEDED,
                 reason: `Scope "${scopeId}" has too little of maxCostUsd (${swept.limits.maxCostUsd}) left for the step's model call to read its estimated ${inputTokens} input tokens and write one.`,
               }
             : {
                 decision: 'deny',
-                code: 'BUDGET_TOKENS_EXCEEDED',
+                code: HALT_BUDGET_TOKENS_EXCEEDED,
                 reason: `Scope "${scopeId}" has ${swept.limits.maxTokens! - swept.usedTokens} of maxTokens (${swept.limits.maxTokens}) left, too few for the step's model call to read its estimated ${inputTokens} input tokens and write one.`,
               };
         }
@@ -207,7 +213,7 @@ export function createBudgetGuards(rt: BudgetRuntime): NonNullable<KitInstance['
       if (l.limits.maxActions !== undefined && l.usedActions >= l.limits.maxActions) {
         return {
           decision: 'deny',
-          code: 'BUDGET_ACTIONS_EXCEEDED',
+          code: HALT_BUDGET_ACTIONS_EXCEEDED,
           reason: `Scope "${scopeId}" reached maxActions (${l.limits.maxActions}).`,
         };
       }
@@ -305,7 +311,7 @@ export function createBudgetGuards(rt: BudgetRuntime): NonNullable<KitInstance['
       ) {
         return {
           decision: 'deny',
-          code: 'BUDGET_EXCEEDED',
+          code: CODE_BUDGET_EXCEEDED,
           reason: `Parent scope "${scopeId}" budget exhausted; sub-task admission blocked.`,
         };
       }

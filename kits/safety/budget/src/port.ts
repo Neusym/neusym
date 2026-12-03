@@ -1,7 +1,11 @@
 import {
   CODE_BUDGET_SCOPE_NOT_FOUND,
+  CODE_FENCE_UNVERIFIABLE,
   EVENT_KILL_SWITCH_CHANGED,
+  HALT_BUDGET_COST_EXCEEDED,
+  HALT_BUDGET_COST_UNPRICED,
   HALT_BUDGET_DURATION_EXCEEDED,
+  HALT_BUDGET_TOKENS_EXCEEDED,
   HALT_BUDGET_VELOCITY_EXCEEDED,
   HALT_KILL_SWITCH_ACTIVE,
   HALT_TOKENS_RESERVED,
@@ -176,7 +180,7 @@ export function createBudgetPort(rt: BudgetRuntime): BudgetPort {
         if (!tasks) {
           return {
             ok: false,
-            code: 'FENCE_UNVERIFIABLE',
+            code: CODE_FENCE_UNVERIFIABLE,
             reason: `Run "${input.runId}" claimEpoch ${input.claimEpoch} cannot be checked: no tasks@1 provider is loaded.`,
           };
         }
@@ -222,7 +226,7 @@ export function createBudgetPort(rt: BudgetRuntime): BudgetPort {
         if (swept.limits.maxCostUsd !== undefined && (input.maxCostUsd === undefined || input.maxCostUsd <= 0)) {
           return {
             ok: false,
-            code: 'BUDGET_COST_UNPRICED',
+            code: HALT_BUDGET_COST_UNPRICED,
             reason: `Scope "${input.scopeId}" caps cost at maxCostUsd ${swept.limits.maxCostUsd}, but attempt "${input.attemptId}" supplied no positive maxCostUsd.`,
           };
         }
@@ -232,7 +236,7 @@ export function createBudgetPort(rt: BudgetRuntime): BudgetPort {
           if (swept.usedTokens + h.uncertainTokens + input.maxTokens > swept.limits.maxTokens) {
             return {
               ok: false,
-              code: 'BUDGET_TOKENS_EXCEEDED',
+              code: HALT_BUDGET_TOKENS_EXCEEDED,
               reason: `Scope "${input.scopeId}" has insufficient token budget for attempt "${input.attemptId}" (${input.maxTokens} tokens).`,
             };
           }
@@ -249,7 +253,7 @@ export function createBudgetPort(rt: BudgetRuntime): BudgetPort {
           if (swept.usedCostUsd + h.uncertainCostUsd + reqCost > swept.limits.maxCostUsd + 1e-12) {
             return {
               ok: false,
-              code: 'BUDGET_COST_EXCEEDED',
+              code: HALT_BUDGET_COST_EXCEEDED,
               reason: `Scope "${input.scopeId}" has insufficient cost budget for attempt "${input.attemptId}" ($${reqCost}).`,
             };
           }

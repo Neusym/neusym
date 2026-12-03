@@ -10,7 +10,10 @@ import {
   BUDGET_PORT,
   budgetScopeFor,
   countableModelUsage,
+  HALT_BUDGET_COST_EXCEEDED,
   HALT_BUDGET_DURATION_EXCEEDED,
+  HALT_BUDGET_STEPS_EXCEEDED,
+  HALT_BUDGET_TOKENS_EXCEEDED,
   HALT_KILL_SWITCH_ACTIVE,
   HALT_TOKENS_RESERVED,
   type BudgetPort,
@@ -634,7 +637,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
             if (ledger.limits.maxTokens !== undefined && ledger.usedTokens >= ledger.limits.maxTokens) {
               triggerAbort({
                 kind: 'budget',
-                code: 'BUDGET_TOKENS_EXCEEDED',
+                code: HALT_BUDGET_TOKENS_EXCEEDED,
                 reason: `Token budget exhausted on scope "${budgetScopeId}" (${ledger.usedTokens}/${ledger.limits.maxTokens}).`,
               });
               return;
@@ -642,7 +645,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
             if (ledger.limits.maxCostUsd !== undefined && ledger.usedCostUsd >= ledger.limits.maxCostUsd) {
               triggerAbort({
                 kind: 'budget',
-                code: 'BUDGET_COST_EXCEEDED',
+                code: HALT_BUDGET_COST_EXCEEDED,
                 reason: `Cost budget exhausted on scope "${budgetScopeId}" ($${ledger.usedCostUsd}/$${ledger.limits.maxCostUsd}).`,
               });
               return;
@@ -650,7 +653,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
             if (ledger.limits.maxSteps !== undefined && ledger.usedSteps > ledger.limits.maxSteps) {
               triggerAbort({
                 kind: 'budget',
-                code: 'BUDGET_STEPS_EXCEEDED',
+                code: HALT_BUDGET_STEPS_EXCEEDED,
                 reason: `Step budget exceeded on scope "${budgetScopeId}" (${ledger.usedSteps}/${ledger.limits.maxSteps}).`,
               });
               return;
