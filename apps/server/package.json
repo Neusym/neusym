@@ -45,14 +45,12 @@
     "@neusym/contract-memory": "^0.1.0",
     "@neusym/contract-model-router": "^0.1.0",
     "@neusym/contract-planner": "^0.1.0",
-    "@neusym/contract-policy": "^0.1.0",
     "@neusym/contract-proposals": "^0.1.0",
     "@neusym/contract-releases": "^0.1.0",
     "@neusym/contract-reversibility": "^0.1.0",
     "@neusym/contract-review": "^0.1.0",
     "@neusym/contract-rules": "^0.1.0",
     "@neusym/contract-saga": "^0.1.0",
-    "@neusym/contract-scheduler": "^0.1.0",
     "@neusym/contract-scopes": "^0.1.0",
     "@neusym/contract-secrets": "^0.1.0",
     "@neusym/contract-skills": "^0.1.0",
@@ -64,6 +62,8 @@
     "@neusym/contract-workspace-ui": "^0.1.0"
   },
   "devDependencies": {
+    "@neusym/contract-policy": "^0.1.0",
+    "@neusym/contract-scheduler": "^0.1.0",
     "@neusym/driver-identity-local-token": "^0.1.0"
   },
   "license": "Apache-2.0",

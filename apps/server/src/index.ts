@@ -6,7 +6,8 @@ import { IDENTITY_PORT, type IdentityDriver } from '@neusym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import { WORKER_ROLE_RE } from '@neusym/contract-tasks';
 import type { DeliveryIssue, Kernel } from '@neusym/kernel';
-import { KernelSupervisor, readConfigFile } from '@neusym/loader';
+import { KernelSupervisor, readConfigFile, type ResolvedDomainSeeds } from '@neusym/loader';
+import type { QueuePruneSettings } from '@neusym/operator';
 import {
   createOperatorServer,
   type ServerPrincipal,
@@ -14,6 +15,7 @@ import {
   type WebhookSourceConfig,
 } from './server.js';
 import { accessLogFrom, createServerLogger, serverLogFormatFrom } from './log.js';
+import { packageRoot } from './package-root.js';
 import { openServerWorkspace } from './workspace.js';
 
 export * from './workspace.js';
@@ -34,6 +36,8 @@ export {
 } from '@neusym/operator';
 
 const LOCAL_TOKEN_DRIVER = '@neusym/driver-identity-local-token';
+/** This package's name: where `neusym-server` looks up the packages a workspace names. */
+const SERVER_PACKAGE_NAME = '@neusym/server';
 
 /**
  * Verifies that `neusym-server` will actually be able to authenticate at least one Bearer caller.
@@ -220,6 +224,38 @@ export function parseSeedTenants(
   return out.length > 0 ? out : undefined;
 }
 
+const DAY_MS = 86_400_000;
+
+/**
+ * The worker loop's queue pruning from `NEUSYM_QUEUE_PRUNE_AFTER_DAYS`: closed jobs (`done`, `dead`)
+ * older than that many days (a positive number; fractions allowed) are deleted, once an hour.
+ * Unset or blank: never. Anything else throws.
+ */
+export function parseQueuePruneAfterDays(raw: string | undefined): QueuePruneSettings | undefined {
+  const text = raw?.trim();
+  if (!text) return undefined;
+  const days = /^\d+(?:\.\d+)?$/.test(text) ? Number(text) : Number.NaN;
+  if (!Number.isFinite(days) || days <= 0) {
+    throw new Error(`NEUSYM_QUEUE_PRUNE_AFTER_DAYS must be a positive number of days, got ${JSON.stringify(raw)}.`);
+  }
+  return { olderThanMs: Math.round(days * DAY_MS) };
+}
+
+/**
+ * How long a request that runs a task waits for the run (`syncRunWaitMs`), from
+ * `NEUSYM_SYNC_RUN_WAIT_MS`: whole milliseconds, 0 to answer at once. Unset or blank: the server's
+ * default. Anything else throws.
+ */
+export function parseSyncRunWaitMs(raw: string | undefined): number | undefined {
+  const text = raw?.trim();
+  if (!text) return undefined;
+  const ms = /^\d+$/.test(text) ? Number(text) : Number.NaN;
+  if (!Number.isSafeInteger(ms)) {
+    throw new Error(`NEUSYM_SYNC_RUN_WAIT_MS must be a whole number of milliseconds, got ${JSON.stringify(raw)}.`);
+  }
+  return ms;
+}
+
 /** One line naming what an automatic event delivery reported: each failed handler (the first five), a round limit, the retry. */
 export function describeDeliveryIssue(issue: DeliveryIssue): string {
   const parts: string[] = [];
@@ -314,6 +350,15 @@ async function main(): Promise<void> {
     }
   }
 
+  let pruneCompleted: QueuePruneSettings | undefined;
+  let syncRunWaitMs: number | undefined;
+  try {
+    pruneCompleted = parseQueuePruneAfterDays(process.env.NEUSYM_QUEUE_PRUNE_AFTER_DAYS);
+    syncRunWaitMs = parseSyncRunWaitMs(process.env.NEUSYM_SYNC_RUN_WAIT_MS);
+  } catch (err) {
+    failStart(messageOf(err), err);
+  }
+
   // Native TLS: both files or neither. They are read again on SIGHUP, so a renewed certificate is
   // served without a restart.
   const tlsCertFile = process.env.NEUSYM_TLS_CERT_FILE?.trim() || undefined;
@@ -329,7 +374,11 @@ async function main(): Promise<void> {
     failStart(`Cannot read the TLS certificate or key: ${messageOf(err)}`, err);
   }
 
-  const fallbackRoot = fileURLToPath(new URL('../../../..', import.meta.url));
+  // Packages the workspace names are also looked up from this package's own folder, which finds
+  // them in a checkout and wherever npm installed them beside or under it.
+  const fallbackRoot = packageRoot(import.meta.url, SERVER_PACKAGE_NAME);
+  // Each generation's domain seeds, for tenants the server meets after boot (onboarding).
+  const seedsOf = new WeakMap<Kernel, ResolvedDomainSeeds>();
   // Every generation of the workspace (the first, and each one `POST /admin/reload` or SIGHUP boots)
   // opens the same way and gets the webhook producers registered.
   const supervisor = new KernelSupervisor({
@@ -347,6 +396,7 @@ async function main(): Promise<void> {
           throw err;
         }
       }
+      seedsOf.set(opened.kernel, opened.seeds);
       return opened;
     },
     onRetireError: (err, generation) =>
@@ -388,10 +438,12 @@ async function main(): Promise<void> {
     kernel: ws.kernel,
     workspace: supervisor,
     reloadWorkspace,
+    domainSeeds: (kernel) => seedsOf.get(kernel),
     tokens,
     clock: ws.clock,
     ids: ws.ids,
     queueRoles: ws.queueRoles,
+    ...(syncRunWaitMs !== undefined ? { syncRunWaitMs } : {}),
     ...(webhooks !== undefined ? { webhooks } : {}),
     ...(tls !== undefined ? { tls } : {}),
     onInternalError: (err, request) =>
@@ -433,6 +485,7 @@ async function main(): Promise<void> {
             ...(intervalMs !== undefined ? { intervalMs } : {}),
             // The tenants the workspace was seeded for are swept from the start.
             ...(seedTenants !== undefined ? { tenantIds: seedTenants } : {}),
+            ...(pruneCompleted !== undefined ? { pruneCompleted } : {}),
             onError: (err: unknown) => log.error('worker tick failed', err),
           },
         }
@@ -446,6 +499,9 @@ async function main(): Promise<void> {
     throw err;
   }
   log.info(`neusym-server listening on ${bound.url} (level: ${ws.level})`, { url: bound.url, level: ws.level });
+  if (pruneCompleted !== undefined && !watch) {
+    log.info('NEUSYM_QUEUE_PRUNE_AFTER_DAYS is set, but only the --watch worker loop prunes the queue');
+  }
 
   let shuttingDown = false;
   const shutdown = async () => {
