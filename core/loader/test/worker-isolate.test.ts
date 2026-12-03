@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
 import { bootKernel, type Kernel } from '@neusym/kernel';
-import type { GuardTallyResult, KitDefinition, KitManifest, RuntimeContext, SpanRecord } from '@neusym/sdk';
+import { StoreError, type GuardTallyResult, type KitDefinition, type KitManifest, type RuntimeContext, type SpanRecord } from '@neusym/sdk';
 import {
   createWorkerIsolatedKitDefinition,
   loadDriversFromProfile,
@@ -783,5 +783,79 @@ export default {
     await assert.rejects(probe.traced(ctx, true), (err: unknown) => (err as { code?: unknown }).code === 'PROBE_FAILED');
     const failed = spans.filter((s) => s.name === 'probe.work').at(-1);
     assert.equal(failed?.status, 'error');
+  });
+});
+
+describe('worker-isolated kits: errors keep their SDK class across the boundary', () => {
+  const PROBE_SOURCE = `
+import { StoreError } from '@neusym/sdk';
+export default {
+  manifest,
+  create(handles) {
+    return {
+      ports: {
+        'probe@1': {
+          // The usual optimistic update: read, write at that version, and on a CAS conflict read again.
+          async bump(ctx) {
+            const store = handles.storeFor(ctx);
+            let attempts = 0;
+            for (;;) {
+              attempts++;
+              const doc = await store.get('probe_notes', 'counter');
+              const n = doc?.data.n ?? 0;
+              const at = doc ? { expectedVersion: doc.version } : { expectedVersion: 0 };
+              if (attempts === 1) {
+                // Another writer gets there first.
+                await store.commit({ writes: [{ kind: 'put', collection: 'probe_notes', id: 'counter', data: { n: n + 100 }, ...at }] });
+              }
+              try {
+                await store.commit({ writes: [{ kind: 'put', collection: 'probe_notes', id: 'counter', data: { n: n + 1 }, ...at }] });
+                return { attempts, n: n + 1 };
+              } catch (err) {
+                if (err instanceof StoreError && err.code === 'CAS_CONFLICT' && attempts < 5) continue;
+                throw err;
+              }
+            }
+          },
+          async fail() {
+            throw new StoreError('CAS_CONFLICT', 'the isolate lost a race', { collection: 'probe_notes' });
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  let fx: IsolateFixture;
+  let probe: { bump(ctx: RuntimeContext): Promise<{ attempts: number; n: number }>; fail(ctx: RuntimeContext): Promise<void> };
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE, {
+      packageJson: { dependencies: { '@neusym/sdk': '0.1.0' } },
+      setup(dir) {
+        // The kit resolves the same @neusym/sdk the host does.
+        mkdirSync(join(dir, 'node_modules', '@neusym'), { recursive: true });
+        symlinkSync(realpathSync(join(repoRoot, 'core', 'sdk')), join(dir, 'node_modules', '@neusym', 'sdk'));
+      },
+    });
+    probe = fx.kernel.requirePort('probe@1');
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it('a kit that retries on a CAS conflict sees a StoreError and retries', async () => {
+    assert.deepEqual(await probe.bump(fx.ctx()), { attempts: 2, n: 101 });
+  });
+
+  it("a StoreError the kit throws reaches the host's caller as a StoreError, details included", async () => {
+    await assert.rejects(
+      probe.fail(fx.ctx()),
+      (err: unknown) =>
+        err instanceof StoreError &&
+        err.code === 'CAS_CONFLICT' &&
+        err.message === 'the isolate lost a race' &&
+        err.details?.collection === 'probe_notes'
+    );
   });
 });
