@@ -4,15 +4,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   MODEL_CONTRACT,
+  ModelError,
   stripJsonCodeFence,
   type ModelDescriptor,
   type ModelDriver,
+  type ModelErrorCode,
   type ModelMessage,
   type ModelPrices,
   type ModelRequest,
   type ModelResponse,
   type ModelToolCallProposal,
   type ModelToolSpec,
+  type ModelUsage,
 } from '@neusym/contract-model';
 import {
   buildModelDescriptor,
@@ -274,6 +277,27 @@ function count(n: unknown): number {
   return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
 }
 
+/** Tokens and cost of a call as the CLI reports them, cache reads and writes counted as input. */
+function usageOf(result: CliResult): ModelUsage {
+  const u = result.usage ?? {};
+  const cached = count(u.cache_read_input_tokens);
+  const inputTokens = count(u.input_tokens) + count(u.cache_creation_input_tokens) + cached;
+  const outputTokens = count(u.output_tokens);
+  const cost = typeof result.total_cost_usd === 'number' && Number.isFinite(result.total_cost_usd) && result.total_cost_usd >= 0 ? result.total_cost_usd : 0;
+  return { inputTokens, outputTokens, costUsd: cost, ...(cached > 0 ? { cachedInputTokens: cached } : {}) };
+}
+
+/** The `model@1` error code and retryability of an HTTP status the CLI reports from the API. */
+function classifyApiStatus(status: number | undefined): { readonly code: ModelErrorCode; readonly retryable: boolean } {
+  if (status === undefined) return { code: 'MODEL_CALL_FAILED', retryable: false };
+  if (status === 429) return { code: 'MODEL_RATE_LIMITED', retryable: true };
+  if (status === 408) return { code: 'MODEL_TIMEOUT', retryable: true };
+  if (status === 401 || status === 403) return { code: 'MODEL_AUTH_ERROR', retryable: false };
+  if (status >= 400 && status < 500) return { code: 'MODEL_HTTP_CLIENT_ERROR', retryable: false };
+  if (status >= 500) return { code: 'MODEL_HTTP_SERVER_ERROR', retryable: true };
+  return { code: 'MODEL_CALL_FAILED', retryable: false };
+}
+
 /**
  * A `model@1` driver over the claude CLI in print mode. Each `propose` is one stateless
  * `claude -p` run: its built-in tools, settings, MCP servers and session saving are off, the system
@@ -351,12 +375,14 @@ export class ClaudeCliModel implements ModelDriver {
     force.unref();
   }
 
-  private run(args: readonly string[], input: string, signal?: AbortSignal): Promise<string> {
+  private run(args: readonly string[], input: string, modelId: string, signal?: AbortSignal): Promise<string> {
     const timeoutMs = this.o.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const maxOutputBytes = Math.max(1024, this.o.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES);
+    const fail = (message: string, code: ModelErrorCode, retryable: boolean, cause?: unknown): ModelError =>
+      new ModelError(message, { code, retryable, provider: 'anthropic', modelId, ...(cause !== undefined ? { cause } : {}) });
     return new Promise((resolvePromise, reject) => {
       if (signal?.aborted) {
-        reject(new Error('The model call was aborted.'));
+        reject(fail('The model call was aborted.', 'MODEL_TIMEOUT', false));
         return;
       }
       const child = spawn(this.o.command ?? 'claude', [...args], {
@@ -390,16 +416,18 @@ export class ClaudeCliModel implements ModelDriver {
         fn();
       };
       const timer = setTimeout(() => {
-        entry.cancel(new Error(`The claude CLI did not answer within ${timeoutMs}ms.`));
+        entry.cancel(fail(`The claude CLI did not answer within ${timeoutMs}ms.`, 'MODEL_TIMEOUT', true));
       }, timeoutMs);
       const onAbort = () => {
-        entry.cancel(new Error('The model call was aborted.'));
+        entry.cancel(fail('The model call was aborted.', 'MODEL_TIMEOUT', false));
       };
       signal?.addEventListener('abort', onAbort, { once: true });
       child.stdout.on('data', (d: Buffer) => {
         outBytes += d.length;
         if (outBytes > maxOutputBytes) {
-          entry.cancel(new Error(`The claude CLI printed more than ${maxOutputBytes} bytes; the call was stopped.`));
+          entry.cancel(
+            fail(`The claude CLI printed more than ${maxOutputBytes} bytes; the call was stopped.`, 'MODEL_INVALID_RESPONSE', false)
+          );
           return;
         }
         out.push(d);
@@ -414,7 +442,9 @@ export class ClaudeCliModel implements ModelDriver {
         closed = true;
         this.active.delete(entry);
         markExited();
-        finish(() => reject(new Error(`Could not start the claude CLI ("${this.o.command ?? 'claude'}"): ${e.message}`)));
+        finish(() =>
+          reject(fail(`Could not start the claude CLI ("${this.o.command ?? 'claude'}"): ${e.message}`, 'MODEL_UNAVAILABLE', false, e))
+        );
       });
       child.on('close', (code) => {
         closed = true;
@@ -423,7 +453,9 @@ export class ClaudeCliModel implements ModelDriver {
         const stdout = Buffer.concat(out).toString('utf8');
         if (code !== 0 && stdout.trim().length === 0) {
           const stderr = Buffer.concat(err).toString('utf8').trim();
-          finish(() => reject(new Error(`The claude CLI exited with code ${code}${stderr ? `: ${stderr.slice(0, 500)}` : '.'}`)));
+          finish(() =>
+            reject(fail(`The claude CLI exited with code ${code}${stderr ? `: ${stderr.slice(0, 500)}` : '.'}`, 'MODEL_CALL_FAILED', false))
+          );
           return;
         }
         finish(() => resolvePromise(stdout));
@@ -438,19 +470,38 @@ export class ClaudeCliModel implements ModelDriver {
     writeFileSync(promptFile, systemPrompt(request));
     let stdout: string;
     try {
-      stdout = await this.run(this.args(request, promptFile), transcript(request), request.signal);
+      stdout = await this.run(this.args(request, promptFile), transcript(request), request.model ?? this.model, request.signal);
     } finally {
       rmSync(promptFile, { force: true });
     }
     let result: CliResult;
     try {
       result = JSON.parse(stdout.trim().split('\n').filter(Boolean).at(-1) ?? '') as CliResult;
-    } catch {
-      throw new Error(`The claude CLI did not print a JSON result: ${stdout.slice(0, 300)}`);
+    } catch (err) {
+      throw new ModelError(`The claude CLI did not print a JSON result: ${stdout.slice(0, 300)}`, {
+        code: 'MODEL_INVALID_RESPONSE',
+        retryable: true,
+        provider: 'anthropic',
+        modelId: request.model ?? this.model,
+        cause: err,
+      });
     }
     if (result.is_error === true || (result.subtype !== undefined && result.subtype !== 'success')) {
       const status = result.api_error_status ? `, status ${result.api_error_status}` : '';
-      throw new Error(`The claude CLI failed (${result.subtype ?? 'error'}${status}): ${(result.result ?? '').slice(0, 500)}`);
+      const numericStatus = Number(result.api_error_status);
+      const { code, retryable } = classifyApiStatus(
+        result.api_error_status !== null && result.api_error_status !== undefined && Number.isInteger(numericStatus) ? numericStatus : undefined
+      );
+      // The tokens a failed call spent travel with the error, so the caller can still charge them.
+      const spent = usageOf(result);
+      throw new ModelError(`The claude CLI failed (${result.subtype ?? 'error'}${status}): ${(result.result ?? '').slice(0, 500)}`, {
+        code,
+        retryable,
+        ...(Number.isInteger(numericStatus) && numericStatus > 0 ? { statusCode: numericStatus } : {}),
+        provider: 'anthropic',
+        modelId: Object.keys(result.modelUsage ?? {})[0] ?? request.model ?? this.model,
+        ...(spent.inputTokens + spent.outputTokens + spent.costUsd > 0 ? { usage: spent } : {}),
+      });
     }
     let reply = result.structured_output as ActionReply | undefined;
     if (reply === undefined && typeof result.result === 'string') {
@@ -476,12 +527,7 @@ export class ClaudeCliModel implements ModelDriver {
               };
             })
         : [];
-    const u = result.usage ?? {};
-    const cached = count(u.cache_read_input_tokens);
-    const inputTokens = count(u.input_tokens) + count(u.cache_creation_input_tokens) + cached;
-    const outputTokens = count(u.output_tokens);
     const modelId = Object.keys(result.modelUsage ?? {})[0] ?? request.model ?? this.model;
-    const cost = typeof result.total_cost_usd === 'number' && Number.isFinite(result.total_cost_usd) && result.total_cost_usd >= 0 ? result.total_cost_usd : 0;
     const text = typeof reply?.text === 'string' ? reply.text : '';
     return {
       modelId,
@@ -489,7 +535,7 @@ export class ClaudeCliModel implements ModelDriver {
       ...(text.length > 0 || toolCalls.length === 0 ? { text } : {}),
       ...(reply?.structured !== undefined ? { structured: reply.structured } : {}),
       toolCalls,
-      usage: { inputTokens, outputTokens, costUsd: cost, ...(cached > 0 ? { cachedInputTokens: cached } : {}) },
+      usage: usageOf(result),
       finishReason: toolCalls.length > 0 ? 'tool_calls' : 'stop',
     };
   }
@@ -506,7 +552,15 @@ export class ClaudeCliModel implements ModelDriver {
   /** Stops every CLI still running (its call fails), waits for them to exit, then removes the work folder. */
   async close(): Promise<void> {
     const running = [...this.active];
-    for (const entry of running) entry.cancel(new Error('The claude CLI call was stopped: the model driver is closing.'));
+    for (const entry of running) {
+      entry.cancel(
+        new ModelError('The claude CLI call was stopped: the model driver is closing.', {
+          code: 'MODEL_UNAVAILABLE',
+          retryable: false,
+          provider: 'anthropic',
+        })
+      );
+    }
     await Promise.race([
       Promise.all(running.map((entry) => entry.exited)),
       new Promise<void>((r) => setTimeout(r, KILL_GRACE_MS + 1_000).unref()),

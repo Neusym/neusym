@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
-import { buildModelContractCases, type ModelRequest } from '@neusym/contract-model';
+import { buildModelContractCases, isModelError, type ModelRequest } from '@neusym/contract-model';
 import type { RuntimeContext } from '@neusym/sdk';
 import { cliEnv, createClaudeCliModel, replySchema, transcript } from '../src/index.js';
 
@@ -73,7 +73,7 @@ function model(mode: string, extra: Record<string, string> = {}, timeoutMs?: num
   });
   const seen = () => JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; input: string; cwd: string; env: Record<string, string>; system: string };
   const pids = async (): Promise<number[]> => {
-    for (let i = 0; i < 100 && !existsSync(`${record}.pids`); i++) await new Promise((r) => setTimeout(r, 20));
+    for (let i = 0; i < 500 && !existsSync(`${record}.pids`); i++) await new Promise((r) => setTimeout(r, 20));
     return JSON.parse(readFileSync(`${record}.pids`, 'utf8')) as number[];
   };
   return { m, seen, pids };
@@ -246,10 +246,12 @@ describe('@neusym/driver-model-claude-cli', () => {
 
   it('stops the CLI and the processes it started on time-out, with SIGKILL when it ignores SIGTERM', { skip: process.platform === 'win32' }, async () => {
     for (const mode of ['spawn-and-hang', 'ignore-term']) {
-      const { m, pids } = model(mode, {}, 1000);
+      // Long enough for the stand-in to start its helper even on a loaded machine.
+      const { m, pids } = model(mode, {}, 3000);
       const call = m.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx());
+      const rejected = assert.rejects(call, /did not answer within 3000ms/);
       const started = await pids();
-      await assert.rejects(call, /did not answer within 1000ms/);
+      await rejected;
       const dead = await allDead(started, 4_000);
       for (const pid of started) if (isAlive(pid)) process.kill(pid, 'SIGKILL');
       assert.ok(dead, `${mode}: a process outlived the stopped call`);
@@ -266,5 +268,32 @@ describe('@neusym/driver-model-claude-cli', () => {
     const dead = !started.some(isAlive);
     for (const pid of started) if (isAlive(pid)) process.kill(pid, 'SIGKILL');
     assert.ok(dead, 'a CLI process outlived close()');
+  });
+
+  it('fails with ModelError codes callers classify, and a failed call that spent tokens carries its usage', async () => {
+    const failure = async (p: Promise<unknown>) => {
+      try {
+        await p;
+      } catch (err) {
+        assert.ok(isModelError(err), `not a ModelError: ${String(err)}`);
+        return err;
+      }
+      assert.fail('the call did not fail');
+    };
+    const ask = { messages: [{ role: 'user' as const, content: 'x' }] };
+    const limited = await failure(model('error').m.propose(ask, ctx()));
+    assert.equal(limited.code, 'MODEL_RATE_LIMITED');
+    assert.equal(limited.retryable, true);
+    assert.equal(limited.statusCode, 429);
+    assert.equal(limited.provider, 'anthropic');
+    assert.equal(limited.usage?.costUsd, 0.0123);
+    assert.equal(limited.usage?.inputTokens, 1110);
+    assert.equal((await failure(model('crash').m.propose(ask, ctx()))).code, 'MODEL_CALL_FAILED');
+    const late = await failure(model('hang', {}, 1000).m.propose(ask, ctx()));
+    assert.equal(late.code, 'MODEL_TIMEOUT');
+    assert.equal(late.retryable, true);
+    assert.equal((await failure(model('flood', {}, undefined, 65_536).m.propose(ask, ctx()))).code, 'MODEL_INVALID_RESPONSE');
+    const missing = createClaudeCliModel({ command: join(scratch, 'no-such-cli'), baseEnv: {} });
+    assert.equal((await failure(missing.propose(ask, ctx()))).code, 'MODEL_UNAVAILABLE');
   });
 });
