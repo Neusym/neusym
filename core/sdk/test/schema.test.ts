@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   findUnsupportedJsonSchema,
+  MAX_NESTED_ALTERNATIVES,
   MAX_PATTERN_INPUT_LENGTH,
+  MAX_SCHEMA_ALTERNATIVES,
   MAX_SCHEMA_PATTERN_LENGTH,
   validateConfig,
   validateConfigSchemaDefaults,
@@ -142,5 +144,67 @@ describe('@neusym/sdk schema patterns cannot backtrack catastrophically', () => 
     assert.equal(validateConfig({ ...schema, properties: { prefix: schema.properties.prefix! } }, { prefix: 'tenants/a/' }).ok, true);
     // An invalid pattern keeps its own message.
     assert.deepEqual(validateJsonValue({ type: 'string', pattern: '([' }, 'x'), ['$: invalid schema pattern "([".']);
+  });
+});
+
+describe('@neusym/sdk data schemas: bounded anyOf / oneOf', () => {
+  it('checks a nullable union and reports what each schema refused', () => {
+    const schema = { anyOf: [{ type: 'string', maxLength: 3 }, { type: 'null' }] };
+    assert.deepEqual(findUnsupportedJsonSchema(schema), []);
+    assert.deepEqual(validateJsonValue(schema, null), []);
+    assert.deepEqual(validateJsonValue(schema, 'abc'), []);
+    assert.deepEqual(validateJsonValue(schema, 'abcd'), [
+      '$: value matches none of the anyOf schemas: [0] $: length 4 is greater than maxLength 3. [1] $: expected null, got string.',
+    ]);
+    assert.deepEqual(validateJsonValue({ type: 'object', properties: { note: schema } }, { note: 5 }), [
+      '$.note: value matches none of the anyOf schemas: [0] $.note: expected string, got integer. [1] $.note: expected null, got integer.',
+    ]);
+  });
+
+  it('oneOf needs exactly one schema to match', () => {
+    const schema = { oneOf: [{ type: 'integer' }, { type: 'number', maximum: 10 }] };
+    assert.deepEqual(validateJsonValue(schema, 1.5), []);
+    assert.deepEqual(validateJsonValue(schema, 20), []);
+    assert.deepEqual(validateJsonValue(schema, 2), ['$: value matches 2 of the oneOf schemas; exactly one must.']);
+    assert.equal(validateJsonValue(schema, 'x').length, 1);
+  });
+
+  it("adds to the node's own keywords, never replaces them", () => {
+    const schema = { type: 'string', maxLength: 4, anyOf: [{ minLength: 3 }, { const: 'a' }] };
+    assert.deepEqual(validateJsonValue(schema, 'a'), []);
+    assert.deepEqual(validateJsonValue(schema, 'abc'), []);
+    assert.equal(validateJsonValue(schema, 'ab').length, 1);
+    assert.equal(validateJsonValue(schema, 'abcde').length, 1);
+    assert.equal(validateJsonValue(schema, 7).length, 1);
+  });
+
+  it('refuses unions it cannot enforce: malformed, too wide, nested past the bound, or with unsupported branches', () => {
+    assert.deepEqual(findUnsupportedJsonSchema({ anyOf: [] }), ['$.anyOf: must be a non-empty array of schemas.']);
+    assert.deepEqual(findUnsupportedJsonSchema({ oneOf: {} }), ['$.oneOf: must be a non-empty array of schemas.']);
+    const wide = Array.from({ length: MAX_SCHEMA_ALTERNATIVES + 1 }, (_, i) => ({ const: i }));
+    assert.deepEqual(findUnsupportedJsonSchema({ anyOf: wide }), [
+      `$.anyOf: lists ${MAX_SCHEMA_ALTERNATIVES + 1} schemas, more than ${MAX_SCHEMA_ALTERNATIVES}.`,
+    ]);
+    // 16 x 4 = 64 alternatives along one path is the most; one more level of 2 makes 128.
+    const inner = { anyOf: [{ const: 1 }, { const: 2 }, { const: 3 }, { const: 4 }] };
+    const sixteen = (child: unknown) => ({ anyOf: Array.from({ length: 16 }, () => ({ type: 'object', properties: { x: child } })) });
+    assert.deepEqual(findUnsupportedJsonSchema(sixteen(inner)), []);
+    const deep = sixteen({ anyOf: [inner, { type: 'null' }] });
+    const issues = findUnsupportedJsonSchema(deep);
+    assert.equal(issues.length, 16);
+    assert.equal(
+      issues[0],
+      `$.anyOf[0].properties.x.anyOf[0].anyOf: nested anyOf/oneOf multiply to 128 alternatives, more than ${MAX_NESTED_ALTERNATIVES}.`
+    );
+    assert.deepEqual(findUnsupportedJsonSchema({ anyOf: [{ type: 'string' }, { type: 'date' }] }), ['$.anyOf[1].type: unknown type "date".']);
+    assert.deepEqual(findUnsupportedJsonSchema({ allOf: [{ type: 'string' }] }), ['$: unsupported keyword "allOf".']);
+  });
+
+  it('fails closed on a union it was never asked to vet', () => {
+    assert.deepEqual(validateJsonValue({ anyOf: [] }, 'x'), [
+      '$: schema anyOf cannot be enforced (it must be a non-empty array of schemas).',
+    ]);
+    assert.deepEqual(validateJsonValue({ oneOf: ['string'] }, 'x'), ['$: schema oneOf cannot be enforced (it must list schema objects).']);
+    assert.equal(validateJsonValue({ anyOf: Array.from({ length: MAX_SCHEMA_ALTERNATIVES + 1 }, () => ({})) }, 'x').length, 1);
   });
 });

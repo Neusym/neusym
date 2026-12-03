@@ -271,12 +271,35 @@ const SUPPORTED_JSON_SCHEMA_KEYWORDS: ReadonlySet<string> = new Set([
   'pattern',
   'minimum',
   'maximum',
+  'anyOf',
+  'oneOf',
   '$schema',
   '$id',
   'title',
   'description',
   'examples',
 ]);
+
+/** How many schemas one `anyOf` or `oneOf` may list. */
+export const MAX_SCHEMA_ALTERNATIVES = 16;
+/**
+ * How many alternatives `anyOf` / `oneOf` may multiply to along one path of a schema (a union of 4
+ * inside a union of 8 makes 32), which bounds how often one value is checked: at most this many
+ * times the work of a schema without unions.
+ */
+export const MAX_NESTED_ALTERNATIVES = 64;
+const UNION_KEYWORDS = ['anyOf', 'oneOf'] as const;
+
+/** Why the union at `node[key]` cannot be enforced inside `alternatives` already open, or undefined. */
+function unionProblem(node: Readonly<Record<string, unknown>>, key: (typeof UNION_KEYWORDS)[number], alternatives: number): string | undefined {
+  const list = node[key];
+  if (!Array.isArray(list) || list.length === 0) return 'must be a non-empty array of schemas';
+  if (list.length > MAX_SCHEMA_ALTERNATIVES) return `lists ${list.length} schemas, more than ${MAX_SCHEMA_ALTERNATIVES}`;
+  if (alternatives * list.length > MAX_NESTED_ALTERNATIVES) {
+    return `nested anyOf/oneOf multiply to ${alternatives * list.length} alternatives, more than ${MAX_NESTED_ALTERNATIVES}`;
+  }
+  return undefined;
+}
 
 function jsonTypeOf(value: unknown): string {
   if (value === null) return 'null';
@@ -320,12 +343,13 @@ function jsonEqual(a: unknown, b: unknown): boolean {
 
 /**
  * Lists every place `schema` uses something `validateJsonValue` cannot enforce (an unknown keyword
- * such as `anyOf` or `$ref`, or a malformed value). A schema with findings must be refused up front:
- * silently skipping a keyword would accept values the schema author meant to reject.
+ * such as `allOf` or `$ref`, a malformed value, or unions past their bounds). A schema with findings
+ * must be refused up front: silently skipping a keyword would accept values the schema author meant
+ * to reject.
  */
 export function findUnsupportedJsonSchema(schema: unknown, path = '$'): readonly string[] {
   const issues: string[] = [];
-  const visit = (node: unknown, at: string): void => {
+  const visit = (node: unknown, at: string, alternatives = 1): void => {
     if (!isPlainObject(node)) {
       issues.push(`${at}: schema must be an object.`);
       return;
@@ -365,12 +389,22 @@ export function findUnsupportedJsonSchema(schema: unknown, path = '$'): readonly
       if (!isPlainObject(node.properties)) {
         issues.push(`${at}.properties: must be an object.`);
       } else {
-        for (const [k, child] of Object.entries(node.properties)) visit(child, `${at}.properties.${k}`);
+        for (const [k, child] of Object.entries(node.properties)) visit(child, `${at}.properties.${k}`, alternatives);
       }
     }
-    if (node.items !== undefined) visit(node.items, `${at}.items`);
+    if (node.items !== undefined) visit(node.items, `${at}.items`, alternatives);
     if (node.additionalProperties !== undefined && typeof node.additionalProperties !== 'boolean') {
-      visit(node.additionalProperties, `${at}.additionalProperties`);
+      visit(node.additionalProperties, `${at}.additionalProperties`, alternatives);
+    }
+    for (const key of UNION_KEYWORDS) {
+      if (node[key] === undefined) continue;
+      const problem = unionProblem(node, key, alternatives);
+      if (problem) {
+        issues.push(`${at}.${key}: ${problem}.`);
+        continue;
+      }
+      const list = node[key] as unknown[];
+      list.forEach((child, i) => visit(child, `${at}.${key}[${i}]`, alternatives * list.length));
     }
   };
   visit(schema, path);
@@ -382,8 +416,8 @@ export function findUnsupportedJsonSchema(schema: unknown, path = '$'): readonly
  * Returns one message per violation; an empty list means the value matches.
  */
 export function validateJsonValue(schema: JsonSchema, value: unknown, path = '$'): readonly string[] {
-  const errors: string[] = [];
-  const visit = (node: JsonSchema, v: unknown, at: string): void => {
+  // `errors` collects into the list it is given, so a union can check each of its schemas apart.
+  const visit = (node: JsonSchema, v: unknown, at: string, errors: string[], alternatives: number): void => {
     if (node.type !== undefined) {
       const types = (Array.isArray(node.type) ? node.type : [node.type]) as string[];
       if (!types.some((t) => jsonTypeMatches(t, v))) {
@@ -431,7 +465,7 @@ export function validateJsonValue(schema: JsonSchema, value: unknown, path = '$'
         errors.push(`${at}: ${v.length} items is greater than maxItems ${node.maxItems}.`);
       }
       if (isPlainObject(node.items)) {
-        v.forEach((item, i) => visit(node.items as JsonSchema, item, `${at}[${i}]`));
+        v.forEach((item, i) => visit(node.items as JsonSchema, item, `${at}[${i}]`, errors, alternatives));
       }
     }
     if (isPlainObject(v)) {
@@ -441,16 +475,39 @@ export function validateJsonValue(schema: JsonSchema, value: unknown, path = '$'
       }
       for (const [k, child] of Object.entries(v)) {
         if (Object.hasOwn(props, k)) {
-          visit(props[k]!, child, `${at}.${k}`);
+          visit(props[k]!, child, `${at}.${k}`, errors, alternatives);
         } else if (node.additionalProperties === false) {
           errors.push(`${at}.${k}: unexpected property.`);
         } else if (isPlainObject(node.additionalProperties)) {
-          visit(node.additionalProperties as JsonSchema, child, `${at}.${k}`);
+          visit(node.additionalProperties as JsonSchema, child, `${at}.${k}`, errors, alternatives);
         }
       }
     }
+    // anyOf: at least one of the schemas matches; oneOf: exactly one does. Malformed or past their
+    // bounds they fail closed, so a schema findUnsupportedJsonSchema was never asked about is safe too.
+    for (const key of UNION_KEYWORDS) {
+      if (node[key] === undefined) continue;
+      const list = node[key] as unknown[];
+      const problem = unionProblem(node, key, alternatives) ?? (list.every(isPlainObject) ? undefined : 'must list schema objects');
+      if (problem) {
+        errors.push(`${at}: schema ${key} cannot be enforced (it ${problem}).`);
+        continue;
+      }
+      const misses: string[] = [];
+      let matched = 0;
+      for (const [i, child] of list.entries()) {
+        const own: string[] = [];
+        visit(child as JsonSchema, v, at, own, alternatives * list.length);
+        if (own.length === 0) matched++;
+        else misses.push(`[${i}] ${own[0]}`);
+        if (key === 'anyOf' && matched > 0) break;
+      }
+      if (matched === 0) errors.push(`${at}: value matches none of the ${key} schemas: ${misses.join(' ')}`);
+      else if (key === 'oneOf' && matched > 1) errors.push(`${at}: value matches ${matched} of the oneOf schemas; exactly one must.`);
+    }
   };
-  visit(schema, value, path);
+  const errors: string[] = [];
+  visit(schema, value, path, errors, 1);
   return errors;
 }
 
