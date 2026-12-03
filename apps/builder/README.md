@@ -41,7 +41,7 @@ my-env/
 │       domain/agents/default.md    the instructions of the environment's agent  (seeded for harness)
 │       domain/trials/basics.yaml   trial cases: a prompt and words to expect    (kept by evals)
 ├── README.md                   what it is for, how it is built, kit by kit, how to run it, what is left
-├── package.json                its @neusym dependencies and plan, run and lock scripts
+├── package.json                its @neusym dependencies, at the versions it was planned with; plan, run and lock scripts
 └── .gitignore                  plus `git init` when the folder is in no repository
 ```
 

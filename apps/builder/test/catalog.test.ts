@@ -101,3 +101,35 @@ describe('kit catalog discovery', () => {
     assert.deepEqual(catalog.kits.map((k) => k.spec), ['@acme/weather@2.0.0']);
   });
 });
+
+describe('environment package.json', () => {
+  it('asks for the versions installed where the environment was planned, not a fixed one', async () => {
+    const { readDraft, withBinding, withKits } = await import('../src/draft.js');
+    const { renderPackageJson } = await import('../src/repo.js');
+    const ws = join(tmp, 'versions');
+    const nm = join(ws, 'node_modules');
+    kit(join(nm, '@neusym', 'kit-tasks'), '@neusym/kit-tasks', 'tasks', { license: 'Apache-2.0' });
+    const plain = (name: string, version: string) => file(join(nm, name, 'package.json'), JSON.stringify({ name, version }));
+    plain('@neusym/cli', '2.3.4');
+    plain('@neusym/profiles', '2.3.1');
+    plain('@neusym/driver-store-memory', '2.0.0');
+    plain('@neusym/driver-model-claude-cli', '0.4.2');
+    const catalog = loadKitCatalog(ws);
+    assert.equal(catalog.versionOf('@neusym/cli'), '2.3.4');
+    assert.equal(catalog.versionOf('@neusym/kit-tasks'), '1.2.3');
+    assert.equal(catalog.versionOf('@neusym/not-here'), undefined);
+    let draft = withKits(readDraft(join(ws, 'env')), catalog, ['tasks']);
+    draft = withBinding(draft, 'model', { driver: '@neusym/driver-model-claude-cli' });
+    draft = withBinding(draft, 'mcp-transport', { driver: '@neusym/driver-mcp-transport-gone@1.0.0' });
+    const plan = { ok: true, level: 'review', profile: 'test', kits: ['tasks'], drivers: { store: 'store-memory' } } as const;
+    const deps = (JSON.parse(renderPackageJson(draft, catalog, plan, {})) as { dependencies: Record<string, string> }).dependencies;
+    assert.deepEqual(deps, {
+      '@neusym/cli': '^2.3.4',
+      '@neusym/driver-mcp-transport-gone': '*',
+      '@neusym/driver-model-claude-cli': '^0.4.2',
+      '@neusym/driver-store-memory': '^2.0.0',
+      '@neusym/kit-tasks': '^1.2.3',
+      '@neusym/profiles': '^2.3.1',
+    });
+  });
+});
