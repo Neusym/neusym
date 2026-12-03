@@ -83,6 +83,13 @@
               "type": "string",
               "minLength": 1,
               "default": "acp-2.0-preview"
+            },
+            "maxLineBytes": {
+              "type": "integer",
+              "minimum": 65536,
+              "maximum": 268435456,
+              "default": 8388608,
+              "description": "The longest JSON-RPC line taken from the agent, in bytes; a longer one fails the run."
             }
           }
         },

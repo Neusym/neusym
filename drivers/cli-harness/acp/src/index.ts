@@ -38,6 +38,8 @@ export interface AcpAdapterConfig {
   readonly startupTimeoutMs?: number;
   readonly cancelGraceMs?: number;
   readonly adapterVersion?: string;
+  /** The longest JSON-RPC line taken from the agent, in bytes (default 8 MiB); a longer one fails the run. */
+  readonly maxLineBytes?: number;
 }
 
 export interface AcpCliHarnessOptions {
@@ -48,10 +50,21 @@ export interface AcpCliHarnessOptions {
 const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
 const DEFAULT_CANCEL_GRACE_MS = 500;
 const DEFAULT_ADAPTER_VERSION = 'acp-2.0-preview';
+/** The most assistant text a run keeps in `output` when the request sets no `maxOutputBytes`. */
+const DEFAULT_MAX_OUTPUT_BYTES = 1_048_576;
 
 function isRunnerSessionError(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
   return code === CODE_FENCE_STALE || code === CODE_SESSION_NOT_FOUND || code === CODE_SESSION_EXPIRED;
+}
+
+/** The longest prefix of `text` that fits in `maxBytes` of UTF-8 without splitting a character. */
+function truncateUtf8(text: string, maxBytes: number): string {
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= maxBytes) return text;
+  let end = Math.max(0, maxBytes);
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end--;
+  return buf.subarray(0, end).toString('utf8');
 }
 
 function waitMs(ms: number): Promise<void> {
@@ -124,6 +137,26 @@ export class AcpCliHarness implements CliHarnessDriver {
     let seq = 0;
     let eventCount = 0;
     const outputChunks: string[] = [];
+    // The assistant text is kept up to the request's maxOutputBytes; past it the run reports a
+    // truncated stream instead of holding whatever the agent keeps sending.
+    const maxOutputBytes = Math.max(0, request.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES);
+    let outputBytes = 0;
+    let outputTruncated = false;
+    const appendOutput = (text: string): void => {
+      if (outputTruncated || text.length === 0) return;
+      const bytes = Buffer.byteLength(text, 'utf8');
+      if (outputBytes + bytes <= maxOutputBytes) {
+        outputChunks.push(text);
+        outputBytes += bytes;
+        return;
+      }
+      const kept = truncateUtf8(text, maxOutputBytes - outputBytes);
+      if (kept.length > 0) outputChunks.push(kept);
+      outputBytes = maxOutputBytes;
+      outputTruncated = true;
+    };
+    const streamStatusOf = (rawTruncated: boolean, stdoutTruncated: boolean): 'truncated' | 'complete' =>
+      rawTruncated || stdoutTruncated || outputTruncated ? 'truncated' : 'complete';
     const emitEvent = async (ev: CliHarnessEvent): Promise<void> => {
       eventCount++;
       await request.onEvent?.(ev);
@@ -157,11 +190,12 @@ export class AcpCliHarness implements CliHarnessDriver {
     rpcClient = new JsonRpcStdioClient({
       writeLine: (line) => proc.writeStdin(line),
       ...(request.maxOutputBytes !== undefined ? { maxRawLogBytes: request.maxOutputBytes } : {}),
+      ...(cfg.maxLineBytes !== undefined ? { maxLineBytes: cfg.maxLineBytes } : {}),
       onNotification: async (method, params) => {
         if (method !== 'session/update') return;
         const translated = translateAcpSessionUpdate(params, nextSeq);
         if (translated.assistantTextDelta !== undefined) {
-          outputChunks.push(translated.assistantTextDelta);
+          appendOutput(translated.assistantTextDelta);
         }
         for (const ev of translated.events) {
           await emitEvent(ev);
@@ -306,7 +340,7 @@ export class AcpCliHarness implements CliHarnessDriver {
           effectiveModel = promptRes.modelId;
         }
         if (typeof promptRes.output === 'string' && outputChunks.length === 0) {
-          outputChunks.push(promptRes.output);
+          appendOutput(promptRes.output);
         }
         const usage =
           promptRes.usage && typeof promptRes.usage === 'object' && !Array.isArray(promptRes.usage)
@@ -345,7 +379,7 @@ export class AcpCliHarness implements CliHarnessDriver {
         adapter: request.adapter,
         adapterVersion,
         ...(effectiveModel !== undefined ? { effectiveModel } : {}),
-        streamStatus: raw.truncated || execRes.stdoutTruncated ? 'truncated' : 'complete',
+        streamStatus: streamStatusOf(raw.truncated, execRes.stdoutTruncated),
         exitCode: execRes.exitCode ?? 0,
         output: outputChunks.join(''),
         ...(raw.text.length > 0 ? { rawStreamLog: raw.text } : {}),
@@ -374,7 +408,7 @@ export class AcpCliHarness implements CliHarnessDriver {
           adapter: request.adapter,
           adapterVersion,
           ...(effectiveModel !== undefined ? { effectiveModel } : {}),
-          streamStatus: raw.truncated || execRes.stdoutTruncated ? 'truncated' : 'complete',
+          streamStatus: streamStatusOf(raw.truncated, execRes.stdoutTruncated),
           exitCode: null,
           errorCode: 'ABORTED',
           ...(outputChunks.length > 0 ? { output: outputChunks.join('') } : {}),
@@ -388,7 +422,7 @@ export class AcpCliHarness implements CliHarnessDriver {
           adapter: request.adapter,
           adapterVersion,
           ...(effectiveModel !== undefined ? { effectiveModel } : {}),
-          streamStatus: raw.truncated || execRes.stdoutTruncated ? 'truncated' : 'complete',
+          streamStatus: streamStatusOf(raw.truncated, execRes.stdoutTruncated),
           exitCode: null,
           errorCode: CODE_CLI_HARNESS_TIMEOUT,
           ...(outputChunks.length > 0 ? { output: outputChunks.join('') } : {}),
@@ -409,7 +443,7 @@ export class AcpCliHarness implements CliHarnessDriver {
         adapter: request.adapter,
         adapterVersion,
         ...(effectiveModel !== undefined ? { effectiveModel } : {}),
-        streamStatus: raw.truncated || execRes.stdoutTruncated ? 'truncated' : 'complete',
+        streamStatus: streamStatusOf(raw.truncated, execRes.stdoutTruncated),
         exitCode: execRes.exitCode ?? 1,
         output: outputChunks.length > 0 ? outputChunks.join('') : msg,
         errorCode: CODE_CLI_HARNESS_FAILED,
