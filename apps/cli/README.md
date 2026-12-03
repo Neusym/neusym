@@ -24,15 +24,15 @@ When `<workspace-dir>` is omitted, `neusym plan` defaults to `.`. Workspaces may
 
 ## Complete Command Reference
 
-Every command except `plan`, `lock`, `kit` and `migrate` boots the workspace (applying pending kit data schema migrations for the `--tenant` before kits start), registers pack connectors, runs one command, settles automatic event deliveries (printing any delivery failures), and stops cleanly. State persists across invocations on durable stores (`local` profile or `store-sqlite` / `store-postgres`).
+Every command except `plan`, `lock`, `kit`, `migrate` and `db migrate` boots the workspace (applying pending kit data schema migrations for the `--tenant` before kits start, then the domain seeds), registers pack connectors, runs one command, settles automatic event deliveries (printing any delivery failures), and stops cleanly. State persists across invocations on durable stores (`local` profile or `store-sqlite` / `store-postgres`).
 
 ### Workspace Planning, Execution & Workers
 | Command | What it does |
 |---|---|
 | `neusym plan <dir>` | Validates workspace config, kits, drivers, contracts, packs, seeds, and level sockets (`Z1–Z14`). |
 | `neusym lock <dir> [--write] [--sign-key <pemPath\|env:VAR>] [--key-id <id>]` | Computes deterministic SHA-256 digests over every loaded kit, driver, contract, connector, and declarative domain asset; `--sign-key` adds an Ed25519 `signature` (key from a PEM file or an environment variable; `--key-id` names it, default `key_<hash>` derived from the public key); `--write` saves `<dir>/neusym.lock.json`. |
-| `neusym db migrate <dir>` | Brings the database up to date for the workspace and exits `0`: opening each bound driver runs its schema migrations (the Postgres store, bus, queue and search index, each under an advisory lock, so replicas starting together are safe), and booting the kernel registers every kit's collections and indexes. Event delivery stays off and no kit data migration runs. Prints JSON (`migrated`, `level`, `drivers` by port). Run it before a new version starts, as the Helm chart's pre-upgrade job does. |
-| `neusym migrate <dir> [--dry-run \| --apply] [--tenant id]` | Boots the workspace without automatic boot migrations, then plans (`--dry-run`) or applies (default) the data schema migrations of every kit declaring `dataSchemaVersion` for one tenant, printing JSON (`tenantId`, `dryRun`, `migrations`). |
+| `neusym db migrate <dir>` | Brings the database up to date for the workspace and exits `0`: opening each bound driver runs its schema migrations (the Postgres store, bus, queue and search index, each under an advisory lock, so replicas starting together are safe), and booting the kernel registers every kit's collections and indexes. Event delivery stays off, no kit data migration runs and no domain seed is applied. Prints JSON (`migrated`, `level`, `drivers` by port). Run it before a new version starts, as the Helm chart's pre-upgrade job does. |
+| `neusym migrate <dir> [--dry-run \| --apply] [--tenant id]` | Boots the workspace without automatic boot migrations or domain seeds (the next command applies the seeds, to migrated data), then plans (`--dry-run`) or applies (default) the data schema migrations of every kit declaring `dataSchemaVersion` for one tenant, printing JSON (`tenantId`, `dryRun`, `migrations`). |
 | `neusym kit init <section>/<kit-id> [--dir <rootDir>]` | Scaffolds `<rootDir>/kits/<section>/<kit-id>/` (`kit.json`, `package.json` named `@neusym/kit-<kit-id>`, `tsconfig.json`, `src/index.ts`, and a `bootKitInIsolation` test) and prints `kitDir`, `packageName`, `id` and `section` as JSON. |
 | `neusym kit verify <kitDir>` | Checks a kit package: `kit.json`, `package.json` and `src/index.ts` exist, the package name ends in `kit-<id>` and exports `./kit.json`, `src/index.ts` has a default export and at most 500 lines, `configSchema` defaults validate, and dependencies are only `@neusym/sdk` / `@neusym/contract-*`. Exits 1 with the errors as JSON. |
 | `neusym kit search <query> --registry <registry-index.json>` | Matches a `neusym-kit-registry-v1` index by name, description, or provided port after verifying it: with `NEUSYM_TRUSTED_PUBKEYS` set the index must carry a valid Ed25519 signature from one of those keys; without it, a signed index is refused (`REGISTRY_SIGNATURE_INVALID`). |
@@ -99,7 +99,7 @@ Every command except `plan`, `lock`, `kit` and `migrate` boots the workspace (ap
 | `neusym goals create\|list\|get <dir> ...` · `neusym plans create\|list\|get\|status <dir> ...` | Creates and inspects goals and their plans (`plans create --file [--continue-on-step-failure]` takes steps with `procedureInput`). |
 | `neusym retention prune <dir> (--days <n> \| --before <iso>) [--target tasks\|feedback\|evals\|events]... [--json]` | Prunes old terminal tasks, raw feedback, recordings, and events per tenant while preserving summaries and `audit-ledger`. |
 
-**Global Options (all commands except `plan`, `lock` and `kit`; `migrate` ignores `--model-turns`):**
+**Global Options (all commands except `plan`, `lock`, `kit` and `db migrate`, which refuses them; `migrate` ignores `--model-turns`):**
 - `--tenant <id>` (default `default`)
 - `--capture none|metadata|content` (only lowers the workspace/tenant ceiling)
 - `--model-turns <file.json|yaml>` (scripted model turns for offline runs and demos)

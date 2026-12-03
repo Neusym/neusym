@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { operationParamsHash, OPERATIONS_PORT, type OperationRecord } from '@neusym/contract-operations';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { TASKS_PORT } from '@neusym/contract-tasks';
 import {
   type ActionCompletedPayload,
   buildToolsContractCases,
@@ -1029,6 +1030,100 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
       // The replay is still a read the guards decide: a revoked scope refuses it.
       scopeRevoked = true;
       assert.equal((await tools.invoke(ctx, call)).code, 'SCOPE_REVOKED');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('never answers a tainted call from a CONFIRMED record: it meets the taint guard like any tainted write', async () => {
+    // Stands in for injection-guard's taint-write guard (writes from a tainted call or run are
+    // refused) and for the authority that allows everything else.
+    const taintGuard: KitDefinition = {
+      manifest: {
+        id: 'taint-guard',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        authorityFor: ['action.authorize'],
+        contributes: [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'taint', phase: 'authority' }],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      create: () => ({
+        guards: {
+          taint: ({ ctx }: { ctx: { runId?: string } }, p: { effect: string; tainted?: boolean }) =>
+            p.effect !== 'read' && (p.tainted === true || ctx.runId === 'run-tainted')
+              ? { decision: 'deny', code: 'TAINTED_WRITE_BLOCKED', reason: 'tainted' }
+              : { decision: 'allow' },
+        },
+      }),
+    };
+    const record = {
+      id: 'op-1',
+      opKey: 'pay:INV-1',
+      tenantId: 't1',
+      toolName: 'bank.pay',
+      effect: 'execute',
+      paramsHash: operationParamsHash('bank.pay', { invoiceId: 'INV-1' }),
+      status: 'CONFIRMED',
+      result: { data: { receipt: 'r-1' }, untrusted: false },
+      createdAt: '2026-12-02T00:00:00.000Z',
+      updatedAt: '2026-12-02T00:00:00.000Z',
+    } as OperationRecord;
+    const operationsStub = { getByOpKey: async (_c: unknown, opKey: string) => (opKey === record.opKey ? record : undefined) };
+    const runsAsked: string[] = [];
+    const tasksStub = {
+      getRun: async (_c: unknown, runId: string) => {
+        runsAsked.push(runId);
+        return { id: runId, checkpoint: { tainted: runId === 'run-tainted' } };
+      },
+    };
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      level: 'execute',
+      driverDefinitions: drivers(),
+      extraKits: [taintGuard],
+      stubPorts: { [OPERATIONS_PORT]: operationsStub, [TASKS_PORT]: tasksStub },
+    });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      let sent = 0;
+      tools.registerTool({
+        name: 'bank.pay',
+        description: 'Pays',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: { invoiceId: { type: 'string' } } },
+        execute: () => {
+          sent++;
+          return { data: { receipt: `r-${sent + 1}` }, untrusted: false };
+        },
+      });
+      const call = { toolName: 'bank.pay', args: { invoiceId: 'INV-1' }, opKey: 'pay:INV-1' };
+      const clean = h.kernel.createContext({ tenantId: 't1', actorId: 'a', taskId: 'task-1', runId: 'run-clean' });
+      const taintedRun = h.kernel.createContext({ tenantId: 't1', actorId: 'a', taskId: 'task-2', runId: 'run-tainted' });
+
+      // A clean call is replayed, after one look at its run.
+      const replay = await tools.invoke(clean, call);
+      assert.deepEqual([replay.status, replay.idempotentReplay, replay.data], ['ok', true, { receipt: 'r-1' }]);
+      assert.deepEqual(runsAsked, ['run-clean']);
+
+      // The caller says the call is tainted: no replay, the taint guard refuses the write.
+      const saidTainted = await tools.invoke(clean, { ...call, tainted: true });
+      assert.deepEqual([saidTainted.status, saidTainted.code, saidTainted.idempotentReplay], ['denied', 'TAINTED_WRITE_BLOCKED', undefined]);
+      assert.equal(saidTainted.data, undefined);
+
+      // The caller leaves it off, but the run's checkpoint is tainted: the same.
+      const runTainted = await tools.invoke(taintedRun, call);
+      assert.deepEqual([runTainted.status, runTainted.code], ['denied', 'TAINTED_WRITE_BLOCKED']);
+
+      // A tainted call learns nothing from the record, not even that the key is taken.
+      const probe = await tools.invoke(taintedRun, { ...call, args: { invoiceId: 'INV-2' } });
+      assert.deepEqual([probe.status, probe.code], ['denied', 'TAINTED_WRITE_BLOCKED']);
+      assert.equal(sent, 0, 'nothing ran');
     } finally {
       await h.stop();
     }

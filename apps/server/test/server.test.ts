@@ -12,6 +12,7 @@ import { SUPPLY_CHAIN_PORT, type SupplyChainPort } from '@neusym/contract-supply
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { POINT_ACTION_EXECUTE, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { createLocalTokenIdentityDriver } from '@neusym/driver-identity-local-token';
+import type { Kernel } from '@neusym/kernel';
 import { computePackageDigest } from '@neusym/loader';
 import {
   assertServerAuthConfigured,
@@ -22,6 +23,7 @@ import {
   registerWebhookProducers,
   runServerWorkerTick,
   signWebhookPayload,
+  type ServerRequestRecord,
 } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -1050,7 +1052,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     }
   });
 
-  it('the worker loop sweeps a tenant known only through OIDC once it authenticates, and keeps sweeping others when one fails', async () => {
+  it('the worker loop sweeps a tenant only the store names after a restart, one known through OIDC once it authenticates, and keeps sweeping others when one fails', async () => {
     const wsDir = createTempCommitWorkspace();
     const ws = await openServerWorkspace(wsDir, {
       fallbackRoot: repoRoot,
@@ -1069,7 +1071,8 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
         return { status: 'CONFIRMED', data: { posted: true } };
       },
     });
-    // An ambiguous write left UNKNOWN in a tenant no static token or webhook names.
+    // An ambiguous write left UNKNOWN in a tenant no static token, webhook or request names: what a
+    // server finds after a restart in an OIDC-only deployment.
     const tenantCtx = ws.kernel.createContext({ tenantId: 'tenant-oidc', actorId: 'agent' });
     await assert.rejects(
       ws.kernel.runIntercepts(POINT_ACTION_EXECUTE, tenantCtx, { toolName: 'erp.post', effect: 'execute', args: {}, opKey: 'erp-1' }, async () => {
@@ -1082,26 +1085,15 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     const tickErrors: unknown[] = [];
     const srv = createOperatorServer({
       kernel: ws.kernel,
-      identity: {
-        async verifyBearer(token: string) {
-          return token === 'oidc-jwt'
-            ? { authenticated: true as const, principal: { tenantId: 'tenant-oidc', actorId: 'sso-user', roles: ['operator'] } }
-            : { authenticated: false as const, reason: 'unknown token' };
-        },
-      } as unknown as IdentityDriver,
       workerLoop: { enabled: true, intervalMs: 20, onError: (err) => tickErrors.push(err) },
     });
     try {
-      const { url } = await srv.listen(0, '127.0.0.1');
-      await new Promise((r) => setTimeout(r, 120));
-      assert.equal(probes, 0, 'nobody knows the tenant yet');
-      const res = await fetch(`${url}/tasks`, { headers: { authorization: 'Bearer oidc-jwt' } });
-      assert.equal(res.status, 200);
+      await srv.listen(0, '127.0.0.1');
       const deadline = Date.now() + 3_000;
       while ((await operations.getByOpKey(tenantCtx, 'erp-1'))?.status !== 'CONFIRMED' && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 20));
       }
-      assert.equal((await operations.getByOpKey(tenantCtx, 'erp-1'))?.status, 'CONFIRMED');
+      assert.equal((await operations.getByOpKey(tenantCtx, 'erp-1'))?.status, 'CONFIRMED', 'swept with no request naming its tenant');
       assert.equal(probes, 1);
       assert.deepEqual(tickErrors, []);
     } finally {
@@ -1109,6 +1101,52 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       await ws.close();
       rmSync(wsDir, { recursive: true, force: true });
     }
+
+    // A tenant only the store names is swept on the ticks that scan the store (the first one, then
+    // once a minute); one seen authenticating, on every tick.
+    const sweptBy = new Map<string, number>();
+    const scans: number[] = [];
+    const loopKernel = {
+      settleEvents: async () => undefined,
+      drainEvents: async () => undefined,
+      createContext: (c: { tenantId: string }) => c,
+      scanEventTenants: async (afterSeq: number) => {
+        scans.push(afterSeq);
+        return { tenantIds: ['dormant'], headSeq: 7 };
+      },
+      getPort: (name: string) =>
+        name === OPERATIONS_PORT
+          ? {
+              sweepUnknown: async (ctx: { tenantId: string }) => {
+                sweptBy.set(ctx.tenantId, (sweptBy.get(ctx.tenantId) ?? 0) + 1);
+                return { scanned: 0, confirmed: 0, rejected: 0, pending: 0, escalated: 0, promoted: 0 };
+              },
+            }
+          : undefined,
+    } as unknown as Kernel;
+    const loopSrv = createOperatorServer({
+      kernel: loopKernel,
+      identity: {
+        async verifyBearer(token: string) {
+          return token === 'oidc-jwt'
+            ? { authenticated: true as const, principal: { tenantId: 'tenant-oidc', actorId: 'sso-user', roles: ['operator'] } }
+            : { authenticated: false as const, reason: 'unknown token' };
+        },
+      } as unknown as IdentityDriver,
+      workerLoop: { enabled: true, intervalMs: 20 },
+    });
+    try {
+      const { url } = await loopSrv.listen(0, '127.0.0.1');
+      await new Promise((r) => setTimeout(r, 150));
+      assert.equal(sweptBy.get('tenant-oidc'), undefined, 'not swept before it is known');
+      await (await fetch(`${url}/tasks`, { headers: { authorization: 'Bearer oidc-jwt' } })).text();
+      await new Promise((r) => setTimeout(r, 150));
+    } finally {
+      await loopSrv.close();
+    }
+    assert.deepEqual(scans, [0], 'the whole log once; the next scan is a minute away');
+    assert.equal(sweptBy.get('dormant'), 1);
+    assert.ok((sweptBy.get('tenant-oidc') ?? 0) >= 2, `swept every tick once seen (${sweptBy.get('tenant-oidc')})`);
 
     // One tenant's failing sweep does not stop the next tenant's.
     const swept: string[] = [];
@@ -1585,6 +1623,40 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     }
   });
 
+  it('reports the trace a request ran in, which the events it caused carry', async () => {
+    const wsDir = createTempCommitWorkspace();
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [{ text: 'ok' }] }, vault: { env: {} } },
+    });
+    const finished: ServerRequestRecord[] = [];
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      tokens: { 'tok-op': { tenantId: 'tenant-a', actorId: 'ops', roles: ['operator'] } },
+      onRequestFinished: (r) => finished.push(r),
+    });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const res = await fetch(`${url}/tasks`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-op', 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: 'traced' }),
+      });
+      assert.equal(res.status, 201);
+      const { task } = (await res.json()) as { task: { id: string } };
+      for (let i = 0; i < 100 && finished.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+      const traceId = finished[0]?.traceId;
+      assert.ok(traceId, 'the request made a context');
+      assert.equal(finished[0]!.tenantId, 'tenant-a');
+      const events = await ws.kernel.readEvents('tenant-a', { traceId });
+      assert.ok(events.some((e) => e.type === 'task.changed' && (e.payload as { taskId?: string }).taskId === task.id));
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
   it('hands the error behind a 500 to onInternalError, never to the client, and survives a throwing listener', async () => {
     const wsDir = createTempCommitWorkspace();
     const ws = await openServerWorkspace(wsDir, {
@@ -1601,7 +1673,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     const kernel = Object.create(ws.kernel, {
       getPort: { value: (port: string) => (port === APPROVALS_PORT ? broken : ws.kernel.getPort(port)) },
     }) as typeof ws.kernel;
-    const seen: { err: unknown; method: string; path: string; requestId?: string }[] = [];
+    const seen: { err: unknown; method: string; path: string; requestId?: string; traceId?: string }[] = [];
     let throwInListener = false;
     const srv = createOperatorServer({
       kernel,
@@ -1617,7 +1689,11 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       const res = await fetch(`${url}/approvals?status=pending`, { headers: auth });
       assert.equal(res.status, 500);
       assert.deepEqual(await res.json(), { error: 'INTERNAL_ERROR', message: 'Internal server error.' });
-      assert.deepEqual(seen, [{ err: failure, method: 'GET', path: '/approvals', requestId: res.headers.get('x-request-id') }]);
+      // With the trace of the context the request ran in, which its events carry too.
+      assert.match(seen[0]?.traceId ?? '', /^tr/);
+      assert.deepEqual(seen, [
+        { err: failure, method: 'GET', path: '/approvals', requestId: res.headers.get('x-request-id'), traceId: seen[0]!.traceId },
+      ]);
 
       // Errors the server raises on purpose (here a 401) are the client's answer, not an internal failure.
       assert.equal((await fetch(`${url}/approvals`)).status, 401);

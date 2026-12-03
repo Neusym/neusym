@@ -44,3 +44,7 @@ OpenAI-compatible client (OpenAI, OpenRouter, LiteLLM, Portkey, Bifrost, Ollama,
   }
 }
 ```
+
+## Rotating the API key
+
+Bind `apiKey` from the vault (for example `"apiKey": "vault:MODEL_API_KEY"`) and the loader keeps it fresh: when the vault hands out a new value, the driver sends it from the next request on, and a request already on its way finishes with the key it was sent with. An empty or missing key is refused (the loader reports it), and the driver keeps sending the current one.

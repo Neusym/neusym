@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type RequestListener, type Server, type ServerResponse } from 'node:http';
 import { createServer as createTlsServer, type Server as TlsServer } from 'node:https';
@@ -251,7 +252,8 @@ export interface ServerWorkerLoopOptions {
   /**
    * Tenants each tick sweeps (`sweepUnknown`, stalled saga compensations) from the start, before
    * any of them makes a request. The tenants of `tokens` and `webhooks` are swept too, and every
-   * tenant that authenticates (an OIDC bearer included) is added as it is seen.
+   * tenant that authenticates (an OIDC bearer included) is added as it is seen. Tenants the store
+   * has events for are swept on the first tick and once a minute after, without being named.
    */
   readonly tenantIds?: readonly string[];
 }
@@ -265,10 +267,38 @@ export interface ServerRateLimitOptions {
   readonly maxBuckets?: number;
 }
 
+/** One request as `onRequestFinished` reports it. */
+export interface ServerRequestRecord {
+  readonly method: string;
+  /** Without its query string. */
+  readonly path: string;
+  /** The route it matched (`tasks.list`, `readyz`), or `unmatched`. */
+  readonly route: string;
+  readonly status: number;
+  readonly durationMs: number;
+  readonly requestId: string;
+  /**
+   * The trace every context the request ran in shares, when it made one: the events it caused carry
+   * it (`GET /events?traceId=`), and so do the spans the telemetry driver exports.
+   */
+  readonly traceId?: string;
+  /** The tenant it authenticated as (or the webhook's). */
+  readonly tenantId?: string;
+  /** The connection closed before the whole response was sent. */
+  readonly aborted?: boolean;
+}
+
 export interface OperatorServerOptions {
   readonly kernel: Kernel;
   /** Optional dynamic kernel accessor (used with `KernelSupervisor` for zero-downtime hot reload). */
   readonly getKernel?: () => Kernel;
+  /**
+   * A workspace a reload can swap (`KernelSupervisor` from `@neusym/loader` is one). Each request and
+   * each worker loop tick leases the kernel current when it starts and runs on it to its end, so a
+   * reload neither mixes two kernels in one request nor closes a kernel under work still using it.
+   * Takes the place of `getKernel`.
+   */
+  readonly workspace?: ReloadableWorkspace;
   /** Optional zero-downtime hot-reload callback invoked by `POST /admin/reload`. */
   readonly reloadWorkspace?: () => Promise<{
     readonly kernel: Kernel;
@@ -289,8 +319,13 @@ export interface OperatorServerOptions {
    */
   readonly onInternalError?: (
     err: unknown,
-    request: { readonly method: string; readonly path: string; readonly requestId?: string }
+    request: { readonly method: string; readonly path: string; readonly requestId?: string; readonly traceId?: string }
   ) => void;
+  /**
+   * Told about every request once its response is done or its connection closed, for an access log.
+   * A throwing listener is ignored.
+   */
+  readonly onRequestFinished?: (request: ServerRequestRecord) => void;
   /** Registered HMAC-signed webhook sources keyed by `:source` path segment. */
   readonly webhooks?: Readonly<Record<string, WebhookSourceConfig>>;
   readonly clock?: Clock;
@@ -453,6 +488,20 @@ export interface OperatorServerHandle {
   setTls(tls: ServerTlsOptions): void;
 }
 
+/** A workspace whose kernel a reload swaps, as the server uses it (see `OperatorServerOptions.workspace`). */
+export interface ReloadableWorkspace {
+  /** The current kernel. */
+  readonly kernel: Kernel;
+  /** Leases the current kernel: it is not closed before `release()`. */
+  acquire(): { readonly kernel: Kernel; release(): void };
+  /**
+   * Calls `listener` when a reload swapped in a new kernel, before the old one closes; returns the
+   * function that removes it. The server moves its event streams and queue wakeups then, whoever
+   * started the reload (`POST /admin/reload`, a signal, the host itself).
+   */
+  onSwap?(listener: (next: { readonly kernel: Kernel }) => void): () => void;
+}
+
 /** PEM certificate chain and private key for serving HTTPS directly (no TLS-terminating proxy). */
 export interface ServerTlsOptions {
   readonly cert: string | Buffer;
@@ -472,6 +521,8 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_ARTIFACT_RESPONSE_BYTES = 1_048_576;
+/** The oldest TLS version a `tls` server accepts, with its first certificate and every renewed one. */
+const TLS_MIN_VERSION = 'TLSv1.2';
 /** Events one read of a stream takes; a full page is followed by another read at once. */
 const EVENT_STREAM_PAGE = 200;
 /** A stream reads when the kernel says its tenant's log changed; this poll only catches what no hint named. */
@@ -484,6 +535,8 @@ const READINESS_REUSE_MS = 1_000;
 /** The `UNKNOWN` operations count is read again at most this often, and for at most this many tenants. */
 const OPERATIONS_UNKNOWN_REUSE_MS = 15_000;
 const OPERATIONS_UNKNOWN_MAX_TENANTS = 200;
+/** How often the worker loop looks in the store for tenants, and sweeps the ones no request named. */
+const TENANT_SCAN_INTERVAL_MS = 60_000;
 const DEFAULT_MAX_EVENT_STREAMS = 64;
 const DEFAULT_MAX_EVENT_STREAMS_PER_TENANT = 8;
 const DEFAULT_MAX_EVENT_STREAM_SECONDS = 900;
@@ -920,7 +973,33 @@ async function heldAttempt(budget: BudgetPort, ctx: RuntimeContext, scopeId: str
  * - HMAC-SHA256 signed, timestamp-windowed, replay-checked webhook intake (`POST /webhooks/:source`).
  */
 export function createOperatorServer(options: OperatorServerOptions): OperatorServerHandle {
-  let kernel = options.getKernel ? options.getKernel() : options.kernel;
+  /** The kernel new requests and worker ticks start on; a reload swaps it (`useKernel`). */
+  let activeKernel = options.workspace ? options.workspace.kernel : options.getKernel ? options.getKernel() : options.kernel;
+  // A request (and a worker tick) runs on the kernel that was current when it started, to its end,
+  // even when a reload swaps in another meanwhile: a context one kernel issued is refused by another
+  // (CONTEXT_NOT_ISSUED). `kernel` stands for that kernel: inside a request it resolves to the one
+  // the request runs on (`pinnedKernel`), elsewhere to the active one.
+  const pinnedKernel = new AsyncLocalStorage<Kernel>();
+  const kernel = new Proxy({} as Kernel, {
+    get(_target, prop) {
+      const target = pinnedKernel.getStore() ?? activeKernel;
+      const value: unknown = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    },
+    has(_target, prop) {
+      return prop in (pinnedKernel.getStore() ?? activeKernel);
+    },
+  });
+  /** Leases the current kernel for one request or worker tick (a no-op lease without `workspace`). */
+  const leaseKernel = (): { readonly kernel: Kernel; release(): void } => {
+    if (options.workspace) {
+      const lease = options.workspace.acquire();
+      useKernel(lease.kernel);
+      return lease;
+    }
+    if (options.getKernel) useKernel(options.getKernel());
+    return { kernel: activeKernel, release: () => undefined };
+  };
   const clock = options.clock ?? serverSystemClock;
   const ids = options.ids ?? createServerIds();
   const replayWindowMs = options.webhookReplayWindowMs ?? DEFAULT_REPLAY_WINDOW_MS;
@@ -956,12 +1035,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   let watchedKernel: Kernel | undefined;
   let unwatchKernel: (() => void) | undefined;
   const followKernel = (): void => {
-    if (watchedKernel === kernel) return;
+    if (watchedKernel === activeKernel) return;
     unwatchKernel?.();
-    watchedKernel = kernel;
+    const watched = activeKernel;
+    watchedKernel = watched;
     unwatchKernel =
-      typeof kernel.watchEvents === 'function'
-        ? kernel.watchEvents((tenantId) => {
+      typeof watched.watchEvents === 'function'
+        ? watched.watchEvents((tenantId) => {
             for (const wake of [...(streamWakers.get(tenantId) ?? [])]) wake();
           })
         : undefined;
@@ -969,11 +1049,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   /** Moves the worker loop's queue wakeups to the current kernel (set while the loop runs). */
   let followQueues: (() => void) | undefined;
   const useKernel = (next: Kernel): void => {
-    if (next === kernel) return;
-    kernel = next;
+    if (next === activeKernel) return;
+    activeKernel = next;
+    // The last /readyz answer was the old kernel's.
+    readinessReuse = undefined;
     if (watchedKernel !== undefined) followKernel();
     followQueues?.();
   };
+  // A reload made outside any request (SIGHUP) moves the streams and queue wakeups at the swap.
+  const stopFollowingSwaps = options.workspace?.onSwap?.((next) => useKernel(next.kernel));
   let closing = false;
   const rateLimiter: ServerRateLimiter | undefined =
     options.rateLimit === false
@@ -992,6 +1076,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   /** The route each request matched, for the request counter. */
   const routeOfRequest = new WeakMap<IncomingMessage, string>();
   const requestIdOf = new WeakMap<IncomingMessage, string>();
+  /** The trace a request's contexts share (the first one's, minted by the kernel), and its tenant. */
+  const traceIdOf = new WeakMap<IncomingMessage, string>();
+  const tenantOf = new WeakMap<IncomingMessage, string>();
   /** The worker loop: whether it runs, and whether its latest tick failed. */
   let workerLoopRunning = false;
   let lastWorkerTickFailed = false;
@@ -1009,6 +1096,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           method: req.method ?? '',
           path: (req.url ?? '').split('?', 1)[0]!,
           ...(requestIdOf.has(req) ? { requestId: requestIdOf.get(req)! } : {}),
+          ...(traceIdOf.has(req) ? { traceId: traceIdOf.get(req)! } : {}),
         });
       } catch {
         // A failing listener changes nothing.
@@ -1048,6 +1136,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const validRoles = new Set<ServerRole>(['operator', 'approver', 'client']);
   /** Per-process producer tokens registered lazily for authenticated `POST /events/ingest` API actors. */
   const apiProducerTokens = new Map<string, string>();
+  /**
+   * The sources each `intake@1` instance was given a token for: a reload boots a new kernel whose
+   * intake knows none of them, so a token is registered again on every intake it is used with.
+   */
+  const apiProducersRegistered = new WeakMap<IntakePort, Set<string>>();
 
   // Authenticated session ownership (§7 #17): tenantId -> sessionId -> actorId. review #21: bounded
   // per tenant and evicted least-recently-used within it, so one tenant's traffic never evicts
@@ -1067,15 +1160,50 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   });
 
   /**
-   * The tenants the worker loop sweeps: configured ones, those of the static tokens and webhooks,
-   * and every tenant seen authenticating since the server started (so an OIDC-only deployment, with
-   * no static tokens, still has its UNKNOWN operations and stalled sagas settled).
+   * The tenants the worker loop sweeps every tick: configured ones, those of the static tokens and
+   * webhooks, and every tenant seen authenticating since the server started. The ones only the store
+   * names (an OIDC-only deployment after a restart) are added per tick by `tenantsToSweep`.
    */
   const activeTenants = new Set<string>([
     ...Object.values(options.tokens ?? {}).map((p) => p.tenantId),
     ...Object.values(options.webhooks ?? {}).map((w) => w.tenantId),
     ...(options.workerLoop?.tenantIds ?? []),
   ]);
+  /** Tenants the store has events for, found by `tenantsToSweep`; after a restart nothing else names them. */
+  const storeTenants = new Set<string>();
+  /** The last scan for them: on which kernel, up to which seq, and when. */
+  let tenantScan: { readonly kernel: Kernel; readonly headSeq: number; readonly atMs: number } | undefined;
+
+  /**
+   * The tenants a worker tick on `current` (the kernel it leased) sweeps. `activeTenants` every tick; and every `TENANT_SCAN_INTERVAL_MS`
+   * the store is scanned for tenants with events (the whole log first and after a reload, then what
+   * came since, which other replicas add too), and that tick sweeps every tenant found so far. So an
+   * UNKNOWN operation or a stalled saga left by a crash is settled after a restart without waiting for
+   * its tenant to make a request, and a tenant no request names costs one sweep a minute.
+   */
+  const tenantsToSweep = async (current: Kernel): Promise<readonly string[]> => {
+    const nowMs = performance.now();
+    let scanned = false;
+    if (
+      typeof current.scanEventTenants === 'function' &&
+      (tenantScan?.kernel !== current || nowMs - tenantScan.atMs >= TENANT_SCAN_INTERVAL_MS)
+    ) {
+      try {
+        const scan = await current.scanEventTenants(tenantScan?.kernel === current ? tenantScan.headSeq : 0);
+        for (const tenantId of scan.tenantIds) storeTenants.add(tenantId);
+        tenantScan = { kernel: current, headSeq: scan.headSeq, atMs: nowMs };
+        scanned = true;
+      } catch (err) {
+        // The tick sweeps the tenants it knows; the next one scans again.
+        if (!closing) {
+          options.workerLoop?.onError?.(
+            Object.assign(new Error(`finding the tenants in the store failed: ${err instanceof Error ? err.message : String(err)}`), { cause: err })
+          );
+        }
+      }
+    }
+    return [...new Set([...activeTenants, ...(scanned ? storeTenants : [])])].sort();
+  };
 
   // ---- readiness (`GET /readyz`) and metrics (`GET /metrics`) ----
   const readinessTimeoutMs = Math.max(1, options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS);
@@ -1214,6 +1342,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       throw new HttpError(401, 'UNAUTHORIZED', 'Invalid Bearer token.');
     }
     activeTenants.add(matched.tenantId);
+    tenantOf.set(req, matched.tenantId);
     return matched;
   };
 
@@ -1342,12 +1471,18 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   ): RuntimeContext => {
     const capture = parseCapture(req);
     const resolvedActorId = opts?.actorId === null ? undefined : (opts?.actorId ?? principal.actorId);
-    return kernel.createContext({
+    // One request is one trace: its later contexts (a lookup, then a run as the task's actor) join
+    // the first one's, so its events, spans and log lines share one id.
+    const traceId = traceIdOf.get(req);
+    const ctx = kernel.createContext({
       tenantId: principal.tenantId,
+      ...(traceId !== undefined ? { traceId } : {}),
       ...(resolvedActorId !== undefined ? { actorId: resolvedActorId } : {}),
       ...(opts?.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
       ...(capture !== undefined ? { capture } : {}),
     });
+    if (traceId === undefined) traceIdOf.set(req, ctx.traceId);
+    return ctx;
   };
 
   /**
@@ -1495,6 +1630,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       actorId: webhookActorId,
       sessionId,
     });
+    traceIdOf.set(req, ctx.traceId);
+    tenantOf.set(req, cfg.tenantId);
 
     const payloadContent = body.payload !== undefined ? body.payload : body;
     const rawIntent =
@@ -1601,9 +1738,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   };
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    if (options.getKernel) {
-      useKernel(options.getKernel());
+    const lease = leaseKernel();
+    try {
+      await pinnedKernel.run(lease.kernel, () => routeRequest(req, res));
+    } finally {
+      lease.release();
     }
+  };
+
+  const routeRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = (req.method ?? 'GET').toUpperCase();
     const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
     let segments: string[];
@@ -2267,7 +2410,6 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
               : undefined;
 
         let cursor: number;
-        const explicitCursor = rawCursor !== undefined;
         if (rawCursor !== undefined) {
           if (!EVENT_CURSOR_RE.test(rawCursor)) {
             throw new HttpError(400, 'INVALID_CURSOR', 'Event stream cursor must be a 1 to 15 digit non-negative integer.');
@@ -2412,7 +2554,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           try {
             do {
               readAgain = false;
-              const events = await kernel.readEvents(principal.tenantId, {
+              // The stream outlives the request that opened it: it reads whichever kernel is current.
+              const events = await activeKernel.readEvents(principal.tenantId, {
                 afterSeq: cursor,
                 limit: EVENT_STREAM_PAGE,
               });
@@ -2478,9 +2621,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         }, maxEventStreamMs);
         maxAgeTimer.unref?.();
 
-        if (explicitCursor) {
-          void runPoll();
-        }
+        // The first read runs only now that the stream listens for its tenant's hints. Without a
+        // cursor it starts from the tail read above, and an event committed between that read and
+        // the waker going in had its hint go to no one: it would wait for the fallback poll.
+        void runPoll();
         return RESPONSE_TAKEN;
       }
 
@@ -4981,9 +5125,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         if (producerToken === undefined && source === defaultApiSource) {
           // Authenticated operator ingesting under their own `api:<actorId>` source uses a server-bound token.
           const tok = apiProducerTokens.get(source) ?? randomBytes(24).toString('hex');
-          if (!apiProducerTokens.has(source)) {
-            apiProducerTokens.set(source, tok);
+          apiProducerTokens.set(source, tok);
+          let registered = apiProducersRegistered.get(intake);
+          if (registered === undefined) {
+            registered = new Set();
+            apiProducersRegistered.set(intake, registered);
+          }
+          if (!registered.has(source)) {
             intake.registerTrustedProducer(source, tok);
+            registered.add(source);
           }
           producerToken = tok;
         }
@@ -5160,17 +5310,40 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       offeredRequestId !== undefined && REQUEST_ID_RE.test(offeredRequestId) ? offeredRequestId : randomBytes(12).toString('hex');
     requestIdOf.set(req, requestId);
     res.setHeader('x-request-id', requestId);
+    const startedMs = performance.now();
     res.once('close', () => {
-      metrics.countRequest((req.method ?? '').toUpperCase(), routeOfRequest.get(req) ?? 'unmatched', res.statusCode);
+      const method = (req.method ?? '').toUpperCase();
+      const route = routeOfRequest.get(req) ?? 'unmatched';
+      metrics.countRequest(method, route, res.statusCode);
+      if (!options.onRequestFinished) return;
+      const traceId = traceIdOf.get(req);
+      const tenantId = tenantOf.get(req);
+      try {
+        options.onRequestFinished({
+          method,
+          path: (req.url ?? '').split('?', 1)[0]!,
+          route,
+          status: res.statusCode,
+          durationMs: Math.round((performance.now() - startedMs) * 10) / 10,
+          requestId,
+          ...(traceId !== undefined ? { traceId } : {}),
+          ...(tenantId !== undefined ? { tenantId } : {}),
+          ...(res.writableFinished ? {} : { aborted: true }),
+        });
+      } catch {
+        // A failing listener changes nothing.
+      }
     });
     void handleRequest(req, res).catch((err) => {
       const httpErr = mapDomainError(err);
       if (!(err instanceof HttpError) && httpErr.status >= 500) {
         try {
+          const traceId = traceIdOf.get(req);
           options.onInternalError?.(err, {
             method: req.method ?? '',
             path: (req.url ?? '').split('?', 1)[0]!,
             requestId,
+            ...(traceId !== undefined ? { traceId } : {}),
           });
         } catch {
           // A failing listener must not keep the client from its response.
@@ -5184,7 +5357,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     });
   };
   const tlsServer: TlsServer | undefined = options.tls
-    ? createTlsServer({ cert: options.tls.cert, key: options.tls.key, minVersion: 'TLSv1.2' }, onRequest)
+    ? createTlsServer({ cert: options.tls.cert, key: options.tls.key, minVersion: TLS_MIN_VERSION }, onRequest)
     : undefined;
   // An https server has the http server's API (timeouts, closeIdleConnections, address); one type serves both.
   const server: Server = tlsServer ? (tlsServer as unknown as Server) : createServer(onRequest);
@@ -5229,11 +5402,20 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
 
             const runTick = () => {
               if (closing) return;
-              if (options.getKernel) {
-                useKernel(options.getKernel());
-              }
               if (workerTickInFlight) {
                 wakeRequested = true;
+                return;
+              }
+              // The tick runs on one kernel to its end, which a reload closes only after it.
+              let tickLease: { readonly kernel: Kernel; release(): void };
+              try {
+                tickLease = leaseKernel();
+              } catch (err) {
+                // No kernel to lease (the workspace was closed before the server): try again later.
+                lastWorkerTickFailed = true;
+                onError?.(err);
+                currentBackoffMs = Math.min(maxIntervalMs, currentBackoffMs * 2);
+                scheduleNext(currentBackoffMs);
                 return;
               }
               wakeRequested = false;
@@ -5242,17 +5424,17 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
                 lastWorkerTickFailed = failed;
                 metrics.observeWorkerTick((performance.now() - tickStartedMs) / 1000, failed);
               };
-              workerTickInFlight = runServerWorkerTick(kernel, {
+              workerTickInFlight = tenantsToSweep(tickLease.kernel).then((tenantIds) => runServerWorkerTick(tickLease.kernel, {
                 refill,
                 ...(limit !== undefined ? { limit } : {}),
-                ...(activeTenants.size > 0 ? { tenantIds: [...activeTenants].sort() } : {}),
+                ...(tenantIds.length > 0 ? { tenantIds } : {}),
                 ...(onError !== undefined
                   ? {
                       onTenantError: (tenantId: string, err: unknown) =>
                         onError(Object.assign(new Error(`sweep of tenant "${tenantId}" failed: ${err instanceof Error ? err.message : String(err)}`), { cause: err, tenantId })),
                     }
                   : {}),
-              })
+              }))
                 .then((res) => {
                   tickEnded(false);
                   const didWork = res.timersLeased > 0 || res.tasksLeased > 0;
@@ -5271,6 +5453,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
                   scheduleNext(currentBackoffMs);
                 })
                 .finally(() => {
+                  tickLease.release();
                   workerTickInFlight = undefined;
                 });
             };
@@ -5279,7 +5462,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             // old one's queue, so the subscriptions follow whichever kernel is current.
             let subscribedQueue: QueueDriver | undefined;
             followQueues = () => {
-              const queueDriver = kernel.getPort<QueueDriver>(QUEUE_PORT);
+              const queueDriver = activeKernel.getPort<QueueDriver>(QUEUE_PORT);
               if (closing || queueDriver === subscribedQueue) return;
               for (const unsub of queueUnsubscribes.splice(0)) {
                 try {
@@ -5326,11 +5509,16 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     },
     setTls(tls) {
       if (!tlsServer) throw new Error('setTls needs a server created with tls.');
-      tlsServer.setSecureContext({ cert: tls.cert, key: tls.key });
+      // setSecureContext rebuilds the whole context from what it is given: an option left out goes
+      // back to the process default (which --tls-min-v1.0 lowers), so the floor is passed again.
+      tlsServer.setSecureContext({ cert: tls.cert, key: tls.key, minVersion: TLS_MIN_VERSION });
     },
     async close() {
       closing = true;
       workerLoopRunning = false;
+      // From now on /readyz says so, not the answer it gave a moment ago.
+      readinessReuse = undefined;
+      stopFollowingSwaps?.();
       unwatchKernel?.();
       unwatchKernel = undefined;
       for (const unsub of queueUnsubscribes.splice(0)) {

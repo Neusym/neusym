@@ -30,6 +30,11 @@ export function serverLogFormatFrom(value: string | undefined): ServerLogFormat 
   return value?.trim().toLowerCase() === 'json' ? 'json' : 'text';
 }
 
+/** Whether `NEUSYM_ACCESS_LOG` turns on a line per request (`1`, `true`, `on` or `yes`); off by default. */
+export function accessLogFrom(value: string | undefined): boolean {
+  return /^(1|true|on|yes)$/i.test(value?.trim() ?? '');
+}
+
 function errorFields(err: unknown): Record<string, unknown> | undefined {
   if (err === undefined) return undefined;
   if (!(err instanceof Error)) return { message: String(err) };

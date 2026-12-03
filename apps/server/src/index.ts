@@ -10,9 +10,10 @@ import { KernelSupervisor, readConfigFile } from '@neusym/loader';
 import {
   createOperatorServer,
   type ServerPrincipal,
+  type ServerRequestRecord,
   type WebhookSourceConfig,
 } from './server.js';
-import { createServerLogger, serverLogFormatFrom } from './log.js';
+import { accessLogFrom, createServerLogger, serverLogFormatFrom } from './log.js';
 import { openServerWorkspace } from './workspace.js';
 
 export * from './workspace.js';
@@ -213,16 +214,27 @@ export function registerWebhookProducers(
   return count;
 }
 
+/**
+ * Reports a start that cannot go on, as one line in the server's log format, and exits with 1. In
+ * text the message alone, as a terminal wants it; in JSON also the error's name, code and stack.
+ */
+function failStart(message: string, err?: unknown): never {
+  const format = serverLogFormatFrom(process.env.NEUSYM_LOG_FORMAT);
+  createServerLogger(format).error(message, format === 'json' ? err : undefined);
+  process.exit(1);
+}
+
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
 async function main(): Promise<void> {
   // Failures no client sees go to stderr, the rest to stdout: text lines, or JSON with NEUSYM_LOG_FORMAT=json.
   const log = createServerLogger(serverLogFormatFrom(process.env.NEUSYM_LOG_FORMAT));
   const args = process.argv.slice(2);
   const wsDir = args[0];
   if (!wsDir) {
-    console.error(
+    failStart(
       'Usage: neusym-server <workspace-dir> [--port 3000] [--host 127.0.0.1] [--watch] [--worker-interval-ms 500] [--webhooks path.json|yaml] [--seed-tenant id]...'
     );
-    process.exit(1);
   }
   const portIdx = args.indexOf('--port');
   const hostIdx = args.indexOf('--host');
@@ -250,8 +262,7 @@ async function main(): Promise<void> {
           ? loadWebhookConfigFile(webhooksFile, tenantId)
           : parseWebhookConfig(envWebhooksJson!, tenantId);
     } catch (err) {
-      console.error(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      failStart(messageOf(err), err);
     }
   }
 
@@ -260,16 +271,14 @@ async function main(): Promise<void> {
   const tlsCertFile = process.env.NEUSYM_TLS_CERT_FILE?.trim() || undefined;
   const tlsKeyFile = process.env.NEUSYM_TLS_KEY_FILE?.trim() || undefined;
   if ((tlsCertFile === undefined) !== (tlsKeyFile === undefined)) {
-    console.error('NEUSYM_TLS_CERT_FILE and NEUSYM_TLS_KEY_FILE must be set together.');
-    process.exit(1);
+    failStart('NEUSYM_TLS_CERT_FILE and NEUSYM_TLS_KEY_FILE must be set together.');
   }
   const readTls = () => (tlsCertFile && tlsKeyFile ? { cert: readFileSync(tlsCertFile), key: readFileSync(tlsKeyFile) } : undefined);
   let tls: ReturnType<typeof readTls>;
   try {
     tls = readTls();
   } catch (err) {
-    console.error(`Cannot read the TLS certificate or key: ${err instanceof Error ? err.message : String(err)}`);
-    process.exit(1);
+    failStart(`Cannot read the TLS certificate or key: ${messageOf(err)}`, err);
   }
 
   const fallbackRoot = fileURLToPath(new URL('../../../..', import.meta.url));
@@ -306,8 +315,7 @@ async function main(): Promise<void> {
     });
   } catch (err) {
     await supervisor.close();
-    console.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
+    failStart(messageOf(err), err);
   }
 
   const tokens: Record<string, ServerPrincipal> = token
@@ -333,7 +341,7 @@ async function main(): Promise<void> {
     .filter((p) => p.length > 0);
   const srv = createOperatorServer({
     kernel: ws.kernel,
-    getKernel: () => supervisor.kernel,
+    workspace: supervisor,
     reloadWorkspace,
     tokens,
     clock: ws.clock,
@@ -346,7 +354,25 @@ async function main(): Promise<void> {
         method: request.method,
         path: request.path,
         requestId: request.requestId,
+        traceId: request.traceId,
       }),
+    // An access log line per request, with NEUSYM_ACCESS_LOG=1.
+    ...(accessLogFrom(process.env.NEUSYM_ACCESS_LOG)
+      ? {
+          onRequestFinished: (request: ServerRequestRecord) =>
+            log.info('request', {
+              method: request.method,
+              path: request.path,
+              status: request.status,
+              route: request.route,
+              durationMs: request.durationMs,
+              requestId: request.requestId,
+              traceId: request.traceId,
+              tenantId: request.tenantId,
+              aborted: request.aborted,
+            }),
+        }
+      : {}),
     ...(process.env.NEUSYM_METRICS_TOKEN?.trim() ? { metricsToken: process.env.NEUSYM_METRICS_TOKEN.trim() } : {}),
     ...(trustedProxies.length > 0 ? { trustedProxies } : {}),
     onReadinessChange: (ready, failures) =>
@@ -405,8 +431,5 @@ const isEntrypoint =
   process.argv[1] !== undefined &&
   realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
 if (isEntrypoint) {
-  void main().catch((err) => {
-    console.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  });
+  void main().catch((err) => failStart(messageOf(err), err));
 }
