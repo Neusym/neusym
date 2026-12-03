@@ -58,6 +58,11 @@
               "additionalProperties": {
                 "type": "string"
               }
+            },
+            "allowInsecureHttp": {
+              "type": "boolean",
+              "default": false,
+              "description": "Allow a plaintext http:// baseUrl to a host other than this machine."
             }
           }
         }
@@ -91,6 +96,12 @@
         "type": "integer",
         "minimum": 1,
         "default": 120000
+      },
+      "maxResponseBytes": {
+        "type": "integer",
+        "minimum": 1024,
+        "default": 8388608,
+        "description": "Largest response body taken from a provider, streamed bodies included."
       }
     }
   },
