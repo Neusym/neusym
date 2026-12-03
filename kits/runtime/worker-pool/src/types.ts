@@ -50,6 +50,8 @@ export interface RegisteredJobKind {
   readonly kind: string;
   readonly queue: string;
   readonly runner: JobRunner<unknown>;
+  /** The kit that registered it, as the kernel named it (`handles.callerKitId()`); absent when the host did. */
+  readonly owner?: string;
   released: boolean;
 }
 
@@ -81,8 +83,11 @@ export interface WorkerPoolRuntime {
   readonly jobMaxRetryAfterMs: number;
   /** Kinds registered through `jobs@1`, by queue name (`jobs:<kind>`). */
   readonly jobKinds: Map<string, RegisteredJobKind>;
-  /** The registration each token `registerRunner` returned stands for: the token object is the capability. */
-  readonly jobTokens: WeakMap<object, RegisteredJobKind>;
+  /**
+   * Each kind's latest registration in this process, released ones included, by kind: what a token
+   * (which only names its kind) resolves to for `defer` and `release`, checked against its owner.
+   */
+  readonly jobRegistrations: Map<string, RegisteredJobKind>;
   /** Set once the pool first runs pending work, and when it stops: `registerRunner` is refused after. */
   jobRegistrationClosed: boolean;
   /** Set when the kit stops: every token is released. */
