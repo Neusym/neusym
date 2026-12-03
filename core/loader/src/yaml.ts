@@ -742,6 +742,8 @@ export interface ParsedMarkdownDocument {
 
 /**
  * Parses a Markdown document beginning with YAML frontmatter (`---\n...\n---\n`) using `parseYaml`.
+ * The frontmatter ends at the first line that is `---` alone (trailing spaces allowed); a block
+ * scalar's lines are indented, so none of them can end it. Empty frontmatter reads as `{}`.
  */
 export function parseMarkdownFrontmatter(markdown: string, fileLabel?: string): ParsedMarkdownDocument {
   const normalized = markdown.replace(/\r\n?/g, '\n');
@@ -749,21 +751,22 @@ export function parseMarkdownFrontmatter(markdown: string, fileLabel?: string): 
   if (!trimmedStart.startsWith('---\n')) {
     throw new Error(`${fileLabel ?? 'Markdown document'} must begin with YAML frontmatter ("---").`);
   }
-  const closingIdx = trimmedStart.indexOf('\n---', 4);
-  if (closingIdx < 0) {
+  const lines = trimmedStart.slice(4).split('\n');
+  const closing = lines.findIndex((line) => line.trimEnd() === '---');
+  if (closing < 0) {
     throw new Error(`${fileLabel ?? 'Markdown document'} is missing closing YAML frontmatter delimiter ("---").`);
   }
-  const afterDelimiter = trimmedStart.slice(closingIdx + 4);
-  if (afterDelimiter.length > 0 && afterDelimiter[0] !== '\n') {
-    throw new Error(`${fileLabel ?? 'Markdown document'} has invalid closing frontmatter delimiter.`);
+  const yamlLines = lines.slice(0, closing);
+  const parsed = parseYaml(yamlLines.join('\n'), fileLabel);
+  const empty = yamlLines.every((line) => line.trim().length === 0 || line.trimStart().startsWith('#'));
+  if (parsed === null && empty) {
+    return { frontmatter: {}, body: lines.slice(closing + 1).join('\n').trim() };
   }
-  const yamlBlock = trimmedStart.slice(4, closingIdx);
-  const parsed = parseYaml(yamlBlock, fileLabel);
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`${fileLabel ?? 'Markdown document'} YAML frontmatter must be a mapping object.`);
   }
   return {
     frontmatter: parsed as Record<string, unknown>,
-    body: afterDelimiter.trim(),
+    body: lines.slice(closing + 1).join('\n').trim(),
   };
 }
