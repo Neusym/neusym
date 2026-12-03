@@ -8,6 +8,7 @@ import {
   computeMcpSchemaSha256,
 } from '@neusym/contract-mcp-transport';
 import {
+  CODE_MCP_ABORTED,
   CODE_MCP_HTTP_ERROR,
   CODE_MCP_INSECURE_URL,
   CODE_MCP_RESPONSE_TOO_LARGE,
@@ -474,7 +475,7 @@ describe('@neusym/driver-mcp-transport-http (mcp-transport@1 contract & Streamab
       const caller = new AbortController();
       const aborted = call('sse.forever', 5_000, caller.signal);
       setTimeout(() => caller.abort(), 150);
-      await assert.rejects(within(aborted, 3_000), (err: unknown) => (err as { code?: unknown })?.code === CODE_MCP_HTTP_ERROR);
+      await assert.rejects(within(aborted, 3_000), (err: unknown) => (err as { code?: unknown })?.code === CODE_MCP_ABORTED);
     } finally {
       for (const timer of timers) clearInterval(timer);
       await srv.close();
@@ -536,6 +537,51 @@ describe('@neusym/driver-mcp-transport-http (mcp-transport@1 contract & Streamab
       await assert.rejects(call('json.nullerror'), (err: unknown) => isProtocolError(err) && /Parse error/.test((err as Error).message));
       const ok = await call('echo.string');
       assert.deepEqual(ok.content, [{ type: 'text', text: 'mine' }]);
+      await transport.close();
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('lets one caller abort while it waits for a shared session start without failing the others', async () => {
+    let initializeCalls = 0;
+    const srv = await startRawServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        if (req.method === 'DELETE') {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        const msg = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { id?: unknown; method?: string };
+        if (msg.method === 'initialize') {
+          initializeCalls++;
+          setTimeout(() => {
+            res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'ses-slow' });
+            res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-03-26', capabilities: {} } }));
+          }, 300);
+          return;
+        }
+        if (msg.id === undefined) {
+          res.writeHead(202);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'slow.tool', inputSchema: { type: 'object' } }] } }));
+      });
+    });
+    try {
+      const transport = createHttpMcpTransportDriver({ servers: { s: { url: srv.url, allowInsecureHttp: true } } });
+      const impatient = new AbortController();
+      const first = transport.listTools({ tenantId: 't1', server: 's', signal: impatient.signal });
+      const second = transport.listTools({ tenantId: 't1', server: 's' });
+      setTimeout(() => impatient.abort(), 50);
+      await assert.rejects(first, (err: unknown) => (err as { code?: unknown })?.code === CODE_MCP_ABORTED);
+      const tools = await second;
+      assert.equal(tools[0]?.name, 'slow.tool');
+      assert.equal(initializeCalls, 1, 'the session was started twice');
       await transport.close();
     } finally {
       await srv.close();
