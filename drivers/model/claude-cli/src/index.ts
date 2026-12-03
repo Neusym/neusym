@@ -36,8 +36,10 @@ export interface ClaudeCliModelOptions {
   readonly maxBudgetUsdPerCall?: number;
   /** Keep `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` in the CLI's environment (default false). */
   readonly useApiKey?: boolean;
-  /** The environment the CLI starts from (default `process.env`). */
+  /** The environment the CLI starts from (default `process.env`). Only the variables `cliEnv` lets through reach it. */
   readonly baseEnv?: Readonly<Record<string, string | undefined>>;
+  /** More variables of `baseEnv` to pass to the CLI: exact names, or a prefix ending in `*` (`MY_PROXY_*`). */
+  readonly passEnv?: readonly string[];
 }
 
 /** What `claude -p --output-format json` prints. */
@@ -80,21 +82,118 @@ const CLI_CONFIG_VARS: ReadonlySet<string> = new Set([
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_VERTEX',
   'CLAUDE_CODE_USE_FOUNDRY',
+  'CLAUDE_CODE_USE_MANTLE',
+  'CLAUDE_CODE_USE_ANTHROPIC_AWS',
+  'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD',
   'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
   'CLAUDE_CODE_SKIP_VERTEX_AUTH',
+  'CLAUDE_CODE_SKIP_FOUNDRY_AUTH',
+  'CLAUDE_CODE_SKIP_MANTLE_AUTH',
+  'CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH',
+  'CLAUDE_CODE_SKIP_ANTHROPIC_GOOGLE_CLOUD_AUTH',
+  // Client certificates (mTLS) and the CA store the CLI trusts.
+  'CLAUDE_CODE_CLIENT_CERT',
+  'CLAUDE_CODE_CLIENT_KEY',
+  'CLAUDE_CODE_CLIENT_KEY_PASSPHRASE',
+  'CLAUDE_CODE_CERT_STORE',
+  'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
 ]);
 
 /**
- * The environment the CLI runs with: no session `CLAUDE*` variables, no auto-memory (it would carry
- * state from call to call), and, unless `useApiKey`, no API credentials, so it answers under its
- * logged-in account.
+ * What the CLI needs from the host to run at all: where its login lives (HOME, and on Windows the
+ * profile folders), the binaries it starts (PATH), temp folders, locale, and how it reaches the API
+ * (proxies and extra CA certificates). Everything else on the host (database URLs, cloud keys,
+ * NODE_OPTIONS, tokens of other tools) stays out unless `passEnv` names it.
  */
-export function cliEnv(base: Readonly<Record<string, string | undefined>>, useApiKey: boolean): Record<string, string> {
+const HOST_VARS: ReadonlySet<string> = new Set([
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'TMPDIR',
+  'TMP',
+  'TEMP',
+  'LANG',
+  'LANGUAGE',
+  'TZ',
+  'SYSTEMROOT',
+  'WINDIR',
+  'COMSPEC',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'HTTPS_PROXY',
+  'HTTP_PROXY',
+  'NO_PROXY',
+  'https_proxy',
+  'http_proxy',
+  'no_proxy',
+  'NODE_EXTRA_CA_CERTS',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  // Opting out of telemetry, error reports and updates is the operator's choice, so it passes.
+  'DISABLE_TELEMETRY',
+  'DISABLE_ERROR_REPORTING',
+  'DISABLE_AUTOUPDATER',
+  'DO_NOT_TRACK',
+  'API_TIMEOUT_MS',
+]);
+const HOST_PREFIXES: readonly string[] = ['LC_', 'XDG_'];
+
+/**
+ * A cloud provider's own credentials, passed only while the CLI is switched to that provider:
+ * with no switch on, AWS, Google or Azure keys the host holds for other work stay out.
+ */
+const PROVIDER_VARS: readonly { readonly switches: readonly string[]; readonly names: readonly string[]; readonly prefixes: readonly string[] }[] = [
+  { switches: ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_MANTLE', 'CLAUDE_CODE_USE_ANTHROPIC_AWS'], names: [], prefixes: ['AWS_'] },
+  {
+    switches: ['CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD'],
+    names: ['CLOUD_ML_REGION', 'GOOGLE_APPLICATION_CREDENTIALS', 'GOOGLE_CLOUD_PROJECT', 'GCLOUD_PROJECT', 'CLOUDSDK_CONFIG'],
+    prefixes: ['VERTEX_REGION_'],
+  },
+  { switches: ['CLAUDE_CODE_USE_FOUNDRY'], names: [], prefixes: ['AZURE_'] },
+];
+
+function switchedOn(value: string | undefined): boolean {
+  return value !== undefined && value !== '' && value !== '0' && value.toLowerCase() !== 'false';
+}
+
+/**
+ * The environment the CLI runs with, built from an allowlist: the host basics above, the CLI's own
+ * `ANTHROPIC_*` settings and the `CLAUDE*` variables that configure it, the selected provider's
+ * credentials, and whatever `passEnv` names (which wins over every rule here). No session `CLAUDE*`
+ * variables, no auto-memory (it would carry state from call to call), and, unless `useApiKey`, no
+ * API credentials, so it answers under its logged-in account.
+ */
+export function cliEnv(
+  base: Readonly<Record<string, string | undefined>>,
+  useApiKey: boolean,
+  passEnv: readonly string[] = []
+): Record<string, string> {
+  const listed = (k: string, names: ReadonlySet<string>, prefixes: readonly string[]): boolean =>
+    names.has(k) || prefixes.some((prefix) => k.startsWith(prefix));
+  const extraNames = new Set(passEnv.filter((entry) => entry.length > 0 && !entry.endsWith('*')));
+  const extraPrefixes = passEnv.filter((entry) => entry.length > 1 && entry.endsWith('*')).map((entry) => entry.slice(0, -1));
+  const providerNames = new Set<string>();
+  const providerPrefixes: string[] = [];
+  for (const provider of PROVIDER_VARS) {
+    if (!provider.switches.some((name) => switchedOn(base[name]))) continue;
+    for (const name of provider.names) providerNames.add(name);
+    providerPrefixes.push(...provider.prefixes);
+  }
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) {
-    if (v === undefined || (k.startsWith('CLAUDE') && !CLI_CONFIG_VARS.has(k))) continue;
+    if (v === undefined) continue;
     if (!useApiKey && (k === 'ANTHROPIC_API_KEY' || k === 'ANTHROPIC_AUTH_TOKEN')) continue;
-    out[k] = v;
+    const allowed =
+      listed(k, extraNames, extraPrefixes) ||
+      (k.startsWith('CLAUDE')
+        ? CLI_CONFIG_VARS.has(k)
+        : k.startsWith('ANTHROPIC_') || listed(k, HOST_VARS, HOST_PREFIXES) || listed(k, providerNames, providerPrefixes));
+    if (allowed) out[k] = v;
   }
   out.CLAUDE_CODE_DISABLE_AUTO_MEMORY = '1';
   return out;
@@ -223,7 +322,7 @@ export class ClaudeCliModel implements ModelDriver {
       }
       const child = spawn(this.o.command ?? 'claude', [...args], {
         cwd: this.dir(),
-        env: cliEnv(this.o.baseEnv ?? process.env, this.o.useApiKey === true),
+        env: cliEnv(this.o.baseEnv ?? process.env, this.o.useApiKey === true, this.o.passEnv ?? []),
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       const out: Buffer[] = [];
@@ -351,6 +450,7 @@ export const claudeCliModelDriver: DriverDefinition<ClaudeCliModel> = {
       defaultModel: config.defaultModel as string,
       timeoutMs: config.timeoutMs as number,
       useApiKey: config.useApiKey === true,
+      ...(Array.isArray(config.passEnv) ? { passEnv: (config.passEnv as unknown[]).filter((v): v is string => typeof v === 'string') } : {}),
       ...(typeof config.effort === 'string' ? { effort: config.effort as Effort } : {}),
       ...(typeof config.maxBudgetUsdPerCall === 'number' ? { maxBudgetUsdPerCall: config.maxBudgetUsdPerCall } : {}),
       ...(env.runtime?.baseEnv !== undefined ? { baseEnv: env.runtime.baseEnv as Readonly<Record<string, string | undefined>> } : {}),
