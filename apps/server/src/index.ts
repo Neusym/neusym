@@ -15,6 +15,7 @@ import {
   type WebhookSourceConfig,
 } from './server.js';
 import { accessLogFrom, createServerLogger, serverLogFormatFrom } from './log.js';
+import { packageRoot } from './package-root.js';
 import { openServerWorkspace } from './workspace.js';
 
 export * from './workspace.js';
@@ -35,6 +36,8 @@ export {
 } from '@neusym/operator';
 
 const LOCAL_TOKEN_DRIVER = '@neusym/driver-identity-local-token';
+/** This package's name: where `neusym-server` looks up the packages a workspace names. */
+const SERVER_PACKAGE_NAME = '@neusym/server';
 
 /**
  * Verifies that `neusym-server` will actually be able to authenticate at least one Bearer caller.
@@ -371,7 +374,9 @@ async function main(): Promise<void> {
     failStart(`Cannot read the TLS certificate or key: ${messageOf(err)}`, err);
   }
 
-  const fallbackRoot = fileURLToPath(new URL('../../../..', import.meta.url));
+  // Packages the workspace names are also looked up from this package's own folder, which finds
+  // them in a checkout and wherever npm installed them beside or under it.
+  const fallbackRoot = packageRoot(import.meta.url, SERVER_PACKAGE_NAME);
   // Each generation's domain seeds, for tenants the server meets after boot (onboarding).
   const seedsOf = new WeakMap<Kernel, ResolvedDomainSeeds>();
   // Every generation of the workspace (the first, and each one `POST /admin/reload` or SIGHUP boots)

@@ -148,6 +148,8 @@ An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and t
 
 ## Environment Variables
 
+`neusym-server <workspace-dir>` looks up the packages a workspace names (kits, drivers, profiles, packs) from the workspace folder, then from its own package folder: `apps/server` in a checkout, `node_modules/@neusym/server` when installed, so it finds them hoisted in a project's `node_modules` or nested under a global install.
+
 | Variable | Effect |
 |---|---|
 | `NEUSYM_OPERATOR_TOKEN` | Registers a static bearer token (actor `operator`, roles `operator`, `approver`, `client`, no `permissions`), which also holds `platform_admin` (worker drain and workspace reload) while `NEUSYM_PLATFORM_ADMIN_TOKEN` is unset, as a server for one tenant wants. Required unless the workspace profile binds an `identity@1` driver. |
