@@ -17,6 +17,10 @@ export class JsonRpcRemoteError extends Error {
 }
 
 export interface JsonRpcStdioOptions {
+  /**
+   * Writes one line to the agent's stdin. `false` is backpressure, as from a Node stream past its
+   * high-water mark: the line is still queued and delivered, so it is not a failed write.
+   */
   readonly writeLine: (line: string) => boolean;
   readonly onNotification?: (method: string, params: Record<string, unknown>) => Promise<void> | void;
   readonly onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -119,11 +123,16 @@ export class JsonRpcStdioClient {
       }, Math.max(1, timeoutMs));
       timer.unref?.();
       this.pending.set(id, { resolve, reject, timer });
-      const ok = this.writeLine(`${payload}\n`);
-      if (!ok) {
+      // `false` only says the pipe is past its high-water mark (any line over ~16 KB, such as a
+      // long prompt, does that); the line is queued and still reaches the agent. A pipe that is
+      // really gone ends the process, and close() then rejects this call; a line that never
+      // arrives runs into the timeout.
+      try {
+        this.writeLine(`${payload}\n`);
+      } catch (err) {
         clearTimeout(timer);
         this.pending.delete(id);
-        reject(new Error(`Failed to write JSON-RPC request "${method}" to stdin.`));
+        reject(new Error(`Failed to write JSON-RPC request "${method}" to stdin: ${err instanceof Error ? err.message : String(err)}`));
       }
     });
   }
