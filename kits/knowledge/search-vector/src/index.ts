@@ -45,13 +45,15 @@ export const searchVectorKit: KitDefinition = {
         // Embedding waits on embedding@1, so it runs in a worker's job, not in the event handler.
         const jobs = handles.getPort<JobsPort>(JOBS_PORT);
         if (jobs) {
-          rt.jobs.handle = jobs.registerRunner<EmbedJobPayload>(EMBED_JOB_KIND, (ctx, job) => runEmbedJob(rt, ctx, job));
+          const token = jobs.registerRunner<EmbedJobPayload>(EMBED_JOB_KIND, (ctx, job) => runEmbedJob(rt, ctx, job));
+          rt.jobs.deferral = { port: jobs, token };
         }
         return registerSearchVectorTools(rt);
       },
 
       stop() {
-        rt.jobs.handle?.release();
+        const deferral = rt.jobs.deferral;
+        if (deferral) deferral.port.release(deferral.token);
       },
     };
   },

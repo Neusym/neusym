@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { SEARCH_INDEX_PORT, type SearchIndexDriver } from '@neusym/contract-search-index';
 import { INGESTION_PORT, type IngestionPort } from '@neusym/contract-ingestion';
-import { JOBS_PORT, type DeferJobInput, type JobHandle, type JobRunner, type JobsPort } from '@neusym/contract-jobs';
+import { JOBS_PORT, type DeferJobInput, type JobRunner, type JobsPort, type JobToken } from '@neusym/contract-jobs';
 import { EVENT_DERIVED_INVALIDATED } from '@neusym/contract-lineage';
 import { EVENT_MEMORY_CHANGED, memoryIndexDocId } from '@neusym/contract-memory';
 import { RETRIEVAL_PORT, type RetrievalPort } from '@neusym/contract-retrieval';
@@ -77,19 +77,17 @@ function stubJobs() {
   const runners = new Map<string, JobRunner<unknown>>();
   const queued = new Map<string, { kind: string; key: string; ctx: RuntimeContext; payload: unknown; attempt: number }>();
   const port: JobsPort = {
-    registerRunner<T>(kind: string, runner: JobRunner<T>): JobHandle<T> {
+    registerRunner<T>(kind: string, runner: JobRunner<T>): JobToken<T> {
       runners.set(kind, runner as JobRunner<unknown>);
-      return {
-        kind,
-        async defer(ctx: RuntimeContext, input: DeferJobInput<T>) {
-          const id = `${kind} ${input.key}`;
-          const open = queued.has(id);
-          if (!open) queued.set(id, { kind, key: input.key, ctx, payload: structuredClone(input.payload), attempt: 0 });
-          return { jobId: id, deduplicated: open };
-        },
-        release() {},
-      };
+      return { kind };
     },
+    async defer<T>(ctx: RuntimeContext, token: JobToken<T>, input: DeferJobInput<T>) {
+      const id = `${token.kind} ${input.key}`;
+      const open = queued.has(id);
+      if (!open) queued.set(id, { kind: token.kind, key: input.key, ctx, payload: structuredClone(input.payload), attempt: 0 });
+      return { jobId: id, deduplicated: open };
+    },
+    release() {},
   };
   return {
     port,

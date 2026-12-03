@@ -6,14 +6,17 @@ import {
   CODE_JOB_KIND_INVALID,
   CODE_JOB_KIND_TAKEN,
   CODE_JOB_REGISTRATION_CLOSED,
+  CODE_JOB_TOKEN_INVALID,
   JOBS_CONTRACT,
   JOBS_PORT,
   MAX_JOB_PAYLOAD_BYTES,
   jobQueueFor,
+  type DeferJobInput,
+  type DeferJobResult,
   type DeferredJob,
-  type JobHandle,
   type JobRunner,
   type JobsPort,
+  type JobToken,
 } from '@neusym/contract-jobs';
 import { QUEUE_CONTRACT, QUEUE_PORT, type QueueDriver, type QueueKitPort } from '@neusym/contract-queue';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
@@ -40,10 +43,21 @@ const hasCode = (code: string) => (err: unknown) => (err as { code?: unknown } |
 
 interface JobKitState {
   handles?: RuntimeHandles;
-  handle?: JobHandle<unknown>;
+  /** The kit's view of `jobs@1`: the kernel's facade. */
+  jobs?: JobsPort;
+  token?: JobToken<unknown>;
   startError?: unknown;
   handlerCalls: number;
+  /** What the handler does to the context before it defers (a kit trying to forge its origin). */
+  tamper?: (ctx: RuntimeContext) => RuntimeContext;
 }
+
+/**
+ * Defers as the kit does: through its `jobs@1` facade, context first, with its token. (The facade
+ * refuses a bad context synchronously; async turns that into a rejection for the assertions.)
+ */
+const defer = async (state: JobKitState, ctx: RuntimeContext, input: DeferJobInput<unknown>): Promise<DeferJobResult> =>
+  state.jobs!.defer(ctx, state.token!, input);
 
 /**
  * A kit that registers `kind` when it starts, and whose `probe.changed` handler defers a job keyed
@@ -81,20 +95,21 @@ function jobKit(
             state.handlerCalls++;
             const p = ev.payload as { key: string; payload?: unknown; kit?: string };
             if (p.kit !== undefined && p.kit !== id) return;
-            await state.handle!.defer(ctx, { key: p.key, payload: p.payload ?? {} });
+            await defer(state, state.tamper ? state.tamper(ctx) : ctx, { key: p.key, payload: p.payload ?? {} });
           },
         },
         start() {
           if (kind === undefined) return;
           try {
-            state.handle = handles.requirePort<JobsPort>(JOBS_PORT).registerRunner(kind, runner);
+            state.jobs = handles.requirePort<JobsPort>(JOBS_PORT);
+            state.token = state.jobs.registerRunner(kind, runner);
           } catch (err) {
             state.startError = err;
             throw err;
           }
         },
         stop() {
-          state.handle?.release();
+          if (state.token) state.jobs!.release(state.token);
         },
       };
     },
@@ -126,8 +141,13 @@ function queueKit(capture: (h: RuntimeHandles) => void): KitDefinition {
   };
 }
 
-async function boot(kits: readonly KitDefinition[], workerConfig: Record<string, unknown> = {}) {
+async function boot(
+  kits: readonly KitDefinition[],
+  workerConfig: Record<string, unknown> = {},
+  harness: { readonly maxEventDepth?: number } = {}
+) {
   const h = await createBaseplateHarness({
+    ...harness,
     level: 'review',
     driverDefinitions: new Map<string, DriverDefinition>([
       ['store', memoryStoreDriver],
@@ -318,7 +338,7 @@ describe('@neusym/kit-worker-pool jobs@1 (work kits defer out of their event han
       assert.deepEqual(modes.sort(), ['shadow', 'simulation']);
       // A copy of non-live work cannot be widened back to live to defer.
       const shadow = h.kernel.createContext({ tenantId: 't1', mode: 'shadow' });
-      await assert.rejects(state.handle!.defer({ ...shadow, mode: 'live' }, { key: 'c', payload: {} }), hasCode('CONTEXT_MODE_WIDENED'));
+      await assert.rejects(defer(state, { ...shadow, mode: 'live' }, { key: 'c', payload: {} }), hasCode('CONTEXT_MODE_WIDENED'));
     } finally {
       await h.stop();
     }
@@ -330,18 +350,18 @@ describe('@neusym/kit-worker-pool jobs@1 (work kits defer out of their event han
     const { h, workers, queue } = await boot([jobKit('probe', 'probe/work', async (ctx) => void seen.push(ctx), state)]);
     try {
       const alice = h.kernel.createContext({ tenantId: 't1', actorId: 'alice' });
-      await assert.rejects(state.handle!.defer({ ...alice, actorId: 'bob' }, { key: 'k', payload: {} }), hasCode('CONTEXT_ACTOR_MISMATCH'));
-      await assert.rejects(state.handle!.defer({ ...alice, tenantId: 't2' }, { key: 'k', payload: {} }), hasCode('CONTEXT_TENANT_MISMATCH'));
+      await assert.rejects(defer(state, { ...alice, actorId: 'bob' }, { key: 'k', payload: {} }), hasCode('CONTEXT_ACTOR_MISMATCH'));
+      await assert.rejects(defer(state, { ...alice, tenantId: 't2' }, { key: 'k', payload: {} }), hasCode('CONTEXT_TENANT_MISMATCH'));
       await assert.rejects(
-        state.handle!.defer({ tenantId: 't1', actorId: 'bob', traceId: 'tr', mode: 'live' } as unknown as RuntimeContext, { key: 'k', payload: {} }),
+        defer(state, { tenantId: 't1', actorId: 'bob', traceId: 'tr', mode: 'live' } as unknown as RuntimeContext, { key: 'k', payload: {} }),
         hasCode('CONTEXT_NOT_ISSUED')
       );
       const quiet = h.kernel.createContext({ tenantId: 't1', actorId: 'alice', capture: 'metadata' });
-      await assert.rejects(state.handle!.defer({ ...quiet, capture: 'content' }, { key: 'k', payload: {} }), hasCode('CONTEXT_CAPTURE_WIDENED'));
+      await assert.rejects(defer(state, { ...quiet, capture: 'content' }, { key: 'k', payload: {} }), hasCode('CONTEXT_CAPTURE_WIDENED'));
       assert.equal((await queue.listJobs(jobQueueFor('probe/work'))).length, 0, 'nothing kept for a refused context');
 
       // What the payload says about who or where is just data.
-      await state.handle!.defer(alice, {
+      await defer(state, alice, {
         key: 'k',
         payload: { actorId: 'bob', tenantId: 't2', origin: { actorId: 'bob', mode: 'live' } },
       });
@@ -349,6 +369,50 @@ describe('@neusym/kit-worker-pool jobs@1 (work kits defer out of their event han
       assert.deepEqual([seen[0]?.tenantId, seen[0]?.actorId], ['t1', 'alice']);
     } finally {
       await h.stop();
+    }
+  });
+
+  it('pins what only the kernel may say: a context copied with a lowered depth or a forged cause defers with the real ones', async () => {
+    const seen: RuntimeContext[] = [];
+    const state = newState();
+    state.tamper = (ctx) => ({ ...ctx, eventDepth: 0, causationId: 'evt_forged' });
+    const { h, workers } = await boot([jobKit('probe', 'probe/work', async (ctx) => void seen.push(ctx), state)]);
+    try {
+      await change(state.handles!, h.kernel.createContext({ tenantId: 't1', actorId: 'u1' }), { key: 'k' });
+      assert.equal((await h.kernel.drainEvents('t1')).failed, 0);
+      await workers.runPending();
+      const [event] = await h.kernel.readEvents('t1', { types: [CHANGED] });
+      assert.equal(seen.length, 1);
+      assert.deepEqual([seen[0]!.causationId, seen[0]!.eventDepth], [event!.id, (event!.depth ?? 0) + 1]);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('the event depth limit stops a chain that runs through jobs, also when a handler lowers its depth', async () => {
+    for (const lower of [false, true]) {
+      const state = newState();
+      if (lower) state.tamper = (ctx) => ({ ...ctx, eventDepth: 0 });
+      // The job commits the event that deferred it again: event, job, event, job...
+      const runner: JobRunner<unknown> = async (ctx) => change(state.handles!, ctx, { key: 'loop' });
+      const { h, workers } = await boot([jobKit('probe', 'probe/work', runner, state)], { jobMaxAttempts: 1 }, { maxEventDepth: 3 });
+      try {
+        await change(state.handles!, h.kernel.createContext({ tenantId: 't1' }), { key: 'loop' });
+        const errors: string[] = [];
+        for (let round = 0; round < 20; round++) {
+          await h.kernel.drainEvents('t1');
+          const report = await workers.runPending();
+          errors.push(...(report.jobOutcomes ?? []).flatMap((o) => (o.error !== undefined ? [o.error] : [])));
+          if (report.leased === 0) break;
+        }
+        const depths = (await h.kernel.readEvents('t1', { types: [CHANGED] })).map((e) => e.depth ?? 0);
+        assert.deepEqual(depths, [0, 1, 2, 3], `lowered: ${lower}`);
+        assert.equal(errors.length, 1, errors.join('; '));
+        // The job one hop past the limit fails to commit its event, and is dead (jobMaxAttempts 1).
+        assert.match(errors[0]!, /4 hops .* the limit is 3/);
+      } finally {
+        await h.stop();
+      }
     }
   });
 
@@ -393,31 +457,36 @@ describe('@neusym/kit-worker-pool jobs@1 (work kits defer out of their event han
     const { h, workers } = await boot([jobKit('probe', 'probe/work', async () => {}, state)]);
     try {
       const jobs = state.handles!.requirePort<JobsPort>(JOBS_PORT);
-      // Deferring goes through a handle only: the port itself defers nothing.
-      assert.deepEqual(Object.keys(jobs), ['registerRunner']);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      // Deferring takes the token registerRunner returned, the object itself: a look-alike, a copy
+      // or anything else defers nothing, and cannot release a kind either.
+      const invalid = hasCode(CODE_JOB_TOKEN_INVALID);
+      for (const fake of [{ kind: 'probe/work' }, { ...state.token! }, 'probe/work', undefined]) {
+        await assert.rejects(async () => jobs.defer(ctx, fake as JobToken, { key: 'k', payload: {} }), invalid);
+        assert.throws(() => jobs.release(fake as JobToken), invalid);
+      }
       // Before any work runs, another kind may still be wired (the boot is the host's setup)...
-      jobs.registerRunner('probe/other', async () => {}).release();
+      jobs.release(jobs.registerRunner('probe/other', async () => {}));
       // ...after, never: a kit cannot register at a time of its choosing.
       await workers.runPending();
       assert.throws(() => jobs.registerRunner('probe/late', async () => {}), hasCode(CODE_JOB_REGISTRATION_CLOSED));
 
-      // A released handle defers nothing.
-      const ctx = h.kernel.createContext({ tenantId: 't1' });
-      state.handle!.release();
-      state.handle!.release();
-      await assert.rejects(state.handle!.defer(ctx, { key: 'k', payload: {} }), hasCode(CODE_JOB_HANDLE_RELEASED));
+      // A released token defers nothing.
+      jobs.release(state.token!);
+      jobs.release(state.token!);
+      await assert.rejects(defer(state, ctx, { key: 'k', payload: {} }), hasCode(CODE_JOB_HANDLE_RELEASED));
     } finally {
       await h.stop();
     }
   });
 
-  it('a handle defers nothing once its kit or the worker pool stopped', async () => {
+  it('a token defers nothing once its kit or the worker pool stopped', async () => {
     const state = newState();
     const { h } = await boot([jobKit('probe', 'probe/work', async () => {}, state)]);
     const ctx = h.kernel.createContext({ tenantId: 't1' });
-    await state.handle!.defer(ctx, { key: 'k', payload: {} });
+    await defer(state, ctx, { key: 'k', payload: {} });
     await h.stop();
-    await assert.rejects(state.handle!.defer(ctx, { key: 'k2', payload: {} }), hasCode(CODE_JOB_HANDLE_RELEASED));
+    await assert.rejects(defer(state, ctx, { key: 'k2', payload: {} }), hasCode(CODE_JOB_HANDLE_RELEASED));
     assert.throws(
       () => state.handles!.requirePort<JobsPort>(JOBS_PORT).registerRunner('probe/again', async () => {}),
       hasCode(CODE_JOB_REGISTRATION_CLOSED)
@@ -430,15 +499,15 @@ describe('@neusym/kit-worker-pool jobs@1 (work kits defer out of their event han
     try {
       const ctx = h.kernel.createContext({ tenantId: 't1' });
       const invalid = hasCode(CODE_JOB_INPUT_INVALID);
-      await assert.rejects(state.handle!.defer(ctx, { key: '', payload: {} }), invalid);
-      await assert.rejects(state.handle!.defer(ctx, { key: 'k'.repeat(201), payload: {} }), invalid);
-      await assert.rejects(state.handle!.defer(ctx, { key: 'k', payload: 'x'.repeat(MAX_JOB_PAYLOAD_BYTES) }), invalid);
-      await assert.rejects(state.handle!.defer(ctx, { key: 'k', payload: undefined }), invalid);
+      await assert.rejects(defer(state, ctx, { key: '', payload: {} }), invalid);
+      await assert.rejects(defer(state, ctx, { key: 'k'.repeat(201), payload: {} }), invalid);
+      await assert.rejects(defer(state, ctx, { key: 'k', payload: 'x'.repeat(MAX_JOB_PAYLOAD_BYTES) }), invalid);
+      await assert.rejects(defer(state, ctx, { key: 'k', payload: undefined }), invalid);
       const cyclic: Record<string, unknown> = {};
       cyclic.self = cyclic;
-      await assert.rejects(state.handle!.defer(ctx, { key: 'k', payload: cyclic }), invalid);
+      await assert.rejects(defer(state, ctx, { key: 'k', payload: cyclic }), invalid);
       assert.equal((await queue.listJobs(jobQueueFor('probe/work'))).length, 0);
-      await state.handle!.defer(ctx, { key: 'k'.repeat(200), payload: 'x'.repeat(MAX_JOB_PAYLOAD_BYTES - 2) });
+      await defer(state, ctx, { key: 'k'.repeat(200), payload: 'x'.repeat(MAX_JOB_PAYLOAD_BYTES - 2) });
     } finally {
       await h.stop();
     }
@@ -480,7 +549,7 @@ describe('@neusym/kit-worker-pool jobs@1 (work kits defer out of their event han
           guards: {
             defer: async ({ ctx }: { ctx: RuntimeContext }) => {
               try {
-                await state.handle!.defer(ctx, { key: 'k', payload: {} });
+                await defer(state, ctx, { key: 'k', payload: {} });
               } catch (err) {
                 guardError = err;
               }
