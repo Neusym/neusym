@@ -3,6 +3,7 @@ import {
   CODE_ACTION_DENIED,
   CODE_TARGET_STATE_ARGS_REDACTED,
   CODE_TARGET_STATE_READ_DENIED,
+  CODE_TOOL_ALREADY_REGISTERED,
   EVENT_ACTION_COMPLETED,
   type ActionCompletedPayload,
   type ToolInvocationRequest,
@@ -29,13 +30,21 @@ export function createToolsPort(rt: ToolGatewayRuntime): ToolsPort {
   const { handles, registry } = rt;
   const toolsPort: ToolsPort = {
     registerTool(tool) {
+      // The kit registering, as the kernel names it (none for the host's own call), read at the start.
+      const registeredBy = handles.callerKitId();
       assertValidToolDefinition(tool);
-      if (registry.has(tool.name)) {
-        // A second registration could silently swap a tool's effect or implementation.
-        throw new Error(`Tool "${tool.name}" is already registered.`);
+      const held = registry.get(tool.name);
+      if (held) {
+        // A second registration could silently swap a tool's effect or implementation, so a name stays
+        // with whoever registered it first, and the refusal says who that is.
+        const holder = held.descriptor.registeredBy;
+        throw Object.assign(
+          new Error(`Tool "${tool.name}" is already registered, by ${holder === undefined ? 'the host' : `kit "${holder}"`}.`),
+          { code: CODE_TOOL_ALREADY_REGISTERED }
+        );
       }
       registry.set(tool.name, {
-        descriptor: describeTool(tool),
+        descriptor: describeTool(tool, registeredBy),
         execute: tool.execute.bind(tool),
         ...(typeof tool.readTargetState === 'function' ? { readTargetState: tool.readTargetState.bind(tool) } : {}),
         ...(typeof tool.probeOperation === 'function' ? { probeOperation: tool.probeOperation.bind(tool) } : {}),
