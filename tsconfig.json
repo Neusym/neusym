@@ -465,6 +465,9 @@
     },
     {
       "path": "./libs/kit-helpers"
+    },
+    {
+      "path": "./libs/runner-sessions"
     }
   ]
 }

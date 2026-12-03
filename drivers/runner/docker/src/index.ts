@@ -42,16 +42,16 @@ import {
 } from '@neusym/contract-runner';
 import type { Clock, DriverDefinition, DriverManifest } from '@neusym/sdk';
 import driverJson from '../driver.json' with { type: 'json' };
-import type { ExternalStructuredMerger } from './session-tree.js';
 import {
   createSessionManager,
   DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
   DEFAULT_MAX_SESSION_FILES,
   DEFAULT_SESSION_TTL_MS,
+  type ExternalStructuredMerger,
   type RelaySocketCleanupFn,
   type RelaySocketProvider,
   type SessionVcsExecFn,
-} from './sessions.js';
+} from '@neusym/lib-runner-sessions';
 
 export {
   applySessionArchiveToDir,
@@ -66,7 +66,7 @@ export {
   type ExternalStructuredMerger,
   type ScanTreeOptions,
   type SnapshotTreeOptions,
-} from './session-tree.js';
+} from '@neusym/lib-runner-sessions';
 export {
   acquireFileLock,
   breakStaleFileLock,
@@ -77,7 +77,7 @@ export {
   type FileLockOwner,
   type FileLockTiming,
   type HeldFileLock,
-} from './file-lock.js';
+} from '@neusym/lib-runner-sessions';
 export {
   createSessionManager,
   DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
@@ -91,7 +91,7 @@ export {
   type SessionExecutionHooks,
   type SessionManagerConfig,
   type StoredSessionMeta,
-} from './sessions.js';
+} from '@neusym/lib-runner-sessions';
 
 export const DOCKER_RUNNER_MANIFEST: DriverManifest = driverJson as DriverManifest;
 

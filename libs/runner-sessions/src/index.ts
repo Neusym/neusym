@@ -1,0 +1,47 @@
+export {
+  createSessionManager,
+  DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
+  DEFAULT_MAX_SESSION_FILES,
+  DEFAULT_SESSION_TTL_MS,
+  type RelaySocketCleanupFn,
+  type RelaySocketCloseContext,
+  type RelaySocketCloseReason,
+  type RelaySocketContext,
+  type RelaySocketProvider,
+  type SessionExecutionHooks,
+  type SessionManagerConfig,
+  type SessionVcsExecFn,
+  type SessionVcsResult,
+  type StoredSessionMeta,
+} from './sessions.js';
+export {
+  applySessionArchiveToDir,
+  applySessionArchivesToDir,
+  diffTrees,
+  isRelativeSymlinkWithinTree,
+  readSessionFileNoFollow,
+  scanTree,
+  snapshotTree,
+  type ApplySessionArchiveOptions,
+  type ApplySessionArchivesOptions,
+  type ExternalStructuredMerger,
+  type ScanTreeOptions,
+  type SnapshotTreeOptions,
+} from './session-tree.js';
+export {
+  CODE_COW_UNSUPPORTED,
+  computeBaseTreeFingerprint,
+  materializeFromSnapshotPool,
+  type SnapshotPoolOptions,
+} from './snapshot-pool.js';
+export {
+  acquireFileLock,
+  breakStaleFileLock,
+  isFileLockStale,
+  readFileLockOwner,
+  tryAcquireFileLock,
+  type AcquireFileLockOptions,
+  type FileLockOwner,
+  type FileLockTiming,
+  type HeldFileLock,
+} from './file-lock.js';
