@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { INTAKE_PORT, type IntakePort, type TrustedProducerOptions } from '@neusym/contract-intake';
+import type { RuntimeContext } from '@neusym/sdk';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import type { Kernel } from '@neusym/kernel';
 import { KernelSupervisor } from '@neusym/loader';
@@ -319,14 +320,14 @@ describe('a reload while work is running', () => {
 describe('POST /events/ingest under the caller\'s own source', () => {
   /** The kernel, with its intake@1 recording each producer the server registers. */
   function recordingIntake(kernel: Kernel) {
-    const registered: { producerId: string; token: string; options?: TrustedProducerOptions }[] = [];
+    const registered: { tenantId: string; producerId: string; token: string; options?: TrustedProducerOptions }[] = [];
     const real = kernel.getPort<IntakePort>(INTAKE_PORT)!;
     const intake = new Proxy(real, {
       get(target, prop) {
         if (prop === 'registerTrustedProducer') {
-          return (producerId: string, token: string, options?: TrustedProducerOptions) => {
-            registered.push({ producerId, token, ...(options !== undefined ? { options } : {}) });
-            target.registerTrustedProducer(producerId, token, options);
+          return async (ctx: RuntimeContext, producerId: string, token: string, options?: TrustedProducerOptions) => {
+            registered.push({ tenantId: ctx.tenantId, producerId, token, ...(options !== undefined ? { options } : {}) });
+            await target.registerTrustedProducer(ctx, producerId, token, options);
           };
         }
         const value: unknown = Reflect.get(target, prop, target);
@@ -374,7 +375,7 @@ describe('POST /events/ingest under the caller\'s own source', () => {
       assert.deepEqual([fromB.status, fromB.body.source], [202, 'api:t-b:ops']);
       assert.deepEqual([fromC.status, fromC.body.source], [202, 'api:t-a%3Aops:x']);
       assert.deepEqual(
-        registered.map((r) => [r.producerId, r.options?.tenantIds]),
+        registered.map((r) => [r.producerId, [r.tenantId]]),
         [
           ['api:t-a:ops', ['t-a']],
           ['api:t-b:ops', ['t-b']],

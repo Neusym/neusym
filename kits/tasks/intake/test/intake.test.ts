@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildIntakeContractCases, INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
+import {
+  buildIntakeContractCases,
+  INTAKE_PORT,
+  MAX_LIVE_PRODUCER_TOKENS,
+  type IntakePort,
+} from '@neusym/contract-intake';
 import { TASKS_PORT, type CreateTaskInput, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
-import type { DriverDefinition, StoreSlot } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type StoreSlot } from '@neusym/sdk';
 import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import intakeKit from '../src/index.js';
 import { envelopeOnlyContextItem, matchesTrigger, parseTriggerRules } from '../src/triggers.js';
@@ -75,6 +80,7 @@ describe('@neusym/kit-intake (standalone + intake@1 contract suite)', () => {
     return {
       intake: h.kernel.requirePort<IntakePort>(INTAKE_PORT),
       ctx: h.kernel.createContext({ tenantId: 't1' }),
+      otherTenantCtx: h.kernel.createContext({ tenantId: 't2' }),
       trustedContextProducer: 'ops',
       taskContextItems: async (taskId) => fakeTasks.created.get(taskId)?.contextItems ?? [],
       cleanup: () => h.stop(),
@@ -82,6 +88,120 @@ describe('@neusym/kit-intake (standalone + intake@1 contract suite)', () => {
   })) {
     it(`contract: ${tc.name}`, () => tc.run());
   }
+
+  describe('registered producers, across processes sharing a store', () => {
+    let processes = 0;
+    /** One process's intake over `store` (a new store when absent). */
+    const boot = async (store?: StoreSlot, extraKits: KitDefinition[] = []) => {
+      const proc = ++processes;
+      const fakeTasks = makeFakeTasksPort();
+      const h = await bootKitInIsolation(intakeKit, {
+        driverDefinitions: new Map<string, DriverDefinition>([
+          ...drivers(),
+          ...(store !== undefined ? [['store', { ...memoryStoreDriver, create: () => store }] as const] : []),
+        ]),
+        stubPorts: { [TASKS_PORT]: fakeTasks.port },
+        extraKits,
+      });
+      const intake = h.kernel.requirePort<IntakePort>(INTAKE_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      let n = 0;
+      const admit = async (producerToken: string) =>
+        (await intake.admit(ctx, { source: 'cli', eventId: `p${String(proc)}-${String(++n)}`, declaredTenantId: 't1', producerToken, prompt: 'hi' }))
+          .status;
+      return { h, intake, ctx, admit };
+    };
+
+    it('keeps the token each process registered for one producer: both admit, on both processes and a third', async () => {
+      const a = await boot();
+      const b = await boot(a.h.store);
+      const c = await boot(a.h.store);
+      try {
+        await a.intake.registerTrustedProducer(a.ctx, 'cli', 'tok-a');
+        await b.intake.registerTrustedProducer(b.ctx, 'cli', 'tok-b');
+        for (const p of [a, b, c]) {
+          assert.equal(await p.admit('tok-a'), 'accepted');
+          assert.equal(await p.admit('tok-b'), 'accepted');
+          assert.equal(await p.admit('tok-x'), 'rejected_guard');
+        }
+        // Only keyed hashes are stored, never a token.
+        const stored = JSON.stringify(await a.h.store.get('t1', 'intake_producers', 'cli'));
+        assert.ok(!stored.includes('tok-a') && !stored.includes('tok-b'), stored);
+      } finally {
+        await Promise.all([a.h.stop(), b.h.stop(), c.h.stop()]);
+      }
+    });
+
+    it(`keeps the ${MAX_LIVE_PRODUCER_TOKENS} tokens registered last, and a process its own token past that`, async () => {
+      const a = await boot();
+      const b = await boot(a.h.store);
+      try {
+        await b.intake.registerTrustedProducer(b.ctx, 'cli', 'tok-b');
+        for (let i = 0; i < MAX_LIVE_PRODUCER_TOKENS; i++) await a.intake.registerTrustedProducer(a.ctx, 'cli', `tok-${String(i)}`);
+        assert.equal(await a.admit('tok-b'), 'rejected_guard', 'dropped from the stored set');
+        assert.equal(await b.admit('tok-b'), 'accepted', 'its own process still knows it');
+        assert.equal(await b.admit('tok-0'), 'accepted');
+        // Registered again, a token is the newest: tok-0 now outlives tok-1.
+        await a.intake.registerTrustedProducer(a.ctx, 'cli', 'tok-0');
+        await a.intake.registerTrustedProducer(a.ctx, 'cli', 'tok-last');
+        assert.equal(await b.admit('tok-0'), 'accepted');
+        assert.equal(await b.admit('tok-1'), 'rejected_guard');
+      } finally {
+        await Promise.all([a.h.stop(), b.h.stop()]);
+      }
+    });
+
+    it('authenticates after a restart, and a replacing registration ends the other tokens everywhere', async () => {
+      const first = await boot();
+      await first.intake.registerTrustedProducer(first.ctx, 'cli', 'tok-1');
+      await first.intake.registerTrustedProducer(first.ctx, 'cli', 'tok-2');
+      const store = first.h.store;
+      await first.h.stop();
+      const a = await boot(store);
+      const b = await boot(store);
+      try {
+        assert.equal(await a.admit('tok-1'), 'accepted');
+        await b.intake.registerTrustedProducer(b.ctx, 'cli', 'tok-rotated', { replace: true });
+        assert.equal(await a.admit('tok-1'), 'rejected_guard');
+        assert.equal(await a.admit('tok-2'), 'rejected_guard');
+        assert.equal(await a.admit('tok-rotated'), 'accepted');
+      } finally {
+        await Promise.all([a.h.stop(), b.h.stop()]);
+      }
+    });
+
+    it('never hands a kit registerTrustedProducer (hostMembers)', async () => {
+      let facade: IntakePort | undefined;
+      const probe: KitDefinition = {
+        manifest: {
+          id: 'probe-intake-consumer',
+          version: '0.1.0',
+          needs: { minLevel: 'review' },
+          provides: [],
+          requires: [INTAKE_PORT],
+          optional: [],
+          owns: [],
+          collections: [],
+          runs: [],
+          contributes: [],
+          events: { publishes: [], listens: [] },
+          configSchema: EMPTY_CONFIG_SCHEMA,
+        },
+        create(handles) {
+          facade = handles.requirePort<IntakePort>(INTAKE_PORT);
+          return {};
+        },
+      };
+      const p = await boot(undefined, [probe]);
+      try {
+        assert.equal(facade?.registerTrustedProducer, undefined);
+        assert.equal(typeof facade?.admit, 'function');
+        assert.equal(typeof p.intake.registerTrustedProducer, 'function');
+      } finally {
+        await p.h.stop();
+      }
+    });
+  });
 
   it('stamps untrusted context items unless producer is in trustedContextProducers', async () => {
     const fakeTasks = makeFakeTasksPort();
@@ -91,9 +211,9 @@ describe('@neusym/kit-intake (standalone + intake@1 contract suite)', () => {
       kitConfig: { trustedContextProducers: ['ops'] },
     });
     const intake = h.kernel.requirePort<IntakePort>(INTAKE_PORT);
-    intake.registerTrustedProducer('ext', 't1');
-    intake.registerTrustedProducer('ops', 't2');
     const ctx = h.kernel.createContext({ tenantId: 't1' });
+    await intake.registerTrustedProducer(ctx, 'ext', 't1');
+    await intake.registerTrustedProducer(ctx, 'ops', 't2');
 
     const r1 = await intake.admit(ctx, {
       source: 'ext',

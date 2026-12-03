@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { EVENT_INTAKE_ACCEPTED, INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
+import { EVENT_INTAKE_ACCEPTED, INTAKE_PORT, type IntakeDecision, type IntakePort } from '@neusym/contract-intake';
 import { isTaskCreateRefusal, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
@@ -31,16 +31,15 @@ async function boot(withIntake: boolean): Promise<BaseplateHarness> {
   });
 }
 
-/** A producer that registers its token on each intake it is asked for, asynchronously, as a persisted registration would. */
+/** A producer that registers its token in the request's tenant on each intake it is asked for. */
 function producer(source = 'cli', token = 'tok-cli'): TaskProducer & { readonly asked: IntakePort[] } {
   const asked: IntakePort[] = [];
   return {
     source,
     asked,
-    async token(intake) {
+    async token(intake, ctx) {
       asked.push(intake);
-      await Promise.resolve();
-      intake.registerTrustedProducer(source, token);
+      await intake.registerTrustedProducer(ctx, source, token);
       return token;
     },
   };
@@ -166,6 +165,43 @@ describe('@neusym/operator admitOrCreateTask', () => {
     } finally {
       await h.stop();
     }
+  });
+
+  it('registers again and asks once more when intake no longer authenticates the token', async () => {
+    const decisions: IntakeDecision[] = [
+      { status: 'rejected_guard', code: 'SPOOFED_PRODUCER' },
+      { status: 'accepted', taskId: 'task-1' },
+    ];
+    const admitted: string[] = [];
+    const intake = {
+      admit: async (_ctx: unknown, trigger: { producerToken: string; eventId: string }) => {
+        admitted.push(`${trigger.eventId}:${trigger.producerToken}`);
+        return decisions.shift()!;
+      },
+    };
+    const task = { id: 'task-1' };
+    const kernel = {
+      getPort: (port: string) =>
+        port === TASKS_PORT ? { getTask: async () => task } : port === INTAKE_PORT ? intake : undefined,
+    } as unknown as Parameters<typeof admitOrCreateTask>[0];
+    const ctx = { tenantId: 't1' } as Parameters<typeof admitOrCreateTask>[1];
+    const calls: string[] = [];
+    const forgetful: TaskProducer = {
+      source: 'cli',
+      token: () => (calls.push('token'), `tok-${calls.length}`),
+      forget: () => void calls.push('forget'),
+    };
+    const result = await admitOrCreateTask(kernel, ctx, { prompt: 'x' }, { producer: forgetful, ids: new SeqIdGenerator() });
+    assert.equal(result.task, task);
+    assert.deepEqual(calls, ['token', 'forget', 'token']);
+    assert.deepEqual(admitted, ['task-request_0001:tok-1', 'task-request_0001:tok-3'], 'the same request, asked again');
+
+    // Without forget, or refused again: the refusal is thrown.
+    decisions.push({ status: 'rejected_guard', code: 'UNKNOWN_PRODUCER' });
+    await assert.rejects(
+      admitOrCreateTask(kernel, ctx, { prompt: 'x' }, { producer: { source: 'cli', token: () => 'tok' }, ids: new SeqIdGenerator() }),
+      (err) => err instanceof TaskAdmissionRejectedError && err.code === 'UNKNOWN_PRODUCER'
+    );
   });
 
   it('needs tasks@1', async () => {

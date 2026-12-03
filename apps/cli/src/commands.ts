@@ -468,7 +468,7 @@ async function createTask(
   let token = session.cliProducerToken;
   if (!token) {
     token = `cli-${ctx.nextId('token')}`;
-    intake.registerTrustedProducer('cli', token);
+    await intake.registerTrustedProducer(ctx, 'cli', token);
   }
   const decision = await intake.admit(ctx, {
     source: 'cli',

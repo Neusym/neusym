@@ -15,6 +15,8 @@ export const INTAKE_CONTRACT: PortContract = {
   port: INTAKE_PORT,
   kind: 'kit',
   capabilities: contractJson.capabilities,
+  /** Which producers a tenant trusts, and with what token, is the host's to say: no kit registers one. */
+  hostMembers: contractJson.hostMembers,
   description: contractJson.description,
 };
 
@@ -100,16 +102,22 @@ export const CODE_TENANT_MISMATCH = 'TENANT_MISMATCH' as const;
  */
 export const CODE_TRIGGER_COOLDOWN = 'TRIGGER_COOLDOWN' as const;
 
-/** How `registerTrustedProducer` binds a producer's token. */
+/** How `registerTrustedProducer` treats the producer's other live tokens. */
 export interface TrustedProducerOptions {
   /**
-   * The tenants the token authenticates the producer in. In any other tenant the producer counts as
-   * not registered (`UNKNOWN_PRODUCER`, unless `requireTrustedProducer` is off, when it is admitted
-   * as unauthenticated), so a token issued for one tenant's webhook proves nothing in another.
-   * Absent: every tenant (a host-wide producer such as the CLI).
+   * Makes this token the producer's only live one in the tenant, ending every other (a rotated
+   * webhook secret). Default false: the token joins the others, since processes that share a store
+   * each register their own token for one producer (each CLI session, each server replica's ingest
+   * callers) and must not end each other's.
    */
-  readonly tenantIds?: readonly string[];
+  readonly replace?: boolean;
 }
+
+/**
+ * How many live tokens a producer keeps per tenant: registering one more ends the one registered
+ * longest ago. A process always authenticates the token it registered itself, ended or not.
+ */
+export const MAX_LIVE_PRODUCER_TOKENS = 16;
 
 export interface IntakeDecision {
   status: IntakeStatus;
@@ -205,13 +213,28 @@ export interface IntakePort {
    */
   ingestEvent(ctx: RuntimeContext, event: ExternalEventInput): Promise<ExternalEventDecision>;
   /**
-   * Registers the expected token of a trusted event producer, replacing any earlier registration
-   * of that producer. Held in memory only: the host registers its producers at every boot. A host
-   * that serves a producer for one tenant (a webhook source) passes `options.tenantIds`.
+   * Registers a token a trusted event producer authenticates with in `ctx.tenantId`. In any other
+   * tenant the producer counts as not registered (`UNKNOWN_PRODUCER`, unless
+   * `requireTrustedProducer` is off, when it is admitted as unauthenticated), so a token issued for
+   * one tenant's webhook proves nothing in another; a producer that sends to several tenants is
+   * registered in each.
    *
-   * @hostSetup Called by the host while it wires the workspace, not per tenant.
+   * A producer has a set of live tokens per tenant, kept in the store (each only as a keyed hash), so
+   * every process sharing the store authenticates them, also after a restart: the
+   * `MAX_LIVE_PRODUCER_TOKENS` registered last, a token registered again counting as new. Processes
+   * that each register their own token for one producer therefore all go on authenticating. A
+   * registration with `options.replace` ends the producer's other tokens (rotating a secret). A
+   * process also authenticates the token it registered last for a producer itself (for a bounded
+   * number of producers), even once the store's set has dropped it.
+   *
+   * Host only (`hostMembers`): which producers a tenant trusts is the operator's to say.
    */
-  registerTrustedProducer(producerId: string, token: string, options?: TrustedProducerOptions): void;
+  registerTrustedProducer(
+    ctx: RuntimeContext,
+    producerId: string,
+    token: string,
+    options?: TrustedProducerOptions
+  ): Promise<void>;
 }
 
 export interface IntakeContractFixtureOptions {
@@ -222,6 +245,8 @@ export interface IntakeContractFixtureOptions {
 export interface IntakeContractFixture {
   intake: IntakePort;
   ctx: RuntimeContext;
+  /** A context of another tenant, served by the same provider. */
+  otherTenantCtx: RuntimeContext;
   /**
    * A producer the host lists in the provider's `trustedContextProducers`. It is not registered:
    * a case registers it with a token of its own.
@@ -270,7 +295,7 @@ export function buildIntakeContractCases(
           assert.equal(unknown.status, 'rejected_guard');
           assert.equal(unknown.code, 'UNKNOWN_PRODUCER');
 
-          intake.registerTrustedProducer('hook', 'secret-tok');
+          await intake.registerTrustedProducer(ctx, 'hook', 'secret-tok');
           const spoofed = await intake.admit(ctx, {
             source: 'hook',
             eventId: 'e2',
@@ -318,8 +343,8 @@ export function buildIntakeContractCases(
       name: 'contract review #9: orders an intent per producer and refuses a timestamp far ahead of the receiver',
       run: () =>
         withFixture(async ({ intake, ctx }) => {
-          intake.registerTrustedProducer('hook', 'tok-h');
-          intake.registerTrustedProducer('crm', 'tok-c');
+          await intake.registerTrustedProducer(ctx, 'hook', 'tok-h');
+          await intake.registerTrustedProducer(ctx, 'crm', 'tok-c');
           const now = ctx.nowMs();
           const admit = (source: string, token: string, eventId: string, eventTimestampMs: number) =>
             intake.admit(ctx, {
@@ -349,7 +374,7 @@ export function buildIntakeContractCases(
       name: 'admits once per (source, eventId), deduplicates repeats, and rejects stale intent events',
       run: () =>
         withFixture(async ({ intake, ctx }) => {
-          intake.registerTrustedProducer('hook', 'tok-1');
+          await intake.registerTrustedProducer(ctx, 'hook', 'tok-1');
           const first = await intake.admit(ctx, {
             source: 'hook',
             eventId: 'ev-10',
@@ -401,8 +426,8 @@ export function buildIntakeContractCases(
         });
 
         await withFixture(async ({ intake, ctx, trustedContextProducer, taskContextItems }) => {
-          intake.registerTrustedProducer('hook', 'tok-h');
-          intake.registerTrustedProducer(trustedContextProducer, 'tok-t');
+          await intake.registerTrustedProducer(ctx, 'hook', 'tok-h');
+          await intake.registerTrustedProducer(ctx, trustedContextProducer, 'tok-t');
           const admit = (source: string, eventId: string, producerToken: string) =>
             intake.admit(ctx, {
               source,
@@ -468,7 +493,7 @@ export function buildIntakeContractCases(
           assert.equal(unknown.status, 'rejected_guard');
           assert.equal(unknown.code, 'UNKNOWN_PRODUCER');
 
-          intake.registerTrustedProducer('erp', 'tok-erp');
+          await intake.registerTrustedProducer(ctx, 'erp', 'tok-erp');
           const now = ctx.nowMs();
           const ok = await intake.ingestEvent(ctx, {
             source: 'erp',
@@ -511,10 +536,10 @@ export function buildIntakeContractCases(
         }),
     },
     {
-      name: 'refuses a trigger or external event declaring another tenant, and a producer token bound to another tenant',
+      name: 'refuses a trigger or external event declaring another tenant, and a producer token registered in another tenant',
       run: () =>
-        withFixture(async ({ intake, ctx }) => {
-          intake.registerTrustedProducer('hook', 'tok-h');
+        withFixture(async ({ intake, ctx, otherTenantCtx }) => {
+          await intake.registerTrustedProducer(ctx, 'hook', 'tok-h');
           for (const declaredTenantId of ['someone-else', '']) {
             const trigger = await intake.admit(ctx, {
               source: 'hook',
@@ -546,8 +571,8 @@ export function buildIntakeContractCases(
           });
           assert.equal(admitted.status, 'accepted');
 
-          // A token bound to other tenants does not authenticate its producer here.
-          intake.registerTrustedProducer('tenant-hook', 'tok-t', { tenantIds: ['someone-else'] });
+          // A token registered in another tenant does not authenticate its producer here.
+          await intake.registerTrustedProducer(otherTenantCtx, 'tenant-hook', 'tok-t');
           const elsewhere = await intake.admit(ctx, {
             source: 'tenant-hook',
             eventId: 'bound-1',
@@ -565,7 +590,15 @@ export function buildIntakeContractCases(
             producerToken: 'tok-t',
           });
           assert.equal(elsewhereEvent.code, 'UNKNOWN_PRODUCER');
-          intake.registerTrustedProducer('tenant-hook', 'tok-t', { tenantIds: ['someone-else', ctx.tenantId] });
+          const there = await intake.admit(otherTenantCtx, {
+            source: 'tenant-hook',
+            eventId: 'bound-0',
+            declaredTenantId: otherTenantCtx.tenantId,
+            producerToken: 'tok-t',
+            prompt: 'hello',
+          });
+          assert.equal(there.status, 'accepted');
+          await intake.registerTrustedProducer(ctx, 'tenant-hook', 'tok-t');
           const here = await intake.admit(ctx, {
             source: 'tenant-hook',
             eventId: 'bound-2',
@@ -574,6 +607,29 @@ export function buildIntakeContractCases(
             prompt: 'hello',
           });
           assert.equal(here.status, 'accepted');
+        }),
+    },
+    {
+      name: 'a producer keeps several live tokens until one replaces them, and a blank producer or token is refused',
+      run: () =>
+        withFixture(async ({ intake, ctx }) => {
+          const admit = (eventId: string, producerToken: string) =>
+            intake.admit(ctx, { source: 'hook', eventId, declaredTenantId: ctx.tenantId, producerToken, prompt: 'hello' });
+          await intake.registerTrustedProducer(ctx, 'hook', 'tok-a');
+          await intake.registerTrustedProducer(ctx, 'hook', 'tok-b');
+          assert.equal((await admit('rot-1', 'tok-a')).status, 'accepted');
+          assert.equal((await admit('rot-2', 'tok-b')).status, 'accepted');
+
+          await intake.registerTrustedProducer(ctx, 'hook', 'tok-new', { replace: true });
+          for (const [eventId, old] of [['rot-3', 'tok-a'], ['rot-4', 'tok-b']] as const) {
+            const refused = await admit(eventId, old);
+            assert.equal(refused.status, 'rejected_guard');
+            assert.equal(refused.code, 'SPOOFED_PRODUCER');
+          }
+          assert.equal((await admit('rot-5', 'tok-new')).status, 'accepted');
+
+          await assert.rejects(() => intake.registerTrustedProducer(ctx, '', 'tok'));
+          await assert.rejects(() => intake.registerTrustedProducer(ctx, 'hook', ''));
         }),
     },
   ];

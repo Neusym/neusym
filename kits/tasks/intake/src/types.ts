@@ -75,10 +75,13 @@ export type InternalIntakePort = Omit<IntakePort, 'admit' | 'ingestEvent'> & {
   ingestEvent(ctx: RuntimeContext, event: ExternalEventInput): Promise<ExternalEventDecision>;
 };
 
-/** A registered producer's token and, when bound, the only tenants it authenticates in. */
-export interface TrustedProducerEntry {
-  readonly token: string;
-  readonly tenantIds?: ReadonlySet<string>;
+/**
+ * A registered producer, in the tenant it authenticates in: its live tokens, only as keyed hashes,
+ * oldest registration first (at most `MAX_LIVE_PRODUCER_TOKENS`).
+ */
+export interface StoredTrustedProducer {
+  readonly producerId: string;
+  readonly tokens: readonly { readonly tokenHash: string; readonly registeredAtMs: number }[];
 }
 
 export interface IntakeRuntime {
@@ -88,5 +91,10 @@ export interface IntakeRuntime {
   readonly producerRateLimit?: ProducerRateLimitConfig;
   readonly trustedContextProducers: Set<string>;
   readonly triggerRules: readonly TriggerRule[];
-  readonly trustedProducers: Map<string, TrustedProducerEntry>;
+  /**
+   * The token hash this process registered last for each tenant and producer (`producerKey`), least
+   * recently used first, at most `MAX_LOCAL_PRODUCERS`. The store holds the one registered last by
+   * any process.
+   */
+  readonly trustedProducers: Map<string, string>;
 }
