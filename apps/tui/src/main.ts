@@ -3,12 +3,12 @@ import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { detectColorDepth, processTerminal } from '@neusym/lib-tui-primitives';
 import { createOperatorServer, openServerWorkspace, type ServerPrincipal } from '@neusym/server';
-import { App, processTerminal } from './app.js';
+import { App } from './app.js';
 import { USAGE, parseTuiArgs } from './args.js';
 import { NeusymClient } from './client.js';
 import { defaultEnvFile, fileEnvStore } from './envstore.js';
-import { detectColorDepth } from './screen.js';
 
 function die(message: string): never {
   process.stderr.write(`${message}\n`);
