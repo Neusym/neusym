@@ -66,9 +66,11 @@ import {
   type RefreshingVault,
 } from './secret-refresh.js';
 import {
+  MAX_YAML_NODES,
   parseMarkdownFrontmatter,
   parseYaml,
   type ParsedMarkdownDocument,
+  type ParseYamlOptions,
 } from './yaml.js';
 import {
   canonicalPackageDigestLockPayload,
@@ -103,6 +105,7 @@ export {
   CODE_PACKAGE_UNTRUSTED,
   deriveEd25519KeyId,
   generateEd25519SigningKeyPair,
+  MAX_YAML_NODES,
   parseMarkdownFrontmatter,
   parseTrustedPublicKeys,
   parseYaml,
@@ -133,6 +136,7 @@ export {
   type SupervisedWorkspaceHandle,
   type WorkerKitIsolateOptions,
   type ParsedMarkdownDocument,
+  type ParseYamlOptions,
   type ResolvedDomainBundle,
   type ResolvedDomainSeeds,
   type ResolvedWorkspaceDomain,
