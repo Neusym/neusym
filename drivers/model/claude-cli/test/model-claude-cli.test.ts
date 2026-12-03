@@ -59,6 +59,7 @@ function model(mode: string, extra: Record<string, string> = {}, timeoutMs?: num
     command: FAKE,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     baseEnv: { PATH: process.env.PATH, HOME: process.env.HOME, FAKE_MODE: mode, FAKE_RECORD: record, ...extra },
+    passEnv: ['FAKE_*'],
   });
   const seen = () => JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; input: string; cwd: string; env: Record<string, string>; system: string };
   return { m, seen };
@@ -134,13 +135,58 @@ describe('@neusym/driver-model-claude-cli', () => {
 
   it('passes effort and a per-call budget, and keeps API keys only when asked', async () => {
     const record = join(scratch, 'effort.json');
-    const m = createClaudeCliModel({ command: FAKE, effort: 'high', maxBudgetUsdPerCall: 0.5, useApiKey: true, baseEnv: { PATH: process.env.PATH, FAKE_MODE: 'answer', FAKE_RECORD: record, ANTHROPIC_API_KEY: 'sk-x' } });
+    const m = createClaudeCliModel({ command: FAKE, effort: 'high', maxBudgetUsdPerCall: 0.5, useApiKey: true, baseEnv: { PATH: process.env.PATH, FAKE_MODE: 'answer', FAKE_RECORD: record, ANTHROPIC_API_KEY: 'sk-x' }, passEnv: ['FAKE_MODE', 'FAKE_RECORD'] });
     await m.propose({ messages: [{ role: 'user', content: 'hi' }] }, ctx());
     const { argv, env } = JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; env: Record<string, string> };
     assert.equal(argv[argv.indexOf('--effort') + 1], 'high');
     assert.equal(argv[argv.indexOf('--max-budget-usd') + 1], '0.5');
     assert.equal(env.ANTHROPIC_API_KEY, 'sk-x');
-    assert.deepEqual(cliEnv({ A: '1', CLAUDE_X: '2', ANTHROPIC_API_KEY: 'k' }, false), { A: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+    assert.deepEqual(cliEnv({ PATH: '/bin', A: '1', CLAUDE_X: '2', ANTHROPIC_API_KEY: 'k' }, false), { PATH: '/bin', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
+  });
+
+  it('passes the CLI only the host variables it needs, provider credentials only for the selected provider, and what passEnv names', () => {
+    const host = {
+      PATH: '/bin',
+      HOME: '/home/op',
+      LC_ALL: 'C.UTF-8',
+      HTTPS_PROXY: 'http://proxy:3128',
+      NO_PROXY: 'localhost',
+      NODE_EXTRA_CA_CERTS: '/etc/ca.pem',
+      ANTHROPIC_BASE_URL: 'https://gateway.example',
+      CLAUDE_CODE_CLIENT_CERT: '/etc/client.pem',
+      CLAUDE_CODE_ENTRYPOINT: 'cli',
+      DATABASE_URL: 'postgres://secret',
+      NODE_OPTIONS: '--require /tmp/hook.js',
+      GITHUB_TOKEN: 'ghp_x',
+      AWS_SECRET_ACCESS_KEY: 'aws-secret',
+      GOOGLE_APPLICATION_CREDENTIALS: '/etc/gcp.json',
+      MY_TEAM_FLAG: 'on',
+      MAX_THINKING_TOKENS: '2048',
+    };
+    const plain = cliEnv(host, false);
+    assert.deepEqual(Object.keys(plain).sort(), [
+      'ANTHROPIC_BASE_URL',
+      'CLAUDE_CODE_CLIENT_CERT',
+      'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
+      'HOME',
+      'HTTPS_PROXY',
+      'LC_ALL',
+      'NODE_EXTRA_CA_CERTS',
+      'NO_PROXY',
+      'PATH',
+    ]);
+    // Bedrock selected: the AWS credentials go too, the Google ones still do not.
+    const bedrock = cliEnv({ ...host, CLAUDE_CODE_USE_BEDROCK: '1' }, false);
+    assert.equal(bedrock.AWS_SECRET_ACCESS_KEY, 'aws-secret');
+    assert.equal(bedrock.CLAUDE_CODE_USE_BEDROCK, '1');
+    assert.equal(bedrock.GOOGLE_APPLICATION_CREDENTIALS, undefined);
+    assert.equal(cliEnv({ ...host, CLAUDE_CODE_USE_BEDROCK: '0' }, false).AWS_SECRET_ACCESS_KEY, undefined);
+    assert.equal(cliEnv({ ...host, CLAUDE_CODE_USE_VERTEX: '1' }, false).GOOGLE_APPLICATION_CREDENTIALS, '/etc/gcp.json');
+    // passEnv adds exact names and prefixes.
+    const extra = cliEnv(host, false, ['MAX_THINKING_TOKENS', 'MY_TEAM_*']);
+    assert.equal(extra.MAX_THINKING_TOKENS, '2048');
+    assert.equal(extra.MY_TEAM_FLAG, 'on');
+    assert.equal(extra.DATABASE_URL, undefined);
   });
 
   it('reports CLI failures, crashes, a missing CLI and time-outs as errors', async () => {

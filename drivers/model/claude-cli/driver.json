@@ -45,6 +45,12 @@
         "type": "boolean",
         "default": false,
         "description": "When false, ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are removed from the CLI's environment, so it answers under the account it is logged in to."
+      },
+      "passEnv": {
+        "type": "array",
+        "items": { "type": "string", "minLength": 1 },
+        "default": [],
+        "description": "More host environment variables passed to the CLI, beyond the ones it needs (PATH, HOME, locale, proxy and CA settings, ANTHROPIC_*, the CLI's own CLAUDE_* settings, and the selected cloud provider's credentials): exact names, or a prefix ending in *."
       }
     }
   },
