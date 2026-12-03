@@ -217,5 +217,75 @@ describe('neusym kit init (scaffold)', () => {
         );
       }
     });
+
+    it('edits workspace.yaml in place, keeping its comments, and refuses an edit that would not read back', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'neusym-kit-add-yaml-'));
+      try {
+        const wsDir = join(root, 'ws');
+        installKit(wsDir, '@acme/neusym-metrics', 'metrics');
+        const yamlFile = join(wsDir, 'workspace.yaml');
+        writeFileSync(
+          yamlFile,
+          [
+            '# The support environment.',
+            'level: review   # read-only',
+            'profile: test',
+            '',
+            'kits:',
+            '  # tasks',
+            '  - "@neusym/kit-tasks@0.1.0"      # queue and lifecycle',
+            '  - "@acme/neusym-metrics@1.0.0"   # old metrics',
+            '',
+            'isolation:',
+            '  tasks: inproc',
+            '',
+            'kitConfigs:',
+            '  tasks: { maxQueued: 5 }',
+            '',
+          ].join('\n')
+        );
+        const added = await runCli(['kit', 'add', '@acme/neusym-metrics@1.2.0', wsDir, '--isolate'], undefined, { env: {} });
+        assert.equal(JSON.parse(added.stdout).workspaceFile, yamlFile);
+        assert.equal(
+          readFileSync(yamlFile, 'utf8'),
+          [
+            '# The support environment.',
+            'level: review   # read-only',
+            'profile: test',
+            '',
+            'kits:',
+            '  # tasks',
+            '  - "@neusym/kit-tasks@0.1.0"      # queue and lifecycle',
+            '  - "@acme/neusym-metrics@1.2.0"   # old metrics',
+            '',
+            'isolation:',
+            '  tasks: inproc',
+            '  metrics: worker',
+            '',
+            'kitConfigs:',
+            '  tasks: { maxQueued: 5 }',
+            '',
+          ].join('\n')
+        );
+
+        // A kit new to a flow list, in a .yml file without isolation.
+        rmSync(yamlFile);
+        const ymlFile = join(wsDir, 'workspace.yml');
+        writeFileSync(ymlFile, 'level: review\nprofile: test\nkits: ["@neusym/kit-tasks@0.1.0"]  # starter\n');
+        await runCli(['kit', 'add', '@acme/neusym-metrics', wsDir, '--isolate'], undefined, { env: {} });
+        assert.equal(
+          readFileSync(ymlFile, 'utf8'),
+          'level: review\nprofile: test\nkits: ["@neusym/kit-tasks@0.1.0", "@acme/neusym-metrics"]  # starter\n\nisolation:\n  metrics: worker\n'
+        );
+
+        // A flow list over several lines, which the edit does not follow: refused, the file left as it was.
+        const odd = 'level: review\nprofile: test\nkits: [\n  "@neusym/kit-tasks@0.1.0"\n]\n';
+        writeFileSync(ymlFile, odd);
+        await assert.rejects(runCli(['kit', 'add', '@acme/neusym-metrics', wsDir], undefined, { env: {} }), /could not be edited in place/);
+        assert.equal(readFileSync(ymlFile, 'utf8'), odd);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
   });
 });
