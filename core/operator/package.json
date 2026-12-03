@@ -26,6 +26,7 @@
     "@neusym/contract-model-router": "^0.1.0",
     "@neusym/contract-operations": "^0.1.0",
     "@neusym/contract-policy": "^0.1.0",
+    "@neusym/contract-releases": "^0.1.0",
     "@neusym/contract-reversibility": "^0.1.0",
     "@neusym/contract-rules": "^0.1.0",
     "@neusym/contract-scopes": "^0.1.0",
