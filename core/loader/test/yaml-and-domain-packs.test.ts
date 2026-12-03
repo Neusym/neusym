@@ -16,6 +16,7 @@ import {
   parseMarkdownFrontmatter,
   parseYaml,
   planWorkspacePacks,
+  readConfigFile,
   resolveWorkspaceDomain,
   verifyWorkspaceDomainLock,
   verifyWorkspacePackPackages,
@@ -168,6 +169,28 @@ strings: [yes, no, on, off, 1_000, 0x, 0o8, Truely, nullable, 1.2.3, '0755', "Tr
     assert.throws(() => parseYaml('a: &anchor 1'), /anchor\/alias\/tag/i);
     assert.throws(() => parseYaml('a: *alias'), /anchor\/alias\/tag/i);
     assert.throws(() => parseYaml('a: !!js/function foo'), /anchor\/alias\/tag/i);
+  });
+
+  it('refuses prototype keys in JSON config files too, at any depth', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-json-proto-'));
+    try {
+      const write = (name: string, text: string): string => {
+        writeFileSync(join(dir, name), text);
+        return join(dir, name);
+      };
+      const nested = write('nested.json', '{"kitConfigs": {"__proto__": {"isAdmin": true}}}');
+      assert.throws(() => readConfigFile(nested), /nested\.json: forbidden key "__proto__"/);
+      assert.throws(() => readConfigFile(write('ctor.json', '{"a": [{"constructor": {"prototype": {}}}]}')), /forbidden key "(constructor|prototype)"/);
+      assert.throws(() => readConfigFile(write('top.json', '{"prototype": 1}')), /forbidden key "prototype"/);
+      assert.deepEqual(readConfigFile(write('ok.json', '{"level": "review", "kits": ["a"], "proto": 1}')), {
+        level: 'review',
+        kits: ['a'],
+        proto: 1,
+      });
+      assert.equal(({} as Record<string, unknown>).isAdmin, undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('parses Markdown documents with YAML frontmatter', () => {
