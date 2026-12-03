@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -121,6 +121,102 @@ describe('@neusym/driver-blobs-fs (blobs@1 contract)', () => {
       const restarted = createFsBlobsDriver({ rootDir: dir });
       assert.equal(await restarted.has('tenant-a', first), true);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  /** Where blobs-fs keeps a tenant's blob and its metadata. */
+  const filesOf = (dir: string, tenantId: string, sha256: string) => {
+    const shardDir = join(dir, fsBlobsTenantDir(tenantId), sha256.slice(0, 2));
+    return { shardDir, blobPath: join(shardDir, `${sha256}.blob`), metaPath: join(shardDir, `${sha256}.meta.json`) };
+  };
+
+  it('writes the metadata before it publishes the blob, so a put that stops part way never leaves a blob without it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-blobs-fs-order-'));
+    try {
+      const blobs = createFsBlobsDriver({ rootDir: dir });
+      const text = 'published after its metadata';
+      const sha256 = createHash('sha256').update(text).digest('hex');
+      const { shardDir, blobPath, metaPath } = filesOf(dir, 'tenant-a', sha256);
+      // A non-empty directory where the blob goes: renaming the finished blob into place fails.
+      mkdirSync(join(blobPath, 'occupied'), { recursive: true });
+      await assert.rejects(() => blobs.put('tenant-a', text, { contentType: 'text/markdown' }));
+      assert.equal(JSON.parse(readFileSync(metaPath, 'utf8')).contentType, 'text/markdown');
+      assert.deepEqual(readdirSync(shardDir).sort(), [`${sha256}.blob`, `${sha256}.meta.json`], 'no temporary file is left');
+
+      rmSync(blobPath, { recursive: true });
+      assert.equal(await blobs.has('tenant-a', sha256), false, 'metadata alone is no blob');
+      const put = await blobs.put('tenant-a', text, { contentType: 'text/markdown' });
+      assert.equal(put.created, true);
+      assert.equal((await blobs.get('tenant-a', put.sha256))?.contentType, 'text/markdown');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('repairs, on the next put of the same bytes, a blob a crash left without metadata, with metadata cut short, or cut short itself', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-blobs-fs-repair-'));
+    try {
+      const blobs = createFsBlobsDriver({ rootDir: dir });
+      const text = 'repaired by the next put';
+      const put = await blobs.put('tenant-a', text, { contentType: 'text/markdown' });
+      const { blobPath, metaPath } = filesOf(dir, 'tenant-a', put.sha256);
+
+      unlinkSync(metaPath);
+      assert.equal((await blobs.put('tenant-a', text, { contentType: 'text/markdown' })).created, false);
+      assert.equal((await blobs.get('tenant-a', put.sha256))?.contentType, 'text/markdown');
+
+      writeFileSync(metaPath, '');
+      assert.equal((await blobs.get('tenant-a', put.sha256))?.contentType, 'application/octet-stream', 'served, as binary');
+      await blobs.put('tenant-a', text, { contentType: 'text/markdown' });
+      assert.equal((await blobs.get('tenant-a', put.sha256))?.contentType, 'text/markdown');
+
+      writeFileSync(blobPath, '');
+      assert.equal((await blobs.put('tenant-a', text, { contentType: 'text/markdown' })).created, true);
+      const loaded = await blobs.get('tenant-a', put.sha256);
+      assert.equal(loaded && new TextDecoder().decode(loaded.data), text);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('writes through a fresh temporary file of its own, never a file or link already there (another process with the same pid)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-blobs-fs-tmp-'));
+    try {
+      const blobs = createFsBlobsDriver({ rootDir: dir });
+      const text = 'written through its own temporary file';
+      const sha256 = createHash('sha256').update(text).digest('hex');
+      const { shardDir, blobPath, metaPath } = filesOf(dir, 'tenant-a', sha256);
+      mkdirSync(shardDir, { recursive: true });
+      const outside = join(dir, 'outside.txt');
+      writeFileSync(outside, 'untouched');
+      // The names a writer whose temporary names follow its pid would use first.
+      for (const target of [blobPath, metaPath]) {
+        for (let seq = 1; seq <= 2; seq++) symlinkSync(outside, `${target}.tmp-${process.pid}-${seq}`);
+      }
+      const put = await blobs.put('tenant-a', text, { contentType: 'text/markdown' });
+      assert.equal(readFileSync(outside, 'utf8'), 'untouched');
+      const loaded = await blobs.get('tenant-a', put.sha256);
+      assert.equal(loaded && new TextDecoder().decode(loaded.data), text);
+      assert.equal(loaded?.contentType, 'text/markdown');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('lets other work run while it writes and reads a blob', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-blobs-fs-async-'));
+    let ticks = 0;
+    const timer = setInterval(() => ticks++, 1);
+    try {
+      const blobs = createFsBlobsDriver({ rootDir: dir });
+      const put = await blobs.put('tenant-a', new Uint8Array(32 * 1024 * 1024).fill(7));
+      const duringPut = ticks;
+      assert.equal((await blobs.get('tenant-a', put.sha256))?.sizeBytes, 32 * 1024 * 1024);
+      assert.ok(duringPut > 0, 'the put let a timer run');
+      assert.ok(ticks > duringPut, 'the get let a timer run');
+    } finally {
+      clearInterval(timer);
       rmSync(dir, { recursive: true, force: true });
     }
   });
