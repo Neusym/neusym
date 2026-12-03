@@ -16,6 +16,7 @@ import { RULES_PORT, type RulesPort } from '@neusym/contract-rules';
 import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
 import { SKILLS_PORT, type SkillsPort } from '@neusym/contract-skills';
 import { POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import type { Kernel } from '@neusym/kernel';
 import { computeWorkspaceDigestLock, type ResolvedDomainSeeds } from '@neusym/loader';
 import {
   applyDomainSeeds,
@@ -245,11 +246,58 @@ Review agreements for material risk.
           trialCasesCreated: 0,
           trialCasesSkippedLocked: 0,
         });
+
+        // A tenant the server first meets on a request (an OIDC tenant) is migrated and seeded
+        // before that request runs, from the seeds of the kernel the request runs on.
+        const ctxDelta = serverWs.kernel.createContext({ tenantId: 'firm-delta', actorId: 'partner-9' });
+        assert.equal(await executor.getActiveAgentDef!(ctxDelta, 'counsel'), undefined);
+        const srv = createOperatorServer({
+          kernel: serverWs.kernel,
+          domainSeeds: (kernel) => (kernel === serverWs.kernel ? serverWs.seeds : undefined),
+          tokens: { 'tok-delta': { tenantId: 'firm-delta', actorId: 'partner-9', roles: ['operator'] } },
+        });
+        try {
+          const { url } = await srv.listen(0, '127.0.0.1');
+          const res = await fetch(`${url}/tasks`, { headers: { authorization: 'Bearer tok-delta' } });
+          assert.equal(res.status, 200);
+          assert.equal((await executor.getActiveAgentDef!(ctxDelta, 'counsel'))?.agentDefId, 'counsel@v1');
+          assert.deepEqual(
+            (await diagnostics.listDefectDefinitions!(ctxDelta)).map((d) => d.id),
+            ['missing-governing-law']
+          );
+        } finally {
+          await srv.close();
+        }
       } finally {
         await serverWs.close();
       }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('answers 503 KERNEL_STOPPED to a request whose kernel can no longer onboard its tenant', async () => {
+    const stopping = {
+      getPort: () => undefined,
+      createContext: (c: { tenantId: string }) => c,
+      migrateTenant: async () => {
+        throw Object.assign(new Error('This kernel is stopping or stopped; it migrates no more tenants.'), {
+          code: 'KERNEL_STOPPED',
+        });
+      },
+    } as unknown as Kernel;
+    const srv = createOperatorServer({
+      kernel: stopping,
+      tokens: { 'tok-a': { tenantId: 'tenant-a', actorId: 'a', roles: ['operator'] } },
+    });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const res = await fetch(`${url}/tasks`, { headers: { authorization: 'Bearer tok-a' } });
+      assert.equal(res.status, 503);
+      assert.equal(res.headers.get('retry-after'), '1');
+      assert.equal(((await res.json()) as { error: string }).error, 'KERNEL_STOPPED');
+    } finally {
+      await srv.close();
     }
   });
 

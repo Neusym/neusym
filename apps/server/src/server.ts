@@ -166,6 +166,7 @@ import {
   type WorkspaceUiPort,
 } from '@neusym/contract-workspace-ui';
 import type { Kernel, KernelReadiness } from '@neusym/kernel';
+import type { ResolvedDomainSeeds } from '@neusym/loader';
 import {
   isValidSessionId,
   readEventPath,
@@ -189,6 +190,7 @@ import {
   collectWaitingSnapshot,
   createTrustedProducerTokens,
   isRetentionTarget,
+  onboardTenant,
   pruneRetention,
   RETENTION_TARGETS,
   RetentionTargetUnavailableError,
@@ -325,6 +327,12 @@ export interface OperatorServerOptions {
    * Takes the place of `getKernel`.
    */
   readonly workspace?: ReloadableWorkspace;
+  /**
+   * The domain seeds of the workspace `kernel` was booted from (`ServerWorkspace.seeds`), applied to
+   * a tenant the server meets after boot when it is onboarded on that kernel. Without it, onboarding
+   * runs the tenant's kit data migrations only.
+   */
+  readonly domainSeeds?: (kernel: Kernel) => ResolvedDomainSeeds | undefined;
   /** Optional zero-downtime hot-reload callback invoked by `POST /admin/reload`. */
   readonly reloadWorkspace?: () => Promise<{
     readonly kernel: Kernel;
@@ -1550,6 +1558,31 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     return reading.hash;
   };
 
+  /**
+   * Brings a tenant up to date on the kernel this request runs on before its first request there: its
+   * kits' data migrations, then the workspace's domain seeds (`onboardTenant`: once per kernel and
+   * tenant, so later requests wait for nothing). Boot migrates and seeds only the seed tenants; an OIDC
+   * tenant, or a webhook's, is met afterwards, and a reload's new kernel meets every tenant again.
+   * Takes the leased kernel itself, never `kernel`, which stands for whichever is current.
+   */
+  const onboard = async (tenantId: string, res: ServerResponse): Promise<void> => {
+    const current = pinnedKernel.getStore() ?? activeKernel;
+    // A kernel without migrations (a stand-in) has no tenant to bring up to date.
+    if (typeof current.migrateTenant !== 'function') return;
+    const seeds = options.domainSeeds?.(current);
+    try {
+      await onboardTenant(current, tenantId, seeds !== undefined ? { seeds } : {});
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (code === 'KERNEL_STOPPED' || code === 'KERNEL_NOT_BOOTED') {
+        // The kernel is being retired (a reload, a shutdown); a retry lands on the one that serves.
+        res.setHeader('retry-after', '1');
+        throw new HttpError(503, 'KERNEL_STOPPED', 'The workspace is not serving this request; retry it.');
+      }
+      throw err;
+    }
+  };
+
   const handleWebhook = async (req: IncomingMessage, res: ServerResponse, source: string): Promise<void> => {
     const cfg = Object.hasOwn(webhooks, source) ? webhooks[source] : undefined;
     if (!cfg || (cfg.secret !== undefined && (typeof cfg.secret !== 'string' || cfg.secret.trim().length === 0))) {
@@ -1559,6 +1592,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     if (!intake) {
       throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${INTAKE_PORT}" is not loaded.`);
     }
+    // The source's tenant is the server's configuration, never the caller's, so this runs before the
+    // signature is checked: a failure here then uses up no event id in the replay record.
+    await onboard(cfg.tenantId, res);
 
     const tsHeader = headerValue(req, 'x-neusym-timestamp');
     const sigHeader = headerValue(req, 'x-neusym-signature');
@@ -1845,6 +1881,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         requireTenantPrincipal(principal);
       }
       requirePermissions(principal, policy);
+      await onboard(principal.tenantId, res);
 
       const dispatched = await dispatchAuthenticated(policy.id, principal, req, res, parsedUrl, params, method);
       if (dispatched === RESPONSE_TAKEN) return;

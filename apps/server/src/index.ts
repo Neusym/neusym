@@ -6,7 +6,7 @@ import { IDENTITY_PORT, type IdentityDriver } from '@neusym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import { WORKER_ROLE_RE } from '@neusym/contract-tasks';
 import type { DeliveryIssue, Kernel } from '@neusym/kernel';
-import { KernelSupervisor, readConfigFile } from '@neusym/loader';
+import { KernelSupervisor, readConfigFile, type ResolvedDomainSeeds } from '@neusym/loader';
 import type { QueuePruneSettings } from '@neusym/operator';
 import {
   createOperatorServer,
@@ -355,6 +355,8 @@ async function main(): Promise<void> {
   }
 
   const fallbackRoot = fileURLToPath(new URL('../../../..', import.meta.url));
+  // Each generation's domain seeds, for tenants the server meets after boot (onboarding).
+  const seedsOf = new WeakMap<Kernel, ResolvedDomainSeeds>();
   // Every generation of the workspace (the first, and each one `POST /admin/reload` or SIGHUP boots)
   // opens the same way and gets the webhook producers registered.
   const supervisor = new KernelSupervisor({
@@ -372,6 +374,7 @@ async function main(): Promise<void> {
           throw err;
         }
       }
+      seedsOf.set(opened.kernel, opened.seeds);
       return opened;
     },
     onRetireError: (err, generation) =>
@@ -413,6 +416,7 @@ async function main(): Promise<void> {
     kernel: ws.kernel,
     workspace: supervisor,
     reloadWorkspace,
+    domainSeeds: (kernel) => seedsOf.get(kernel),
     tokens,
     clock: ws.clock,
     ids: ws.ids,
