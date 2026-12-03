@@ -36,6 +36,9 @@
       "path": "../../contracts/grants"
     },
     {
+      "path": "../../contracts/intake"
+    },
+    {
       "path": "../../contracts/model-router"
     },
     {
@@ -61,6 +64,21 @@
     },
     {
       "path": "../../contracts/workspace-ui"
+    },
+    {
+      "path": "../../core/testkit"
+    },
+    {
+      "path": "../../drivers/store/memory"
+    },
+    {
+      "path": "../../drivers/bus/inproc"
+    },
+    {
+      "path": "../../kits/tasks/tasks"
+    },
+    {
+      "path": "../../kits/tasks/intake"
     }
   ],
   "include": [
