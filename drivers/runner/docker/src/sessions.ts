@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   existsSync,
@@ -150,11 +150,80 @@ export interface RelaySocketCloseContext {
 /** Optional host-side cleanup hook invoked after a session is closed, reaped, taken over, or fails to open. */
 export type RelaySocketCleanupFn = (ctx: RelaySocketCloseContext) => Promise<void> | void;
 
+export interface SessionVcsResult {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly errorCode?: string;
+}
+
+/** Runs a version-control command (`jj`) in a session tree; it may answer synchronously or not. */
 export type SessionVcsExecFn = (
   command: string,
   args: readonly string[],
   cwd: string
-) => { readonly status: number | null; readonly stdout: string; readonly stderr: string; readonly errorCode?: string };
+) => SessionVcsResult | Promise<SessionVcsResult>;
+
+/** How long one `jj` command may run before it is killed and counts as failed (`ETIMEDOUT`). */
+const VCS_COMMAND_TIMEOUT_MS = 15_000;
+const VCS_MAX_OUTPUT_BYTES = 1_048_576;
+
+/**
+ * The default `SessionVcsExecFn`: runs the command as a child process without blocking the event
+ * loop (a `jj` call can take seconds on a large tree, and a synchronous one stalled every other
+ * session, timer and request of the process meanwhile). Only PATH reaches its environment.
+ */
+function runVcsCommand(command: string, args: readonly string[], cwd: string): Promise<SessionVcsResult> {
+  return new Promise((resolvePromise) => {
+    let settled = false;
+    const finish = (result: SessionVcsResult): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(result);
+    };
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let timedOut = false;
+    const child = spawn(command, [...args], {
+      cwd,
+      shell: false,
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, VCS_COMMAND_TIMEOUT_MS);
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (outBytes < VCS_MAX_OUTPUT_BYTES) out.push(chunk);
+      outBytes += chunk.length;
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (errBytes < VCS_MAX_OUTPUT_BYTES) err.push(chunk);
+      errBytes += chunk.length;
+    });
+    child.once('error', (error) => {
+      const code = (error as { code?: unknown }).code;
+      finish({
+        status: null,
+        stdout: '',
+        stderr: error.message,
+        ...(typeof code === 'string' ? { errorCode: code } : {}),
+      });
+    });
+    child.once('close', (status) => {
+      finish({
+        status: timedOut ? null : status,
+        stdout: Buffer.concat(out).toString('utf8'),
+        stderr: Buffer.concat(err).toString('utf8'),
+        ...(timedOut ? { errorCode: 'ETIMEDOUT' } : {}),
+      });
+    });
+  });
+}
 
 export interface SessionManagerConfig {
   readonly sessionRootDir?: string;
@@ -808,24 +877,7 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
     if (effectiveVcsMode !== 'none' && effectiveVcsMode !== 'jj') {
       throw sourceInvalid(`openSession vcsMode must be "none" or "jj" (got "${String(effectiveVcsMode)}").`);
     }
-    const runVcs: SessionVcsExecFn =
-      config.vcsExecFn ??
-      ((command, args, cwd) => {
-        const res = spawnSync(command, [...args], {
-          cwd,
-          shell: false,
-          encoding: 'utf8',
-          env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
-          timeout: 15_000,
-        });
-        const errCode = (res.error as { code?: unknown } | undefined)?.code;
-        return {
-          status: res.status,
-          stdout: res.stdout ?? '',
-          stderr: res.stderr ?? '',
-          ...(typeof errCode === 'string' ? { errorCode: errCode } : {}),
-        };
-      });
+    const runVcs: SessionVcsExecFn = config.vcsExecFn ?? runVcsCommand;
 
     const exportIgnoreDirs = [
       ...new Set([
@@ -988,7 +1040,7 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
           archivesToApply.length === 0 &&
           existsSync(paths.workDir)
         ) {
-          const restoreRes = runVcs('jj', ['op', 'restore', claimed.jjInitialOpId], paths.workDir);
+          const restoreRes = await runVcs('jj', ['op', 'restore', claimed.jjInitialOpId], paths.workDir);
           if (restoreRes.status === 0) {
             const restoredMeta = await withClaimLock(paths, sessionId, () => {
               const { takeoverPending: _pending, ...kept } = readOwnClaim();
@@ -1107,21 +1159,21 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
         }
         let jjInitialOpId: string | undefined;
         if (effectiveVcsMode === 'jj') {
-          const ver = runVcs('jj', ['--version'], paths.workDir);
+          const ver = await runVcs('jj', ['--version'], paths.workDir);
           if (ver.status !== 0) {
             throw Object.assign(
               new Error(`Jujutsu ("jj") binary is unavailable for vcsMode "jj": ${ver.stderr || ver.errorCode || 'not found'}`),
               { code: CODE_RUNNER_VCS_UNAVAILABLE }
             );
           }
-          const initRes = runVcs('jj', ['git', 'init', '--colocate'], paths.workDir);
+          const initRes = await runVcs('jj', ['git', 'init', '--colocate'], paths.workDir);
           if (initRes.status !== 0) {
             throw Object.assign(
               new Error(`Failed to initialize jj workspace in session "${sessionId}": ${initRes.stderr}`),
               { code: CODE_RUNNER_VCS_UNAVAILABLE }
             );
           }
-          const opLogRes = runVcs('jj', ['op', 'log', '--no-graph', '-T', 'id ++ "\\n"', '-n', '1'], paths.workDir);
+          const opLogRes = await runVcs('jj', ['op', 'log', '--no-graph', '-T', 'id ++ "\\n"', '-n', '1'], paths.workDir);
           if (opLogRes.status === 0) {
             const firstLine = opLogRes.stdout.trim().split(/\r?\n/)[0]?.trim();
             if (firstLine) jjInitialOpId = firstLine;
