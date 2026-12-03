@@ -9,11 +9,6 @@ import {
   BUDGET_PORT,
   budgetScopeFor,
   countableModelUsage,
-  HALT_BUDGET_COST_EXCEEDED,
-  HALT_BUDGET_DURATION_EXCEEDED,
-  HALT_BUDGET_STEPS_EXCEEDED,
-  HALT_BUDGET_TOKENS_EXCEEDED,
-  HALT_KILL_SWITCH_ACTIVE,
   type BudgetPort,
 } from '@neusym/contract-budget';
 import {
@@ -96,12 +91,8 @@ import {
 import { buildCliPrompt } from './prompt.js';
 import { pinRunManifest } from './run-manifest.js';
 import { checkStep } from './step-guard.js';
-import type {
-  CliExecutorRuntime,
-  SessionRefusal,
-  SessionSourceSpec,
-  WatchdogAbortReason,
-} from './types.js';
+import { createWatchdog } from './watchdog.js';
+import type { CliExecutorRuntime, SessionRefusal, SessionSourceSpec } from './types.js';
 
 export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, task: TaskRecord, run: RunRecord): Promise<TaskRecord> => {
   const { handles, adapter, configuredImage, timeoutMs, watchdogIntervalMs, sessionTtlMs, defaultSession, externalProxyBilling, relaySocketPath, maxRawStreamBytes, maxTokenRequeues, requireBlackboardLease, enforceLeasePaths, leaseConflictBehavior, maxLeaseRequeues, leaseTtlMs } = rt;
@@ -367,101 +358,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     }
 
     // 6 & 7. Run CLI harness with periodic watchdog + event handling
-    const abortController = new AbortController();
-    let watchdogBusy = false;
-    // Set once the harness run has settled. A check that was still awaiting a port read then must
-    // not record an abort: it would halt a run that already finished (e.g. one that completed ok).
-    let watchdogStopped = false;
-
-    const triggerAbort = (reason: WatchdogAbortReason): void => {
-      if (watchdogStopped || cliRun.watchdogAbort !== undefined) return;
-      cliRun.watchdogAbort = reason;
-      abortController.abort(reason.code);
-    };
-
-    const runWatchdogCheck = async (): Promise<void> => {
-      if (watchdogStopped || watchdogBusy || cliRun.watchdogAbort !== undefined || abortController.signal.aborted) return;
-      watchdogBusy = true;
-      try {
-        if (budget) {
-          const killed = await budget.isKillSwitchEnabled(ctx);
-          if (killed) {
-            triggerAbort({
-              kind: 'kill_switch',
-              code: HALT_KILL_SWITCH_ACTIVE,
-              reason: 'Kill switch activated while CLI run was in progress.',
-            });
-            return;
-          }
-          const ledger = await budget.getScopeBudget(ctx, budgetScopeId);
-          if (ledger) {
-            if (ledger.limits.maxTokens !== undefined && ledger.usedTokens >= ledger.limits.maxTokens) {
-              triggerAbort({
-                kind: 'budget',
-                code: HALT_BUDGET_TOKENS_EXCEEDED,
-                reason: `Token budget exhausted on scope "${budgetScopeId}" (${ledger.usedTokens}/${ledger.limits.maxTokens}).`,
-              });
-              return;
-            }
-            if (ledger.limits.maxCostUsd !== undefined && ledger.usedCostUsd >= ledger.limits.maxCostUsd) {
-              triggerAbort({
-                kind: 'budget',
-                code: HALT_BUDGET_COST_EXCEEDED,
-                reason: `Cost budget exhausted on scope "${budgetScopeId}" ($${ledger.usedCostUsd}/$${ledger.limits.maxCostUsd}).`,
-              });
-              return;
-            }
-            if (ledger.limits.maxSteps !== undefined && ledger.usedSteps > ledger.limits.maxSteps) {
-              triggerAbort({
-                kind: 'budget',
-                code: HALT_BUDGET_STEPS_EXCEEDED,
-                reason: `Step budget exceeded on scope "${budgetScopeId}" (${ledger.usedSteps}/${ledger.limits.maxSteps}).`,
-              });
-              return;
-            }
-            if (
-              ledger.limits.maxDurationMs !== undefined &&
-              ledger.firstActivityAtMs !== undefined &&
-              ctx.nowMs() - ledger.firstActivityAtMs >= ledger.limits.maxDurationMs
-            ) {
-              triggerAbort({
-                kind: 'budget',
-                code: HALT_BUDGET_DURATION_EXCEEDED,
-                reason: `Wall-clock duration budget exhausted on scope "${budgetScopeId}" (${ctx.nowMs() - ledger.firstActivityAtMs}ms >= ${ledger.limits.maxDurationMs}ms).`,
-              });
-              return;
-            }
-          }
-        }
-        if (!(await isClaimStillOurs())) {
-          triggerAbort({
-            kind: 'lease_lost',
-            code: HALT_LEASE_LOST,
-            reason: `Run "${run.id}" claim epoch ${run.claimEpoch} was superseded during CLI execution.`,
-          });
-          return;
-        }
-        if (cliRun.heldLease !== undefined && blackboard !== undefined && effectiveLeaseTtlMs !== undefined) {
-          const remainingMs = cliRun.heldLease.expiresAtMs - ctx.nowMs();
-          if (remainingMs < effectiveLeaseTtlMs / 2) {
-            const renewed = await blackboard.renewLease(ctx, cliRun.heldLease.id, effectiveLeaseTtlMs);
-            if (!renewed) {
-              triggerAbort({
-                kind: 'blackboard_lease',
-                code: CODE_RESOURCE_LOCK_CONFLICT,
-                reason: `Blackboard lease "${cliRun.heldLease.id}" on scope "${cliRun.heldLease.resourceScope}" expired or was lost during CLI execution.`,
-              });
-              return;
-            }
-            cliRun.heldLease = renewed;
-          }
-        }
-      } catch {
-        // Transient poll failure; next tick re-checks.
-      } finally {
-        watchdogBusy = false;
-      }
-    };
+    const watchdog = createWatchdog(cliRun, budgetScopeId, effectiveLeaseTtlMs, isClaimStillOurs);
 
     const handleEvent = async (ev: CliHarnessEvent): Promise<void> => {
       if (ev.kind === 'tool_call') {
@@ -548,7 +445,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     };
 
     const watchdogTimer = setInterval(() => {
-      void runWatchdogCheck();
+      void watchdog.check();
     }, watchdogIntervalMs);
 
     let runResult: CliHarnessRunResult;
@@ -571,7 +468,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
             ...(pinnedAgentDef?.model !== undefined ? { model: pinnedAgentDef.model } : {}),
             timeoutMs: runTimeoutMs,
             ...(maxRawStreamBytes > 0 ? { maxOutputBytes: maxRawStreamBytes } : {}),
-            signal: abortController.signal,
+            signal: watchdog.signal,
             onEvent: handleEvent,
           });
           span.setAttributes({
@@ -594,7 +491,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       if (refusal) return failForRefusal(refusal, 'The CLI harness refused the run');
       throw err;
     } finally {
-      watchdogStopped = true;
+      watchdog.stop();
       clearInterval(watchdogTimer);
     }
 
