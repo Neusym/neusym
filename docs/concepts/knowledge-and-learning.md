@@ -11,7 +11,7 @@ Each kind of knowledge is a kit. Text from documents, search and memory reaches 
 | Your documents | `ingestion` | Splits documents into chunks, writes them to the search index (`search-index@1`), and publishes `source.changed` when one changes. |
 | One search, several methods | `retrieval` | Asks every search kit, merges the results (Reciprocal Rank Fusion by default), caches them, and adds the top hits to the context. |
 | Keyword search | `search-keyword` | Full-text search in the index. |
-| Search by meaning | `search-vector` | Embeddings from an `embedding@1` driver. |
+| Search by meaning | `search-vector` | Embeddings from an `embedding@1` driver, made by a worker job after a change (with `worker-pool` loaded). |
 | Entities and relations | `knowledge-graph`, `search-graph` (Enterprise) | Resolves entities, keeps their relations and merged summaries, and searches them. |
 | Domain terms | `ontology` | Adds a glossary to the context and refuses memory claims that use unknown terms. |
 | Playbooks | `skills` | Versioned `SKILL.md` playbooks, added to the context when they match the work. Optional scripts run in a sandbox. |
@@ -37,7 +37,7 @@ Up to `maxContextClaims` (default 8) claims go into the context, verified ones f
 
 Memory shapes prompts, never permissions. When `memory` is loaded, plan refuses any kit that contributes a guard, intercept or filter and depends on `memory@1`, `retrieval@1` or `search-index@1`, directly or through another kit (rule Z14). `policy-engine` (Enterprise) may not read candidate claims at all (Z13).
 
-`memory-consolidation` (Enterprise) merges related claims and operator feedback into summaries, one per audience (readers with the same scopes), and admits each summary through `memory.admit` like any other claim.
+`memory-consolidation` (Enterprise) merges related claims and operator feedback into summaries, one per audience (readers with the same scopes), and admits each summary through `memory.admit` like any other claim. With `worker-pool` loaded, the merge runs as a worker job after the change, so a slow or failing model never holds event delivery.
 
 ## The learning loop
 
