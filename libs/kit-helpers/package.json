@@ -1,0 +1,33 @@
+{
+  "name": "@neusym/lib-kit-helpers",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "description": "Helpers kits share instead of copying: the compare-and-swap retry loop around a store write (withCasRetry, isCasConflict, casRetryDelay).",
+  "dependencies": {
+    "@neusym/sdk": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "libs/kit-helpers"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/libs/kit-helpers#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
+  "files": [
+    "dist/src"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -12,6 +12,7 @@
     { "path": "../../../contracts/scheduler" },
     { "path": "../../../contracts/tasks" },
     { "path": "../../../contracts/tools" },
+    { "path": "../../../libs/kit-helpers" },
     { "path": "../../tasks/tasks" },
     { "path": "../../safety/budget" },
     { "path": "../../tools/tool-gateway" },
