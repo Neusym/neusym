@@ -43,6 +43,10 @@ Outside live work only a `read` reaches the live tool. In `shadow` or `simulatio
 | `requireAllowlistForTrustedRead` | `boolean` | `false` | No | When true, a tool's own untrusted: false is honored only for tools in trustedReadAllowlist: any other tool's output counts as untrusted (and taints the run) unless an allowlisted declassifies policy cleared it. Turn it on where connectors are third-party code. |
 | `trustedReadAllowlist` | `string[]` | `[]` | No | Tools whose own untrusted: false is honored under requireAllowlistForTrustedRead: exact names, or a namespace as "prefix.*" ("delegation.*"). |
 
+## Registration
+
+A tool's name is held for the process by whoever registered it first, a kit or the host. A second registration of the name throws `TOOL_ALREADY_REGISTERED` and names the holder, even when the holder itself tries, since it could swap the tool's effect or implementation; tools@1 has no unregister. The gateway records the kit that registered each tool, as the kernel names the caller (`handles.callerKitId()`), as the descriptor's `registeredBy` (absent when the host registered it), so a guard, an approval or an audit can see whose code a tool runs. A definition cannot set it.
+
 ## Workspace Wiring
 
 ```yaml
