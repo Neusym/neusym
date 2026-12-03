@@ -12,10 +12,6 @@ export const LEVELS: readonly AuthorityLevel[] = ['review', 'draft', 'execute', 
 /** The kits that run tasks: an environment that runs agents needs exactly one of them. */
 export const EXECUTOR_PORT = 'executor@1';
 
-// Every @neusym kit is either open source under this license or Enterprise Edition. The check names the
-// open license, not the EE one, so the public repository never points at a license file it does not ship.
-const OSS_LICENSE = 'Apache-2.0';
-
 export interface KitConfigOption {
   readonly name: string;
   readonly type?: string;
@@ -69,12 +65,41 @@ export function packageOfSpec(spec: string): string {
   return at > 0 ? spec.slice(0, at) : spec;
 }
 
-function sectionOf(realDir: string): Section {
+function knownSection(name: string | undefined): Section | undefined {
+  return (SECTIONS as readonly string[]).includes(name ?? '') ? (name as Section) : undefined;
+}
+
+/**
+ * A kit's section, from its package.json: `repository.directory` is `kits/<section>/<id>` for every
+ * open-source @neusym kit (the licensing check holds it to the kit's folder), and an installed
+ * package keeps it. A package that names no directory (an Enterprise kit, whose source is not in
+ * the public repository) is placed by its folder when that is a checkout's kits/<section>/<id>;
+ * any other kit is `other`.
+ */
+function sectionOf(pkg: Record<string, unknown>, realDir: string): Section {
+  const repo = pkg.repository;
+  const declared = repo !== null && typeof repo === 'object' ? (repo as { directory?: unknown }).directory : undefined;
+  if (typeof declared === 'string') {
+    const m = /^kits\/([^/]+)\/[^/]+\/?$/.exec(declared.replace(/\\/g, '/'));
+    return knownSection(m?.[1]) ?? 'other';
+  }
   // In a checkout kits live at kits/<section>/<id>; an installed package carries no section.
   const parts = realDir.split(sep);
   const i = parts.lastIndexOf('kits');
-  const name = i >= 0 ? parts[i + 1] : undefined;
-  return (SECTIONS as readonly string[]).includes(name ?? '') ? (name as Section) : 'other';
+  return (i >= 0 && i === parts.length - 3 ? knownSection(parts[i + 1]) : undefined) ?? 'other';
+}
+
+/**
+ * A kit's edition, from its package.json `license`. An SPDX license expression (`Apache-2.0`,
+ * `MIT`, `(MIT OR Apache-2.0)`) is open source. A reference to a license file (`SEE LICENSE IN
+ * <file>`, how Enterprise Edition packages name theirs), `UNLICENSED`, or no license is a license
+ * to agree to first: `ee`, which the board marks and the baseline picks last. Every @neusym kit is
+ * either open source or Enterprise Edition, and the rule names no license file, so the public
+ * repository never points at a license file it does not ship.
+ */
+function editionOf(license: unknown): 'oss' | 'ee' {
+  const text = typeof license === 'string' ? license.trim() : '';
+  return text.length === 0 || /^UNLICENSED$/i.test(text) || /^SEE LICENSE IN\b/i.test(text) ? 'ee' : 'oss';
 }
 
 function readKit(pkgDir: string): KitInfo | undefined {
@@ -93,8 +118,8 @@ function readKit(pkgDir: string): KitInfo | undefined {
     packageName: pkg.name,
     version: pkg.version,
     spec: `${pkg.name}@${pkg.version}`,
-    section: sectionOf(realDir),
-    edition: pkg.license === OSS_LICENSE ? 'oss' : 'ee',
+    section: sectionOf(pkg, realDir),
+    edition: editionOf(pkg.license),
     summary: typeof pkg.description === 'string' ? pkg.description : '',
     minLevel: (LEVELS as readonly string[]).includes(needs.minLevel ?? '') ? (needs.minLevel as AuthorityLevel) : 'review',
     provides: strings(kit.provides),
