@@ -180,7 +180,8 @@ for (const key of ['register', 'registerHooks']) {
   }
 }
 
-// Strip ambient environment secrets & network/process escape globals inside the isolate
+// Strip ambient environment secrets & network/process escape globals inside the isolate (the host
+// starts the worker with an empty environment too)
 for (const key of Object.keys(process.env)) {
   delete process.env[key];
 }
@@ -192,9 +193,44 @@ const denyCapability = (cap: string) => () => {
 for (const capName of ['fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest']) {
   Reflect.set(globalThis, capName, denyCapability(capName));
 }
-(process as unknown as Record<string, unknown>).dlopen = denyCapability('process.dlopen');
-(process as unknown as Record<string, unknown>).binding = denyCapability('process.binding');
-(process as unknown as Record<string, unknown>).getBuiltinModule = denyCapability('process.getBuiltinModule');
+// The isolate may not signal or stop the host process (`kill` takes any pid; `abort` ends the whole
+// process), load native code or internal bindings, read a file into its environment (`loadEnvFile`),
+// or read the process's real environment and command line (`report`, which an empty `process.env`
+// does not cover).
+for (const key of [
+  'dlopen',
+  'binding',
+  '_linkedBinding',
+  'getBuiltinModule',
+  'kill',
+  '_kill',
+  'abort',
+  'chdir',
+  'loadEnvFile',
+  'execve',
+  '_debugProcess',
+  '_debugEnd',
+  '_startProfilerIdleNotifier',
+  '_stopProfilerIdleNotifier',
+]) {
+  if (key in process) pin(process, key, denyCapability(`process.${key}`));
+}
+Object.defineProperty(process, 'report', { get: denyCapability('process.report'), configurable: false, enumerable: true });
+// Kit code may not end its thread either (`exit` with code 0 would look like a clean stop). The thread's
+// own fatal-error path still may: an uncaught error ends the worker, which the host sees as a crash.
+let failingFatally = false;
+const fatalException = (process as unknown as { _fatalException: (...args: unknown[]) => unknown })._fatalException;
+pin(process, '_fatalException', function onFatalException(...args: unknown[]): unknown {
+  failingFatally = true;
+  return fatalException.apply(process, args);
+});
+for (const key of ['exit', 'reallyExit'] as const) {
+  const original = (process as unknown as Record<string, (...args: unknown[]) => unknown>)[key]!;
+  pin(process, key, function exitOnlyWhenFailing(...args: unknown[]): unknown {
+    if (failingFatally) return original.apply(process, args);
+    return denyCapability(`process.${key}`)();
+  });
+}
 
 interface SerializedCtxMeta {
   readonly callToken: string;
