@@ -68,6 +68,17 @@ export {
   type SnapshotTreeOptions,
 } from './session-tree.js';
 export {
+  acquireFileLock,
+  breakStaleFileLock,
+  isFileLockStale,
+  readFileLockOwner,
+  tryAcquireFileLock,
+  type AcquireFileLockOptions,
+  type FileLockOwner,
+  type FileLockTiming,
+  type HeldFileLock,
+} from './file-lock.js';
+export {
   createSessionManager,
   DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
   DEFAULT_MAX_SESSION_FILES,
@@ -292,7 +303,12 @@ export function writeDockerEnvFile(env: Readonly<Record<string, string>> | undef
   }
   const dir = mkdtempSync(join(tmpdir(), 'neusym-env-'));
   const path = join(dir, 'env');
-  writeFileSync(path, `${lines.join('\n')}\n`, { mode: 0o600 });
+  try {
+    writeFileSync(path, `${lines.join('\n')}\n`, { mode: 0o600 });
+  } catch (err) {
+    rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
   return { path, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
@@ -858,6 +874,19 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
     nowIso: () => new Date().toISOString(),
   };
 
+  /**
+   * The commands this driver has running in containers (one-shot runs, session commands, session
+   * processes), each with how to stop it and a promise that settles once its container is gone:
+   * `close()` stops them all and waits.
+   */
+  const activeCommands = new Set<{ readonly stop: () => void; readonly settled: Promise<void> }>();
+  const trackCommand = <T>(stop: () => void, running: Promise<T>): Promise<T> => {
+    const entry = { stop, settled: running.then(() => undefined, () => undefined) };
+    activeCommands.add(entry);
+    void entry.settled.then(() => activeCommands.delete(entry));
+    return running;
+  };
+
   const sessions = createSessionManager(
     {
       ...(options.sessionRootDir !== undefined ? { sessionRootDir: options.sessionRootDir } : {}),
@@ -930,17 +959,29 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
           ...(meta.relaySocketPath !== undefined ? { relaySocketPath: meta.relaySocketPath } : {}),
           ...(runAs !== undefined ? { user: runAs } : {}),
         });
-        const outcome = await execFn(dockerArgs, {
-          timeoutMs,
-          maxOutputBytes,
-          workDir,
-          ...(request.signal !== undefined ? { signal: request.signal } : {}),
-          ...(request.onStdout !== undefined ? { onStdout: request.onStdout } : {}),
-        });
-        return {
-          ...outcome,
-          durationMs: Math.max(0, Date.now() - startedMs),
-        };
+        // Stopped by the caller's signal or by close(); either way the container is removed.
+        const stopRun = new AbortController();
+        const onCallerAbort = (): void => stopRun.abort();
+        if (request.signal?.aborted) stopRun.abort();
+        else request.signal?.addEventListener('abort', onCallerAbort, { once: true });
+        try {
+          const outcome = await trackCommand(
+            () => stopRun.abort(),
+            execFn(dockerArgs, {
+              timeoutMs,
+              maxOutputBytes,
+              workDir,
+              signal: stopRun.signal,
+              ...(request.onStdout !== undefined ? { onStdout: request.onStdout } : {}),
+            })
+          );
+          return {
+            ...outcome,
+            durationMs: Math.max(0, Date.now() - startedMs),
+          };
+        } finally {
+          request.signal?.removeEventListener('abort', onCallerAbort);
+        }
         } finally {
           envFile.cleanup();
         }
@@ -972,7 +1013,11 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
         const runAs = await runAsUser();
         assertStillHeld();
         const envFile = writeDockerEnvFile(request.env);
-        const dockerArgs = buildDockerRunArgs({
+        // Until the CLI child runs, nothing else removes the env file: a refusal here (bad limits,
+        // an argument spawn rejects) removes it before it propagates.
+        const child = (() => {
+          try {
+            const dockerArgs = buildDockerRunArgs({
           workDir,
           network,
           containerName,
@@ -994,11 +1039,16 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
           },
           ...(meta.relaySocketPath !== undefined ? { relaySocketPath: meta.relaySocketPath } : {}),
           ...(runAs !== undefined ? { user: runAs } : {}),
-        });
-        const child = spawn('docker', [...dockerArgs], {
-          shell: false,
-          stdio: ['pipe', 'pipe', 'pipe'],
-        });
+            });
+            return spawn('docker', [...dockerArgs], {
+              shell: false,
+              stdio: ['pipe', 'pipe', 'pipe'],
+            });
+          } catch (err) {
+            envFile.cleanup();
+            throw err;
+          }
+        })();
         const outChunks: Buffer[] = [];
         const errChunks: Buffer[] = [];
         let outBytes = 0;
@@ -1064,6 +1114,10 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
           // ignore broken pipe
         });
 
+        // Killing the CLI child does not stop the container: until `docker rm -f` has finished, it
+        // can still write into the session's work tree. `done`, and with it the session's busy lock,
+        // waits for the removal, bounded like a one-shot run's (review #35).
+        let containerGone: Promise<void> = Promise.resolve();
         const forceStopContainer = (): void => {
           if (killRequested) return;
           killRequested = true;
@@ -1072,8 +1126,20 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
           } catch {
             // ignore
           }
-          const rmChild = spawn('docker', ['rm', '-f', containerName], { shell: false, stdio: 'ignore' });
-          rmChild.on('error', () => {});
+          containerGone = new Promise<void>((gone) => {
+            const bound = setTimeout(gone, CONTAINER_REMOVAL_WAIT_MS);
+            const finish = (): void => {
+              clearTimeout(bound);
+              gone();
+            };
+            try {
+              const rmChild = spawn('docker', ['rm', '-f', containerName], { shell: false, stdio: 'ignore' });
+              rmChild.once('error', finish);
+              rmChild.once('close', finish);
+            } catch {
+              finish();
+            }
+          });
         };
 
         const timer = setTimeout(() => {
@@ -1103,17 +1169,21 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
             cleanup();
             emitStdout(stdoutDecoder.decode());
             emitStderr(stderrDecoder.decode());
-            resolvePromise({
-              exitCode: aborted ? null : code,
-              stdout: Buffer.concat(outChunks).toString('utf8'),
-              stderr: Buffer.concat(errChunks).toString('utf8'),
-              stdoutTruncated,
-              stderrTruncated,
-              timedOut: timedOut && !aborted,
-              durationMs: Math.max(0, Date.now() - startedMs),
-            });
+            void containerGone.then(() =>
+              resolvePromise({
+                exitCode: aborted ? null : code,
+                stdout: Buffer.concat(outChunks).toString('utf8'),
+                stderr: Buffer.concat(errChunks).toString('utf8'),
+                stdoutTruncated,
+                stderrTruncated,
+                timedOut: timedOut && !aborted,
+                durationMs: Math.max(0, Date.now() - startedMs),
+              })
+            );
           });
         });
+
+        void trackCommand(forceStopContainer, done);
 
         return {
           writeStdin: (chunk: string) => {
@@ -1144,6 +1214,22 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
 
   return {
     limits: () => ({ maxTimeoutMs }),
+    /**
+     * Stops every command this driver has running and waits until their containers are removed
+     * (each removal is bounded by CONTAINER_REMOVAL_WAIT_MS, and so is the whole wait).
+     */
+    async close() {
+      const running = [...activeCommands];
+      for (const command of running) command.stop();
+      let bound: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.all(running.map((command) => command.settled)),
+        new Promise<void>((resolve) => {
+          bound = setTimeout(resolve, CONTAINER_REMOVAL_WAIT_MS);
+        }),
+      ]);
+      clearTimeout(bound);
+    },
     openSession: sessions.openSession,
     execInSession: sessions.execInSession,
     spawnInSession: sessions.spawnInSession!,
@@ -1295,7 +1381,11 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
             ...(validatedMounts.length > 0 ? { mounts: validatedMounts } : {}),
             ...(runAs !== undefined ? { user: runAs } : {}),
           });
-          outcome = await execFn(dockerArgs, { timeoutMs, maxOutputBytes, workDir });
+          const stopRun = new AbortController();
+          outcome = await trackCommand(
+            () => stopRun.abort(),
+            execFn(dockerArgs, { timeoutMs, maxOutputBytes, workDir, signal: stopRun.signal })
+          );
         } finally {
           envFile.cleanup();
         }

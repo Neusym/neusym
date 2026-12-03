@@ -15,7 +15,6 @@ import {
   realpathSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
   type Stats,
 } from 'node:fs';
@@ -324,6 +323,15 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
   let ephemeralSessionRoot: string | undefined;
   /** Running session commands per session, each with the claim epoch that started it. */
   const activeChildren = new Map<string, Map<ChildProcess, number>>();
+  /** Running one-shot `exec()` commands, stopped by `close()` like session commands. */
+  const oneShotChildren = new Set<ChildProcess>();
+  /** Forgets a session command that ended, and the session's entry once it has none left. */
+  const untrackSessionChild = (sessionId: string, child: ChildProcess): void => {
+    const running = activeChildren.get(sessionId);
+    if (!running) return;
+    running.delete(child);
+    if (running.size === 0) activeChildren.delete(sessionId);
+  };
   const killChild = (child: ChildProcess): void => {
     const groupKill = process.platform !== 'win32';
     if (groupKill && child.pid !== undefined) {
@@ -397,22 +405,20 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
             killChild(ch);
             children.delete(ch);
           }
+          if (children.size === 0) activeChildren.delete(sessionId);
         },
         prepareRelativeMounts: (workDir, mounts) => {
           for (const mount of mounts) {
             if (mount.target.startsWith('/')) continue;
             const destRoot = join(workDir, mount.target);
             rmSync(destRoot, { recursive: true, force: true });
-            if (mount.strategy === 'link') {
-              mkdirSync(dirname(destRoot), { recursive: true });
-              symlinkSync(mount.hostPath, destRoot);
-            } else {
-              mkdirSync(destRoot, { recursive: true });
-              snapshotTree(mount.hostPath, destRoot, {
-                excludeDirs: new Set(),
-                excludePatterns: [],
-              });
-            }
+            // 'copy' and 'link' alike: a symlink to the host folder would let the command, which
+            // runs as this host user, write through it into a mount that is read-only.
+            mkdirSync(destRoot, { recursive: true });
+            snapshotTree(mount.hostPath, destRoot, {
+              excludeDirs: new Set(),
+              excludePatterns: [],
+            });
           }
         },
         execCommand: async (meta, workDir, request, assertStillHeld) => {
@@ -528,7 +534,7 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
             const cleanup = (): void => {
               clearTimeout(timer);
               request.signal?.removeEventListener('abort', onAbort);
-              activeChildren.get(meta.sessionId)?.delete(child);
+              untrackSessionChild(meta.sessionId, child);
             };
 
             child.once('error', (err) => {
@@ -676,7 +682,7 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
           const cleanup = (): void => {
             clearTimeout(timer);
             request.signal?.removeEventListener('abort', onAbort);
-            activeChildren.get(meta.sessionId)?.delete(child);
+            untrackSessionChild(meta.sessionId, child);
           };
 
           const done = new Promise<RunnerExecResult>((resolvePromise, reject) => {
@@ -743,6 +749,8 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
         for (const ch of children.keys()) killChild(ch);
       }
       activeChildren.clear();
+      for (const ch of oneShotChildren) killChild(ch);
+      oneShotChildren.clear();
       if (ephemeralSessionRoot) {
         rmSync(ephemeralSessionRoot, { recursive: true, force: true });
         ephemeralSessionRoot = undefined;
@@ -845,13 +853,15 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
           }
         }
 
-        // Materialize read-only relative mounts (either isolated copies or zero-copy links)
+        // Materialize read-only relative mounts as private copies the command cannot write
+        // through to the host: 'copy' leaves symlinks out, 'link' keeps those that stay inside
+        // the mount (a symlink to the host folder itself would make the mount writable).
         for (const mount of validatedMounts) {
           const destRoot = join(workDir, mount.target);
           rmSync(destRoot, { recursive: true, force: true });
           if (mount.strategy === 'link') {
-            mkdirSync(dirname(destRoot), { recursive: true });
-            symlinkSync(mount.realHost, destRoot);
+            mkdirSync(destRoot, { recursive: true });
+            snapshotTree(mount.realHost, destRoot, { excludeDirs: new Set(), excludePatterns: [] });
           } else {
             mkdirSync(destRoot, { recursive: true });
             snapshotDirectory({
@@ -896,6 +906,7 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
             stdio: ['ignore', 'pipe', 'pipe'],
             detached: groupKill,
           });
+          oneShotChildren.add(child);
 
           const outChunks: Buffer[] = [];
           const errChunks: Buffer[] = [];
@@ -951,11 +962,13 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
 
           child.once('error', (err) => {
             clearTimeout(timer);
+            oneShotChildren.delete(child);
             reject(err);
           });
 
           child.once('close', (code) => {
             clearTimeout(timer);
+            oneShotChildren.delete(child);
             resolvePromise({
               exitCode: code,
               stdout: Buffer.concat(outChunks).toString('utf8'),

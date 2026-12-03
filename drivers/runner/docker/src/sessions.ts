@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   existsSync,
@@ -49,6 +49,15 @@ import {
 } from '@neusym/contract-runner';
 import type { Clock } from '@neusym/sdk';
 import {
+  acquireFileLock,
+  breakStaleFileLock,
+  isFileLockStale,
+  readFileLockOwner,
+  tryAcquireFileLock,
+  type FileLockTiming,
+  type HeldFileLock,
+} from './file-lock.js';
+import {
   applySessionArchivesToDir,
   diffTrees,
   readSessionFileNoFollow,
@@ -65,6 +74,19 @@ export const DEFAULT_MAX_SESSION_FILES = 20_000;
 const SESSION_ID_RE = /^ses_[0-9a-f]{32}$/;
 /** A session folder being deleted is first renamed to `<prefix><sessionId>-<random>` under the root. */
 const TOMBSTONE_PREFIX = '.closing-';
+/**
+ * Session locks live in `<root>/.locks/`, beside the session folders rather than in them, so that
+ * renaming a folder away (a close) never takes its lock along. Every process sharing the session
+ * root takes them (see file-lock.ts for how an abandoned one is detected):
+ * - `<sessionId>.claim`: held while a meta is read and written back (or its folder renamed away),
+ *   a few file operations with no await, so a lower epoch can never overwrite a higher one.
+ * - `<sessionId>.busy`: held while a command runs in the session or an open, close, reap or export
+ *   uses its files. It replaces a per-process map, which other processes could not see.
+ */
+const LOCK_DIR = '.locks';
+const CLAIM_LOCK: FileLockTiming = { staleMs: 10_000 };
+const CLAIM_LOCK_WAIT_MS = 30_000;
+const BUSY_LOCK: FileLockTiming = { staleMs: 60_000, heartbeatMs: 5_000 };
 
 export interface StoredSessionMeta {
   readonly sessionId: string;
@@ -91,7 +113,8 @@ export interface StoredSessionMeta {
    * Set while a higher epoch takes the session over: `claimEpoch` already names the new holder (so
    * every call of the old epoch is refused from that moment on), but its reset or adopt has not
    * finished. Commands and exports wait for it (`SESSION_BUSY`); opening again at the same epoch
-   * finishes the takeover.
+   * finishes the takeover. A new session is claimed the same way before its tree is built, with an
+   * empty `baseDigestSha256` (there is no tree to adopt yet).
    */
   readonly takeoverPending?: true;
 }
@@ -127,11 +150,80 @@ export interface RelaySocketCloseContext {
 /** Optional host-side cleanup hook invoked after a session is closed, reaped, taken over, or fails to open. */
 export type RelaySocketCleanupFn = (ctx: RelaySocketCloseContext) => Promise<void> | void;
 
+export interface SessionVcsResult {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly errorCode?: string;
+}
+
+/** Runs a version-control command (`jj`) in a session tree; it may answer synchronously or not. */
 export type SessionVcsExecFn = (
   command: string,
   args: readonly string[],
   cwd: string
-) => { readonly status: number | null; readonly stdout: string; readonly stderr: string; readonly errorCode?: string };
+) => SessionVcsResult | Promise<SessionVcsResult>;
+
+/** How long one `jj` command may run before it is killed and counts as failed (`ETIMEDOUT`). */
+const VCS_COMMAND_TIMEOUT_MS = 15_000;
+const VCS_MAX_OUTPUT_BYTES = 1_048_576;
+
+/**
+ * The default `SessionVcsExecFn`: runs the command as a child process without blocking the event
+ * loop (a `jj` call can take seconds on a large tree, and a synchronous one stalled every other
+ * session, timer and request of the process meanwhile). Only PATH reaches its environment.
+ */
+function runVcsCommand(command: string, args: readonly string[], cwd: string): Promise<SessionVcsResult> {
+  return new Promise((resolvePromise) => {
+    let settled = false;
+    const finish = (result: SessionVcsResult): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(result);
+    };
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let timedOut = false;
+    const child = spawn(command, [...args], {
+      cwd,
+      shell: false,
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, VCS_COMMAND_TIMEOUT_MS);
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (outBytes < VCS_MAX_OUTPUT_BYTES) out.push(chunk);
+      outBytes += chunk.length;
+    });
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (errBytes < VCS_MAX_OUTPUT_BYTES) err.push(chunk);
+      errBytes += chunk.length;
+    });
+    child.once('error', (error) => {
+      const code = (error as { code?: unknown }).code;
+      finish({
+        status: null,
+        stdout: '',
+        stderr: error.message,
+        ...(typeof code === 'string' ? { errorCode: code } : {}),
+      });
+    });
+    child.once('close', (status) => {
+      finish({
+        status: timedOut ? null : status,
+        stdout: Buffer.concat(out).toString('utf8'),
+        stderr: Buffer.concat(err).toString('utf8'),
+        ...(timedOut ? { errorCode: 'ETIMEDOUT' } : {}),
+      });
+    });
+  });
+}
 
 export interface SessionManagerConfig {
   readonly sessionRootDir?: string;
@@ -341,9 +433,11 @@ function sessionNotFoundError(sessionId: string, detail = ''): Error {
   return Object.assign(new Error(`Session "${sessionId}" not found${detail}.`), { code: CODE_SESSION_NOT_FOUND });
 }
 
+function sessionBusyError(message: string): Error {
+  return Object.assign(new Error(message), { code: CODE_SESSION_BUSY });
+}
+
 export function createSessionManager(config: SessionManagerConfig, hooks: SessionExecutionHooks) {
-  /** The command running in each session of this process, with the epoch that started it. */
-  const busySessions = new Map<string, { readonly epoch: number; readonly done: Promise<void> }>();
   let reapRunning = false;
 
   const requireSessionRoot = (): string => {
@@ -364,8 +458,54 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
       workDir: join(dir, 'work'),
       basePath: join(dir, 'base.json'),
       metaPath: join(dir, 'meta.json'),
+      claimLockPath: join(rootDir, LOCK_DIR, `${sessionId}.claim`),
+      busyLockPath: join(rootDir, LOCK_DIR, `${sessionId}.busy`),
     };
   };
+
+  /**
+   * Runs `section` holding the session's claim lock. `section` is synchronous (no await inside), so
+   * the lock is held for a few file operations and reading a meta and writing it back is one step
+   * for every process sharing the session root.
+   */
+  const withClaimLock = async <T>(
+    paths: ReturnType<typeof sessionPaths>,
+    sessionId: string,
+    section: () => T
+  ): Promise<T> => {
+    const lock =
+      tryAcquireFileLock(paths.claimLockPath, CLAIM_LOCK) ??
+      (await acquireFileLock(paths.claimLockPath, {
+        ...CLAIM_LOCK,
+        waitMs: CLAIM_LOCK_WAIT_MS,
+        onTimeout: () => sessionBusyError(`Session "${sessionId}" is locked by another process; try again.`),
+      }));
+    try {
+      return section();
+    } finally {
+      lock.release();
+    }
+  };
+
+  /** Takes the session's busy lock now, or returns `undefined` while anyone (in any process) holds it. */
+  const tryLockBusy = (
+    paths: ReturnType<typeof sessionPaths>,
+    epoch: number,
+    op: string
+  ): HeldFileLock | undefined => tryAcquireFileLock(paths.busyLockPath, BUSY_LOCK, { epoch, op });
+
+  /**
+   * Waits for the session's busy lock: for a command that was just stopped to unwind, or an open to
+   * finish, whichever process runs it. `stillWanted` runs before every retry and throws once there
+   * is no point in waiting (another epoch has claimed the session meanwhile).
+   */
+  const waitLockBusy = (
+    paths: ReturnType<typeof sessionPaths>,
+    epoch: number,
+    op: string,
+    stillWanted: () => void
+  ): Promise<HeldFileLock> =>
+    acquireFileLock(paths.busyLockPath, { ...BUSY_LOCK, data: { epoch, op }, check: () => stillWanted() });
 
   const readMeta = (metaPath: string): StoredSessionMeta | undefined => {
     if (!existsSync(metaPath)) return undefined;
@@ -421,35 +561,62 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
    * worker (another process) could claim the session and lose its folder; instead the folder is
    * renamed away in one step and the meta that moved with it is checked again. A folder claimed in
    * between is renamed back untouched; nothing written after the rename lands in the moved folder,
-   * since every writer addresses the session by its own path.
+   * since every writer addresses the session by its own path. The check and the rename run under
+   * the claim lock, so no process claims the session between them; the slow delete runs after it.
    */
-  const removeSessionDir = (
+  const removeSessionDir = async (
     rootDir: string,
     paths: ReturnType<typeof sessionPaths>,
     sessionId: string,
     stillOwned: (meta: StoredSessionMeta) => boolean
-  ): { readonly removed: boolean; readonly activeEpoch?: number } => {
-    const current = readMeta(paths.metaPath);
-    if (!current) return { removed: false };
-    if (!stillOwned(current)) return { removed: false, activeEpoch: current.claimEpoch };
-    const tomb = join(rootDir, `${TOMBSTONE_PREFIX}${sessionId}-${randomBytes(6).toString('hex')}`);
-    try {
-      renameSync(paths.dir, tomb);
-    } catch (err) {
-      if ((err as { code?: unknown }).code === 'ENOENT') return { removed: false };
-      throw err;
-    }
-    const moved = readMeta(join(tomb, 'meta.json'));
-    if (moved && !stillOwned(moved)) {
-      try {
-        renameSync(tomb, paths.dir);
-      } catch {
-        // The path was taken again in the meantime; the tombstone is left for the reaper, never deleted here.
+  ): Promise<{ readonly removed: boolean; readonly activeEpoch?: number }> => {
+    const renamed = await withClaimLock(
+      paths,
+      sessionId,
+      (): { readonly removed: boolean; readonly activeEpoch?: number; readonly tomb?: string } => {
+        const current = readMeta(paths.metaPath);
+        if (!current) return { removed: false };
+        if (!stillOwned(current)) return { removed: false, activeEpoch: current.claimEpoch };
+        const tomb = join(rootDir, `${TOMBSTONE_PREFIX}${sessionId}-${randomBytes(6).toString('hex')}`);
+        try {
+          renameSync(paths.dir, tomb);
+        } catch (err) {
+          if ((err as { code?: unknown }).code === 'ENOENT') return { removed: false };
+          throw err;
+        }
+        const moved = readMeta(join(tomb, 'meta.json'));
+        if (moved && !stillOwned(moved)) {
+          try {
+            renameSync(tomb, paths.dir);
+          } catch {
+            // The path was taken again in the meantime; the tombstone is left for the reaper, never deleted here.
+          }
+          return { removed: false, activeEpoch: moved.claimEpoch };
+        }
+        return { removed: true, tomb };
       }
-      return { removed: false, activeEpoch: moved.claimEpoch };
-    }
-    rmSync(tomb, { recursive: true, force: true });
+    );
+    if (renamed.tomb === undefined) return renamed;
+    rmSync(renamed.tomb, { recursive: true, force: true });
     return { removed: true };
+  };
+
+  /** Removes lock files in `<root>/.locks/` left by crashed holders (a live holder's lock is kept). */
+  const sweepAbandonedLocks = (rootDir: string): void => {
+    const lockDir = join(rootDir, LOCK_DIR);
+    if (!existsSync(lockDir)) return;
+    for (const name of readdirSync(lockDir)) {
+      const timing = name.endsWith('.busy') ? BUSY_LOCK : name.endsWith('.claim') ? CLAIM_LOCK : undefined;
+      if (timing === undefined) continue;
+      const lockPath = join(lockDir, name);
+      const owner = readFileLockOwner(lockPath);
+      if (!owner || !isFileLockStale(lockPath, owner, timing.staleMs)) continue;
+      try {
+        breakStaleFileLock(lockPath, owner, timing.staleMs);
+      } catch {
+        // Contended; a later sweep or the next acquire removes it.
+      }
+    }
   };
 
   const reapExpiredSessions = async (): Promise<{ readonly removed: number }> => {
@@ -469,22 +636,29 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
           continue;
         }
         if (!SESSION_ID_RE.test(entry)) continue;
-        if (busySessions.has(entry)) continue;
         const paths = sessionPaths(rootDir, entry);
         const meta = readMeta(paths.metaPath);
         if (!meta || meta.expiresAtMs > config.clock.nowMs()) continue;
+        // A session that a command, open, close or export is using (in any process) waits for a later sweep.
+        const busy = tryLockBusy(paths, meta.claimEpoch, 'reap');
+        if (!busy) continue;
+        let outcome: { readonly removed: boolean };
         try {
-          await hooks.stopSession(entry, meta.claimEpoch);
-        } catch {
-          // best effort
+          try {
+            await hooks.stopSession(entry, meta.claimEpoch);
+          } catch {
+            // best effort
+          }
+          // A takeover during the stop gives the session a new epoch and expiry; it is not reaped then.
+          outcome = await removeSessionDir(
+            rootDir,
+            paths,
+            entry,
+            (m) => m.claimEpoch === meta.claimEpoch && m.expiresAtMs <= config.clock.nowMs()
+          );
+        } finally {
+          busy.release();
         }
-        // A takeover during the stop gives the session a new epoch and expiry; it is not reaped then.
-        const outcome = removeSessionDir(
-          rootDir,
-          paths,
-          entry,
-          (m) => m.claimEpoch === meta.claimEpoch && m.expiresAtMs <= config.clock.nowMs()
-        );
         if (outcome.removed) {
           removed++;
           if (config.onSessionClosed) {
@@ -502,6 +676,7 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
           }
         }
       }
+      sweepAbandonedLocks(rootDir);
       return { removed };
     } finally {
       reapRunning = false;
@@ -621,7 +796,6 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
 
     const sessionId = deriveSessionId(tenantId, request.sessionKey);
     const paths = sessionPaths(rootDir, sessionId);
-    let existing = readMeta(paths.metaPath);
 
     const notifySessionClosedBestEffort = async (
       sid: string,
@@ -703,24 +877,7 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
     if (effectiveVcsMode !== 'none' && effectiveVcsMode !== 'jj') {
       throw sourceInvalid(`openSession vcsMode must be "none" or "jj" (got "${String(effectiveVcsMode)}").`);
     }
-    const runVcs: SessionVcsExecFn =
-      config.vcsExecFn ??
-      ((command, args, cwd) => {
-        const res = spawnSync(command, [...args], {
-          cwd,
-          shell: false,
-          encoding: 'utf8',
-          env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
-          timeout: 15_000,
-        });
-        const errCode = (res.error as { code?: unknown } | undefined)?.code;
-        return {
-          status: res.status,
-          stdout: res.stdout ?? '',
-          stderr: res.stderr ?? '',
-          ...(typeof errCode === 'string' ? { errorCode: errCode } : {}),
-        };
-      });
+    const runVcs: SessionVcsExecFn = config.vcsExecFn ?? runVcsCommand;
 
     const exportIgnoreDirs = [
       ...new Set([
@@ -734,26 +891,57 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
     const nowMs = config.clock.nowMs();
     const expiresAtMs = nowMs + ttlMs;
 
-    if (existing) {
-      if (request.claimEpoch < existing.claimEpoch) {
-        throw staleEpochError(sessionId, existing.claimEpoch, request.claimEpoch);
+    /** A meta's handle, for an open that finds the session already held at its epoch. */
+    const handleOf = (m: StoredSessionMeta): RunnerSessionHandle => ({
+      sessionId: m.sessionId,
+      sessionKey: m.sessionKey,
+      claimEpoch: m.claimEpoch,
+      baseDigestSha256: m.baseDigestSha256,
+      expiresAtMs: m.expiresAtMs,
+    });
+
+    /** Claims a session that does not exist yet: a pending meta with no tree (empty base digest). */
+    const claimNewSession = (): { readonly existing?: StoredSessionMeta; readonly held?: StoredSessionMeta } => {
+      mkdirSync(paths.dir, { recursive: true });
+      writeJsonAtomic(paths.metaPath, {
+        sessionId,
+        tenantId,
+        sessionKey: request.sessionKey,
+        claimEpoch: request.claimEpoch,
+        baseDigestSha256: '',
+        image: effectiveImage,
+        excludeDirs,
+        excludePatterns,
+        exportIgnoreDirs,
+        mounts: validatedMounts,
+        relativeMountTargets: [...relativeMountTargets],
+        ...(effectiveVcsMode !== 'none' ? { vcsMode: effectiveVcsMode } : {}),
+        expiresAtMs,
+        createdAtMs: nowMs,
+        takeoverPending: true,
+      } satisfies StoredSessionMeta);
+      return {};
+    };
+
+    // Claim first, before any other await: from this write on, every call of an older epoch is
+    // refused, including a close that is already past its own check (it re-checks before deleting
+    // anything). Reading the meta and writing the claim is one step under the claim lock, so a
+    // process claiming a higher epoch in between can never be overwritten by this lower one. A new
+    // session is claimed the same way, so two processes never both build it.
+    const claim = await withClaimLock(paths, sessionId, () => {
+      const found = readMeta(paths.metaPath);
+      if (!found) return claimNewSession();
+      if (request.claimEpoch < found.claimEpoch) {
+        throw staleEpochError(sessionId, found.claimEpoch, request.claimEpoch);
       }
-      if (request.claimEpoch === existing.claimEpoch && existing.takeoverPending !== true) {
-        return {
-          sessionId: existing.sessionId,
-          sessionKey: existing.sessionKey,
-          claimEpoch: existing.claimEpoch,
-          baseDigestSha256: existing.baseDigestSha256,
-          expiresAtMs: existing.expiresAtMs,
-        };
+      if (request.claimEpoch === found.claimEpoch && found.takeoverPending !== true) {
+        return { held: found };
       }
-      // Higher epoch takeover (or finishing one that did not complete). Claim first, before any
-      // await: from this write on, every call of an older epoch is refused, including a close that
-      // is already past its own check (it re-checks before deleting anything).
-      if (request.claimEpoch > existing.claimEpoch) {
+      // Higher epoch takeover (or finishing one that did not complete).
+      if (request.claimEpoch > found.claimEpoch) {
         try {
           writeJsonAtomic(paths.metaPath, {
-            ...existing,
+            ...found,
             claimEpoch: request.claimEpoch,
             expiresAtMs,
             takeoverPending: true,
@@ -761,75 +949,66 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
         } catch (err) {
           // The old holder's close renamed the folder away first: there is no session to take over.
           if ((err as { code?: unknown }).code !== 'ENOENT') throw err;
-          existing = undefined;
+          return claimNewSession();
         }
       }
-    }
+      return { existing: found };
+    });
+    if (claim.held) return handleOf(claim.held);
+    /** The meta this open took over; `undefined` when this open creates the session. */
+    const existing = claim.existing;
 
-    const {
-      resolved: resolvedRelaySocket,
-      provided: providedRelaySocket,
-      allocatedByProvider,
-    } = await resolveSessionRelaySocket();
+    /** The meta, while it is still claimed at this open's epoch (read under the claim lock). */
+    const readOwnClaim = (): StoredSessionMeta => {
+      const claimed = readMeta(paths.metaPath);
+      if (!claimed) {
+        throw sessionNotFoundError(sessionId, existing ? ' (closed while being taken over)' : ' (closed while being opened)');
+      }
+      if (claimed.claimEpoch !== request.claimEpoch) {
+        throw staleEpochError(sessionId, claimed.claimEpoch, request.claimEpoch);
+      }
+      return claimed;
+    };
+
+    let resolvedRelaySocket: string | undefined;
+    let providedRelaySocket: string | undefined;
+    let allocatedByProvider: string | undefined;
     const priorRelayResolved = existing?.relaySocketPath;
     const priorRelayReported = existing?.relaySocketProvidedPath ?? existing?.relaySocketPath;
     const priorRelayEpoch = existing?.relaySocketClaimEpoch ?? existing?.claimEpoch;
+    let busy: HeldFileLock | undefined;
 
     try {
+      ({
+        resolved: resolvedRelaySocket,
+        provided: providedRelaySocket,
+        allocatedByProvider,
+      } = await resolveSessionRelaySocket());
       if (existing) {
-        // Stop the old epochs' containers/processes and wait for an in-flight exec of this process to unwind.
-        const priorExec = busySessions.get(sessionId);
+        // Stop the old epochs' containers/processes; their commands then unwind wherever they run.
         await hooks.stopSession(sessionId, request.claimEpoch - 1);
-        if (priorExec && priorExec.epoch < request.claimEpoch) await priorExec.done;
-        // A still newer holder, or a close at this very epoch, may have run during the awaits.
-        const claimed = readMeta(paths.metaPath);
-        if (!claimed) throw sessionNotFoundError(sessionId, ' (closed while being taken over)');
-        if (claimed.claimEpoch !== request.claimEpoch) {
-          throw staleEpochError(sessionId, claimed.claimEpoch, request.claimEpoch);
+      }
+      // Wait for an in-flight command (or an open still building the tree) to let go of the files,
+      // in whichever process it runs; a still newer holder ends the wait.
+      busy = await waitLockBusy(paths, request.claimEpoch, 'open', () => {
+        readOwnClaim();
+      });
+      // A still newer holder, or a close at this very epoch, may have run during the awaits.
+      const claimed = await withClaimLock(paths, sessionId, readOwnClaim);
+      // Another open at this epoch finished the claim while this one waited.
+      if (claimed.takeoverPending !== true) {
+        if (allocatedByProvider !== undefined && allocatedByProvider !== claimed.relaySocketProvidedPath) {
+          await notifySessionClosedBestEffort(sessionId, request.claimEpoch, 'open_failed', allocatedByProvider);
         }
+        return handleOf(claimed);
+      }
+      if (existing) {
         const takeover = request.onTakeover ?? 'reset';
-        if (takeover === 'adopt') {
-          const { takeoverPending: _pending, ...kept } = claimed;
-          const adopted: StoredSessionMeta = {
-            ...kept,
-            expiresAtMs,
-            ...(resolvedRelaySocket !== undefined
-              ? {
-                  relaySocketPath: resolvedRelaySocket,
-                  ...(providedRelaySocket !== undefined ? { relaySocketProvidedPath: providedRelaySocket } : {}),
-                  relaySocketClaimEpoch: request.claimEpoch,
-                }
-              : {}),
-          };
-          writeJsonAtomic(paths.metaPath, adopted);
-          if (
-            priorRelayResolved !== undefined &&
-            adopted.relaySocketPath !== priorRelayResolved &&
-            priorRelayEpoch !== undefined
-          ) {
-            await notifySessionClosedBestEffort(sessionId, priorRelayEpoch, 'takeover', priorRelayReported);
-          }
-          return {
-            sessionId: adopted.sessionId,
-            sessionKey: adopted.sessionKey,
-            claimEpoch: adopted.claimEpoch,
-            baseDigestSha256: adopted.baseDigestSha256,
-            expiresAtMs: adopted.expiresAtMs,
-          };
-        }
-        // Fast jj operation restore on reset when jjInitialOpId exists and no expectedBaseDigest / archive re-apply is needed
-        if (
-          effectiveVcsMode === 'jj' &&
-          claimed.vcsMode === 'jj' &&
-          claimed.jjInitialOpId !== undefined &&
-          request.expectedBaseDigestSha256 === undefined &&
-          archivesToApply.length === 0 &&
-          existsSync(paths.workDir)
-        ) {
-          const restoreRes = runVcs('jj', ['op', 'restore', claimed.jjInitialOpId], paths.workDir);
-          if (restoreRes.status === 0) {
-            const { takeoverPending: _pending, ...kept } = claimed;
-            const restoredMeta: StoredSessionMeta = {
+        // A claim whose tree was never built (empty base digest) has nothing to adopt: it is reset.
+        if (takeover === 'adopt' && claimed.baseDigestSha256 !== '') {
+          const adopted = await withClaimLock(paths, sessionId, () => {
+            const { takeoverPending: _pending, ...kept } = readOwnClaim();
+            const next: StoredSessionMeta = {
               ...kept,
               expiresAtMs,
               ...(resolvedRelaySocket !== undefined
@@ -840,23 +1019,56 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
                   }
                 : {}),
             };
-            writeJsonAtomic(paths.metaPath, restoredMeta);
-            return {
-              sessionId: restoredMeta.sessionId,
-              sessionKey: restoredMeta.sessionKey,
-              claimEpoch: restoredMeta.claimEpoch,
-              baseDigestSha256: restoredMeta.baseDigestSha256,
-              expiresAtMs: restoredMeta.expiresAtMs,
-            };
+            writeJsonAtomic(paths.metaPath, next);
+            return next;
+          });
+          if (
+            priorRelayResolved !== undefined &&
+            adopted.relaySocketPath !== priorRelayResolved &&
+            priorRelayEpoch !== undefined
+          ) {
+            await notifySessionClosedBestEffort(sessionId, priorRelayEpoch, 'takeover', priorRelayReported);
+          }
+          return handleOf(adopted);
+        }
+        // Fast jj operation restore on reset when jjInitialOpId exists and no expectedBaseDigest / archive re-apply is needed
+        if (
+          effectiveVcsMode === 'jj' &&
+          claimed.vcsMode === 'jj' &&
+          claimed.jjInitialOpId !== undefined &&
+          request.expectedBaseDigestSha256 === undefined &&
+          archivesToApply.length === 0 &&
+          existsSync(paths.workDir)
+        ) {
+          const restoreRes = await runVcs('jj', ['op', 'restore', claimed.jjInitialOpId], paths.workDir);
+          if (restoreRes.status === 0) {
+            const restoredMeta = await withClaimLock(paths, sessionId, () => {
+              const { takeoverPending: _pending, ...kept } = readOwnClaim();
+              const next: StoredSessionMeta = {
+                ...kept,
+                expiresAtMs,
+                ...(resolvedRelaySocket !== undefined
+                  ? {
+                      relaySocketPath: resolvedRelaySocket,
+                      ...(providedRelaySocket !== undefined ? { relaySocketProvidedPath: providedRelaySocket } : {}),
+                      relaySocketClaimEpoch: request.claimEpoch,
+                    }
+                  : {}),
+              };
+              writeJsonAtomic(paths.metaPath, next);
+              return next;
+            });
+            return handleOf(restoredMeta);
           }
         }
-        // Reset: wipe work/ and re-snapshot from base. Until the new meta is written the claim stays
-        // pending, so a failed reset is finished by opening again at this epoch.
-        rmSync(paths.workDir, { recursive: true, force: true });
       }
+      // Reset: wipe work/ and re-snapshot from base (a new session's work/ may hold a crashed open's
+      // partial tree). Until the new meta is written the claim stays pending, so a failed reset is
+      // finished by opening again at this epoch.
+      rmSync(paths.workDir, { recursive: true, force: true });
 
       mkdirSync(paths.workDir, { recursive: true });
-      const snapshotAndPersist = (): RunnerSessionHandle => {
+      const snapshotAndPersist = async (): Promise<RunnerSessionHandle> => {
         let poolResult: ReturnType<typeof materializeFromSnapshotPool> | undefined;
         if (effectiveBaseDir !== undefined) {
           const strategy = config.snapshotStrategy ?? 'copy';
@@ -912,9 +1124,6 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
           request.expectedBaseDigestSha256 !== undefined &&
           baseDigestSha256 !== request.expectedBaseDigestSha256
         ) {
-          if (!existing) {
-            rmSync(paths.dir, { recursive: true, force: true });
-          }
           throw Object.assign(
             new Error(
               `Session base digest changed: expected "${request.expectedBaseDigestSha256}", got "${baseDigestSha256}".`
@@ -924,55 +1133,47 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
         }
         let appliedResultDigestSha256: string | undefined;
         if (archivesToApply.length > 0) {
-          try {
-            withCode(CODE_SESSION_SOURCE_INVALID, () => {
-              for (const archive of archivesToApply) validateSessionArchive(archive);
-            });
-            if (archivesToApply[0]!.baseDigestSha256 !== baseDigestSha256) {
-              throw Object.assign(
-                new Error(
-                  `Session base digest changed: archive expects "${archivesToApply[0]!.baseDigestSha256}", got "${baseDigestSha256}".`
-                ),
-                { code: CODE_SESSION_BASE_CHANGED }
-              );
-            }
-            appliedResultDigestSha256 = withCode(
-              CODE_SESSION_SOURCE_INVALID,
-              () =>
-                applySessionArchivesToDir(paths.workDir, baseEntries, archivesToApply, {
-                  ignoreDirs: new Set(exportIgnoreDirs),
-                  relativeMountTargets,
-                  ...(request.archiveConflictStrategy !== undefined
-                    ? { conflictStrategy: request.archiveConflictStrategy }
-                    : {}),
-                  ...(config.externalMerger !== undefined ? { externalMerger: config.externalMerger } : {}),
-                }).resultDigestSha256
+          withCode(CODE_SESSION_SOURCE_INVALID, () => {
+            for (const archive of archivesToApply) validateSessionArchive(archive);
+          });
+          if (archivesToApply[0]!.baseDigestSha256 !== baseDigestSha256) {
+            throw Object.assign(
+              new Error(
+                `Session base digest changed: archive expects "${archivesToApply[0]!.baseDigestSha256}", got "${baseDigestSha256}".`
+              ),
+              { code: CODE_SESSION_BASE_CHANGED }
             );
-          } catch (err) {
-            // A refused or half-applied archive must not leave a session tree behind.
-            if (!existing) rmSync(paths.dir, { recursive: true, force: true });
-            throw err;
           }
+          appliedResultDigestSha256 = withCode(
+            CODE_SESSION_SOURCE_INVALID,
+            () =>
+              applySessionArchivesToDir(paths.workDir, baseEntries, archivesToApply, {
+                ignoreDirs: new Set(exportIgnoreDirs),
+                relativeMountTargets,
+                ...(request.archiveConflictStrategy !== undefined
+                  ? { conflictStrategy: request.archiveConflictStrategy }
+                  : {}),
+                ...(config.externalMerger !== undefined ? { externalMerger: config.externalMerger } : {}),
+              }).resultDigestSha256
+          );
         }
         let jjInitialOpId: string | undefined;
         if (effectiveVcsMode === 'jj') {
-          const ver = runVcs('jj', ['--version'], paths.workDir);
+          const ver = await runVcs('jj', ['--version'], paths.workDir);
           if (ver.status !== 0) {
-            if (!existing) rmSync(paths.dir, { recursive: true, force: true });
             throw Object.assign(
               new Error(`Jujutsu ("jj") binary is unavailable for vcsMode "jj": ${ver.stderr || ver.errorCode || 'not found'}`),
               { code: CODE_RUNNER_VCS_UNAVAILABLE }
             );
           }
-          const initRes = runVcs('jj', ['git', 'init', '--colocate'], paths.workDir);
+          const initRes = await runVcs('jj', ['git', 'init', '--colocate'], paths.workDir);
           if (initRes.status !== 0) {
-            if (!existing) rmSync(paths.dir, { recursive: true, force: true });
             throw Object.assign(
               new Error(`Failed to initialize jj workspace in session "${sessionId}": ${initRes.stderr}`),
               { code: CODE_RUNNER_VCS_UNAVAILABLE }
             );
           }
-          const opLogRes = runVcs('jj', ['op', 'log', '--no-graph', '-T', 'id ++ "\\n"', '-n', '1'], paths.workDir);
+          const opLogRes = await runVcs('jj', ['op', 'log', '--no-graph', '-T', 'id ++ "\\n"', '-n', '1'], paths.workDir);
           if (opLogRes.status === 0) {
             const firstLine = opLogRes.stdout.trim().split(/\r?\n/)[0]?.trim();
             if (firstLine) jjInitialOpId = firstLine;
@@ -1002,8 +1203,13 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
           expiresAtMs,
           createdAtMs: existing?.createdAtMs ?? nowMs,
         };
-        writeJsonAtomic(paths.basePath, baseEntries);
-        writeJsonAtomic(paths.metaPath, meta);
+        await withClaimLock(paths, sessionId, () => {
+          // A newer epoch may have claimed the session while its tree was built (it waits for this
+          // open to finish): checked again here, so this write never replaces the newer claim.
+          readOwnClaim();
+          writeJsonAtomic(paths.basePath, baseEntries);
+          writeJsonAtomic(paths.metaPath, meta);
+        });
         return {
           sessionId,
           sessionKey: meta.sessionKey,
@@ -1014,7 +1220,7 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
         };
       };
 
-      const handle = snapshotAndPersist();
+      const handle = await snapshotAndPersist();
       if (
         priorRelayResolved !== undefined &&
         resolvedRelaySocket !== priorRelayResolved &&
@@ -1024,13 +1230,22 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
       }
       return handle;
     } catch (err) {
-      if (!existing && (err as { code?: unknown })?.code !== CODE_SESSION_BASE_CHANGED) {
-        rmSync(paths.dir, { recursive: true, force: true });
+      // A refused, half-built or half-applied new session must not leave a session tree behind; it
+      // is removed while this open still holds the claim (never a newer holder's folder). A
+      // takeover keeps its pending claim, so opening again at this epoch finishes it.
+      if (!existing) {
+        try {
+          await removeSessionDir(rootDir, paths, sessionId, (m) => m.claimEpoch === request.claimEpoch);
+        } catch {
+          // best effort: the reaper removes an expired leftover
+        }
       }
       if (allocatedByProvider !== undefined) {
         await notifySessionClosedBestEffort(sessionId, request.claimEpoch, 'open_failed', allocatedByProvider);
       }
       throw err;
+    } finally {
+      busy?.release();
     }
   };
 
@@ -1042,32 +1257,22 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
       assertSafeRelativePath(request.cwd);
     }
     const { meta, paths } = loadAuthorizedSession(request.tenantId, request.sessionId, request.claimEpoch);
-    if (busySessions.has(meta.sessionId)) {
-      throw Object.assign(new Error(`Session "${meta.sessionId}" already has a command running.`), {
-        code: CODE_SESSION_BUSY,
-      });
+    const busy = tryLockBusy(paths, meta.claimEpoch, 'exec');
+    if (!busy) {
+      throw sessionBusyError(`Session "${meta.sessionId}" already has a command running.`);
     }
-    if (request.cwd !== undefined) {
-      const cwdPath = join(paths.workDir, request.cwd);
-      if (!existsSync(cwdPath) || !statSync(cwdPath).isDirectory()) {
-        throw new Error(`Session cwd "${request.cwd}" does not exist as a directory.`);
-      }
-    }
-    let releaseBusy!: () => void;
-    const busyDone = new Promise<void>((resolve) => {
-      releaseBusy = resolve;
-    });
-    const busy = { epoch: meta.claimEpoch, done: busyDone };
-    busySessions.set(meta.sessionId, busy);
     try {
+      if (request.cwd !== undefined) {
+        const cwdPath = join(paths.workDir, request.cwd);
+        if (!existsSync(cwdPath) || !statSync(cwdPath).isDirectory()) {
+          throw new Error(`Session cwd "${request.cwd}" does not exist as a directory.`);
+        }
+      }
       return await hooks.execCommand(meta, paths.workDir, request, () =>
         assertStillHeld(paths, meta.sessionId, meta.claimEpoch)
       );
     } finally {
-      if (busySessions.get(meta.sessionId) === busy) {
-        busySessions.delete(meta.sessionId);
-      }
-      releaseBusy();
+      busy.release();
     }
   };
 
@@ -1082,32 +1287,22 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
       assertSafeRelativePath(request.cwd);
     }
     const { meta, paths } = loadAuthorizedSession(request.tenantId, request.sessionId, request.claimEpoch);
-    if (busySessions.has(meta.sessionId)) {
-      throw Object.assign(new Error(`Session "${meta.sessionId}" already has a command running.`), {
-        code: CODE_SESSION_BUSY,
-      });
+    const busy = tryLockBusy(paths, meta.claimEpoch, 'spawn');
+    if (!busy) {
+      throw sessionBusyError(`Session "${meta.sessionId}" already has a command running.`);
     }
-    if (request.cwd !== undefined) {
-      const cwdPath = join(paths.workDir, request.cwd);
-      if (!existsSync(cwdPath) || !statSync(cwdPath).isDirectory()) {
-        throw new Error(`Session cwd "${request.cwd}" does not exist as a directory.`);
-      }
-    }
-    let releaseBusy!: () => void;
-    const busyDone = new Promise<void>((resolve) => {
-      releaseBusy = resolve;
-    });
-    const busy = { epoch: meta.claimEpoch, done: busyDone };
-    busySessions.set(meta.sessionId, busy);
     try {
+      if (request.cwd !== undefined) {
+        const cwdPath = join(paths.workDir, request.cwd);
+        if (!existsSync(cwdPath) || !statSync(cwdPath).isDirectory()) {
+          throw new Error(`Session cwd "${request.cwd}" does not exist as a directory.`);
+        }
+      }
       const proc = await hooks.spawnCommand(meta, paths.workDir, request, () =>
         assertStillHeld(paths, meta.sessionId, meta.claimEpoch)
       );
       const wrappedDone = proc.done.finally(() => {
-        if (busySessions.get(meta.sessionId) === busy) {
-          busySessions.delete(meta.sessionId);
-        }
-        releaseBusy();
+        busy.release();
       });
       return {
         writeStdin: (chunk) => proc.writeStdin(chunk),
@@ -1116,10 +1311,7 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
         done: wrappedDone,
       };
     } catch (err) {
-      if (busySessions.get(meta.sessionId) === busy) {
-        busySessions.delete(meta.sessionId);
-      }
-      releaseBusy();
+      busy.release();
       throw err;
     }
   };
@@ -1130,34 +1322,38 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
     claimEpoch: number;
   }): Promise<RunnerSessionArchive> => {
     const { meta, paths } = loadAuthorizedSession(request.tenantId, request.sessionId, request.claimEpoch);
-    if (busySessions.has(meta.sessionId)) {
-      throw Object.assign(new Error(`Cannot export session "${meta.sessionId}" while a command is running.`), {
-        code: CODE_SESSION_BUSY,
-      });
+    // Held while the tree is read, so no command (in any process) changes it halfway through.
+    const busy = tryLockBusy(paths, meta.claimEpoch, 'export');
+    if (!busy) {
+      throw sessionBusyError(`Cannot export session "${meta.sessionId}" while a command is running.`);
     }
-    const baseEntries = JSON.parse(readFileSync(paths.basePath, 'utf8')) as RunnerTreeEntry[];
-    const currentEntries = scanTree(paths.workDir, {
-      ignoreDirs: new Set(meta.exportIgnoreDirs),
-      relativeMountTargets: new Set(meta.relativeMountTargets),
-      maxFiles: config.maxSessionFiles,
-    });
-    const entries = diffTrees(
-      baseEntries,
-      currentEntries,
-      (relPath, maxRemaining) => readSessionFileNoFollow(join(paths.workDir, relPath), maxRemaining),
-      config.maxSessionArchiveBytes
-    );
-    // Another process may have taken the session over (and reset its files) while it was read.
-    assertStillHeld(paths, meta.sessionId, meta.claimEpoch);
-    const resultDigestSha256 = computeTreeDigest(currentEntries);
-    return {
-      format: RUNNER_SESSION_ARCHIVE_FORMAT,
-      sessionId: meta.sessionId,
-      claimEpoch: meta.claimEpoch,
-      baseDigestSha256: meta.baseDigestSha256,
-      resultDigestSha256,
-      entries,
-    };
+    try {
+      const baseEntries = JSON.parse(readFileSync(paths.basePath, 'utf8')) as RunnerTreeEntry[];
+      const currentEntries = scanTree(paths.workDir, {
+        ignoreDirs: new Set(meta.exportIgnoreDirs),
+        relativeMountTargets: new Set(meta.relativeMountTargets),
+        maxFiles: config.maxSessionFiles,
+      });
+      const entries = diffTrees(
+        baseEntries,
+        currentEntries,
+        (relPath, maxRemaining) => readSessionFileNoFollow(join(paths.workDir, relPath), maxRemaining),
+        config.maxSessionArchiveBytes
+      );
+      // Another process may have taken the session over (and reset its files) while it was read.
+      assertStillHeld(paths, meta.sessionId, meta.claimEpoch);
+      const resultDigestSha256 = computeTreeDigest(currentEntries);
+      return {
+        format: RUNNER_SESSION_ARCHIVE_FORMAT,
+        sessionId: meta.sessionId,
+        claimEpoch: meta.claimEpoch,
+        baseDigestSha256: meta.baseDigestSha256,
+        resultDigestSha256,
+        entries,
+      };
+    } finally {
+      busy.release();
+    }
   };
 
   const closeSession = async (request: {
@@ -1178,17 +1374,28 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
     if (request.claimEpoch !== meta.claimEpoch) {
       throw staleEpochError(request.sessionId, meta.claimEpoch, request.claimEpoch);
     }
-    const priorExec = busySessions.get(meta.sessionId);
     // Only this epoch's containers and older ones: what a newer holder starts while this close is
     // under way is never stopped by it.
     await hooks.stopSession(meta.sessionId, request.claimEpoch);
-    if (priorExec && priorExec.epoch <= request.claimEpoch) await priorExec.done;
-    const outcome = removeSessionDir(
-      rootDir,
-      paths,
-      meta.sessionId,
-      (m) => m.tenantId === tenantId && m.claimEpoch === request.claimEpoch
-    );
+    // Then wait for a command of this epoch or an older one to unwind, in whichever process it
+    // runs. Once a newer epoch claims the session there is nothing left for this close to do.
+    const busy = await waitLockBusy(paths, request.claimEpoch, 'close', () => {
+      const now = readMeta(paths.metaPath);
+      if (now && now.claimEpoch !== request.claimEpoch) {
+        throw staleEpochError(request.sessionId, now.claimEpoch, request.claimEpoch);
+      }
+    });
+    let outcome: { readonly removed: boolean; readonly activeEpoch?: number };
+    try {
+      outcome = await removeSessionDir(
+        rootDir,
+        paths,
+        meta.sessionId,
+        (m) => m.tenantId === tenantId && m.claimEpoch === request.claimEpoch
+      );
+    } finally {
+      busy.release();
+    }
     if (!outcome.removed && outcome.activeEpoch !== undefined) {
       throw staleEpochError(request.sessionId, outcome.activeEpoch, request.claimEpoch);
     }
@@ -1206,6 +1413,7 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
       }
     }
   };
+
 
   const readSessionFiles = async (request: {
     tenantId?: string;

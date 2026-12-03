@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { CODE_RUNNER_VCS_UNAVAILABLE, type RunnerExecResult } from '@neusym/contract-runner';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { CODE_RUNNER_VCS_UNAVAILABLE, computeTreeDigest, type RunnerExecResult } from '@neusym/contract-runner';
 import { createDockerRunnerDriver } from '../src/index.js';
+import { scanTree } from '../src/session-tree.js';
+import { materializeFromSnapshotPool } from '../src/snapshot-pool.js';
 import { createSessionManager, type SessionVcsExecFn } from '../src/sessions.js';
 
 const okResult = (): RunnerExecResult => ({
@@ -265,6 +269,160 @@ describe('CoW snapshot pool & optional jj workspace mode (PR 3.1)', () => {
       assert.match(mergedPy, /def fn_a/);
       assert.match(mergedPy, /def fn_b/);
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('runs jj without blocking the event loop while a session is opened and taken over', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-jj-async-'));
+    const savedPath = process.env.PATH;
+    try {
+      const baseDir = join(root, 'base');
+      const binDir = join(root, 'bin');
+      mkdirSync(baseDir, { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+      writeFileSync(join(baseDir, 'code.js'), 'export const x = 1;\n', 'utf8');
+      // A slow stand-in for jj on PATH: every call takes 300ms.
+      const log = join(root, 'jj-calls.log');
+      writeFileSync(
+        join(binDir, 'jj'),
+        [
+          '#!/bin/sh',
+          `printf '%s\\n' "$*" >> '${log}'`,
+          'sleep 0.3',
+          'case "$1" in',
+          '  --version) echo "jj 0.0.0-fake" ;;',
+          '  git) mkdir -p .jj ;;',
+          '  op) if [ "$2" = log ]; then echo op_fake_1; else echo restored; fi ;;',
+          'esac',
+          'exit 0',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+      chmodSync(join(binDir, 'jj'), 0o755);
+      process.env.PATH = `${binDir}:${savedPath ?? '/usr/bin:/bin'}`;
+
+      const mgr = createSessionManager(
+        {
+          sessionRootDir: join(root, 'sessions'),
+          sessionTtlMs: 60_000,
+          maxSessionArchiveBytes: 1 << 20,
+          maxSessionFiles: 1000,
+          defaultImage: 'node:22-alpine',
+          allowWritableMounts: false,
+          allowedMountRoots: [root],
+          workspaces: {},
+          clock: { nowMs: () => Date.now(), nowIso: () => new Date().toISOString() },
+        },
+        { stopSession: async () => {}, execCommand: async () => okResult() }
+      );
+
+      let ticks = 0;
+      const ticker = setInterval(() => {
+        ticks++;
+      }, 20);
+      try {
+        const h1 = await mgr.openSession({ tenantId: 't1', sessionKey: 'jj', claimEpoch: 1, baseDir, vcsMode: 'jj' });
+        const afterOpen = ticks;
+        // Three jj calls of 300ms each: a synchronous spawn would have let no timer run.
+        assert.ok(afterOpen >= 15, `the event loop ran only ${afterOpen} ticks during the open`);
+        await mgr.openSession({ tenantId: 't1', sessionKey: 'jj', claimEpoch: 2, baseDir, vcsMode: 'jj' });
+        assert.ok(ticks - afterOpen >= 5, 'the takeover restore ran without blocking either');
+        assert.equal(h1.claimEpoch, 1);
+      } finally {
+        clearInterval(ticker);
+      }
+      assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), [
+        '--version',
+        'git init --colocate',
+        'op log --no-graph -T id ++ "\\n" -n 1',
+        'op restore op_fake_1',
+      ]);
+    } finally {
+      process.env.PATH = savedPath;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('snapshot pool shared by several processes', () => {
+  it('a clone whose pool entry another process evicts still yields the whole base tree', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-pool-evict-'));
+    const stopFile = join(root, 'stop');
+    let evictor: ReturnType<typeof spawn> | undefined;
+    try {
+      const poolDir = join(root, 'pool');
+      const baseA = join(root, 'base-a');
+      for (let d = 0; d < 12; d++) {
+        mkdirSync(join(baseA, `dir${d}`), { recursive: true });
+        for (let f = 0; f < 10; f++) writeFileSync(join(baseA, `dir${d}`, `f${f}.txt`), `${d}/${f}`, 'utf8');
+      }
+      const bases = [join(root, 'base-b1'), join(root, 'base-b2')];
+      for (const b of bases) {
+        mkdirSync(b, { recursive: true });
+        writeFileSync(join(b, 'only.txt'), b, 'utf8');
+      }
+      const expected = scanTree(baseA);
+
+      // Another worker that keeps one pool entry (maxEntries 1) and alternates between two bases, so
+      // every call of it evicts every other entry, base A's included, as fast as it can.
+      const poolModule = fileURLToPath(new URL('../src/snapshot-pool.js', import.meta.url));
+      evictor = spawn(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `const { materializeFromSnapshotPool } = await import(${JSON.stringify(poolModule)});
+           const { existsSync, mkdirSync, rmSync } = await import('node:fs');
+           const [poolDir, b1, b2, scratch, stopFile] = process.argv.slice(1);
+           const until = Date.now() + 20000;
+           process.stdout.write('ready\\n');
+           for (let i = 0; !existsSync(stopFile) && Date.now() < until; i++) {
+             const dest = scratch + '/d' + (i % 2);
+             rmSync(dest, { recursive: true, force: true });
+             mkdirSync(dest, { recursive: true });
+             materializeFromSnapshotPool(i % 2 ? b1 : b2, dest, {
+               strategy: 'auto', poolDir, maxEntries: 1, excludeDirs: new Set(), excludePatterns: [],
+             });
+           }`,
+          poolDir,
+          bases[0]!,
+          bases[1]!,
+          join(root, 'evictor-scratch'),
+          stopFile,
+        ],
+        { stdio: ['ignore', 'pipe', 'inherit'] }
+      );
+      const child = evictor;
+      const exited = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+      await new Promise<void>((resolve, reject) => {
+        child.stdout!.on('data', (chunk: Buffer) => {
+          if (chunk.toString('utf8').includes('ready')) resolve();
+        });
+        child.once('exit', (code) => reject(new Error(`evictor exited early (${String(code)})`)));
+      });
+
+      for (let i = 0; i < 8; i++) {
+        const dest = join(root, 'sessions', `s${i}`);
+        mkdirSync(dest, { recursive: true });
+        const result = materializeFromSnapshotPool(baseA, dest, {
+          strategy: 'auto',
+          poolDir,
+          maxEntries: 8,
+          excludeDirs: new Set(),
+          excludePatterns: [],
+        });
+        const got = scanTree(dest);
+        assert.equal(got.length, expected.length, `clone ${i} has ${got.length} of ${expected.length} files`);
+        assert.equal(computeTreeDigest(got), computeTreeDigest(expected));
+        assert.equal(result.digestSha256, computeTreeDigest(expected));
+      }
+      writeFileSync(stopFile, '', 'utf8');
+      assert.equal(await exited, 0, 'the evicting worker never failed either');
+    } finally {
+      writeFileSync(stopFile, '', 'utf8');
+      evictor?.kill('SIGKILL');
       rmSync(root, { recursive: true, force: true });
     }
   });

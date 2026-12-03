@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -362,6 +363,38 @@ describe('@neusym/driver-runner-docker (hardened offline container flags & patch
     }
   });
 
+  it('a killed session process reports done, and frees its session, only after its container is removed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-fake-docker-ses-'));
+    const binDir = join(root, 'bin');
+    const baseDir = join(root, 'base');
+    const marker = join(root, 'removed');
+    mkdirSync(binDir);
+    mkdirSync(baseDir);
+    const savedPath = process.env.PATH;
+    // `info` answers at once (rootful), `ps` lists nothing, `run` hangs until killed, and `rm -f`
+    // takes a moment before it records that the container is gone.
+    writeFileSync(
+      join(binDir, 'docker'),
+      `#!/bin/sh\ncase "$1" in\n  info) echo '{}'; exit 0 ;;\n  ps) exit 0 ;;\n  rm) sleep 0.4; touch "${marker}"; exit 0 ;;\nesac\nexec sleep 30\n`,
+      { mode: 0o755 }
+    );
+    try {
+      process.env.PATH = `${binDir}:${savedPath ?? ''}`;
+      const runner = createDockerRunnerDriver({ sessionRootDir: join(root, 'sessions'), allowedMountRoots: [root] });
+      const h = await runner.openSession!({ tenantId: 't1', sessionKey: 'k', claimEpoch: 1, baseDir });
+      const call = { tenantId: 't1', sessionId: h.sessionId, claimEpoch: 1 };
+      const proc = await runner.spawnInSession!({ ...call, command: 'node' });
+      proc.kill();
+      const res = await proc.done;
+      assert.equal(res.exitCode, null);
+      assert.equal(existsSync(marker), true, 'done came before the container was removed');
+      await runner.closeSession!(call);
+    } finally {
+      process.env.PATH = savedPath;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('review #36: an oversized file is reported as truncated without being read', async () => {
     const runner = createDockerRunnerDriver({
       maxPatchFileBytes: 16,
@@ -424,6 +457,107 @@ describe('@neusym/driver-runner-docker (hardened offline container flags & patch
     assert.ok(!seenArgs.some((a) => a.includes('sk-live-123') || a.includes('proxy:3128')), 'no value on the command line');
     assert.equal(fileDuringRun, 'AGENT_API_KEY=sk-live-123\nHTTPS_PROXY=http://proxy:3128\n');
     assert.equal(existsSync(envPath), false, 'the env file is gone once the command ended');
+  });
+
+  it('close() stops every command the driver has running and returns once their containers are removed', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-fake-docker-close-'));
+    const binDir = join(root, 'bin');
+    const baseDir = join(root, 'base');
+    const log = join(root, 'docker.log');
+    mkdirSync(binDir);
+    mkdirSync(baseDir);
+    writeFileSync(log, '', 'utf8');
+    const savedPath = process.env.PATH;
+    // `run` hangs until killed; `rm -f <name>` takes a moment, then logs the removal.
+    writeFileSync(
+      join(binDir, 'docker'),
+      [
+        '#!/bin/sh',
+        `printf '%s\\n' "$1 $3" >> "${log}"`,
+        'case "$1" in',
+        `  info) echo '{}'; exit 0 ;;`,
+        '  ps) exit 0 ;;',
+        `  rm) sleep 0.3; printf 'removed %s\\n' "$3" >> "${log}"; exit 0 ;;`,
+        'esac',
+        'exec sleep 30',
+        '',
+      ].join('\n'),
+      { mode: 0o755 }
+    );
+    try {
+      process.env.PATH = `${binDir}:${savedPath ?? ''}`;
+      const runner = createDockerRunnerDriver({ sessionRootDir: join(root, 'sessions'), allowedMountRoots: [root] });
+      const h1 = await runner.openSession!({ tenantId: 't1', sessionKey: 'one', claimEpoch: 1, baseDir });
+      const h2 = await runner.openSession!({ tenantId: 't1', sessionKey: 'two', claimEpoch: 1, baseDir });
+      const oneShot = runner.exec({ command: 'node', timeoutMs: 60_000 });
+      const sessionCommand = runner.execInSession!({
+        tenantId: 't1',
+        sessionId: h1.sessionId,
+        claimEpoch: 1,
+        command: 'node',
+        timeoutMs: 60_000,
+      });
+      const proc = await runner.spawnInSession!({
+        tenantId: 't1',
+        sessionId: h2.sessionId,
+        claimEpoch: 1,
+        command: 'node',
+        timeoutMs: 60_000,
+      });
+      const runsStarted = () => readFileSync(log, 'utf8').split('\n').filter((l) => l.startsWith('run ')).length;
+      for (let i = 0; i < 200 && runsStarted() < 3; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(runsStarted(), 3);
+
+      await runner.close!();
+      const removed = readFileSync(log, 'utf8')
+        .split('\n')
+        .filter((l) => l.startsWith('removed '))
+        .map((l) => l.slice('removed '.length).replace(/-\d+-[0-9a-f]{8}$/, ''));
+      assert.deepEqual(removed.sort(), [`neusym-run-${process.pid}`, `neusym-ses-${process.pid}`, `neusym-ses-${process.pid}`]);
+      assert.equal((await oneShot).exitCode, null);
+      assert.equal((await sessionCommand).exitCode, null);
+      assert.equal((await proc.done).timedOut, false);
+    } finally {
+      process.env.PATH = savedPath;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('removes the env file of a session process that never starts', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-env-leak-'));
+    const envTmp = join(root, 'tmp');
+    const baseDir = join(root, 'base');
+    mkdirSync(envTmp);
+    mkdirSync(baseDir);
+    const savedTmp = process.env.TMPDIR;
+    const restoreTmp = (): void => {
+      if (savedTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = savedTmp;
+    };
+    try {
+      // A limit buildDockerRunArgs refuses, and an argument spawn refuses: both after the env file is written.
+      const badLimits = createDockerRunnerDriver({
+        memory: 'lots',
+        sessionRootDir: join(root, 'sessions'),
+        allowedMountRoots: [root],
+        execFn: async () => ok(),
+      });
+      const runner = createDockerRunnerDriver({
+        sessionRootDir: join(root, 'sessions'),
+        allowedMountRoots: [root],
+        execFn: async () => ok(),
+      });
+      const h = await runner.openSession!({ tenantId: 't1', sessionKey: 'k', claimEpoch: 1, baseDir });
+      const call = { tenantId: 't1', sessionId: h.sessionId, claimEpoch: 1, env: { TOKEN: 'secret' } };
+      process.env.TMPDIR = envTmp;
+      await assert.rejects(badLimits.spawnInSession!({ ...call, command: 'node' }), /memory limit/);
+      await assert.rejects(runner.spawnInSession!({ ...call, command: 'node', args: ['a\0b'] }), /null bytes/);
+      restoreTmp();
+      assert.deepEqual(readdirSync(envTmp), [], 'no env file (with its secret) was left behind');
+    } finally {
+      restoreTmp();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('review #43: a non-finite output limit falls back to the default instead of disabling it', async () => {
