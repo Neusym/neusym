@@ -712,7 +712,14 @@ async function handleHostCall(msg: Record<string, unknown>, rpcId: number): Prom
       }
       const args = msg.args as unknown[];
       const ctxMeta = msg.ctxMeta as SerializedCtxMeta | undefined;
-      result = await (ctxMeta !== undefined ? fn(hydrateWorkerContext(ctxMeta), ...args) : fn(...args));
+      const holder = typeof msg.ctxAt === 'number' ? args[msg.ctxAt] : undefined;
+      if (ctxMeta !== undefined && holder !== null && typeof holder === 'object') {
+        // The context was an argument's `ctx` (a tool's `env.ctx`): it goes back in its place, issued.
+        (holder as Record<string, unknown>).ctx = hydrateWorkerContext(ctxMeta);
+        result = await fn(...args);
+      } else {
+        result = await (ctxMeta !== undefined ? fn(hydrateWorkerContext(ctxMeta), ...args) : fn(...args));
+      }
     }
     port.postMessage({ dir: 'h2w_reply', rpcId, ok: true, result });
   } catch (err) {

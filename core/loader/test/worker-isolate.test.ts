@@ -1454,3 +1454,67 @@ export default {
     assert.equal(ownerRuns, 0);
   });
 });
+
+describe('worker-isolated kits: a tool an isolated kit registers runs in the isolate, as that kit', () => {
+  const PROBE_SOURCE = `
+export default {
+  manifest,
+  create(handles) {
+    const tools = handles.requirePort('tools@1');
+    return {
+      ports: {
+        'probe@1': {
+          async note(ctx, id) {
+            await handles.storeFor(ctx).commit({ writes: [{ kind: 'put', collection: 'probe_notes', id, data: { text: 'noted ' + id } }] });
+            return true;
+          },
+        },
+      },
+      async start() {
+        await tools.registerTool({
+          name: 'probe.read_note',
+          description: 'Reads a note the probe kept.',
+          effect: 'read',
+          inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
+          // The gateway hands the tool its context as env.ctx: it is issued to this kit, so its store takes it.
+          execute: async (args, env) => {
+            const doc = await handles.storeFor(env.ctx).get('probe_notes', args.id);
+            return { data: { text: doc?.data.text ?? null, tenantId: env.ctx.tenantId, caller: handles.callerKitId() ?? null }, untrusted: false };
+          },
+        });
+      },
+    };
+  },
+};
+`;
+  interface ToolsLike {
+    getTool(name: string): { registeredBy?: string } | undefined;
+    invoke(ctx: RuntimeContext, request: { toolName: string; args: Record<string, unknown> }): Promise<{ status: string; data?: unknown }>;
+  }
+  let fx: IsolateFixture;
+  before(async () => {
+    const toolGateway = await loadKitDefinition('@neusym/kit-tool-gateway', repoRoot);
+    fx = await bootIsolatedProbe(PROBE_SOURCE, {
+      manifest: kitManifest({
+        id: 'probe',
+        provides: ['probe@1'],
+        requires: ['tools@1'],
+        collections: [{ name: 'probe_notes', indexes: [] }],
+      }),
+      extraKits: [toolGateway],
+    });
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it("is registered as the isolated kit's, and runs with the call's context issued to it", async () => {
+    const tools = fx.kernel.requirePort<ToolsLike>('tools@1');
+    assert.equal(tools.getTool('probe.read_note')?.registeredBy, 'probe');
+    const ctx = fx.ctx();
+    await fx.kernel.requirePort<{ note(ctx: RuntimeContext, id: string): Promise<boolean> }>('probe@1').note(ctx, 'n1');
+    const result = await tools.invoke(ctx, { toolName: 'probe.read_note', args: { id: 'n1' } });
+    assert.equal(result.status, 'ok', JSON.stringify(result));
+    assert.deepEqual(result.data, { text: 'noted n1', tenantId: 'tenant-a', caller: null });
+  });
+});
