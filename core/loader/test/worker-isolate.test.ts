@@ -620,3 +620,79 @@ export default {
     assert.equal(await probe.poke(fx.ctx(), 'linkedBinding'), 'ISOLATE_CAPABILITY_DENIED');
   });
 });
+
+describe('worker-isolated kits: a stuck or crashed isolate', () => {
+  const PROBE_SOURCE = `
+export default {
+  manifest,
+  create() {
+    return {
+      ports: {
+        'probe@1': {
+          async spin() {
+            for (;;) {}
+          },
+          async wait() {
+            await new Promise(() => {});
+          },
+          async crash() {
+            setTimeout(() => { throw new Error('kit bug'); }, 0);
+            await new Promise(() => {});
+          },
+          async echo(ctx, value) {
+            return value;
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  interface StuckProbe {
+    spin(ctx: RuntimeContext): Promise<void>;
+    wait(ctx: RuntimeContext): Promise<void>;
+    crash(ctx: RuntimeContext): Promise<void>;
+    echo(ctx: RuntimeContext, value: string): Promise<string>;
+  }
+  const codeOf = (err: unknown) => (err as { code?: unknown }).code;
+
+  it('a call that never yields is timed out and stops the isolate: waiting and later calls fail at once', async () => {
+    // The isolate's start and first calls run under the same budget, so it leaves room for a loaded
+    // machine; the queued call is sent half a budget in, so its own timeout would land well after the
+    // spinning call's.
+    const fx = await bootIsolatedProbe(PROBE_SOURCE, { isolate: { callTimeoutMs: 2_000 } });
+    try {
+      const probe = fx.kernel.requirePort<StuckProbe>('probe@1');
+      assert.equal(await probe.echo(fx.ctx(), 'up'), 'up');
+      const started = Date.now();
+      const spinning = probe.spin(fx.ctx()).catch(codeOf);
+      await new Promise((r) => setTimeout(r, 1_000));
+      const waiting = probe.wait(fx.ctx()).catch((err: unknown) => ({ code: codeOf(err), at: Date.now() - started }));
+      assert.equal(await spinning, 'ISOLATE_TIMEOUT');
+      const waited = (await waiting) as { code: unknown; at: number };
+      assert.equal(waited.code, 'ISOLATE_CRASHED', 'the call queued behind it fails when the isolate stops');
+      assert.ok(waited.at < 2_700, `failed at ${waited.at} ms, not at its own timeout (about 3,000 ms)`);
+      const later = Date.now();
+      await assert.rejects(probe.echo(fx.ctx(), 'again'), (err: unknown) => codeOf(err) === 'ISOLATE_CRASHED');
+      assert.ok(Date.now() - later < 500, 'a later call fails at once');
+    } finally {
+      await fx.close();
+    }
+  });
+
+  it('a crashed isolate fails the calls waiting on it and every later call at once', async () => {
+    const fx = await bootIsolatedProbe(PROBE_SOURCE, { isolate: { callTimeoutMs: 5_000 } });
+    try {
+      const probe = fx.kernel.requirePort<StuckProbe>('probe@1');
+      await assert.rejects(probe.crash(fx.ctx()), (err: unknown) => codeOf(err) === 'ISOLATE_CRASHED');
+      // Well after the worker's exit, a call has nothing that would ever answer it.
+      await new Promise((r) => setTimeout(r, 200));
+      const later = Date.now();
+      await assert.rejects(probe.echo(fx.ctx(), 'again'), (err: unknown) => codeOf(err) === 'ISOLATE_CRASHED');
+      assert.ok(Date.now() - later < 200, 'a later call fails at once');
+    } finally {
+      await fx.close();
+    }
+  });
+});
