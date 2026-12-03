@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import {
   assertSpecVersion,
   CODE_PACKAGE_DIGEST_MISMATCH,
+  CODE_PACKAGE_CONTRACT_MISMATCH,
   CODE_PACKAGE_ENTRY_OUTSIDE,
   CODE_PACKAGE_MANIFEST_MISMATCH,
   CODE_PACKAGE_NOT_IN_LOCK,
@@ -15,6 +16,7 @@ import {
   createDigestLockVerifier,
   instantiateDriversFromProfile,
   loadConnectorDefinition,
+  loadDriverDefinition,
   loadKitDefinition,
   loadKitManifestByPackage,
   loadProfileBySpec,
@@ -874,6 +876,111 @@ export default {
         loadKitDefinition('@acme/kit-a', dir, [], { verifyPackage, verifiedContracts }),
         (err: unknown) => (err as { code?: unknown }).code === 'CONTRACT_REFUSED'
       );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a kit or driver whose code carries contracts its contract packages do not define that way', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-contracts-'));
+    try {
+      const contractDir = join(dir, 'node_modules', '@acme', 'contract-ledger');
+      mkdirSync(contractDir, { recursive: true });
+      const contractJson = {
+        port: 'ledger@1',
+        kind: 'kit',
+        capabilities: [],
+        hostMembers: ['purge'],
+        description: 'A ledger.',
+        points: [{ point: 'ledger.check', phases: { guard: ['verify'] }, requiresAuthority: true }],
+        events: [{ type: 'ledger.posted' }],
+      };
+      writeFileSync(join(contractDir, 'contract.json'), JSON.stringify(contractJson));
+      writeFileSync(
+        join(contractDir, 'package.json'),
+        JSON.stringify({ name: '@acme/contract-ledger', version: '1.0.0', exports: { './contract.json': './contract.json' } })
+      );
+      const port = { port: 'ledger@1', kind: 'kit', capabilities: [], hostMembers: ['purge'], description: 'A ledger.' };
+      const writeKit = (name: string, contracts: unknown): string => {
+        const kitDir = join(dir, 'node_modules', '@acme', name);
+        mkdirSync(kitDir, { recursive: true });
+        const manifest = {
+          id: name,
+          version: '1.0.0',
+          needs: { minLevel: 'review' },
+          provides: [],
+          requires: [],
+          optional: [],
+          owns: [],
+          collections: [],
+          runs: [],
+          contributes: [],
+          events: { publishes: [], listens: [] },
+          configSchema: { type: 'object', additionalProperties: false, properties: {} },
+        };
+        writeFileSync(join(kitDir, 'kit.json'), JSON.stringify(manifest));
+        writeFileSync(
+          join(kitDir, 'package.json'),
+          JSON.stringify({
+            name: `@acme/${name}`,
+            version: '1.0.0',
+            type: 'module',
+            dependencies: { '@acme/contract-ledger': '1.0.0' },
+            exports: { '.': './index.mjs', './kit.json': './kit.json' },
+          })
+        );
+        writeFileSync(
+          join(kitDir, 'index.mjs'),
+          `export default { manifest: ${JSON.stringify(manifest)}, contracts: ${JSON.stringify(contracts)}, create: () => ({}) };\n`
+        );
+        return `@acme/${name}@1.0.0`;
+      };
+      const mismatch = (err: unknown) => (err as { code?: unknown }).code === CODE_PACKAGE_CONTRACT_MISMATCH;
+
+      // The same contracts as contract.json: loads.
+      const same = writeKit('kit-same', { ports: [port], points: contractJson.points, events: contractJson.events });
+      assert.equal((await loadKitDefinition(same, dir)).manifest.id, 'kit-same');
+      // A port without the hostMembers plan shows, a point without its authority, an event plan never saw.
+      await assert.rejects(loadKitDefinition(writeKit('kit-no-host', { ports: [{ ...port, hostMembers: [] }] }), dir), mismatch);
+      await assert.rejects(
+        loadKitDefinition(writeKit('kit-weak-point', { points: [{ ...contractJson.points[0], requiresAuthority: false }] }), dir),
+        mismatch
+      );
+      await assert.rejects(
+        loadKitDefinition(writeKit('kit-extra-event', { events: [{ type: 'ledger.posted' }, { type: 'ledger.secret' }] }), dir),
+        /event "ledger\.secret" is in no contract\.json/
+      );
+
+      // A driver's contract is checked the same way.
+      const driverDir = join(dir, 'node_modules', '@acme', 'driver-ledger');
+      mkdirSync(driverDir, { recursive: true });
+      const driverManifest = {
+        id: 'ledger-mem',
+        version: '1.0.0',
+        port: 'ledger@1',
+        profile: 'test',
+        network: false,
+        capabilities: [],
+        requires: [],
+        description: 'ledger',
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      };
+      writeFileSync(join(driverDir, 'driver.json'), JSON.stringify(driverManifest));
+      writeFileSync(
+        join(driverDir, 'package.json'),
+        JSON.stringify({
+          name: '@acme/driver-ledger',
+          version: '1.0.0',
+          type: 'module',
+          dependencies: { '@acme/contract-ledger': '1.0.0' },
+          exports: { '.': './index.mjs', './driver.json': './driver.json' },
+        })
+      );
+      writeFileSync(
+        join(driverDir, 'index.mjs'),
+        `export default { manifest: ${JSON.stringify(driverManifest)}, contract: ${JSON.stringify({ ...port, description: 'Changed.' })}, create: () => ({}) };\n`
+      );
+      await assert.rejects(loadDriverDefinition('@acme/driver-ledger@1.0.0', dir), mismatch);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

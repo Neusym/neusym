@@ -19,6 +19,7 @@ import {
   type Clock,
   type CompositionRule,
   type ConnectorDefinition,
+  type ContractBundle,
   type ConnectorManifest,
   type DriverCreateEnv,
   type DriverDefinition,
@@ -631,6 +632,64 @@ async function readContractPackage(
   };
 }
 
+/** The contracts the contract packages `pkgDir` depends on define, each package once. */
+async function dependencyContractSources(
+  pkgDir: string,
+  verifyPackage: VerifyPackageFn | undefined,
+  verifiedContracts: Set<string>
+): Promise<ContractSource[]> {
+  const pkgJsonPath = join(pkgDir, 'package.json');
+  if (!existsSync(pkgJsonPath)) return [];
+  const pkg = readJsonFile<{ dependencies?: Record<string, string> }>(pkgJsonPath);
+  const sources: ContractSource[] = [];
+  const seenPaths = new Set<string>();
+  for (const dep of Object.keys(pkg.dependencies ?? {})) {
+    const found = await readContractPackage(dep, pkgDir, verifyPackage, verifiedContracts);
+    if (!found || seenPaths.has(found.path)) continue;
+    seenPaths.add(found.path);
+    sources.push(found.source);
+  }
+  return sources;
+}
+
+/**
+ * Checks the contracts a kit or driver carries in its code (`contracts`, `contract`) against the
+ * `contract.json` of the contract packages it depends on. `neusym plan` reads those files; boot merges
+ * what the code carries. Every port, point and event the code carries must be one a contract package it
+ * depends on defines, the same way (by the merge's own rules), or boot would enforce a contract plan
+ * never showed: a port without its `hostMembers`, a point without `requiresAuthority`.
+ */
+async function assertCarriedContractsMatch(
+  kind: 'Kit' | 'Driver',
+  spec: string,
+  pkgDir: string,
+  carried: ContractBundle | undefined,
+  options: LoadPackageOptions
+): Promise<void> {
+  const carriedCount = (carried?.ports?.length ?? 0) + (carried?.points?.length ?? 0) + (carried?.events?.length ?? 0);
+  if (!carried || carriedCount === 0) return;
+  const refuse = (detail: string): Error =>
+    Object.assign(
+      new Error(`${kind} package "${spec}" carries contracts its contract packages do not define that way: ${detail}`),
+      { code: CODE_PACKAGE_CONTRACT_MISMATCH, spec }
+    );
+  const sources = await dependencyContractSources(pkgDir, options.verifyPackage, options.verifiedContracts ?? new Set());
+  const onDisk = mergeContractBundles(sources);
+  try {
+    mergeContractBundles([...sources, { source: `${kind.toLowerCase()}:${spec}`, bundle: carried }]);
+  } catch (err) {
+    throw refuse(err instanceof Error ? err.message : String(err));
+  }
+  const undefinedOnDisk = [
+    ...(carried.ports ?? []).filter((pc) => !onDisk.portContracts.has(pc.port)).map((pc) => `port "${pc.port}"`),
+    ...(carried.points ?? []).filter((pt) => !onDisk.points.has(pt.point)).map((pt) => `point "${pt.point}"`),
+    ...(carried.events ?? []).filter((ev) => !onDisk.events.has(ev.type)).map((ev) => `event "${ev.type}"`),
+  ];
+  if (undefinedOnDisk.length > 0) {
+    throw refuse(`${undefinedOnDisk.join(', ')} ${undefinedOnDisk.length === 1 ? 'is' : 'are'} in no contract.json of a package it depends on.`);
+  }
+}
+
 export interface LoadWorkspaceContractsOptions {
   /** Kit package specs, as `workspace.json` lists them. */
   kitSpecs: readonly string[];
@@ -673,6 +732,7 @@ export const CODE_PACKAGE_SYMLINK_FORBIDDEN = 'PACKAGE_SYMLINK_FORBIDDEN' as con
 export const CODE_PACKAGE_UNSUPPORTED_FILE_TYPE = 'PACKAGE_UNSUPPORTED_FILE_TYPE' as const;
 export const CODE_PACKAGE_ENTRY_OUTSIDE = 'PACKAGE_ENTRY_OUTSIDE' as const;
 export const CODE_PACKAGE_MANIFEST_MISMATCH = 'PACKAGE_MANIFEST_MISMATCH' as const;
+export const CODE_PACKAGE_CONTRACT_MISMATCH = 'PACKAGE_CONTRACT_MISMATCH' as const;
 export const CODE_PACKAGE_NOT_IN_LOCK = 'PACKAGE_NOT_IN_LOCK' as const;
 export const CODE_PACKAGE_DIGEST_MISMATCH = 'PACKAGE_DIGEST_MISMATCH' as const;
 export const CODE_DOMAIN_FILE_NOT_IN_LOCK = 'DOMAIN_FILE_NOT_IN_LOCK' as const;
@@ -1032,18 +1092,7 @@ export async function loadKitDefinition(
   }
   const effectiveIsolation = options.isolationMode ?? options.isolation?.[manifest.id] ?? 'inproc';
   if (effectiveIsolation === 'worker') {
-    const pkgJsonPath = join(pkgDir, 'package.json');
-    const contractSources: ContractSource[] = [];
-    if (existsSync(pkgJsonPath)) {
-      const pkg = readJsonFile<{ dependencies?: Record<string, string> }>(pkgJsonPath);
-      const seenPaths = new Set<string>();
-      for (const dep of Object.keys(pkg.dependencies ?? {})) {
-        const found = await readContractPackage(dep, pkgDir, options.verifyPackage, verifiedContracts);
-        if (!found || seenPaths.has(found.path)) continue;
-        seenPaths.add(found.path);
-        contractSources.push(found.source);
-      }
-    }
+    const contractSources = await dependencyContractSources(pkgDir, options.verifyPackage, verifiedContracts);
     const merged = mergeContractBundles(contractSources);
     return createWorkerIsolatedKitDefinition(entry, manifest, {
       ...options.isolateOptions,
@@ -1061,6 +1110,7 @@ export async function loadKitDefinition(
   }
   assertSpecVersion(spec, def.manifest.version, 'Kit');
   assertManifestParity('Kit', spec, manifest, def.manifest);
+  await assertCarriedContractsMatch('Kit', spec, pkgDir, def.contracts, { ...options, verifiedContracts });
   return def as KitDefinition;
 }
 
@@ -1075,8 +1125,8 @@ export async function loadDriverDefinition(
   const manifest = readJsonFile<DriverManifest>(manifestPath);
   assertSpecVersion(spec, manifest.version, 'Driver');
   const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Driver');
+  const pkgDir = dirname(manifestPath);
   if (options.verifyPackage) {
-    const pkgDir = dirname(manifestPath);
     await verifyContractDependencies(pkgDir, options.verifyPackage, options.verifiedContracts ?? new Set());
     await runPackageVerification(options.verifyPackage, {
       kind: 'driver',
@@ -1093,6 +1143,7 @@ export async function loadDriverDefinition(
   }
   assertSpecVersion(spec, def.manifest.version, 'Driver');
   assertManifestParity('Driver', spec, manifest, def.manifest);
+  await assertCarriedContractsMatch('Driver', spec, pkgDir, def.contract ? { ports: [def.contract] } : undefined, options);
   return def as DriverDefinition;
 }
 
