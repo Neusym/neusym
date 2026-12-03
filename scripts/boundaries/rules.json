@@ -99,7 +99,7 @@
       "dynamicImport": false,
       "allowNetwork": false,
       "allowNonDeterminism": true,
-      "description": "The host side the runner@1 drivers share: persistent session folders and their cross-process file locks, session trees and archives, and the copy-on-write snapshot pool. It reads and writes files (node:fs, node:path; node:os for the host name a lock records), hashes and names them (node:crypto), runs jj in a session tree (node:child_process), and reads the clock for lock and session ages. It opens no network connection and loads no code. It imports runner@1 values (error codes, archive and path checks) as a driver does, since its code is the drivers' own. Its rule allows I/O, so only drivers and apps may depend on it, never a kit."
+      "description": "The host side the runner@1 drivers share: persistent session folders and their cross-process file locks, session trees and archives, the copy-on-write snapshot pool, and the one-shot run around a command (its work tree, patches and output capture). It reads and writes files (node:fs, node:path; node:os for the temp folder and the host name a lock records), hashes and names them (node:crypto), runs jj in a session tree (node:child_process), kills a command's process group, and reads the clock for lock and session ages and run durations. It opens no network connection and loads no code. It imports runner@1 values (error codes, archive and path checks) as a driver does, since its code is the drivers' own. Its rule allows I/O, so only drivers and apps may depend on it, never a kit."
     },
     "drivers/*/*": {
       "allowImports": [
