@@ -7,6 +7,7 @@ import {
 } from '@neusym/contract-supply-chain';
 import { selectSpans, type SpanQuery, type TelemetryDriver } from '@neusym/contract-telemetry';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
+import { WORKERS_PORT, type WorkersPort } from '@neusym/contract-workers';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
 import { bootKernel, type DeliveryIssue, type Kernel } from '@neusym/kernel';
 import {
@@ -42,6 +43,12 @@ import {
 } from '@neusym/sdk';
 
 /** Wall-clock time for a real process (the deterministic layers never read it themselves). */
+/**
+ * Rounds of "deliver, run the kit jobs deferred" one `flushEvents` makes at most: a job's commits are
+ * events, whose handlers may defer more jobs.
+ */
+const MAX_FLUSH_JOB_ROUNDS = 10;
+
 export const systemClock: Clock = {
   nowMs: () => Date.now(),
   nowIso: () => new Date().toISOString(),
@@ -132,7 +139,10 @@ export interface WorkspaceSession {
   /**
    * Events are delivered automatically after every commit. This waits for those deliveries, delivers
    * anything still pending for the tenant, and reports what failed since the last call: failures the
-   * final delivery still hit, and events set aside (dead-lettered) along the way.
+   * final delivery still hit, and events set aside (dead-lettered) along the way. With `workers@1`
+   * loaded it also runs the tenant's pending kit jobs (`jobs@1`: work handlers deferred, such as
+   * automatic consolidation and embedding), never tasks, and delivers what they commit; a job that
+   * fails waits for its retry (`neusym work` runs it).
    */
   flushEvents(): Promise<BusDeliveryReport>;
   port<T>(name: string): T | undefined;
@@ -317,6 +327,14 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
     takeDeliveryFailures,
     async flushEvents() {
       await kernel.settleEvents();
+      // What handlers deferred runs before the command returns, as it did when they did the work
+      // themselves; tasks still run only through `neusym run` and `neusym work`.
+      const workers = kernel.getPort<WorkersPort>(WORKERS_PORT);
+      for (let round = 0; workers && round < MAX_FLUSH_JOB_ROUNDS; round++) {
+        await kernel.drainEvents(tenantId);
+        if ((await workers.runPending({ only: 'jobs', refill: true, tenantId })).leased === 0) break;
+        await kernel.settleEvents();
+      }
       const final = await kernel.drainEvents(tenantId);
       // A failure an earlier delivery still retries shows up in the final one; a dead letter does not.
       const setAside = takeDeliveryFailures();
