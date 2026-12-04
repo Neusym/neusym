@@ -36,6 +36,10 @@ import { errorForCrossing, errorFromCrossing } from './worker-kit-errors.js';
 
 export const CODE_ISOLATE_CRASHED = 'ISOLATE_CRASHED' as const;
 export const CODE_ISOLATE_TIMEOUT = 'ISOLATE_TIMEOUT' as const;
+export const CODE_ISOLATE_SPAN_LIMIT = 'ISOLATE_SPAN_LIMIT' as const;
+
+/** Maximum concurrent open spans held by one worker isolate at any time. */
+const MAX_OPEN_SPANS_PER_ISOLATE = 256;
 
 export interface WorkerKitIsolateOptions {
   readonly contracts?: ContractBundle;
@@ -59,6 +63,8 @@ interface ActiveCallFrame {
    */
   readonly guard?: GuardPhaseFrame;
   readonly depth: number;
+  /** Tokens of open spans owned by this call frame, closed automatically when this frame ends. */
+  readonly childSpans: Set<string>;
 }
 
 /** Runs `fn` in the guard phase and delivery depth `frames` were called in (the most restrictive of them). */
@@ -368,6 +374,22 @@ export function createWorkerIsolatedKitDefinition(
       };
 
       /**
+       * Ends an active call frame and recursively closes any child spans opened under it so leaked
+       * spans cannot keep live tenant-bound call tokens in `activeCalls` past call completion.
+       */
+      const closeCallFrame = (token: string, reason?: Error): void => {
+        const frame = activeCalls.get(token);
+        if (!frame) return;
+        activeCalls.delete(token);
+        if (frame.childSpans.size > 0) {
+          for (const spanToken of [...frame.childSpans]) {
+            openSpans.get(spanToken)?.close(reason);
+          }
+          frame.childSpans.clear();
+        }
+      };
+
+      /**
        * The isolate is gone (it crashed or exited) or is being stopped (a call ran past its timeout):
        * every call waiting on it fails now, later calls fail at once (`callWorker`), and the tokens
        * of the calls it had in flight are void, so nothing the worker still sends is acted on.
@@ -375,8 +397,8 @@ export function createWorkerIsolatedKitDefinition(
       const endIsolate = (err: Error): void => {
         terminated = true;
         failAllPending(err);
-        activeCalls.clear();
         for (const entry of [...openSpans.values()]) entry.close(err);
+        activeCalls.clear();
       };
 
       worker.on('error', (err: unknown) => {
@@ -490,8 +512,16 @@ export function createWorkerIsolatedKitDefinition(
             }
           } else if (op === 'span.open') {
             // `withSpan` runs the kit's work in the worker: the host opens the span and holds it open
-            // until the worker closes it, and the span's context is issued to the worker as a call of
-            // its own (in the guard phase and delivery depth of the call that opened it).
+            // until the worker closes it (or the enclosing call finishes), and the span's context is
+            // issued to the worker as a child frame tied to its parent call's lifetime.
+            if (openSpans.size >= MAX_OPEN_SPANS_PER_ISOLATE) {
+              throw Object.assign(
+                new Error(`Isolated kit "${manifest.id}" exceeded ${MAX_OPEN_SPANS_PER_ISOLATE} concurrent open spans.`),
+                { code: CODE_ISOLATE_SPAN_LIMIT }
+              );
+            }
+            const frameToken = String(msg.callToken ?? '');
+            const scopeToken = msg.scopeToken !== undefined ? String(msg.scopeToken) : undefined;
             const frame = issuedFrame();
             const spanGuard = scope?.guard ?? frame.guard ?? activeGuardFrame()?.guard;
             const spanDepth = Math.max(scope?.depth ?? 0, frame.depth);
@@ -505,18 +535,43 @@ export function createWorkerIsolatedKitDefinition(
                   String(msg.name),
                   (span) =>
                     new Promise<void>((resolveSpan, rejectSpan) => {
+                      if (
+                        terminated ||
+                        !activeCalls.has(frameToken) ||
+                        (scopeToken !== undefined && !activeCalls.has(scopeToken))
+                      ) {
+                        rejectSpan(contextNotIssued('Invalid or expired isolate call token: parent call ended before span opened.'));
+                        return;
+                      }
+                      if (openSpans.size >= MAX_OPEN_SPANS_PER_ISOLATE) {
+                        rejectSpan(
+                          Object.assign(
+                            new Error(`Isolated kit "${manifest.id}" exceeded ${MAX_OPEN_SPANS_PER_ISOLATE} concurrent open spans.`),
+                            { code: CODE_ISOLATE_SPAN_LIMIT }
+                          )
+                        );
+                        return;
+                      }
                       const spanCallToken = randomBytes(16).toString('hex');
                       activeCalls.set(spanCallToken, {
-                        ...frame,
                         ctx: span.ctx,
+                        ...(frame.guardStore !== undefined ? { guardStore: frame.guardStore } : {}),
                         ...(spanGuard !== undefined ? { guard: spanGuard } : {}),
                         depth: spanDepth,
+                        childSpans: new Set(),
                       });
+                      frame.childSpans.add(spanToken);
+                      if (scope && scope !== frame) scope.childSpans.add(spanToken);
+                      let closed = false;
                       openSpans.set(spanToken, {
                         span,
                         close(err) {
+                          if (closed) return;
+                          closed = true;
                           openSpans.delete(spanToken);
-                          activeCalls.delete(spanCallToken);
+                          frame.childSpans.delete(spanToken);
+                          if (scope && scope !== frame) scope.childSpans.delete(spanToken);
+                          closeCallFrame(spanCallToken, err ?? new Error('Parent isolate span closed.'));
                           if (err) rejectSpan(err);
                           else resolveSpan();
                         },
@@ -575,13 +630,20 @@ export function createWorkerIsolatedKitDefinition(
         if (callToken && frame) {
           // What the call goes out inside of, re-entered for each of its calls back (see ActiveCallFrame).
           const guard = currentGuardPhase();
-          activeCalls.set(callToken, { ...frame, ...(guard !== undefined ? { guard } : {}), depth: currentDeliveryDepth() });
+          activeCalls.set(callToken, {
+            ...frame,
+            ...(guard !== undefined ? { guard } : {}),
+            depth: currentDeliveryDepth(),
+            childSpans: new Set(),
+          });
         }
+        const leakedSpanError = () =>
+          new Error(`Isolated kit "${manifest.id}" left an open span after its call ended.`);
         let ctxMeta: Record<string, unknown> | undefined;
         try {
           ctxMeta = callToken && frame?.ctx ? contextMeta(frame.ctx, callToken) : undefined;
         } catch (err) {
-          if (callToken) activeCalls.delete(callToken);
+          if (callToken) closeCallFrame(callToken, leakedSpanError());
           return Promise.reject(err);
         }
 
@@ -590,7 +652,7 @@ export function createWorkerIsolatedKitDefinition(
             callTimeoutMs > 0
               ? setTimeout(() => {
                   pendingH2w.delete(rpcId);
-                  if (callToken) activeCalls.delete(callToken);
+                  if (callToken) closeCallFrame(callToken, leakedSpanError());
                   rejectPromise(
                     Object.assign(
                       new Error(`Isolated kit "${manifest.id}" timed out after ${callTimeoutMs}ms.`),
@@ -613,11 +675,11 @@ export function createWorkerIsolatedKitDefinition(
           pendingH2w.set(rpcId, {
             timer,
             resolve: (val) => {
-              if (callToken) activeCalls.delete(callToken);
+              if (callToken) closeCallFrame(callToken, leakedSpanError());
               resolvePromise(val as T);
             },
             reject: (err) => {
-              if (callToken) activeCalls.delete(callToken);
+              if (callToken) closeCallFrame(callToken, leakedSpanError());
               rejectPromise(err);
             },
           });
@@ -635,7 +697,7 @@ export function createWorkerIsolatedKitDefinition(
             // the call fails now, and its timer must not stop the isolate later for a call it never got.
             if (timer !== undefined) clearTimeout(timer);
             pendingH2w.delete(rpcId);
-            if (callToken) activeCalls.delete(callToken);
+            if (callToken) closeCallFrame(callToken, leakedSpanError());
             rejectPromise(err instanceof Error ? err : new Error(String(err)));
           }
         });
