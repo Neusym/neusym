@@ -30,6 +30,9 @@
       "path": "../../../contracts/scopes"
     },
     {
+      "path": "../../../libs/kit-helpers"
+    },
+    {
       "path": "../../../core/testkit"
     },
     {
