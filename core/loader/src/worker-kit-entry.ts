@@ -28,10 +28,13 @@ interface WorkerInitData {
    * depends on, transitively (computed by the host before the worker starts).
    */
   readonly packageRoots: readonly string[];
+  /** Declared ports already bound on the host when the isolate starts; refreshed at `start()`. */
+  readonly boundPorts: readonly string[];
   readonly idNonce: string;
 }
 
 const init = workerData as WorkerInitData;
+let boundPorts = new Set<string>(init.boundPorts);
 
 /**
  * Minimal allowlist of pure-data / utility Node built-in modules permitted inside a worker isolate.
@@ -544,11 +547,15 @@ async function bootstrapWorkerKit(): Promise<{
       if (!declaredPorts.has(portSpec)) {
         throw new Error(`Kit "${init.manifest.id}" asked for undeclared port "${portSpec}".`);
       }
+      if (!boundPorts.has(portSpec)) return undefined;
       return createPortProxy(portSpec) as T;
     },
     requirePort<T = unknown>(portSpec: string): T {
       if (!declaredPorts.has(portSpec)) {
         throw new Error(`Kit "${init.manifest.id}" asked for undeclared port "${portSpec}".`);
+      }
+      if (!boundPorts.has(portSpec)) {
+        throw Object.assign(new Error(`Port "${portSpec}" is not bound.`), { code: 'PORT_UNAVAILABLE' });
       }
       return createPortProxy(portSpec) as T;
     },
@@ -665,7 +672,12 @@ async function handleHostCall(msg: Record<string, unknown>, rpcId: number): Prom
     if (kind === 'init') {
       result = await bootstrapWorkerKit();
     } else if (kind === 'start') {
-      await kitInstance?.start?.();
+      if (Array.isArray(msg.boundPorts)) {
+        boundPorts = new Set((msg.boundPorts as unknown[]).filter((p): p is string => typeof p === 'string'));
+      }
+      if (msg.runStart !== false) {
+        await kitInstance?.start?.();
+      }
       result = true;
     } else if (kind === 'stop') {
       await kitInstance?.stop?.();

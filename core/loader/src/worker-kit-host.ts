@@ -335,6 +335,16 @@ export function createWorkerIsolatedKitDefinition(
     manifest,
     ...(options.contracts !== undefined ? { contracts: options.contracts } : {}),
     async create(handles: RuntimeHandles, config: Record<string, unknown>): Promise<KitInstance> {
+      const declaredPorts = [...new Set([...manifest.requires, ...manifest.optional, ...manifest.provides])];
+      const currentBoundPorts = (): string[] =>
+        declaredPorts.filter((portSpec) => {
+          try {
+            return handles.getPort(portSpec) !== undefined;
+          } catch {
+            return false;
+          }
+        });
+
       const workerEntryUrl = new URL('./worker-kit-entry.js', import.meta.url);
       const worker = new Worker(workerEntryUrl, {
         workerData: {
@@ -343,6 +353,7 @@ export function createWorkerIsolatedKitDefinition(
           config,
           deployment: handles.deployment,
           packageRoots: isolatePackageRoots(entryPath, manifest.id),
+          boundPorts: currentBoundPorts(),
           // The worker cannot ask the host for an id synchronously (`ids.next`, `ctx.nextId`), so it
           // makes its own, unique to this worker: this nonce, then a counter.
           idNonce: randomBytes(6).toString('hex'),
@@ -796,9 +807,14 @@ export function createWorkerIsolatedKitDefinition(
           ...(Object.keys(filters).length > 0 ? { filters } : {}),
           ...(Object.keys(events).length > 0 ? { events } : {}),
           async start() {
-            if (shape.hasStart) {
-              await callWorker({ kind: 'start' });
-            }
+            // Sync the final set of bound ports after every kit has registered its provided ports,
+            // even when the kit has no `start()` hook of its own, so `handles.getPort()` sees any
+            // optional provider created after this isolate.
+            await callWorker({
+              kind: 'start',
+              boundPorts: currentBoundPorts(),
+              runStart: shape.hasStart,
+            });
           },
           async stop() {
             if (shape.hasStop && !terminated) {
