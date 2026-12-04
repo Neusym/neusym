@@ -33,45 +33,37 @@ interface WorkerInitData {
 
 const init = workerData as WorkerInitData;
 
-const FORBIDDEN_BARE_MODULES = [
-  'fs',
-  'child_process',
-  'net',
-  'http',
-  'https',
-  'http2',
-  'tls',
-  'dgram',
-  'dns',
-  'worker_threads',
-  'cluster',
-  'vm',
-  'v8',
-  'inspector',
-  'undici',
-  // `createRequire` and `register` (loader hooks that resolve before this firewall), the host's
-  // process and system, files through SQLite and WASI preopens, and what a kit could watch or
-  // tamper with in this realm (async contexts, diagnostics channels, traces) or reach through a
-  // terminal. `test` runs test files in child processes.
-  'module',
-  'process',
-  'os',
-  'sqlite',
-  'wasi',
-  'diagnostics_channel',
-  'async_hooks',
-  'perf_hooks',
-  'trace_events',
-  'repl',
-  'readline',
-  'tty',
-  'test',
+/**
+ * Minimal allowlist of pure-data / utility Node built-in modules permitted inside a worker isolate.
+ * Every other `node:` or bare built-in specifier — including underscore-prefixed internal modules
+ * (`node:_http_client`, `node:_tls_wrap`, `node:_http_server`, ...), `node:domain`, `node:sea`,
+ * and any future capability built-ins — is denied by default.
+ */
+const ALLOWED_BUILTIN_MODULES = [
+  'assert',
+  'assert/strict',
+  'buffer',
+  'events',
+  'path',
+  'path/posix',
+  'path/win32',
+  'querystring',
+  'stream',
+  'stream/consumers',
+  'stream/promises',
+  'stream/web',
+  'string_decoder',
+  'timers',
+  'timers/promises',
+  'url',
+  'util',
+  'util/types',
+  'zlib',
 ] as const;
-const FORBIDDEN_MODULE_ROOTS = new Set<string>(FORBIDDEN_BARE_MODULES);
+const ALLOWED_BUILTINS = new Set<string>(ALLOWED_BUILTIN_MODULES);
 
-function extractBuiltinRoot(specifier: string): string {
-  const bare = specifier.startsWith('node:') ? specifier.slice(5) : specifier;
-  return bare.split('/')[0] ?? bare;
+function normalizeBuiltinName(specifier: string): string {
+  return specifier.startsWith('node:') ? specifier.slice(5) : specifier;
 }
 
 function isInsidePackageRoots(path: string): boolean {
@@ -86,15 +78,17 @@ function importForbidden(specifier: string, why: string): Error {
 
 // Register ESM module resolution firewall inside this Worker isolate BEFORE importing untrusted code.
 // The specifier is checked, and so is what it resolves to: a `package.json` `imports` entry
-// (`#fs` -> `node:fs`), a symlink, or an absolute path can lead anywhere, so only an allowed built-in
-// or a file inside the kit's own package or a package it depends on loads (no `data:` code either).
+// (`#fs` -> `node:fs`), a symlink, or an absolute path can lead anywhere, so only an allow-listed
+// pure built-in or a file inside the kit's own package or a package it depends on loads (no `data:`
+// code either).
 const RESOLVE_HOOK_SOURCE = `
+import { isBuiltin } from 'node:module';
 import { sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-let BLOCKED = new Set();
+let ALLOWED = new Set();
 let ROOTS = [];
 export function initialize(data) {
-  BLOCKED = new Set(data.blocked);
+  ALLOWED = new Set(data.allowed);
   ROOTS = data.roots;
 }
 function refuse(specifier, why) {
@@ -102,19 +96,20 @@ function refuse(specifier, why) {
   err.code = 'ISOLATE_IMPORT_FORBIDDEN';
   throw err;
 }
-function builtinRoot(name) {
-  const bare = name.startsWith('node:') ? name.slice(5) : name;
-  return bare.split('/')[0] || bare;
+function builtinName(specifier) {
+  return specifier.startsWith('node:') ? specifier.slice(5) : specifier;
 }
 export async function resolve(specifier, context, nextResolve) {
-  if (BLOCKED.has(builtinRoot(specifier))) refuse(specifier, 'it is a capability module');
+  if (specifier.startsWith('node:') || isBuiltin(specifier)) {
+    if (!ALLOWED.has(builtinName(specifier))) refuse(specifier, 'it is not an allow-listed built-in module');
+  }
   const resolved = await nextResolve(specifier, context);
   const url = resolved.url;
   if (url.startsWith('node:')) {
-    if (BLOCKED.has(builtinRoot(url))) refuse(specifier, 'it resolves to the capability module ' + url);
+    if (!ALLOWED.has(builtinName(url))) refuse(specifier, 'it resolves to the disallowed built-in module ' + url);
     return resolved;
   }
-  if (!url.startsWith('file:')) refuse(specifier, 'only files and built-in modules load in an isolate');
+  if (!url.startsWith('file:')) refuse(specifier, 'only files and allow-listed built-in modules load in an isolate');
   const path = fileURLToPath(url);
   if (!ROOTS.some((root) => path === root || path.startsWith(root + sep))) {
     refuse(specifier, 'it resolves outside the kit and the packages it depends on');
@@ -123,11 +118,11 @@ export async function resolve(specifier, context, nextResolve) {
 }
 `;
 register(`data:text/javascript,${encodeURIComponent(RESOLVE_HOOK_SOURCE)}`, {
-  data: { blocked: [...FORBIDDEN_BARE_MODULES], roots: [...init.packageRoots] },
+  data: { allowed: [...ALLOWED_BUILTIN_MODULES], roots: [...init.packageRoots] },
 });
 
-// Block CommonJS require() of forbidden capability modules as well, by name and by what the name
-// resolves to, and confine the files CommonJS reads to the same package roots. The loader's own
+// Block CommonJS require() of any non-allow-listed built-in module as well, by name and by what the
+// name resolves to, and confine the files CommonJS reads to the same package roots. The loader's own
 // functions are pinned, so kit code cannot swap in a resolver that answers this check one way and
 // the load another, register loader hooks of its own, or read a file through an extension handler.
 interface CjsLoader {
@@ -143,15 +138,15 @@ const pin = (target: object, key: string, value: unknown): void => {
   Object.defineProperty(target, key, { value, writable: false, configurable: false, enumerable: true });
 };
 function assertRequireAllowed(request: string, parent: unknown, isMain: boolean): void {
-  if (FORBIDDEN_MODULE_ROOTS.has(extractBuiltinRoot(request))) {
-    throw Object.assign(new Error(`Worker isolate forbids requiring capability module "${request}".`), {
-      code: 'ISOLATE_IMPORT_FORBIDDEN',
-    });
+  if (request.startsWith('node:') || cjs.isBuiltin(request)) {
+    if (!ALLOWED_BUILTINS.has(normalizeBuiltinName(request))) {
+      throw importForbidden(request, 'it is not an allow-listed built-in module');
+    }
   }
   const filename = origResolveFilename.call(Module, request, parent, isMain);
-  if (cjs.isBuiltin(filename)) {
-    if (FORBIDDEN_MODULE_ROOTS.has(extractBuiltinRoot(filename))) {
-      throw importForbidden(request, `it resolves to the capability module ${filename}`);
+  if (filename.startsWith('node:') || cjs.isBuiltin(filename)) {
+    if (!ALLOWED_BUILTINS.has(normalizeBuiltinName(filename))) {
+      throw importForbidden(request, `it resolves to the disallowed built-in module ${filename}`);
     }
     return;
   }

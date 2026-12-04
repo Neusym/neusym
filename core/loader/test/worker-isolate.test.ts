@@ -477,6 +477,7 @@ export default {
         'probe@1': {
           async load(ctx, what) {
             if (what === '#imports') return attempt(() => import('#fs'));
+            if (what === '#internal-http') return attempt(() => import('#internal-http'));
             if (what === 'symlink') return attempt(() => import('./leak.json', { with: { type: 'json' } }));
             if (what === 'absolute') {
               return attempt(() => import('file://' + fixtureDir + '/outside/secret.json', { with: { type: 'json' } }));
@@ -484,7 +485,9 @@ export default {
             if (what === 'data') return attempt(() => import('data:text/javascript,export default 42'));
             if (what === 'dependency') return attempt(() => import('@test/dep'));
             if (what === 'undeclared') return attempt(() => import('@test/undeclared'));
-            if (what.startsWith('node:')) return attempt(() => import(what));
+            if (what.startsWith('node:') || what.startsWith('bare:')) {
+              return attempt(() => import(what.startsWith('bare:') ? what.slice(5) : what));
+            }
             if (what.startsWith('cjs:')) return attempt(async () => (await import('./helper.cjs')).default(what.slice(4), fixtureDir));
             throw new Error('unknown probe ' + what);
           },
@@ -501,6 +504,9 @@ module.exports = function probe(what, fixtureDir) {
   if (what === 'require-absolute') return require(fixtureDir + '/outside/secret.json');
   if (what === 'require-imports') return require('#fs');
   if (what === 'require-os') return require('node:os');
+  if (what === 'require-internal-http') return require('_http_client');
+  if (what === 'require-internal-tls') return require('node:_tls_wrap');
+  if (what === 'require-domain') return require('domain');
   if (what === 'extension-handler') {
     const target = { exports: {} };
     Module._extensions['.json'](target, fixtureDir + '/outside/secret.json');
@@ -519,7 +525,10 @@ module.exports = function probe(what, fixtureDir) {
   let probe: { load(ctx: RuntimeContext, what: string): Promise<string> };
   before(async () => {
     fx = await bootIsolatedProbe(PROBE_SOURCE, {
-      packageJson: { imports: { '#fs': 'fs' }, dependencies: { '@test/dep': '1.0.0' } },
+      packageJson: {
+        imports: { '#fs': 'fs', '#internal-http': '_http_client' },
+        dependencies: { '@test/dep': '1.0.0' },
+      },
       setup(dir, kitDir) {
         mkdirSync(join(dir, 'outside'));
         writeFileSync(join(dir, 'outside', 'secret.json'), JSON.stringify({ secret: 'host-only' }));
@@ -558,16 +567,45 @@ module.exports = function probe(what, fixtureDir) {
     assert.equal(await probe.load(fx.ctx(), 'undeclared'), 'ISOLATE_IMPORT_FORBIDDEN');
   });
 
-  it('refuses the host-reaching built-ins', async () => {
-    for (const name of ['node:module', 'node:os', 'node:process', 'node:async_hooks', 'node:test', 'node:sqlite', 'node:wasi']) {
+  it('refuses non-allow-listed built-ins, including Node underscore internals, domain, and sea', async () => {
+    for (const name of [
+      'node:module',
+      'node:os',
+      'node:process',
+      'node:async_hooks',
+      'node:test',
+      'node:sqlite',
+      'node:wasi',
+      'node:_http_client',
+      'node:_http_server',
+      'node:_http_agent',
+      'node:_tls_wrap',
+      'node:_tls_common',
+      'node:domain',
+      'node:sea',
+      'bare:_http_client',
+      'bare:_tls_wrap',
+      'bare:domain',
+      '#internal-http',
+    ]) {
       assert.equal(await probe.load(fx.ctx(), name), 'ISOLATE_IMPORT_FORBIDDEN', name);
     }
-    assert.match(await probe.load(fx.ctx(), 'node:path'), /^loaded/);
+    for (const allowed of ['node:path', 'node:assert/strict', 'node:buffer', 'node:url']) {
+      assert.match(await probe.load(fx.ctx(), allowed), /^loaded/, allowed);
+    }
   });
 
   it('confines CommonJS the same way, and kit code cannot unpin the loader', async () => {
     assert.match(await probe.load(fx.ctx(), 'cjs:own-json'), /^loaded \{"own":true\}/);
-    for (const what of ['require-absolute', 'require-os', 'extension-handler', 'register']) {
+    for (const what of [
+      'require-absolute',
+      'require-os',
+      'require-internal-http',
+      'require-internal-tls',
+      'require-domain',
+      'extension-handler',
+      'register',
+    ]) {
       assert.equal(await probe.load(fx.ctx(), `cjs:${what}`), 'ISOLATE_IMPORT_FORBIDDEN', what);
     }
     // Node's CommonJS resolver cannot finish an `imports` entry that names a built-in; either way, no fs.
