@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { AUDIT_PORT, buildAuditContractCases, type AuditPort } from '@neusym/contract-audit';
 import { BLOBS_CONTRACT, type BlobsDriver } from '@neusym/contract-blobs';
+import { JOBS_PORT, type DeferJobInput, type JobRunner, type JobToken, type JobsPort } from '@neusym/contract-jobs';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
-import { EMPTY_CONFIG_SCHEMA, sha256Hex, stableJson, type DriverDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, sha256Hex, stableJson, type DriverDefinition, type RuntimeContext } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import auditLedgerKit from '../src/index.js';
 
@@ -557,5 +558,112 @@ describe('@neusym/kit-audit-ledger (standalone isolation & audit@1 contract)', (
     } finally {
       await h.stop();
     }
+  });
+
+  it('defers automatic witnessing via jobs@1 when bound instead of verifying the chain inside the blocking bus handler', async () => {
+    const blobs = flakyBlobs(() => false);
+    const runners = new Map<string, JobRunner<unknown>>();
+    const pending: { ctx: RuntimeContext; kind: string; key: string; payload: unknown }[] = [];
+    const released: string[] = [];
+    const stubJobs: JobsPort = {
+      registerRunner<T = unknown>(kind: string, runner: JobRunner<T>): JobToken<T> {
+        runners.set(kind, runner as JobRunner<unknown>);
+        return { kind } as JobToken<T>;
+      },
+      async defer(ctx, token, input: DeferJobInput) {
+        const dup = pending.some((j) => j.ctx.tenantId === ctx.tenantId && j.kind === token.kind && j.key === input.key);
+        if (!dup) pending.push({ ctx, kind: token.kind, key: input.key, payload: input.payload });
+        return { jobId: `job-${pending.length}`, deduplicated: dup };
+      },
+      release(token) {
+        released.push(token.kind);
+      },
+    };
+
+    const h = await bootKitInIsolation(auditLedgerKit, {
+      level: 'execute',
+      driverDefinitions: new Map([...drivers(), ['blobs', blobs.driver]]),
+      stubPorts: { [JOBS_PORT]: stubJobs },
+      kitConfig: { witnessEveryNEntries: 2 },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
+      const audit = h.kernel.requirePort<AuditPort>(AUDIT_PORT);
+      assert.ok(runners.has('audit-ledger/witness'));
+
+      // Append 4 events (crossing two witness thresholds at seq 2 and 4): the blocking '*' bus
+      // handler must NOT publish a witness synchronously, and coalesces into one deferred job.
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        events: [1, 2, 3, 4].map((n) => ({
+          type: 'grant.issued',
+          source: 'action-gate',
+          traceId: ctx.traceId,
+          payload: { grantId: `g-${n}` },
+        })),
+      });
+      await h.kernel.drainEvents('tenant-a');
+      assert.deepEqual(blobs.written, [], 'no witness I/O inside event delivery');
+      assert.equal(pending.length, 1, 'burst coalesced to a single pending witness job');
+      assert.equal(pending[0]!.kind, 'audit-ledger/witness');
+      assert.equal(pending[0]!.key, 'witness');
+
+      // Running the deferred job verifies the full chain and writes the witness for head seq=4.
+      const job = pending.shift()!;
+      await runners.get(job.kind)!(job.ctx, {
+        jobId: 'job-1',
+        kind: job.kind,
+        key: job.key,
+        payload: job.payload,
+        attempt: 1,
+        maxAttempts: 3,
+      });
+      assert.equal(blobs.written.length, 1);
+      assert.match(blobs.written[0]!, /^tenant-a:4:[0-9a-f]{64}:/);
+
+      // Tampering before the next deferred witness runs still reports audit.witness_failed.
+      const [first] = await audit.listEntries(ctx);
+      const stored = await h.store.get('tenant-a', 'audit_entries', first!.id);
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        writes: [
+          {
+            kind: 'put',
+            collection: 'audit_entries',
+            id: first!.id,
+            data: { ...first!, eventType: 'grant.revoked' },
+            expectedVersion: stored!.version,
+          },
+        ],
+      });
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        events: [5, 6].map((n) => ({
+          type: 'grant.issued',
+          source: 'action-gate',
+          traceId: ctx.traceId,
+          payload: { grantId: `g-${n}` },
+        })),
+      });
+      await h.kernel.drainEvents('tenant-a');
+      assert.equal(pending.length, 1);
+      const tamperedJob = pending.shift()!;
+      await runners.get(tamperedJob.kind)!(tamperedJob.ctx, {
+        jobId: 'job-2',
+        kind: tamperedJob.kind,
+        key: tamperedJob.key,
+        payload: tamperedJob.payload,
+        attempt: 1,
+        maxAttempts: 3,
+      });
+      const failures = await h.store.readEvents({ tenantId: 'tenant-a', types: ['audit.witness_failed'] });
+      assert.equal(failures.length, 1);
+      assert.equal((failures[0]!.payload as { code: string; witnessSeq: number }).code, 'AUDIT_CHAIN_INVALID');
+      assert.equal((failures[0]!.payload as { code: string; witnessSeq: number }).witnessSeq, 6);
+      assert.equal(blobs.written.length, 1, 'tampered chain is not witnessed');
+    } finally {
+      await h.stop();
+    }
+    assert.deepEqual(released, ['audit-ledger/witness']);
   });
 });
