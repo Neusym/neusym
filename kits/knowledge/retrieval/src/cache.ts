@@ -1,4 +1,5 @@
 import type { RetrievalHit } from '@neusym/contract-retrieval';
+import { withCasRetry } from '@neusym/lib-kit-helpers';
 import type { RuntimeContext, StoredDoc, WriteOp } from '@neusym/sdk';
 import {
   CACHE_COLLECTION,
@@ -127,21 +128,32 @@ const docsOfKey = (rt: RetrievalRuntime, ctx: RuntimeContext, cacheKey: string):
 const deleteOps = (docs: readonly StoredDoc<CacheDoc>[]): WriteOp[] =>
   docs.map((d) => ({ kind: 'delete', collection: CACHE_COLLECTION, id: d.id, expectedVersion: d.version }));
 
+const MAX_INVALIDATION_CAS_ATTEMPTS = 8;
+
 export const deleteCacheKeys = async (
   rt: RetrievalRuntime,
   ctx: RuntimeContext,
   cacheKeys: ReadonlySet<string>
 ): Promise<number> => {
   if (cacheKeys.size === 0) return 0;
-  const writes: WriteOp[] = [];
-  let entriesRemoved = 0;
-  for (const cacheKey of cacheKeys) {
-    const docs = await docsOfKey(rt, ctx, cacheKey);
-    entriesRemoved += docs.filter((d) => d.data.recordKind === 'cache_entry').length;
-    writes.push(...deleteOps(docs));
-  }
-  if (writes.length > 0) {
-    await rt.handles.storeFor(ctx).commit({ writes });
+  const seed = `${ctx.runId ?? ctx.taskId ?? ctx.traceId}:cache-invalidate:${cacheKeys.size}`;
+  const { writesCount, entriesRemoved } = await withCasRetry(
+    { attempts: MAX_INVALIDATION_CAS_ATTEMPTS, seed },
+    async () => {
+      const writes: WriteOp[] = [];
+      let removed = 0;
+      for (const cacheKey of cacheKeys) {
+        const docs = await docsOfKey(rt, ctx, cacheKey);
+        removed += docs.filter((d) => d.data.recordKind === 'cache_entry').length;
+        writes.push(...deleteOps(docs));
+      }
+      if (writes.length > 0) {
+        await rt.handles.storeFor(ctx).commit({ writes });
+      }
+      return { writesCount: writes.length, entriesRemoved: removed };
+    }
+  );
+  if (writesCount > 0) {
     await bumpStats(rt, ctx, { invalidations: entriesRemoved > 0 ? entriesRemoved : 1 });
   }
   return entriesRemoved;

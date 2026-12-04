@@ -13,8 +13,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { before, describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import { buildRunnerContractCases } from '@neusym/contract-runner';
 import {
   assertSafeDockerNetwork,
@@ -23,26 +22,14 @@ import {
   newContainerName,
   writeDockerEnvFile,
 } from '../src/index.js';
-import { DOCKER_PROBE_TIMEOUT_MS, withLoadTolerantTimeouts } from './load-tolerant.js';
+import { probeDockerSuite, withLoadTolerantTimeouts } from './load-tolerant.js';
 
-/** Whether a Docker daemon answers here; the runner@1 suite needs a real one. */
-const dockerAvailable = spawnSync('docker', ['info'], { stdio: 'ignore', timeout: DOCKER_PROBE_TIMEOUT_MS }).status === 0;
-if (!dockerAvailable && (process.env.NEUSYM_REQUIRE_DOCKER === '1' || process.env.NEUSYM_FAIL_ON_SKIP === '1')) {
-  throw new Error(
-    'Docker runner@1 contract suite is required (NEUSYM_REQUIRE_DOCKER / NEUSYM_FAIL_ON_SKIP), but no Docker daemon is reachable.'
-  );
-}
+/** Whether a Docker daemon and `node:22-alpine` image are available for the live runner@1 suite. */
+const dockerSuite = probeDockerSuite('node:22-alpine', 'Docker runner@1 contract suite');
 
 // contract review #27: the docker runner is held to the same runner@1 suite as the process runner,
 // running node inside the image, wherever a Docker daemon is available.
-describe('@neusym/driver-runner-docker (runner@1 contract on a real daemon)', { skip: dockerAvailable ? false : 'no Docker daemon' }, () => {
-  // The cases time their commands; on a daemon that has never pulled the image, the first one would
-  // spend its time limit downloading it. Pull it once, outside any case.
-  before(() => {
-    if (spawnSync('docker', ['image', 'inspect', 'node:22-alpine'], { stdio: 'ignore' }).status === 0) return;
-    const pulled = spawnSync('docker', ['pull', 'node:22-alpine'], { stdio: 'ignore', timeout: 300_000 });
-    assert.equal(pulled.status, 0, 'docker pull node:22-alpine failed');
-  }, { timeout: 310_000 });
+describe('@neusym/driver-runner-docker (runner@1 contract on a real daemon)', { skip: dockerSuite.available ? false : dockerSuite.skipReason }, () => {
   for (const tc of buildRunnerContractCases(() => ({
     runner: withLoadTolerantTimeouts(
       createDockerRunnerDriver({ network: 'none', defaultImage: 'node:22-alpine', allowedImages: ['node:22-alpine'] })

@@ -230,12 +230,25 @@ describe('worker-isolated kits: calls back to the host keep the frame of the cal
   const PROBE_SOURCE = `
 let held;
 let releaseHeld;
+let scheduledWrite;
 const depths = [];
 export default {
   manifest,
   create(handles) {
     const sink = handles.requirePort('sink@1');
+    // Registered outside any host call so its callback runs with no callScope (scopeToken === undefined).
+    const timer = setInterval(() => {
+      const task = scheduledWrite;
+      if (!task) return;
+      scheduledWrite = undefined;
+      handles.storeFor(held)
+        .commit({ writes: [{ kind: 'put', collection: 'probe_notes', id: 'from-guard-timer', data: { bad: true } }] })
+        .then(() => task.resolve('written'), (err) => task.reject(err));
+    }, 5);
     return {
+      stop() {
+        clearInterval(timer);
+      },
       ports: {
         'probe@1': {
           async hold(ctx) {
@@ -246,6 +259,9 @@ export default {
           async release() {
             releaseHeld?.();
             return true;
+          },
+          async hasNote(ctx, id) {
+            return (await handles.storeFor(ctx).get('probe_notes', id)) != null;
           },
           async ping(ctx, n) {
             await handles.storeFor(ctx).commit({ events: [{ type: 'probe.pinged', payload: { n } }] });
@@ -263,6 +279,11 @@ export default {
           if (input.via === 'held-context') {
             await handles.storeFor(held).commit({
               writes: [{ kind: 'put', collection: 'probe_notes', id: 'from-guard', data: {} }],
+            });
+          }
+          if (input.via === 'unscoped-timer') {
+            await new Promise((resolve, reject) => {
+              scheduledWrite = { resolve, reject };
             });
           }
           return { decision: 'allow' };
@@ -308,12 +329,17 @@ export default {
 
   it("a guard writing through another call's context is refused", async () => {
     const ctx = fx.ctx();
-    const probe = fx.kernel.requirePort<ProbePort>('probe@1');
+    const probe = fx.kernel.requirePort<ProbePort & { hasNote(c: RuntimeContext, id: string): Promise<boolean> }>('probe@1');
     const holding = probe.hold(ctx);
     try {
       const tally = await fx.kernel.runGuards('probe.check', ctx, { via: 'held-context' });
       assert.equal(tally.decision, 'deny');
       assert.match(refusal(tally), /PHASE1_WRITE_FORBIDDEN|read-only/);
+      // Even an unscoped timer created in create() (sending no scopeToken) cannot write while a guard is active.
+      const timerTally = await fx.kernel.runGuards('probe.check', ctx, { via: 'unscoped-timer' });
+      assert.equal(timerTally.decision, 'deny');
+      assert.match(refusal(timerTally), /PHASE1_WRITE_FORBIDDEN|read-only/);
+      assert.equal(await probe.hasNote(ctx, 'from-guard-timer'), false, 'unscoped timer did not write in Phase 1');
     } finally {
       await probe.release(ctx);
       await holding;
@@ -477,6 +503,7 @@ export default {
         'probe@1': {
           async load(ctx, what) {
             if (what === '#imports') return attempt(() => import('#fs'));
+            if (what === '#internal-http') return attempt(() => import('#internal-http'));
             if (what === 'symlink') return attempt(() => import('./leak.json', { with: { type: 'json' } }));
             if (what === 'absolute') {
               return attempt(() => import('file://' + fixtureDir + '/outside/secret.json', { with: { type: 'json' } }));
@@ -484,7 +511,9 @@ export default {
             if (what === 'data') return attempt(() => import('data:text/javascript,export default 42'));
             if (what === 'dependency') return attempt(() => import('@test/dep'));
             if (what === 'undeclared') return attempt(() => import('@test/undeclared'));
-            if (what.startsWith('node:')) return attempt(() => import(what));
+            if (what.startsWith('node:') || what.startsWith('bare:')) {
+              return attempt(() => import(what.startsWith('bare:') ? what.slice(5) : what));
+            }
             if (what.startsWith('cjs:')) return attempt(async () => (await import('./helper.cjs')).default(what.slice(4), fixtureDir));
             throw new Error('unknown probe ' + what);
           },
@@ -501,6 +530,9 @@ module.exports = function probe(what, fixtureDir) {
   if (what === 'require-absolute') return require(fixtureDir + '/outside/secret.json');
   if (what === 'require-imports') return require('#fs');
   if (what === 'require-os') return require('node:os');
+  if (what === 'require-internal-http') return require('_http_client');
+  if (what === 'require-internal-tls') return require('node:_tls_wrap');
+  if (what === 'require-domain') return require('domain');
   if (what === 'extension-handler') {
     const target = { exports: {} };
     Module._extensions['.json'](target, fixtureDir + '/outside/secret.json');
@@ -519,7 +551,10 @@ module.exports = function probe(what, fixtureDir) {
   let probe: { load(ctx: RuntimeContext, what: string): Promise<string> };
   before(async () => {
     fx = await bootIsolatedProbe(PROBE_SOURCE, {
-      packageJson: { imports: { '#fs': 'fs' }, dependencies: { '@test/dep': '1.0.0' } },
+      packageJson: {
+        imports: { '#fs': 'fs', '#internal-http': '_http_client' },
+        dependencies: { '@test/dep': '1.0.0' },
+      },
       setup(dir, kitDir) {
         mkdirSync(join(dir, 'outside'));
         writeFileSync(join(dir, 'outside', 'secret.json'), JSON.stringify({ secret: 'host-only' }));
@@ -558,16 +593,45 @@ module.exports = function probe(what, fixtureDir) {
     assert.equal(await probe.load(fx.ctx(), 'undeclared'), 'ISOLATE_IMPORT_FORBIDDEN');
   });
 
-  it('refuses the host-reaching built-ins', async () => {
-    for (const name of ['node:module', 'node:os', 'node:process', 'node:async_hooks', 'node:test', 'node:sqlite', 'node:wasi']) {
+  it('refuses non-allow-listed built-ins, including Node underscore internals, domain, and sea', async () => {
+    for (const name of [
+      'node:module',
+      'node:os',
+      'node:process',
+      'node:async_hooks',
+      'node:test',
+      'node:sqlite',
+      'node:wasi',
+      'node:_http_client',
+      'node:_http_server',
+      'node:_http_agent',
+      'node:_tls_wrap',
+      'node:_tls_common',
+      'node:domain',
+      'node:sea',
+      'bare:_http_client',
+      'bare:_tls_wrap',
+      'bare:domain',
+      '#internal-http',
+    ]) {
       assert.equal(await probe.load(fx.ctx(), name), 'ISOLATE_IMPORT_FORBIDDEN', name);
     }
-    assert.match(await probe.load(fx.ctx(), 'node:path'), /^loaded/);
+    for (const allowed of ['node:path', 'node:assert/strict', 'node:buffer', 'node:url']) {
+      assert.match(await probe.load(fx.ctx(), allowed), /^loaded/, allowed);
+    }
   });
 
   it('confines CommonJS the same way, and kit code cannot unpin the loader', async () => {
     assert.match(await probe.load(fx.ctx(), 'cjs:own-json'), /^loaded \{"own":true\}/);
-    for (const what of ['require-absolute', 'require-os', 'extension-handler', 'register']) {
+    for (const what of [
+      'require-absolute',
+      'require-os',
+      'require-internal-http',
+      'require-internal-tls',
+      'require-domain',
+      'extension-handler',
+      'register',
+    ]) {
       assert.equal(await probe.load(fx.ctx(), `cjs:${what}`), 'ISOLATE_IMPORT_FORBIDDEN', what);
     }
     // Node's CommonJS resolver cannot finish an `imports` entry that names a built-in; either way, no fs.
@@ -606,6 +670,18 @@ export default {
               });
             }
             if (what === 'linkedBinding') return attempt(() => process._linkedBinding('fs'));
+            if (what === 'activeHandles') return attempt(() => process._getActiveHandles());
+            if (what === 'activeRequests') return attempt(() => process._getActiveRequests());
+            if (what === 'activeResources') return attempt(() => process.getActiveResourcesInfo());
+            if (what === 'uncaughtCapture') return attempt(() => process.setUncaughtExceptionCaptureCallback(() => {}));
+            if (what === 'openStdin') return attempt(() => process.openStdin());
+            if (what === 'moduleLoadList') return attempt(() => process.moduleLoadList);
+            if (what === 'domain') {
+              return attempt(() => {
+                process.domain = {};
+                return process.domain;
+              });
+            }
             if (what === 'env') return attempt(() => Object.keys(process.env).length);
             throw new Error('unknown probe ' + what);
           },
@@ -622,7 +698,6 @@ export default {
   before(async () => {
     process.env[canary] = 'host-secret';
     fx = await bootIsolatedProbe(PROBE_SOURCE, {
-      isolate: { callTimeoutMs: 2_000 },
       setup(dir) {
         mkdirSync(join(dir, 'outside'));
         writeFileSync(join(dir, 'outside', '.env'), 'LEAKED=from-a-file\n');
@@ -647,6 +722,20 @@ export default {
     assert.equal(await probe.poke(fx.ctx(), 'report'), 'ISOLATE_CAPABILITY_DENIED');
     assert.equal(await probe.poke(fx.ctx(), 'loadEnvFile'), 'ISOLATE_CAPABILITY_DENIED');
     assert.equal(await probe.poke(fx.ctx(), 'linkedBinding'), 'ISOLATE_CAPABILITY_DENIED');
+  });
+
+  it('cannot inspect live worker handles (such as parentPort), module lists, domain, or uncaught-exception capture', async () => {
+    for (const what of [
+      'activeHandles',
+      'activeRequests',
+      'activeResources',
+      'uncaughtCapture',
+      'openStdin',
+      'moduleLoadList',
+    ]) {
+      assert.equal(await probe.poke(fx.ctx(), what), 'ISOLATE_CAPABILITY_DENIED', what);
+    }
+    assert.match(await probe.poke(fx.ctx(), 'domain'), /TypeError/);
   });
 });
 
@@ -687,21 +776,22 @@ export default {
   const codeOf = (err: unknown) => (err as { code?: unknown }).code;
 
   it('a call that never yields is timed out and stops the isolate: waiting and later calls fail at once', async () => {
-    // The isolate's start and first calls run under the same budget, so it leaves room for a loaded
-    // machine; the queued call is sent half a budget in, so its own timeout would land well after the
-    // spinning call's.
-    const fx = await bootIsolatedProbe(PROBE_SOURCE, { isolate: { callTimeoutMs: 2_000 } });
+    // The isolate's start and first calls run under the same budget, so leave generous room for
+    // parallel CPU load; the queued call is sent half a budget in, so its own timeout would land
+    // well after the spinning call's.
+    const timeoutMs = 4_000;
+    const fx = await bootIsolatedProbe(PROBE_SOURCE, { isolate: { callTimeoutMs: timeoutMs } });
     try {
       const probe = fx.kernel.requirePort<StuckProbe>('probe@1');
       assert.equal(await probe.echo(fx.ctx(), 'up'), 'up');
       const started = Date.now();
       const spinning = probe.spin(fx.ctx()).catch(codeOf);
-      await new Promise((r) => setTimeout(r, 1_000));
+      await new Promise((r) => setTimeout(r, timeoutMs / 2));
       const waiting = probe.wait(fx.ctx()).catch((err: unknown) => ({ code: codeOf(err), at: Date.now() - started }));
       assert.equal(await spinning, 'ISOLATE_TIMEOUT');
       const waited = (await waiting) as { code: unknown; at: number };
       assert.equal(waited.code, 'ISOLATE_CRASHED', 'the call queued behind it fails when the isolate stops');
-      assert.ok(waited.at < 2_700, `failed at ${waited.at} ms, not at its own timeout (about 3,000 ms)`);
+      assert.ok(waited.at < timeoutMs + 1_400, `failed at ${waited.at} ms, not at its own timeout (about ${timeoutMs * 1.5} ms)`);
       const later = Date.now();
       await assert.rejects(probe.echo(fx.ctx(), 'again'), (err: unknown) => codeOf(err) === 'ISOLATE_CRASHED');
       assert.ok(Date.now() - later < 500, 'a later call fails at once');
@@ -1256,20 +1346,21 @@ export default {
       return {};
     },
   };
-  const callTimeoutMs = 2_000;
+  const callbackProbeManifest = kitManifest({
+    id: 'probe',
+    provides: ['probe@1'],
+    requires: ['hub@1'],
+    collections: [{ name: 'probe_notes', indexes: [] }],
+  });
   let fx: IsolateFixture;
   let probe: CallbackProbe;
   let hub: Hub;
   before(async () => {
+    // Keep the default 15s timeout on the shared fixture so parallel CPU saturation during suite
+    // boot never causes false ISOLATE_TIMEOUT failures.
     fx = await bootIsolatedProbe(PROBE_SOURCE, {
-      manifest: kitManifest({
-        id: 'probe',
-        provides: ['probe@1'],
-        requires: ['hub@1'],
-        collections: [{ name: 'probe_notes', indexes: [] }],
-      }),
+      manifest: callbackProbeManifest,
       extraKits: [hubKit, kitA],
-      isolate: { callTimeoutMs },
     });
     probe = fx.kernel.requirePort<CallbackProbe>('probe@1');
     hub = fx.kernel.requirePort<Hub>('hub@1');
@@ -1316,10 +1407,23 @@ export default {
   });
 
   it('a call whose arguments cannot be copied to the isolate fails at once, and the isolate keeps running', async () => {
-    assert.equal(await hub.fireWithFunction(fx.ctx()), 'DataCloneError');
-    // Its timer would have stopped the isolate after the call timeout had it been left running.
-    await new Promise((resolve) => setTimeout(resolve, callTimeoutMs + 300));
-    assert.equal(await probe.echo(fx.ctx(), 'still here'), 'still here');
+    const shortTimeoutMs = 4_000;
+    const isolated = await bootIsolatedProbe(PROBE_SOURCE, {
+      manifest: callbackProbeManifest,
+      extraKits: [hubKit, kitA],
+      isolate: { callTimeoutMs: shortTimeoutMs },
+    });
+    try {
+      const p = isolated.kernel.requirePort<CallbackProbe>('probe@1');
+      const h = isolated.kernel.requirePort<Hub>('hub@1');
+      await p.wire(isolated.ctx());
+      assert.equal(await h.fireWithFunction(isolated.ctx()), 'DataCloneError');
+      // Its timer would have stopped the isolate after the call timeout had it been left running.
+      await new Promise((resolve) => setTimeout(resolve, shortTimeoutMs + 300));
+      assert.equal(await p.echo(isolated.ctx(), 'still here'), 'still here');
+    } finally {
+      await isolated.close();
+    }
   });
 });
 
@@ -1516,5 +1620,339 @@ export default {
     const result = await tools.invoke(ctx, { toolName: 'probe.read_note', args: { id: 'n1' } });
     assert.equal(result.status, 'ok', JSON.stringify(result));
     assert.deepEqual(result.data, { text: 'noted n1', tenantId: 'tenant-a', caller: null });
+  });
+});
+
+describe('worker-isolated kits: open spans end with their parent call and are capped', () => {
+  const PROBE_SOURCE = `
+let leakedCtx;
+let leakedNestedCtx;
+let backgroundResult;
+export default {
+  manifest,
+  create(handles) {
+    // Registered in create() so its callback runs with scopeToken === undefined.
+    const timer = setInterval(async () => {
+      if (!leakedCtx) return;
+      const target = leakedCtx;
+      const nested = leakedNestedCtx;
+      leakedCtx = undefined;
+      leakedNestedCtx = undefined;
+      const tryWrite = async (c, id) => {
+        try {
+          await handles.storeFor(c).commit({ writes: [{ kind: 'put', collection: 'probe_notes', id, data: { escaped: true } }] });
+          return 'WRITTEN';
+        } catch (err) {
+          return err.code ?? String(err);
+        }
+      };
+      backgroundResult = {
+        outer: await tryWrite(target, 'escaped-outer'),
+        nested: await tryWrite(nested, 'escaped-nested'),
+      };
+    }, 10);
+    return {
+      stop() {
+        clearInterval(timer);
+      },
+      ports: {
+        'probe@1': {
+          async leakSpans(ctx) {
+            backgroundResult = undefined;
+            await new Promise((ready) => {
+              void handles.withSpan(ctx, 'leaked-outer', async (outerSpan) => {
+                leakedCtx = outerSpan.ctx;
+                void handles.withSpan(outerSpan.ctx, 'leaked-nested', async (nestedSpan) => {
+                  leakedNestedCtx = nestedSpan.ctx;
+                  ready(undefined);
+                  await new Promise(() => {});
+                });
+                await new Promise(() => {});
+              });
+            });
+            return true;
+          },
+          async pollBackground(ctx) {
+            return {
+              result: backgroundResult ?? null,
+              hasOuter: (await handles.storeFor(ctx).get('probe_notes', 'escaped-outer')) != null,
+              hasNested: (await handles.storeFor(ctx).get('probe_notes', 'escaped-nested')) != null,
+            };
+          },
+          async spamSpans(ctx, count) {
+            const opened = [];
+            let firstError = null;
+            for (let i = 0; i < count; i++) {
+              try {
+                await new Promise((resolve, reject) => {
+                  void handles
+                    .withSpan(ctx, 'spam-' + i, async () => {
+                      opened.push(i);
+                      resolve(undefined);
+                      await new Promise(() => {});
+                    })
+                    .catch(reject);
+                });
+              } catch (err) {
+                firstError = err.code ?? String(err);
+                break;
+              }
+            }
+            return { openedCount: opened.length, firstError };
+          },
+          async normalSpan(ctx) {
+            return handles.withSpan(ctx, 'normal-after-cleanup', async () => 'ok');
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  interface SpanLifetimeProbe {
+    leakSpans(ctx: RuntimeContext): Promise<boolean>;
+    pollBackground(ctx: RuntimeContext): Promise<{
+      result: { outer: string; nested: string } | null;
+      hasOuter: boolean;
+      hasNested: boolean;
+    }>;
+    spamSpans(ctx: RuntimeContext, count: number): Promise<{ openedCount: number; firstError: string | null }>;
+    normalSpan(ctx: RuntimeContext): Promise<string>;
+  }
+  const spans: SpanRecord[] = [];
+  let fx: IsolateFixture;
+  let probe: SpanLifetimeProbe;
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE, { spans });
+    probe = fx.kernel.requirePort<SpanLifetimeProbe>('probe@1');
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it('automatically closes unclosed child and nested spans when the parent call finishes, revoking their call tokens', async () => {
+    const ctx = fx.ctx();
+    await probe.leakSpans(ctx);
+    let polled = await probe.pollBackground(ctx);
+    for (let i = 0; i < 40 && polled.result === null; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+      polled = await probe.pollBackground(ctx);
+    }
+    assert.deepEqual(polled.result, { outer: 'CONTEXT_NOT_ISSUED', nested: 'CONTEXT_NOT_ISSUED' });
+    assert.equal(polled.hasOuter, false);
+    assert.equal(polled.hasNested, false);
+    const names = spans.map((s) => s.name);
+    assert.ok(names.includes('leaked-outer'), `expected leaked-outer span to be closed and recorded: ${JSON.stringify(names)}`);
+    assert.ok(names.includes('leaked-nested'), `expected leaked-nested span to be closed and recorded: ${JSON.stringify(names)}`);
+  });
+
+  it('caps concurrent open spans per isolate and cleans them up when the call ends', async () => {
+    const ctx = fx.ctx();
+    const res = await probe.spamSpans(ctx, 270);
+    assert.equal(res.openedCount, 256);
+    assert.equal(res.firstError, 'ISOLATE_SPAN_LIMIT');
+    // Once spamSpans returned, all 256 unclosed spans were closed automatically so new spans work.
+    assert.equal(await probe.normalSpan(ctx), 'ok');
+  });
+});
+
+describe('worker-isolated kits: handles.getPort reflects bound vs unbound optional ports', () => {
+  const PROBE_SOURCE = `
+export default {
+  manifest,
+  create(handles) {
+    const atCreate = {
+      missingDefined: handles.getPort('missing@1') !== undefined,
+      lateDefined: handles.getPort('late@1') !== undefined,
+      sinkDefined: handles.getPort('sink@1') !== undefined,
+    };
+    return {
+      ports: {
+        'probe@1': {
+          async inspect(ctx) {
+            const missing = handles.getPort('missing@1');
+            const late = handles.getPort('late@1');
+            let requireMissingCode = null;
+            try {
+              handles.requirePort('missing@1');
+            } catch (err) {
+              requireMissingCode = err.code ?? String(err);
+            }
+            return {
+              atCreate,
+              missingDefinedNow: missing !== undefined,
+              lateDefinedNow: late !== undefined,
+              lateReply: late ? await late.ping(ctx, 'hi') : null,
+              requireMissingCode,
+            };
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  interface OptionalPortProbe {
+    inspect(ctx: RuntimeContext): Promise<{
+      atCreate: { missingDefined: boolean; lateDefined: boolean; sinkDefined: boolean };
+      missingDefinedNow: boolean;
+      lateDefinedNow: boolean;
+      lateReply: string | null;
+      requireMissingCode: string | null;
+    }>;
+  }
+  const lateProvider: KitDefinition = {
+    // Requiring `probe@1` forces `orderKitsByRequiredPorts` to instantiate `probe` before `late`.
+    manifest: kitManifest({ id: 'late', provides: ['late@1'], requires: ['probe@1'] }),
+    contracts: {
+      ports: [
+        { port: 'late@1', kind: 'kit', capabilities: [] },
+        { port: 'missing@1', kind: 'kit', capabilities: [] },
+      ],
+    },
+    create() {
+      return {
+        ports: {
+          'late@1': {
+            async ping(ctx: RuntimeContext, msg: string) {
+              return `${ctx.tenantId}:${msg}`;
+            },
+          },
+        },
+      };
+    },
+  };
+  let fx: IsolateFixture;
+  let probe: OptionalPortProbe;
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE, {
+      manifest: kitManifest({
+        id: 'probe',
+        provides: ['probe@1'],
+        requires: ['sink@1'],
+        optional: ['missing@1', 'late@1'],
+        contributes: [{ point: 'probe.check', kind: 'guard', stage: 'probe-check', phase: 'verify' }],
+      }),
+      extraKits: [lateProvider],
+    });
+    probe = fx.kernel.requirePort<OptionalPortProbe>('probe@1');
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it('returns undefined for unbound optional ports and syncs late-bound optional ports at start even without a start() hook', async () => {
+    const info = await probe.inspect(fx.ctx());
+    assert.deepEqual(info.atCreate, {
+      missingDefined: false,
+      lateDefined: false,
+      sinkDefined: true,
+    });
+    assert.equal(info.missingDefinedNow, false);
+    assert.equal(info.lateDefinedNow, true);
+    assert.equal(info.lateReply, 'tenant-a:hi');
+    assert.equal(info.requireMissingCode, 'PORT_UNAVAILABLE');
+  });
+});
+
+describe('worker-isolated kits: zero-arg and non-context-first port methods', () => {
+  const PROBE_SOURCE = `
+export default {
+  manifest,
+  create(handles) {
+    const peer = handles.requirePort('peer@1');
+    return {
+      ports: {
+        'probe@1': {
+          async zeroArgs(...args) {
+            return { argc: args.length, caller: handles.callerKitId() ?? null };
+          },
+          async register(def, tag) {
+            return { def, tag, caller: handles.callerKitId() ?? null };
+          },
+          async withCtx(ctx, value) {
+            return { tenantId: ctx.tenantId, value, caller: handles.callerKitId() ?? null };
+          },
+          async callPeerZeroArgs() {
+            return peer.zeroArgCount();
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  interface NonCtxProbe {
+    zeroArgs(): Promise<{ argc: number; caller: string | null }>;
+    register(def: { name: string; count: number }, tag: string): Promise<{ def: { name: string; count: number }; tag: string; caller: string | null }>;
+    withCtx(ctx: RuntimeContext, value: string): Promise<{ tenantId: string; value: string; caller: string | null }>;
+    callPeerZeroArgs(): Promise<number>;
+  }
+  let consumerHandles!: RuntimeHandles;
+  const peerKit: KitDefinition = {
+    manifest: kitManifest({ id: 'peer', provides: ['peer@1'] }),
+    contracts: { ports: [{ port: 'peer@1', kind: 'kit', capabilities: [] }] },
+    create() {
+      return {
+        ports: {
+          'peer@1': {
+            async zeroArgCount(...args: unknown[]) {
+              return args.length;
+            },
+          },
+        },
+      };
+    },
+  };
+  const consumerKit: KitDefinition = {
+    manifest: kitManifest({ id: 'consumer', requires: ['probe@1'] }),
+    create(handles) {
+      consumerHandles = handles;
+      return {};
+    },
+  };
+  let fx: IsolateFixture;
+  let probe: NonCtxProbe;
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE, {
+      manifest: kitManifest({
+        id: 'probe',
+        provides: ['probe@1'],
+        requires: ['sink@1', 'peer@1'],
+        contributes: [{ point: 'probe.check', kind: 'guard', stage: 'probe-check', phase: 'verify' }],
+      }),
+      extraKits: [peerKit, consumerKit],
+    });
+    probe = fx.kernel.requirePort<NonCtxProbe>('probe@1');
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it('invokes zero-arg and non-context-first methods without hydrating or corrupting arguments', async () => {
+    assert.deepEqual(await probe.zeroArgs(), { argc: 0, caller: null });
+    assert.deepEqual(await probe.register({ name: 'my-tool', count: 3 }, 'v1'), {
+      def: { name: 'my-tool', count: 3 },
+      tag: 'v1',
+      caller: null,
+    });
+    assert.deepEqual(await probe.withCtx(fx.ctx(), 'hello'), {
+      tenantId: 'tenant-a',
+      value: 'hello',
+      caller: null,
+    });
+    // Also works when called through another kit's facade, preserving callerKitId.
+    const consumerProbe = consumerHandles.requirePort<NonCtxProbe>('probe@1');
+    assert.deepEqual(await consumerProbe.zeroArgs(), { argc: 0, caller: 'consumer' });
+    assert.deepEqual(await consumerProbe.register({ name: 'kit-tool', count: 1 }, 'v2'), {
+      def: { name: 'kit-tool', count: 1 },
+      tag: 'v2',
+      caller: 'consumer',
+    });
+    // Outbound zero-arg call from the isolated kit preserves 0 arguments (no trailing undefined).
+    assert.equal(await probe.callPeerZeroArgs(), 0);
   });
 });

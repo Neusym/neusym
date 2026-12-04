@@ -1293,7 +1293,7 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
     await assert.rejects(harness.kernel.boot(), { code: 'KERNEL_STOPPED' });
   });
 
-  it('a boot that fails part-way stops the kits it started, the failing one included, newest first', async () => {
+  it('a boot that fails part-way stops every instantiated kit (started or created-only), newest first', async () => {
     const lifecycle: string[] = [];
     const lifecycleKit = (id: string, failStart = false): KitDefinition => ({
       manifest: testManifest({ id }),
@@ -1308,17 +1308,38 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
       }),
     });
     await assert.rejects(
-      bootTestUnit([lifecycleKit('first'), lifecycleKit('second'), lifecycleKit('broken', true), lifecycleKit('never')]),
+      bootTestUnit([lifecycleKit('first'), lifecycleKit('second'), lifecycleKit('broken', true), lifecycleKit('unstarted')]),
       /broken could not start/
     );
     assert.deepEqual(lifecycle, [
       'start:first',
       'start:second',
       'start:broken',
+      'stop:unstarted',
       'stop:broken',
       'stop:second',
       'stop:first',
     ]);
+  });
+
+  it('a boot that fails during kit creation stops every already-created kit, newest first', async () => {
+    const stopped: string[] = [];
+    const createdKit = (id: string): KitDefinition => ({
+      manifest: testManifest({ id }),
+      create: () => ({
+        stop() {
+          stopped.push(id);
+        },
+      }),
+    });
+    const failingCreateKit: KitDefinition = {
+      manifest: testManifest({ id: 'boom-create' }),
+      create() {
+        throw new Error('boom in create');
+      },
+    };
+    await assert.rejects(bootTestUnit([createdKit('alpha'), createdKit('beta'), failingCreateKit]), /boom in create/);
+    assert.deepEqual(stopped, ['beta', 'alpha']);
   });
 
   it('a kernel whose boot failed never boots again, and stop() leaves its rolled-back kits alone', async () => {

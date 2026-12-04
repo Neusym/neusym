@@ -16,6 +16,7 @@ import {
   type VerifyChainOptions,
 } from '@neusym/contract-audit';
 import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsKitPort } from '@neusym/contract-blobs';
+import { JOBS_CONTRACT, JOBS_PORT, type JobToken, type JobsPort } from '@neusym/contract-jobs';
 import { NOTIFIER_CONTRACT, NOTIFIER_PORT, type NotifierKitPort } from '@neusym/contract-notifier';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import type { KitDefinition, KitManifest, RuntimeContext, StoredEvent } from '@neusym/sdk';
@@ -35,11 +36,15 @@ import {
 } from './chain.js';
 
 export const AUDIT_LEDGER_KIT: KitManifest = kitJson as KitManifest;
+const WITNESS_JOB_KIND = 'audit-ledger/witness' as const;
+interface WitnessJobPayload {
+  readonly seq: number;
+}
 
 export const auditLedgerKit: KitDefinition = {
   manifest: AUDIT_LEDGER_KIT,
   contracts: {
-    ports: [AUDIT_CONTRACT, BLOBS_CONTRACT, NOTIFIER_CONTRACT, SECRETS_CONTRACT],
+    ports: [AUDIT_CONTRACT, BLOBS_CONTRACT, JOBS_CONTRACT, NOTIFIER_CONTRACT, SECRETS_CONTRACT],
     events: AUDIT_EVENTS,
   },
   create(handles, config) {
@@ -47,6 +52,7 @@ export const auditLedgerKit: KitDefinition = {
     const chainKeyTarget = config.chainKeyTarget as string | undefined;
     const witnessEveryNEntries = Math.max(0, Math.floor((config.witnessEveryNEntries as number | undefined) ?? 0));
     const witnessRetentionDays = Math.max(0, Math.floor((config.witnessRetentionDays as number | undefined) ?? 0));
+    let jobsDeferral: { readonly port: JobsPort; readonly token: JobToken } | undefined;
 
     /**
      * review #95: the key the chain is computed under, leased from secrets@1 (never stored with the
@@ -370,7 +376,13 @@ export const auditLedgerKit: KitDefinition = {
         // Appending a reported failure never witnesses again, so a chain that keeps failing to
         // witness cannot feed itself an endless run of failure events.
         if (witnessEveryNEntries > 0 && seq % witnessEveryNEntries === 0 && ev.type !== EVENT_AUDIT_WITNESS_FAILED) {
-          await witnessOrReport(ctx, seq);
+          if (jobsDeferral !== undefined) {
+            // Defer full-chain verification and external witness I/O off the blocking '*' bus
+            // handler; keying by 'witness' coalesces bursts into a single pending witness job.
+            await jobsDeferral.port.defer(ctx, jobsDeferral.token, { key: 'witness', payload: { seq } });
+          } else {
+            await witnessOrReport(ctx, seq);
+          }
         }
         return;
       }
@@ -384,6 +396,22 @@ export const auditLedgerKit: KitDefinition = {
       },
       events: {
         '*': appendEvent,
+      },
+      start() {
+        const jobs = handles.getPort<JobsPort>(JOBS_PORT);
+        if (jobs) {
+          const token = jobs.registerRunner<WitnessJobPayload>(WITNESS_JOB_KIND, async (ctx, job) => {
+            const head = await auditPort.getHead!(ctx);
+            await witnessOrReport(ctx, head?.seq ?? job.payload.seq);
+          });
+          jobsDeferral = { port: jobs, token };
+        }
+      },
+      stop() {
+        if (jobsDeferral) {
+          jobsDeferral.port.release(jobsDeferral.token);
+          jobsDeferral = undefined;
+        }
       },
     };
   },

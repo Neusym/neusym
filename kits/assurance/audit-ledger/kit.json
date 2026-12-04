@@ -11,7 +11,8 @@
   "optional": [
     "blobs@1",
     "notifier@1",
-    "secrets@1"
+    "secrets@1",
+    "jobs@1"
   ],
   "owns": [
     "audit_entry"
