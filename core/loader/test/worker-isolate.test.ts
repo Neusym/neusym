@@ -230,12 +230,25 @@ describe('worker-isolated kits: calls back to the host keep the frame of the cal
   const PROBE_SOURCE = `
 let held;
 let releaseHeld;
+let scheduledWrite;
 const depths = [];
 export default {
   manifest,
   create(handles) {
     const sink = handles.requirePort('sink@1');
+    // Registered outside any host call so its callback runs with no callScope (scopeToken === undefined).
+    const timer = setInterval(() => {
+      const task = scheduledWrite;
+      if (!task) return;
+      scheduledWrite = undefined;
+      handles.storeFor(held)
+        .commit({ writes: [{ kind: 'put', collection: 'probe_notes', id: 'from-guard-timer', data: { bad: true } }] })
+        .then(() => task.resolve('written'), (err) => task.reject(err));
+    }, 5);
     return {
+      stop() {
+        clearInterval(timer);
+      },
       ports: {
         'probe@1': {
           async hold(ctx) {
@@ -246,6 +259,9 @@ export default {
           async release() {
             releaseHeld?.();
             return true;
+          },
+          async hasNote(ctx, id) {
+            return (await handles.storeFor(ctx).get('probe_notes', id)) != null;
           },
           async ping(ctx, n) {
             await handles.storeFor(ctx).commit({ events: [{ type: 'probe.pinged', payload: { n } }] });
@@ -263,6 +279,11 @@ export default {
           if (input.via === 'held-context') {
             await handles.storeFor(held).commit({
               writes: [{ kind: 'put', collection: 'probe_notes', id: 'from-guard', data: {} }],
+            });
+          }
+          if (input.via === 'unscoped-timer') {
+            await new Promise((resolve, reject) => {
+              scheduledWrite = { resolve, reject };
             });
           }
           return { decision: 'allow' };
@@ -308,12 +329,17 @@ export default {
 
   it("a guard writing through another call's context is refused", async () => {
     const ctx = fx.ctx();
-    const probe = fx.kernel.requirePort<ProbePort>('probe@1');
+    const probe = fx.kernel.requirePort<ProbePort & { hasNote(c: RuntimeContext, id: string): Promise<boolean> }>('probe@1');
     const holding = probe.hold(ctx);
     try {
       const tally = await fx.kernel.runGuards('probe.check', ctx, { via: 'held-context' });
       assert.equal(tally.decision, 'deny');
       assert.match(refusal(tally), /PHASE1_WRITE_FORBIDDEN|read-only/);
+      // Even an unscoped timer created in create() (sending no scopeToken) cannot write while a guard is active.
+      const timerTally = await fx.kernel.runGuards('probe.check', ctx, { via: 'unscoped-timer' });
+      assert.equal(timerTally.decision, 'deny');
+      assert.match(refusal(timerTally), /PHASE1_WRITE_FORBIDDEN|read-only/);
+      assert.equal(await probe.hasNote(ctx, 'from-guard-timer'), false, 'unscoped timer did not write in Phase 1');
     } finally {
       await probe.release(ctx);
       await holding;
@@ -644,6 +670,18 @@ export default {
               });
             }
             if (what === 'linkedBinding') return attempt(() => process._linkedBinding('fs'));
+            if (what === 'activeHandles') return attempt(() => process._getActiveHandles());
+            if (what === 'activeRequests') return attempt(() => process._getActiveRequests());
+            if (what === 'activeResources') return attempt(() => process.getActiveResourcesInfo());
+            if (what === 'uncaughtCapture') return attempt(() => process.setUncaughtExceptionCaptureCallback(() => {}));
+            if (what === 'openStdin') return attempt(() => process.openStdin());
+            if (what === 'moduleLoadList') return attempt(() => process.moduleLoadList);
+            if (what === 'domain') {
+              return attempt(() => {
+                process.domain = {};
+                return process.domain;
+              });
+            }
             if (what === 'env') return attempt(() => Object.keys(process.env).length);
             throw new Error('unknown probe ' + what);
           },
@@ -685,6 +723,20 @@ export default {
     assert.equal(await probe.poke(fx.ctx(), 'report'), 'ISOLATE_CAPABILITY_DENIED');
     assert.equal(await probe.poke(fx.ctx(), 'loadEnvFile'), 'ISOLATE_CAPABILITY_DENIED');
     assert.equal(await probe.poke(fx.ctx(), 'linkedBinding'), 'ISOLATE_CAPABILITY_DENIED');
+  });
+
+  it('cannot inspect live worker handles (such as parentPort), module lists, domain, or uncaught-exception capture', async () => {
+    for (const what of [
+      'activeHandles',
+      'activeRequests',
+      'activeResources',
+      'uncaughtCapture',
+      'openStdin',
+      'moduleLoadList',
+    ]) {
+      assert.equal(await probe.poke(fx.ctx(), what), 'ISOLATE_CAPABILITY_DENIED', what);
+    }
+    assert.match(await probe.poke(fx.ctx(), 'domain'), /TypeError/);
   });
 });
 

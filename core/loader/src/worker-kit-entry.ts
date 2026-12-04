@@ -192,8 +192,9 @@ for (const capName of ['fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest']) {
 }
 // The isolate may not signal or stop the host process (`kill` takes any pid; `abort` ends the whole
 // process), load native code or internal bindings, read a file into its environment (`loadEnvFile`),
-// or read the process's real environment and command line (`report`, which an empty `process.env`
-// does not cover).
+// inspect live worker handles (such as `parentPort` via `_getActiveHandles`), intercept uncaught
+// exceptions, or read the process's real environment and command line (`report`, which an empty
+// `process.env` does not cover).
 for (const key of [
   'dlopen',
   'binding',
@@ -209,10 +210,24 @@ for (const key of [
   '_debugEnd',
   '_startProfilerIdleNotifier',
   '_stopProfilerIdleNotifier',
+  '_getActiveHandles',
+  '_getActiveRequests',
+  'getActiveResourcesInfo',
+  'setUncaughtExceptionCaptureCallback',
+  'hasUncaughtExceptionCaptureCallback',
+  'openStdin',
+  '_rawDebug',
 ]) {
   if (key in process) pin(process, key, denyCapability(`process.${key}`));
 }
-Object.defineProperty(process, 'report', { get: denyCapability('process.report'), configurable: false, enumerable: true });
+for (const key of ['report', 'moduleLoadList']) {
+  if (key in process) {
+    Object.defineProperty(process, key, { get: denyCapability(`process.${key}`), configurable: false, enumerable: true });
+  }
+}
+// Node's PromiseRejectCallback reads `process.domain` internally, so pin it to `null` (immutable)
+// rather than a throwing getter; `node:domain` itself is already excluded from the built-in allowlist.
+if ('domain' in process) pin(process, 'domain', null);
 // Kit code may not end its thread either (`exit` with code 0 would look like a clean stop). The thread's
 // own fatal-error path still may: an uncaught error ends the worker, which the host sees as a crash.
 let failingFatally = false;
