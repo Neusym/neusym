@@ -759,13 +759,21 @@ export function createWorkerIsolatedKitDefinition(
         for (const [portSpec, methodNames] of Object.entries(shape.portMethods)) {
           const facade: Record<string, unknown> = {};
           for (const methodName of methodNames) {
-            facade[methodName] = (ctx: RuntimeContext, ...args: unknown[]) => {
+            facade[methodName] = (...args: unknown[]) => {
               // The kit calling, read now: the kernel's facade runs this method inside its frame for
               // the call, and the worker cannot read that frame. Nothing the isolate sends sets it.
               const callerKitId = handles.callerKitId();
+              const callerField = callerKitId !== undefined ? { callerKitId } : {};
+              const [first, ...rest] = args;
+              if (args.length > 0 && isRuntimeContext(first)) {
+                return callWorker(
+                  { kind: 'port', port: portSpec, member: methodName, args: rest, ...callerField },
+                  { ctx: first }
+                );
+              }
               return callWorker(
-                { kind: 'port', port: portSpec, member: methodName, args, ...(callerKitId !== undefined ? { callerKitId } : {}) },
-                { ctx }
+                { kind: 'port', port: portSpec, member: methodName, args, ...callerField },
+                {}
               );
             };
           }

@@ -462,23 +462,24 @@ function createPortProxy(portSpec: string): unknown {
   return new Proxy(Object.create(null) as Record<string, unknown>, {
     get(_target, prop) {
       if (typeof prop !== 'string' || prop === 'then') return undefined;
-      return async (firstArg: unknown, ...restArgs: unknown[]) => {
+      return async (...allArgs: unknown[]) => {
         // A first argument that claims to be an issued context must be one; anything else is passed
         // on as it is (the host's port facade still refuses a made-up context).
-        if (firstArg !== null && typeof firstArg === 'object' && ISSUED in firstArg) {
+        const firstArg = allArgs[0];
+        if (allArgs.length > 0 && firstArg !== null && typeof firstArg === 'object' && ISSUED in firstArg) {
           return callHost('port.call', {
             port: portSpec,
             member: prop,
             ...passedContext(firstArg as unknown as RuntimeContext),
             hasCtxFirst: true,
-            ...withCallbacks(restArgs),
+            ...withCallbacks(allArgs.slice(1)),
           });
         }
         return callHost('port.call', {
           port: portSpec,
           member: prop,
           hasCtxFirst: false,
-          ...withCallbacks([firstArg, ...restArgs]),
+          ...withCallbacks(allArgs),
         });
       };
     },
@@ -688,8 +689,10 @@ async function handleHostCall(msg: Record<string, unknown>, rpcId: number): Prom
       if (typeof fn !== 'function') {
         throw new Error(`Unknown isolated port method "${String(msg.port)}.${String(msg.member)}".`);
       }
-      const ctx = hydrateWorkerContext(msg.ctxMeta as SerializedCtxMeta);
-      const call = () => fn.call(portImpl, ctx, ...(msg.args as unknown[]));
+      const args = msg.args as unknown[];
+      const ctxMeta = msg.ctxMeta as SerializedCtxMeta | undefined;
+      const call = () =>
+        ctxMeta !== undefined ? fn.call(portImpl, hydrateWorkerContext(ctxMeta), ...args) : fn.call(portImpl, ...args);
       // The host sends the caller only when the kernel named one (a kit's facade); a host's own call
       // to the port carries none, and the kit reads `undefined`.
       result = await (typeof msg.callerKitId === 'string' ? portCaller.run(msg.callerKitId, call) : portCaller.exit(call));
