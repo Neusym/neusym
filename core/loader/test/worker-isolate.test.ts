@@ -1608,3 +1608,137 @@ export default {
     assert.deepEqual(result.data, { text: 'noted n1', tenantId: 'tenant-a', caller: null });
   });
 });
+
+describe('worker-isolated kits: open spans end with their parent call and are capped', () => {
+  const PROBE_SOURCE = `
+let leakedCtx;
+let leakedNestedCtx;
+let backgroundResult;
+export default {
+  manifest,
+  create(handles) {
+    // Registered in create() so its callback runs with scopeToken === undefined.
+    const timer = setInterval(async () => {
+      if (!leakedCtx) return;
+      const target = leakedCtx;
+      const nested = leakedNestedCtx;
+      leakedCtx = undefined;
+      leakedNestedCtx = undefined;
+      const tryWrite = async (c, id) => {
+        try {
+          await handles.storeFor(c).commit({ writes: [{ kind: 'put', collection: 'probe_notes', id, data: { escaped: true } }] });
+          return 'WRITTEN';
+        } catch (err) {
+          return err.code ?? String(err);
+        }
+      };
+      backgroundResult = {
+        outer: await tryWrite(target, 'escaped-outer'),
+        nested: await tryWrite(nested, 'escaped-nested'),
+      };
+    }, 10);
+    return {
+      stop() {
+        clearInterval(timer);
+      },
+      ports: {
+        'probe@1': {
+          async leakSpans(ctx) {
+            backgroundResult = undefined;
+            await new Promise((ready) => {
+              void handles.withSpan(ctx, 'leaked-outer', async (outerSpan) => {
+                leakedCtx = outerSpan.ctx;
+                void handles.withSpan(outerSpan.ctx, 'leaked-nested', async (nestedSpan) => {
+                  leakedNestedCtx = nestedSpan.ctx;
+                  ready(undefined);
+                  await new Promise(() => {});
+                });
+                await new Promise(() => {});
+              });
+            });
+            return true;
+          },
+          async pollBackground(ctx) {
+            return {
+              result: backgroundResult ?? null,
+              hasOuter: (await handles.storeFor(ctx).get('probe_notes', 'escaped-outer')) != null,
+              hasNested: (await handles.storeFor(ctx).get('probe_notes', 'escaped-nested')) != null,
+            };
+          },
+          async spamSpans(ctx, count) {
+            const opened = [];
+            let firstError = null;
+            for (let i = 0; i < count; i++) {
+              try {
+                await new Promise((resolve, reject) => {
+                  void handles
+                    .withSpan(ctx, 'spam-' + i, async () => {
+                      opened.push(i);
+                      resolve(undefined);
+                      await new Promise(() => {});
+                    })
+                    .catch(reject);
+                });
+              } catch (err) {
+                firstError = err.code ?? String(err);
+                break;
+              }
+            }
+            return { openedCount: opened.length, firstError };
+          },
+          async normalSpan(ctx) {
+            return handles.withSpan(ctx, 'normal-after-cleanup', async () => 'ok');
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  interface SpanLifetimeProbe {
+    leakSpans(ctx: RuntimeContext): Promise<boolean>;
+    pollBackground(ctx: RuntimeContext): Promise<{
+      result: { outer: string; nested: string } | null;
+      hasOuter: boolean;
+      hasNested: boolean;
+    }>;
+    spamSpans(ctx: RuntimeContext, count: number): Promise<{ openedCount: number; firstError: string | null }>;
+    normalSpan(ctx: RuntimeContext): Promise<string>;
+  }
+  const spans: SpanRecord[] = [];
+  let fx: IsolateFixture;
+  let probe: SpanLifetimeProbe;
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE, { spans });
+    probe = fx.kernel.requirePort<SpanLifetimeProbe>('probe@1');
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it('automatically closes unclosed child and nested spans when the parent call finishes, revoking their call tokens', async () => {
+    const ctx = fx.ctx();
+    await probe.leakSpans(ctx);
+    let polled = await probe.pollBackground(ctx);
+    for (let i = 0; i < 40 && polled.result === null; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+      polled = await probe.pollBackground(ctx);
+    }
+    assert.deepEqual(polled.result, { outer: 'CONTEXT_NOT_ISSUED', nested: 'CONTEXT_NOT_ISSUED' });
+    assert.equal(polled.hasOuter, false);
+    assert.equal(polled.hasNested, false);
+    const names = spans.map((s) => s.name);
+    assert.ok(names.includes('leaked-outer'), `expected leaked-outer span to be closed and recorded: ${JSON.stringify(names)}`);
+    assert.ok(names.includes('leaked-nested'), `expected leaked-nested span to be closed and recorded: ${JSON.stringify(names)}`);
+  });
+
+  it('caps concurrent open spans per isolate and cleans them up when the call ends', async () => {
+    const ctx = fx.ctx();
+    const res = await probe.spamSpans(ctx, 270);
+    assert.equal(res.openedCount, 256);
+    assert.equal(res.firstError, 'ISOLATE_SPAN_LIMIT');
+    // Once spamSpans returned, all 256 unclosed spans were closed automatically so new spans work.
+    assert.equal(await probe.normalSpan(ctx), 'ok');
+  });
+});
