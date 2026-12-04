@@ -1742,3 +1742,103 @@ export default {
     assert.equal(await probe.normalSpan(ctx), 'ok');
   });
 });
+
+describe('worker-isolated kits: handles.getPort reflects bound vs unbound optional ports', () => {
+  const PROBE_SOURCE = `
+export default {
+  manifest,
+  create(handles) {
+    const atCreate = {
+      missingDefined: handles.getPort('missing@1') !== undefined,
+      lateDefined: handles.getPort('late@1') !== undefined,
+      sinkDefined: handles.getPort('sink@1') !== undefined,
+    };
+    return {
+      ports: {
+        'probe@1': {
+          async inspect(ctx) {
+            const missing = handles.getPort('missing@1');
+            const late = handles.getPort('late@1');
+            let requireMissingCode = null;
+            try {
+              handles.requirePort('missing@1');
+            } catch (err) {
+              requireMissingCode = err.code ?? String(err);
+            }
+            return {
+              atCreate,
+              missingDefinedNow: missing !== undefined,
+              lateDefinedNow: late !== undefined,
+              lateReply: late ? await late.ping(ctx, 'hi') : null,
+              requireMissingCode,
+            };
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  interface OptionalPortProbe {
+    inspect(ctx: RuntimeContext): Promise<{
+      atCreate: { missingDefined: boolean; lateDefined: boolean; sinkDefined: boolean };
+      missingDefinedNow: boolean;
+      lateDefinedNow: boolean;
+      lateReply: string | null;
+      requireMissingCode: string | null;
+    }>;
+  }
+  const lateProvider: KitDefinition = {
+    // Requiring `probe@1` forces `orderKitsByRequiredPorts` to instantiate `probe` before `late`.
+    manifest: kitManifest({ id: 'late', provides: ['late@1'], requires: ['probe@1'] }),
+    contracts: {
+      ports: [
+        { port: 'late@1', kind: 'kit', capabilities: [] },
+        { port: 'missing@1', kind: 'kit', capabilities: [] },
+      ],
+    },
+    create() {
+      return {
+        ports: {
+          'late@1': {
+            async ping(ctx: RuntimeContext, msg: string) {
+              return `${ctx.tenantId}:${msg}`;
+            },
+          },
+        },
+      };
+    },
+  };
+  let fx: IsolateFixture;
+  let probe: OptionalPortProbe;
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE, {
+      manifest: kitManifest({
+        id: 'probe',
+        provides: ['probe@1'],
+        requires: ['sink@1'],
+        optional: ['missing@1', 'late@1'],
+        contributes: [{ point: 'probe.check', kind: 'guard', stage: 'probe-check', phase: 'verify' }],
+      }),
+      extraKits: [lateProvider],
+    });
+    probe = fx.kernel.requirePort<OptionalPortProbe>('probe@1');
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it('returns undefined for unbound optional ports and syncs late-bound optional ports at start even without a start() hook', async () => {
+    const info = await probe.inspect(fx.ctx());
+    assert.deepEqual(info.atCreate, {
+      missingDefined: false,
+      lateDefined: false,
+      sinkDefined: true,
+    });
+    assert.equal(info.missingDefinedNow, false);
+    assert.equal(info.lateDefinedNow, true);
+    assert.equal(info.lateReply, 'tenant-a:hi');
+    assert.equal(info.requireMissingCode, 'PORT_UNAVAILABLE');
+  });
+});
