@@ -432,11 +432,17 @@ export function createWorkerIsolatedKitDefinition(
             if (!frame || frame.ctx === undefined) throw contextNotIssued('Invalid or expired isolate call token.');
             return frame as ActiveCallFrame & { readonly ctx: RuntimeContext };
           };
+          const activeGuardFrame = (): ActiveCallFrame | undefined => {
+            for (const f of activeCalls.values()) {
+              if (f.guard !== undefined) return f;
+            }
+            return undefined;
+          };
           let result: unknown;
 
           if (op.startsWith('store.')) {
             const frame = issuedFrame();
-            result = await withinCallFrames([scope, frame], async () => {
+            result = await withinCallFrames([scope, frame, activeGuardFrame()], async () => {
               if (frame.guardStore) {
                 // Phase 1 guard evaluation: strictly read-only store view!
                 if (op === 'store.commit' || op === 'store.acquireFence') {
@@ -478,15 +484,17 @@ export function createWorkerIsolatedKitDefinition(
             if (msg.hasCtxFirst) {
               const frame = issuedFrame();
               const ctx = narrowedContext(frame.ctx, msg.ctxFields as PassedContextFields | undefined, manifest.id);
-              result = await withinCallFrames([scope, frame], async () => fn.call(targetPort, ctx, ...args));
+              result = await withinCallFrames([scope, frame, activeGuardFrame()], async () => fn.call(targetPort, ctx, ...args));
             } else {
-              result = await withinCallFrames([scope], async () => fn.call(targetPort, ...args));
+              result = await withinCallFrames([scope, activeGuardFrame()], async () => fn.call(targetPort, ...args));
             }
           } else if (op === 'span.open') {
             // `withSpan` runs the kit's work in the worker: the host opens the span and holds it open
             // until the worker closes it, and the span's context is issued to the worker as a call of
             // its own (in the guard phase and delivery depth of the call that opened it).
             const frame = issuedFrame();
+            const spanGuard = scope?.guard ?? frame.guard ?? activeGuardFrame()?.guard;
+            const spanDepth = Math.max(scope?.depth ?? 0, frame.depth);
             const spanParent = narrowedContext(frame.ctx, msg.ctxFields as PassedContextFields | undefined, manifest.id);
             result = await new Promise((resolveOpen, rejectOpen) => {
               const spanToken = randomBytes(16).toString('hex');
@@ -498,7 +506,12 @@ export function createWorkerIsolatedKitDefinition(
                   (span) =>
                     new Promise<void>((resolveSpan, rejectSpan) => {
                       const spanCallToken = randomBytes(16).toString('hex');
-                      activeCalls.set(spanCallToken, { ...frame, ctx: span.ctx });
+                      activeCalls.set(spanCallToken, {
+                        ...frame,
+                        ctx: span.ctx,
+                        ...(spanGuard !== undefined ? { guard: spanGuard } : {}),
+                        depth: spanDepth,
+                      });
                       openSpans.set(spanToken, {
                         span,
                         close(err) {
