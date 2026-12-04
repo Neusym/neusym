@@ -30,6 +30,7 @@ import memoryStoreDriver from '@neusym/driver-store-memory';
 import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation, type BaseplateHarness } from '@neusym/testkit';
 import harnessKit from '../src/index.js';
+import { createStreamChannelRedactor, MAX_STREAM_HOLDBACK_CHARS } from '../src/stream-redactor.js';
 
 function makeDrivers(): Map<string, DriverDefinition> {
   return new Map<string, DriverDefinition>([
@@ -346,5 +347,84 @@ describe('@neusym/kit-harness multimodal attachments and streaming (R1-5A)', () 
     assert.ok(!joined.includes(secretVal), `Expected secret redacted from streamed deltas: ${joined}`);
     assert.equal(events[0]!.tenantId, 't1');
     assert.equal(events[0]!.taskId, task.id);
+  });
+
+  it('redacts >128-char JWTs, multi-word secrets, PEM keys, and variable-length API keys across small deltas without corrupting trailing text or going O(N^2)', () => {
+    const streamChunks = (
+      full: string,
+      chunkSize: number,
+      redactText: (s: string) => string,
+      getMinHoldback: () => number = () => 0
+    ): string => {
+      const redactor = createStreamChannelRedactor(redactText, getMinHoldback);
+      let out = '';
+      for (let i = 0; i < full.length; i += chunkSize) {
+        out += redactor.push(full.slice(i, i + chunkSize));
+      }
+      out += redactor.flush();
+      return out;
+    };
+
+    // 1. 205-char JWT streamed in 10-char chunks — works even without maxSecretLength
+    const jwt = 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.' + 'A'.repeat(168);
+    const trailing = ' and here is the important conclusion after the token!';
+    const jwtText = `Hello user, token is: ${jwt}${trailing}`;
+    const jwtRedactedNoHint = streamChunks(jwtText, 10, (s) => s.replaceAll(jwt, '[REDACTED]'));
+    assert.equal(jwtRedactedNoHint, `Hello user, token is: [REDACTED]${trailing}`);
+    const jwtRedactedWithHint = streamChunks(
+      jwtText,
+      10,
+      (s) => s.replaceAll(jwt, '[REDACTED]'),
+      () => jwt.length
+    );
+    assert.equal(jwtRedactedWithHint, `Hello user, token is: [REDACTED]${trailing}`);
+
+    // 2. 260-char multi-word secret containing spaces, dynamically sized via maxSecretLength
+    const multiWordSecret = Array.from({ length: 26 }, (_, i) => `word${String(i).padStart(2, '0')}secret`).join(' ');
+    assert.ok(multiWordSecret.length > 200);
+    const multiWordInput = `${'prefix prose '.repeat(25)}secret="${multiWordSecret}" trailing conclusion remains intact!`;
+    const multiWordOut = streamChunks(
+      multiWordInput,
+      10,
+      (s) => s.replaceAll(multiWordSecret, '[REDACTED]'),
+      () => multiWordSecret.length
+    );
+    assert.equal(multiWordOut, `${'prefix prose '.repeat(25)}secret="[REDACTED]" trailing conclusion remains intact!`);
+
+    // 3. ~2,000-char PEM private key streamed in 20-char chunks
+    const pemRe = /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/g;
+    const pemKey = `-----BEGIN RSA PRIVATE KEY-----\n${'MIIEowIBAAKCAQEA'.repeat(120)}\n-----END RSA PRIVATE KEY-----`;
+    const pemInput = `${'intro text '.repeat(20)}${pemKey}\nAfter PEM key everything survives.`;
+    const pemOut = streamChunks(pemInput, 20, (s) => s.replace(pemRe, '[REDACTED]'));
+    assert.equal(pemOut, `${'intro text '.repeat(20)}[REDACTED]\nAfter PEM key everything survives.`);
+
+    // 4. Variable-length API key (`sk-proj-...`, 164 chars) split past its 24-char minimum match
+    const apiKeyRe = /\bsk-(?:proj|ant|live|test)-[A-Za-z0-9_-]{24,}\b/g;
+    const apiKey = `sk-proj-${'X'.repeat(80)}${'Y'.repeat(76)}`;
+    const apiInput = `${'leading words '.repeat(20)}key=${apiKey} done!`;
+    const apiOut = streamChunks(apiInput, 10, (s) => s.replace(apiKeyRe, '[REDACTED]'));
+    assert.equal(apiOut, `${'leading words '.repeat(20)}key=[REDACTED] done!`);
+
+    // 5. Linear complexity: 20 KB stream in 10-char chunks scans bounded windows, not O(N^2)
+    let scannedChars = 0;
+    const largeProse = 'hello world streaming text '.repeat(800); // ~21.6 KB
+    const largeOut = streamChunks(largeProse, 10, (s) => {
+      scannedChars += s.length;
+      return s;
+    });
+    assert.equal(largeOut, largeProse);
+    // O(N^2) would scan ~23M chars for 21.6 KB in 10-char chunks; sliding window stays well under 2M.
+    assert.ok(scannedChars < 2_000_000, `expected linear redaction work, scanned ${scannedChars} chars`);
+
+    // 6. Bounded buffer on pathological 100 KB stream with no whitespace
+    let emittedDuringPush = 0;
+    const bounded = createStreamChannelRedactor((s) => s);
+    const chunk = 'z'.repeat(1_000);
+    for (let i = 0; i < 100; i++) {
+      emittedDuringPush += bounded.push(chunk).length;
+    }
+    const tail = bounded.flush();
+    assert.ok(emittedDuringPush >= 100_000 - MAX_STREAM_HOLDBACK_CHARS, 'flushes before growing unbounded');
+    assert.equal(emittedDuringPush + tail.length, 100_000);
   });
 });
