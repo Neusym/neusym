@@ -81,6 +81,35 @@ describe('@neusym/lib-workspace-merge structured 3-way merge & exported symbol e
     assert.equal(res.conflicts[0]?.entityId, '#/maxDiscountPct');
   });
 
+  it('preserves own "__proto__" keys when merging JSON objects', () => {
+    // 1. Existing "__proto__" key preserved while merging sibling additions
+    const base = '{"keep":1,"__proto__":{"x":1}}\n';
+    const ours = '{"keep":1,"__proto__":{"x":1},"ours":2}\n';
+    const theirs = '{"keep":1,"__proto__":{"x":1},"theirs":3}\n';
+    const res1 = mergeStructured3Way('config/data.json', base, ours, theirs);
+    assert.equal(res1.ok, true);
+    if (!res1.ok) return;
+    assert.equal(res1.strategyUsed, 'json-3way');
+    const parsed1 = JSON.parse(res1.merged) as Record<string, unknown>;
+    assert.equal(Object.hasOwn(parsed1, '__proto__'), true);
+    assert.deepEqual(parsed1['__proto__'], { x: 1 });
+    assert.equal(parsed1.ours, 2);
+    assert.equal(parsed1.theirs, 3);
+
+    // 2. Both sides add distinct nested fields under a new "__proto__" object key
+    const res2 = mergeStructured3Way(
+      'config/data.json',
+      '{"keep":1}\n',
+      '{"keep":1,"__proto__":{"a":1}}\n',
+      '{"keep":1,"__proto__":{"b":2}}\n'
+    );
+    assert.equal(res2.ok, true);
+    if (!res2.ok) return;
+    const parsed2 = JSON.parse(res2.merged) as Record<string, unknown>;
+    assert.equal(Object.hasOwn(parsed2, '__proto__'), true);
+    assert.deepEqual(parsed2['__proto__'], { a: 1, b: 2 });
+  });
+
   it('merges parallel JS/TS imports and EOF exported function additions without false adjacency conflicts', () => {
     const base = [
       "import { calculateTax } from './tax.js';",

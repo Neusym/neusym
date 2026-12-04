@@ -217,7 +217,7 @@ function mergeJsonValues(
         }
       }
     }
-    const out: Record<string, unknown> = {};
+    const out = Object.create(null) as Record<string, unknown>;
     for (const k of keys) {
       const hasBase = Object.prototype.hasOwnProperty.call(base, k);
       const hasOurs = Object.prototype.hasOwnProperty.call(ours, k);
@@ -233,7 +233,7 @@ function mergeJsonValues(
           if (deepEqual(ours[k], theirs[k])) {
             out[k] = ours[k];
           } else if (isPlainObject(ours[k]) && isPlainObject(theirs[k])) {
-            out[k] = mergeJsonValues(childPointer, {}, ours[k], theirs[k], conflicts);
+            out[k] = mergeJsonValues(childPointer, Object.create(null), ours[k], theirs[k], conflicts);
           } else {
             conflicts.push({
               baseStartLine: 1,
