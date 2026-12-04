@@ -16,7 +16,7 @@ import {
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { before, describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import {
   buildRunnerSessionContractCases,
   CODE_RELAY_SOCKET_NOT_ALLOWED,
@@ -35,16 +35,11 @@ import {
   selectSessionContainersUpToEpoch,
   stopDockerSessionContainers,
 } from '../src/index.js';
-import { DOCKER_PROBE_TIMEOUT_MS, withLoadTolerantTimeouts } from './load-tolerant.js';
+import { probeDockerSuite, withLoadTolerantTimeouts } from './load-tolerant.js';
 
 const codeOf = (err: unknown): unknown => (err as { code?: unknown } | null)?.code;
 
-const dockerAvailable = spawnSync('docker', ['info'], { stdio: 'ignore', timeout: DOCKER_PROBE_TIMEOUT_MS }).status === 0;
-if (!dockerAvailable && (process.env.NEUSYM_REQUIRE_DOCKER === '1' || process.env.NEUSYM_FAIL_ON_SKIP === '1')) {
-  throw new Error(
-    'Docker runner@1 session suite is required (NEUSYM_REQUIRE_DOCKER / NEUSYM_FAIL_ON_SKIP), but no Docker daemon is reachable.'
-  );
-}
+const dockerSuite = probeDockerSuite('node:22-alpine', 'Docker runner@1 session suite');
 
 describe('runner sessions: takeover fencing (no Docker needed)', () => {
   const okResult = (exitCode: number | null): RunnerExecResult => ({
@@ -424,17 +419,8 @@ describe('runner-docker sessions: relay sockets (no Docker needed)', () => {
 
 describe(
   '@neusym/driver-runner-docker (persistent sessions on real Docker)',
-  { skip: dockerAvailable ? false : 'no Docker daemon' },
+  { skip: dockerSuite.available ? false : dockerSuite.skipReason },
   () => {
-    before(
-      () => {
-        if (spawnSync('docker', ['image', 'inspect', 'node:22-alpine'], { stdio: 'ignore' }).status === 0) return;
-        const pulled = spawnSync('docker', ['pull', 'node:22-alpine'], { stdio: 'ignore', timeout: 300_000 });
-        assert.equal(pulled.status, 0, 'docker pull node:22-alpine failed');
-      },
-      { timeout: 310_000 }
-    );
-
     for (const tc of buildRunnerSessionContractCases(() => {
       const root = mkdtempSync(join(tmpdir(), 'neusym-docker-ses-'));
       const baseDir = join(root, 'base');

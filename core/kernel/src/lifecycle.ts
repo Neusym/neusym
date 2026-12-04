@@ -165,12 +165,13 @@ export class KernelLifecycle {
       );
     }
     this.stopping = false;
-    const started: KitInstance[] = [];
     try {
-      await this.bootSteps(started);
+      await this.bootSteps();
     } catch (err) {
       this.bootFailed = true;
-      const rollbackErrors = await this.stopRunningParts(started);
+      // Stop every kit instantiated so far (newest first), including created-but-unstarted kits
+      // whose create() already allocated resources (such as worker isolate threads).
+      const rollbackErrors = await this.stopRunningParts([...this.kitInstances.values()]);
       // stop() must not stop these kits a second time; the drivers are still the host's to close.
       this.kitInstances.clear();
       if (rollbackErrors.length > 0 && err instanceof Error && Object.isExtensible(err)) {
@@ -181,7 +182,7 @@ export class KernelLifecycle {
     this.booted = true;
   }
 
-  private async bootSteps(started: KitInstance[]): Promise<void> {
+  private async bootSteps(): Promise<void> {
     // 1. Register declared collections on store (plus internal schema ledger when versioned kits exist)
     const colSpecs = [...this.parts.plan.collections.values()].map((entry) => entry.spec);
     const hasVersionedKits = this.parts.options.kits.some((k) => k.manifest.dataSchemaVersion !== undefined);
@@ -222,10 +223,9 @@ export class KernelLifecycle {
       }
     }
 
-    // 5. Start kits. A kit counts as started before its start() returns: one that fails part-way is
-    //    stopped too, so what it set up before failing does not outlive the boot.
+    // 5. Start kits. If any step fails here (or earlier in steps 3-4b), boot rollback stops every
+    //    instantiated kit in reverse creation order so nothing created in step 3 outlives the boot.
     for (const instance of this.kitInstances.values()) {
-      started.push(instance);
       await instance.start?.();
     }
 

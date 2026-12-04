@@ -21,6 +21,7 @@ import type { RuntimeContext } from '@neusym/sdk';
 import { HARNESS_KIT, MAX_ERROR_MESSAGE_CHARS, MODEL_CALL_SPAN } from './constants.js';
 import { addUsage, type RunLoop } from './run-loop.js';
 import { errorField, modelErrorCode } from './state.js';
+import { createStreamChannelRedactor, type StreamChannelRedactor } from './stream-redactor.js';
 
 const publishModelCall = (loop: RunLoop, callCtx: RuntimeContext, payload: ModelCalledPayload) =>
   loop.rt.handles.storeFor(callCtx).commit({
@@ -66,11 +67,10 @@ const invokeSingleModelCall = (
             budgetScopeId,
           }
         : effectiveRequest.callerMetadata;
-      // When `redactor@1` is bound, buffer a rolling lookbehind window per stream channel so
-      // secrets split across consecutive token deltas are redacted before any prefix emits.
-      const STREAM_REDACT_LOOKBEHIND = 128;
-      const channelRaw = new Map<string, string>();
-      const channelEmitted = new Map<string, number>();
+      // When `redactor@1` is bound, buffer a dynamic sliding lookbehind window per stream channel
+      // so secrets of any length split across token deltas are redacted without corrupting offsets
+      // or re-scanning the entire response from index 0 on every delta.
+      const channelRedactors = new Map<string, StreamChannelRedactor>();
       const channelMeta = new Map<string, { id?: string; index?: number; toolName?: string }>();
       const broadcastChunk = (safeChunk: ModelStreamChunk): void => {
         const event: ExecutorStreamEvent = {
@@ -89,15 +89,8 @@ const invokeSingleModelCall = (
           }
         }
       };
-      const emitBufferedChannel = (channelKey: string, flushAll: boolean): void => {
-        if (!secrets) return;
-        const raw = channelRaw.get(channelKey) ?? '';
-        const redacted = secrets.redactText(span.ctx, raw);
-        const emitted = channelEmitted.get(channelKey) ?? 0;
-        const targetEnd = flushAll ? redacted.length : Math.max(emitted, redacted.length - STREAM_REDACT_LOOKBEHIND);
-        if (targetEnd <= emitted) return;
-        const delta = redacted.slice(emitted, targetEnd);
-        channelEmitted.set(channelKey, targetEnd);
+      const emitChannelDelta = (channelKey: string, delta: string): void => {
+        if (delta.length === 0) return;
         if (channelKey === 'text') {
           broadcastChunk({ type: 'text_delta', delta });
         } else if (channelKey === 'reasoning') {
@@ -113,10 +106,21 @@ const invokeSingleModelCall = (
           });
         }
       };
+      const getChannelRedactor = (channelKey: string): StreamChannelRedactor => {
+        let redactor = channelRedactors.get(channelKey);
+        if (!redactor) {
+          redactor = createStreamChannelRedactor(
+            (text) => secrets!.redactText(span.ctx, text),
+            () => secrets!.maxSecretLength?.(span.ctx) ?? 0
+          );
+          channelRedactors.set(channelKey, redactor);
+        }
+        return redactor;
+      };
       const flushStreamBuffers = (): void => {
         if (!secrets) return;
-        for (const key of channelRaw.keys()) {
-          emitBufferedChannel(key, true);
+        for (const [key, redactor] of channelRedactors) {
+          emitChannelDelta(key, redactor.flush());
         }
       };
       const streamCallback =
@@ -127,11 +131,9 @@ const invokeSingleModelCall = (
                 return;
               }
               if (chunk.type === 'text_delta') {
-                channelRaw.set('text', (channelRaw.get('text') ?? '') + chunk.delta);
-                emitBufferedChannel('text', false);
+                emitChannelDelta('text', getChannelRedactor('text').push(chunk.delta));
               } else if (chunk.type === 'reasoning_delta') {
-                channelRaw.set('reasoning', (channelRaw.get('reasoning') ?? '') + chunk.delta);
-                emitBufferedChannel('reasoning', false);
+                emitChannelDelta('reasoning', getChannelRedactor('reasoning').push(chunk.delta));
               } else {
                 const key = `tool:${chunk.id ?? chunk.index ?? 0}`;
                 channelMeta.set(key, {
@@ -139,8 +141,7 @@ const invokeSingleModelCall = (
                   ...(chunk.index !== undefined ? { index: chunk.index } : {}),
                   ...(chunk.toolName !== undefined ? { toolName: chunk.toolName } : {}),
                 });
-                channelRaw.set(key, (channelRaw.get(key) ?? '') + chunk.argumentsDelta);
-                emitBufferedChannel(key, false);
+                emitChannelDelta(key, getChannelRedactor(key).push(chunk.argumentsDelta));
               }
             }
           : undefined;

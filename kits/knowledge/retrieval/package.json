@@ -20,7 +20,8 @@
     "@neusym/contract-lineage": "^0.1.0",
     "@neusym/contract-memory": "^0.1.0",
     "@neusym/contract-retrieval": "^0.1.0",
-    "@neusym/contract-scopes": "^0.1.0"
+    "@neusym/contract-scopes": "^0.1.0",
+    "@neusym/lib-kit-helpers": "^0.1.0"
   },
   "devDependencies": {
     "@neusym/driver-bus-inproc": "^0.1.0",

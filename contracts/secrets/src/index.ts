@@ -65,6 +65,11 @@ export interface SecretsPort {
   /** Scrubs leased secret values from every string in a value (nested values and object keys). */
   redactValue<T>(ctx: RuntimeContext, value: T): T;
   containsSecret(ctx: RuntimeContext, text: string): boolean;
+  /**
+   * Length in UTF-16 code units of the longest active secret value known for `ctx.tenantId` (0 when
+   * none are loaded). Optional for providers built before it; callers check for it.
+   */
+  maxSecretLength?(ctx: RuntimeContext): number;
 }
 
 export interface SecretsContractFixture {

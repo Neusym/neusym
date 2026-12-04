@@ -81,7 +81,7 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     it(`redactor@1 contract: ${tc.name}`, () => tc.run());
   }
 
-  it('hands kits no registerRef (hostMembers), and redactor@1 only its four redaction members', async () => {
+  it('hands kits no registerRef (hostMembers), and redactor@1 only its redaction members', async () => {
     let secretsFacade: SecretsPort | undefined;
     let redactorFacade: RedactorPort | undefined;
     const h = await bootKitInIsolation(secretsKit, {
@@ -95,7 +95,35 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
       assert.equal(secretsFacade?.registerRef, undefined);
       assert.equal(typeof secretsFacade?.leaseForTarget, 'function');
       assert.equal(typeof h.kernel.requirePort<SecretsPort>(SECRETS_PORT).registerRef, 'function');
-      assert.deepEqual(Object.keys(redactorFacade ?? {}).sort(), ['containsSecret', 'redactText', 'redactValue', 'warmTenant']);
+      assert.deepEqual(Object.keys(redactorFacade ?? {}).sort(), [
+        'containsSecret',
+        'maxSecretLength',
+        'redactText',
+        'redactValue',
+        'warmTenant',
+      ]);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('reports tenant-scoped maxSecretLength without cross-tenant leakage', async () => {
+    const longJwt = 'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.' + 'A'.repeat(180);
+    const h = await bootKitInIsolation(secretsKit, {
+      driverDefinitions: drivers(),
+      runtimeOverrides: { vault: { env: { LONG_JWT: longJwt, SHORT_KEY: 'sk-short' } } },
+    });
+    try {
+      const secrets = h.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+      const redactor = h.kernel.requirePort<RedactorPort>(REDACTOR_PORT);
+      const t1 = h.kernel.createContext({ tenantId: 't1' });
+      const t2 = h.kernel.createContext({ tenantId: 't2' });
+      await secrets.registerRef(t1, { id: 'r1', target: 'api', vaultKey: 'LONG_JWT' });
+      await secrets.registerRef(t2, { id: 'r2', target: 'api', vaultKey: 'SHORT_KEY' });
+      await redactor.warmTenant(t1);
+      await redactor.warmTenant(t2);
+      assert.equal(redactor.maxSecretLength?.(t1), longJwt.length);
+      assert.equal(redactor.maxSecretLength?.(t2), 'sk-short'.length);
     } finally {
       await h.stop();
     }

@@ -699,4 +699,42 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
       await h.stop();
     }
   });
+
+  it('retries overlapping concurrent invalidateCache calls on CAS_CONFLICT without leaving remaining keys stale', async () => {
+    const scopes = fakeScopes();
+    const h = await bootKitInIsolation(retrievalKit, {
+      level: 'review',
+      driverDefinitions: drivers(),
+      extraKits: [collectorKit()],
+      stubPorts: { [SCOPES_PORT]: scopes },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'user-1' });
+      await scopes.grantScope(ctx, { id: 's1', tenantId: 'tenant-a', actorId: 'user-1' });
+      const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
+      const index = h.kernel.requirePort<SearchIndexDriver>(SEARCH_INDEX_PORT);
+      await index.upsert([
+        { id: 'doc-1', tenantId: 'tenant-a', kind: 'chunk', sourceId: 'doc-1', text: 'alpha report', allowedScopes: ['s1'] },
+        { id: 'doc-2', tenantId: 'tenant-a', kind: 'chunk', sourceId: 'doc-2', text: 'beta report', allowedScopes: ['s1'] },
+      ]);
+
+      // Populate cache for both s1-scoped queries
+      assert.equal((await retrieval.search(ctx, { query: 'alpha' })).fromCache, false);
+      assert.equal((await retrieval.search(ctx, { query: 'beta' })).fromCache, false);
+      assert.equal((await retrieval.search(ctx, { query: 'alpha' })).fromCache, true);
+      assert.equal((await retrieval.search(ctx, { query: 'beta' })).fromCache, true);
+
+      // Overlapping invalidations: sourceId 'doc-1' hits alpha while scopeId 's1' hits both alpha and beta.
+      await Promise.all([
+        retrieval.invalidateCache(ctx, { sourceId: 'doc-1' }),
+        retrieval.invalidateCache(ctx, { scopeId: 's1' }),
+      ]);
+
+      // Neither alpha nor beta may be served stale from cache.
+      assert.equal((await retrieval.search(ctx, { query: 'alpha' })).fromCache, false);
+      assert.equal((await retrieval.search(ctx, { query: 'beta' })).fromCache, false);
+    } finally {
+      await h.stop();
+    }
+  });
 });
