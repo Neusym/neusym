@@ -1842,3 +1842,103 @@ export default {
     assert.equal(info.requireMissingCode, 'PORT_UNAVAILABLE');
   });
 });
+
+describe('worker-isolated kits: zero-arg and non-context-first port methods', () => {
+  const PROBE_SOURCE = `
+export default {
+  manifest,
+  create(handles) {
+    const peer = handles.requirePort('peer@1');
+    return {
+      ports: {
+        'probe@1': {
+          async zeroArgs(...args) {
+            return { argc: args.length, caller: handles.callerKitId() ?? null };
+          },
+          async register(def, tag) {
+            return { def, tag, caller: handles.callerKitId() ?? null };
+          },
+          async withCtx(ctx, value) {
+            return { tenantId: ctx.tenantId, value, caller: handles.callerKitId() ?? null };
+          },
+          async callPeerZeroArgs() {
+            return peer.zeroArgCount();
+          },
+        },
+      },
+      guards: { 'probe-check': async () => ({ decision: 'allow' }) },
+    };
+  },
+};
+`;
+  interface NonCtxProbe {
+    zeroArgs(): Promise<{ argc: number; caller: string | null }>;
+    register(def: { name: string; count: number }, tag: string): Promise<{ def: { name: string; count: number }; tag: string; caller: string | null }>;
+    withCtx(ctx: RuntimeContext, value: string): Promise<{ tenantId: string; value: string; caller: string | null }>;
+    callPeerZeroArgs(): Promise<number>;
+  }
+  let consumerHandles!: RuntimeHandles;
+  const peerKit: KitDefinition = {
+    manifest: kitManifest({ id: 'peer', provides: ['peer@1'] }),
+    contracts: { ports: [{ port: 'peer@1', kind: 'kit', capabilities: [] }] },
+    create() {
+      return {
+        ports: {
+          'peer@1': {
+            async zeroArgCount(...args: unknown[]) {
+              return args.length;
+            },
+          },
+        },
+      };
+    },
+  };
+  const consumerKit: KitDefinition = {
+    manifest: kitManifest({ id: 'consumer', requires: ['probe@1'] }),
+    create(handles) {
+      consumerHandles = handles;
+      return {};
+    },
+  };
+  let fx: IsolateFixture;
+  let probe: NonCtxProbe;
+  before(async () => {
+    fx = await bootIsolatedProbe(PROBE_SOURCE, {
+      manifest: kitManifest({
+        id: 'probe',
+        provides: ['probe@1'],
+        requires: ['sink@1', 'peer@1'],
+        contributes: [{ point: 'probe.check', kind: 'guard', stage: 'probe-check', phase: 'verify' }],
+      }),
+      extraKits: [peerKit, consumerKit],
+    });
+    probe = fx.kernel.requirePort<NonCtxProbe>('probe@1');
+  });
+  after(async () => {
+    await fx.close();
+  });
+
+  it('invokes zero-arg and non-context-first methods without hydrating or corrupting arguments', async () => {
+    assert.deepEqual(await probe.zeroArgs(), { argc: 0, caller: null });
+    assert.deepEqual(await probe.register({ name: 'my-tool', count: 3 }, 'v1'), {
+      def: { name: 'my-tool', count: 3 },
+      tag: 'v1',
+      caller: null,
+    });
+    assert.deepEqual(await probe.withCtx(fx.ctx(), 'hello'), {
+      tenantId: 'tenant-a',
+      value: 'hello',
+      caller: null,
+    });
+    // Also works when called through another kit's facade, preserving callerKitId.
+    const consumerProbe = consumerHandles.requirePort<NonCtxProbe>('probe@1');
+    assert.deepEqual(await consumerProbe.zeroArgs(), { argc: 0, caller: 'consumer' });
+    assert.deepEqual(await consumerProbe.register({ name: 'kit-tool', count: 1 }, 'v2'), {
+      def: { name: 'kit-tool', count: 1 },
+      tag: 'v2',
+      caller: 'consumer',
+    });
+    // Outbound zero-arg call from the isolated kit preserves 0 arguments (no trailing undefined).
+    assert.equal(await probe.callPeerZeroArgs(), 0);
+  });
+});
