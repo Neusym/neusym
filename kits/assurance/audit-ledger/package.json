@@ -16,6 +16,7 @@
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-audit": "^0.1.0",
     "@neusym/contract-blobs": "^0.1.0",
+    "@neusym/contract-jobs": "^0.1.0",
     "@neusym/contract-notifier": "^0.1.0",
     "@neusym/contract-secrets": "^0.1.0"
   },
