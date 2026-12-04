@@ -33,6 +33,13 @@ export interface RedactorPort {
   redactValue<T>(ctx: RuntimeContext, value: T): T;
   /** Whether a string carries a secret value the context may see. */
   containsSecret(ctx: RuntimeContext, text: string): boolean;
+  /**
+   * Length in UTF-16 code units of the longest active secret value known for `ctx.tenantId` (0 when
+   * none are loaded). Streaming callers use this to size their lookbehind window dynamically so long
+   * secrets (JWTs, session tokens, multi-word credentials) never overflow a fixed holdback buffer.
+   * Optional for providers built before it; callers check for it.
+   */
+  maxSecretLength?(ctx: RuntimeContext): number;
 }
 
 export interface RedactorContractFixture {
