@@ -28,10 +28,13 @@ interface WorkerInitData {
    * depends on, transitively (computed by the host before the worker starts).
    */
   readonly packageRoots: readonly string[];
+  /** Declared ports already bound on the host when the isolate starts; refreshed at `start()`. */
+  readonly boundPorts: readonly string[];
   readonly idNonce: string;
 }
 
 const init = workerData as WorkerInitData;
+let boundPorts = new Set<string>(init.boundPorts);
 
 /**
  * Minimal allowlist of pure-data / utility Node built-in modules permitted inside a worker isolate.
@@ -192,8 +195,9 @@ for (const capName of ['fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest']) {
 }
 // The isolate may not signal or stop the host process (`kill` takes any pid; `abort` ends the whole
 // process), load native code or internal bindings, read a file into its environment (`loadEnvFile`),
-// or read the process's real environment and command line (`report`, which an empty `process.env`
-// does not cover).
+// inspect live worker handles (such as `parentPort` via `_getActiveHandles`), intercept uncaught
+// exceptions, or read the process's real environment and command line (`report`, which an empty
+// `process.env` does not cover).
 for (const key of [
   'dlopen',
   'binding',
@@ -209,10 +213,24 @@ for (const key of [
   '_debugEnd',
   '_startProfilerIdleNotifier',
   '_stopProfilerIdleNotifier',
+  '_getActiveHandles',
+  '_getActiveRequests',
+  'getActiveResourcesInfo',
+  'setUncaughtExceptionCaptureCallback',
+  'hasUncaughtExceptionCaptureCallback',
+  'openStdin',
+  '_rawDebug',
 ]) {
   if (key in process) pin(process, key, denyCapability(`process.${key}`));
 }
-Object.defineProperty(process, 'report', { get: denyCapability('process.report'), configurable: false, enumerable: true });
+for (const key of ['report', 'moduleLoadList']) {
+  if (key in process) {
+    Object.defineProperty(process, key, { get: denyCapability(`process.${key}`), configurable: false, enumerable: true });
+  }
+}
+// Node's PromiseRejectCallback reads `process.domain` internally, so pin it to `null` (immutable)
+// rather than a throwing getter; `node:domain` itself is already excluded from the built-in allowlist.
+if ('domain' in process) pin(process, 'domain', null);
 // Kit code may not end its thread either (`exit` with code 0 would look like a clean stop). The thread's
 // own fatal-error path still may: an uncaught error ends the worker, which the host sees as a crash.
 let failingFatally = false;
@@ -444,23 +462,24 @@ function createPortProxy(portSpec: string): unknown {
   return new Proxy(Object.create(null) as Record<string, unknown>, {
     get(_target, prop) {
       if (typeof prop !== 'string' || prop === 'then') return undefined;
-      return async (firstArg: unknown, ...restArgs: unknown[]) => {
+      return async (...allArgs: unknown[]) => {
         // A first argument that claims to be an issued context must be one; anything else is passed
         // on as it is (the host's port facade still refuses a made-up context).
-        if (firstArg !== null && typeof firstArg === 'object' && ISSUED in firstArg) {
+        const firstArg = allArgs[0];
+        if (allArgs.length > 0 && firstArg !== null && typeof firstArg === 'object' && ISSUED in firstArg) {
           return callHost('port.call', {
             port: portSpec,
             member: prop,
             ...passedContext(firstArg as unknown as RuntimeContext),
             hasCtxFirst: true,
-            ...withCallbacks(restArgs),
+            ...withCallbacks(allArgs.slice(1)),
           });
         }
         return callHost('port.call', {
           port: portSpec,
           member: prop,
           hasCtxFirst: false,
-          ...withCallbacks([firstArg, ...restArgs]),
+          ...withCallbacks(allArgs),
         });
       };
     },
@@ -529,11 +548,15 @@ async function bootstrapWorkerKit(): Promise<{
       if (!declaredPorts.has(portSpec)) {
         throw new Error(`Kit "${init.manifest.id}" asked for undeclared port "${portSpec}".`);
       }
+      if (!boundPorts.has(portSpec)) return undefined;
       return createPortProxy(portSpec) as T;
     },
     requirePort<T = unknown>(portSpec: string): T {
       if (!declaredPorts.has(portSpec)) {
         throw new Error(`Kit "${init.manifest.id}" asked for undeclared port "${portSpec}".`);
+      }
+      if (!boundPorts.has(portSpec)) {
+        throw Object.assign(new Error(`Port "${portSpec}" is not bound.`), { code: 'PORT_UNAVAILABLE' });
       }
       return createPortProxy(portSpec) as T;
     },
@@ -650,7 +673,12 @@ async function handleHostCall(msg: Record<string, unknown>, rpcId: number): Prom
     if (kind === 'init') {
       result = await bootstrapWorkerKit();
     } else if (kind === 'start') {
-      await kitInstance?.start?.();
+      if (Array.isArray(msg.boundPorts)) {
+        boundPorts = new Set((msg.boundPorts as unknown[]).filter((p): p is string => typeof p === 'string'));
+      }
+      if (msg.runStart !== false) {
+        await kitInstance?.start?.();
+      }
       result = true;
     } else if (kind === 'stop') {
       await kitInstance?.stop?.();
@@ -661,8 +689,10 @@ async function handleHostCall(msg: Record<string, unknown>, rpcId: number): Prom
       if (typeof fn !== 'function') {
         throw new Error(`Unknown isolated port method "${String(msg.port)}.${String(msg.member)}".`);
       }
-      const ctx = hydrateWorkerContext(msg.ctxMeta as SerializedCtxMeta);
-      const call = () => fn.call(portImpl, ctx, ...(msg.args as unknown[]));
+      const args = msg.args as unknown[];
+      const ctxMeta = msg.ctxMeta as SerializedCtxMeta | undefined;
+      const call = () =>
+        ctxMeta !== undefined ? fn.call(portImpl, hydrateWorkerContext(ctxMeta), ...args) : fn.call(portImpl, ...args);
       // The host sends the caller only when the kernel named one (a kit's facade); a host's own call
       // to the port carries none, and the kit reads `undefined`.
       result = await (typeof msg.callerKitId === 'string' ? portCaller.run(msg.callerKitId, call) : portCaller.exit(call));
