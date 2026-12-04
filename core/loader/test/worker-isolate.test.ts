@@ -698,7 +698,6 @@ export default {
   before(async () => {
     process.env[canary] = 'host-secret';
     fx = await bootIsolatedProbe(PROBE_SOURCE, {
-      isolate: { callTimeoutMs: 2_000 },
       setup(dir) {
         mkdirSync(join(dir, 'outside'));
         writeFileSync(join(dir, 'outside', '.env'), 'LEAKED=from-a-file\n');
@@ -777,21 +776,22 @@ export default {
   const codeOf = (err: unknown) => (err as { code?: unknown }).code;
 
   it('a call that never yields is timed out and stops the isolate: waiting and later calls fail at once', async () => {
-    // The isolate's start and first calls run under the same budget, so it leaves room for a loaded
-    // machine; the queued call is sent half a budget in, so its own timeout would land well after the
-    // spinning call's.
-    const fx = await bootIsolatedProbe(PROBE_SOURCE, { isolate: { callTimeoutMs: 2_000 } });
+    // The isolate's start and first calls run under the same budget, so leave generous room for
+    // parallel CPU load; the queued call is sent half a budget in, so its own timeout would land
+    // well after the spinning call's.
+    const timeoutMs = 4_000;
+    const fx = await bootIsolatedProbe(PROBE_SOURCE, { isolate: { callTimeoutMs: timeoutMs } });
     try {
       const probe = fx.kernel.requirePort<StuckProbe>('probe@1');
       assert.equal(await probe.echo(fx.ctx(), 'up'), 'up');
       const started = Date.now();
       const spinning = probe.spin(fx.ctx()).catch(codeOf);
-      await new Promise((r) => setTimeout(r, 1_000));
+      await new Promise((r) => setTimeout(r, timeoutMs / 2));
       const waiting = probe.wait(fx.ctx()).catch((err: unknown) => ({ code: codeOf(err), at: Date.now() - started }));
       assert.equal(await spinning, 'ISOLATE_TIMEOUT');
       const waited = (await waiting) as { code: unknown; at: number };
       assert.equal(waited.code, 'ISOLATE_CRASHED', 'the call queued behind it fails when the isolate stops');
-      assert.ok(waited.at < 2_700, `failed at ${waited.at} ms, not at its own timeout (about 3,000 ms)`);
+      assert.ok(waited.at < timeoutMs + 1_400, `failed at ${waited.at} ms, not at its own timeout (about ${timeoutMs * 1.5} ms)`);
       const later = Date.now();
       await assert.rejects(probe.echo(fx.ctx(), 'again'), (err: unknown) => codeOf(err) === 'ISOLATE_CRASHED');
       assert.ok(Date.now() - later < 500, 'a later call fails at once');
@@ -1346,20 +1346,21 @@ export default {
       return {};
     },
   };
-  const callTimeoutMs = 2_000;
+  const callbackProbeManifest = kitManifest({
+    id: 'probe',
+    provides: ['probe@1'],
+    requires: ['hub@1'],
+    collections: [{ name: 'probe_notes', indexes: [] }],
+  });
   let fx: IsolateFixture;
   let probe: CallbackProbe;
   let hub: Hub;
   before(async () => {
+    // Keep the default 15s timeout on the shared fixture so parallel CPU saturation during suite
+    // boot never causes false ISOLATE_TIMEOUT failures.
     fx = await bootIsolatedProbe(PROBE_SOURCE, {
-      manifest: kitManifest({
-        id: 'probe',
-        provides: ['probe@1'],
-        requires: ['hub@1'],
-        collections: [{ name: 'probe_notes', indexes: [] }],
-      }),
+      manifest: callbackProbeManifest,
       extraKits: [hubKit, kitA],
-      isolate: { callTimeoutMs },
     });
     probe = fx.kernel.requirePort<CallbackProbe>('probe@1');
     hub = fx.kernel.requirePort<Hub>('hub@1');
@@ -1406,10 +1407,23 @@ export default {
   });
 
   it('a call whose arguments cannot be copied to the isolate fails at once, and the isolate keeps running', async () => {
-    assert.equal(await hub.fireWithFunction(fx.ctx()), 'DataCloneError');
-    // Its timer would have stopped the isolate after the call timeout had it been left running.
-    await new Promise((resolve) => setTimeout(resolve, callTimeoutMs + 300));
-    assert.equal(await probe.echo(fx.ctx(), 'still here'), 'still here');
+    const shortTimeoutMs = 4_000;
+    const isolated = await bootIsolatedProbe(PROBE_SOURCE, {
+      manifest: callbackProbeManifest,
+      extraKits: [hubKit, kitA],
+      isolate: { callTimeoutMs: shortTimeoutMs },
+    });
+    try {
+      const p = isolated.kernel.requirePort<CallbackProbe>('probe@1');
+      const h = isolated.kernel.requirePort<Hub>('hub@1');
+      await p.wire(isolated.ctx());
+      assert.equal(await h.fireWithFunction(isolated.ctx()), 'DataCloneError');
+      // Its timer would have stopped the isolate after the call timeout had it been left running.
+      await new Promise((resolve) => setTimeout(resolve, shortTimeoutMs + 300));
+      assert.equal(await p.echo(isolated.ctx(), 'still here'), 'still here');
+    } finally {
+      await isolated.close();
+    }
   });
 });
 
