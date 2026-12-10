@@ -8,6 +8,7 @@ import {
 import { DIAGNOSTICS_PORT } from '@neusym/contract-diagnostics';
 import { EXECUTOR_POINTS, EXECUTOR_PORT, POINT_HARNESS_STEP } from '@neusym/contract-executor';
 import { JOBS_PORT, type DeferJobInput, type JobRunner, type JobsPort, type JobToken } from '@neusym/contract-jobs';
+import { MEMORY_PORT } from '@neusym/contract-memory';
 import { TASKS_PORT } from '@neusym/contract-tasks';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
@@ -229,6 +230,84 @@ describe('@neusym/kit-harness-refinement (standalone + harness-refinement@1 cont
       assert.equal(typeof hostPort.purgeSessionOverlays, 'function', 'host retains purgeSessionOverlays');
       assert.equal(kitFacade?.rollbackGlobal, undefined, 'kit facade must strip host-only rollbackGlobal');
       assert.equal(kitFacade?.purgeSessionOverlays, undefined, 'kit facade must strip host-only purgeSessionOverlays');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('bounds clean auto-refine memory episodes to note TTL, blocks tainted session memory leaks, and invalidates session memory claims on purge', async () => {
+    const jobs = stubJobs();
+    const admitted: { id: string; expiresAtMs?: number }[] = [];
+    const invalidated: string[] = [];
+    const runsById = new Map<string, { id: string; checkpoint: { tainted: boolean } }>([
+      ['run-clean', { id: 'run-clean', checkpoint: { tainted: false } }],
+      ['run-tainted', { id: 'run-tainted', checkpoint: { tainted: true } }],
+    ]);
+    const h = await bootKitInIsolation(harnessRefinementKit, {
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+      ]),
+      stubPorts: {
+        ...minimalStubPorts(jobs.port),
+        [TASKS_PORT]: {
+          async getTask() { return undefined; },
+          async getRun(_ctx: RuntimeContext, id: string) { return runsById.get(id); },
+          async getLatestRunForTask() { return undefined; },
+        },
+        [MEMORY_PORT]: {
+          async admitClaim(_ctx: RuntimeContext, input: { id: string; expiresAtMs?: number }) {
+            admitted.push({ id: input.id, ...(input.expiresAtMs !== undefined ? { expiresAtMs: input.expiresAtMs } : {}) });
+            return { admitted: true };
+          },
+          async invalidateClaim(_ctx: RuntimeContext, id: string) {
+            invalidated.push(id);
+            return { id, status: 'invalidated' };
+          },
+          async queryClaims() { return []; },
+        },
+      },
+    });
+    try {
+      const port = h.kernel.requirePort<HarnessRefinementPort>(HARNESS_REFINEMENT_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1', sessionId: 'sess-mem' });
+
+      // 1. Tainted run auto-refine must NEVER leak into workspace memory@1.
+      const taintedRef = await port.requestRefinement(ctx, {
+        scope: 'session',
+        sessionId: 'sess-mem',
+        targetKey: 'tainted-key',
+        runIds: ['run-tainted'],
+        triggerKind: 'defect',
+        reason: 'Auto-refine from tainted run',
+      });
+      await jobs.runAll();
+      const taintedDone = (await port.getRefinement(ctx, taintedRef.id))!;
+      assert.equal(taintedDone.status, 'applied');
+      assert.equal(taintedDone.memoryClaimId, undefined, 'tainted session overlay must not admit workspace memory claim');
+      assert.equal(admitted.length, 0);
+
+      // 2. Clean run auto-refine admits a TTL-bounded episode matching note.expiresAtMs.
+      const cleanRef = await port.requestRefinement(ctx, {
+        scope: 'session',
+        sessionId: 'sess-mem',
+        targetKey: 'clean-key',
+        runIds: ['run-clean'],
+        triggerKind: 'defect',
+        reason: 'Auto-refine from clean run',
+      });
+      await jobs.runAll();
+      const cleanDone = (await port.getRefinement(ctx, cleanRef.id))!;
+      assert.equal(cleanDone.status, 'applied');
+      assert.ok(cleanDone.memoryClaimId, 'clean auto-refine admits episodic claim');
+      assert.equal(admitted.length, 1);
+      const notes = await port.listPromptNotes(ctx, { sessionId: 'sess-mem', key: 'clean-key', activeOnly: true });
+      assert.equal(admitted[0]!.expiresAtMs, notes[0]!.expiresAtMs, 'memory episode TTL must match note expiresAtMs');
+
+      // 3. purgeSessionOverlays deactivates notes AND invalidates session memory claims.
+      const purged = await port.purgeSessionOverlays!(ctx, 'sess-mem', 'session ended');
+      assert.equal(purged.deactivatedNotes, 2);
+      assert.deepEqual(invalidated, [cleanDone.memoryClaimId]);
     } finally {
       await h.stop();
     }

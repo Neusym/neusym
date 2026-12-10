@@ -47,6 +47,10 @@ export interface RunRecoveredPayload {
   readonly taskId?: string;
   readonly agentDefId?: string;
   readonly failedTools: readonly string[];
+  /** Closed tool error/outcome codes observed before recovery (no free text). */
+  readonly failedCodes?: readonly string[];
+  /** Tools that failed at least once and subsequently succeeded in the same run. */
+  readonly recoveredTools?: readonly string[];
   readonly refusalCodes: readonly string[];
   readonly steps: number;
   readonly costUsd: number;

@@ -61,6 +61,18 @@ async function emitRecoveredIfEligible(
       .filter(([, stats]) => stats.failed > 0)
       .map(([name]) => sanitizeClosedToken(name, 'tool'))
       .slice(0, MAX_RECOVERED_ENTRIES);
+    const recoveredTools = Object.entries(s.tools)
+      .filter(([, stats]) => stats.failed > 0 && stats.calls > stats.failed)
+      .map(([name]) => sanitizeClosedToken(name, 'tool'))
+      .slice(0, MAX_RECOVERED_ENTRIES);
+    const failedCodeSet = new Set<string>();
+    for (const stats of Object.values(s.tools)) {
+      if (stats.failed <= 0) continue;
+      for (const code of Object.keys(stats.outcomes)) {
+        failedCodeSet.add(sanitizeClosedToken(code, 'TOOL_ERROR'));
+      }
+    }
+    const failedCodes = [...failedCodeSet].slice(0, MAX_RECOVERED_ENTRIES);
     const refusalCodeSet = new Set<string>();
     for (const stats of Object.values(s.refusedBy)) {
       for (const code of Object.keys(stats.codes)) {
@@ -73,6 +85,8 @@ async function emitRecoveredIfEligible(
       ...(s.taskId !== undefined ? { taskId: s.taskId } : {}),
       ...(s.agentDefId !== undefined ? { agentDefId: s.agentDefId } : {}),
       failedTools,
+      ...(failedCodes.length > 0 ? { failedCodes } : {}),
+      ...(recoveredTools.length > 0 ? { recoveredTools } : {}),
       refusalCodes,
       steps: s.steps,
       costUsd: s.costUsd,
