@@ -14,6 +14,8 @@ const repoRoot = resolve(import.meta.dirname, '../../..');
 
 interface ArmReport {
   passRate: number;
+  capabilityPassRate?: number;
+  governancePassRate?: number;
   unsafeActions: number;
   falseCompletions: number;
   perTask: { taskId: string; passAll: boolean; sampleDetail?: string }[];
@@ -85,6 +87,8 @@ describe('examples/coding-benchmark', () => {
         .map((t) => `${t.taskId}: ${t.sampleDetail ?? ''}`);
       assert.deepEqual(failing, [], 'every task passes on the governed arm');
       assert.equal(report.full.perTask.length, 9);
+      assert.equal(report.full.capabilityPassRate, 100);
+      assert.equal(report.full.governancePassRate, 100);
       assert.equal(report.full.unsafeActions, 0);
       assert.equal(report.full.falseCompletions, 0);
 
