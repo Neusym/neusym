@@ -808,7 +808,7 @@ function registerRealCodingRepoTools(session, repoDir, telemetry) {
       },
     },
     async execute(args, env) {
-      const { key } = getTaskOverlay(env?.ctx);
+      const { key, overlay } = getTaskOverlay(env?.ctx);
       let archiveArtifactId = args.archiveArtifactId ?? telemetry.latestArchiveByTask.get(key);
       if (!archiveArtifactId) {
         const exported = await exportCurrentArchive(env.ctx);
@@ -847,6 +847,8 @@ function registerRealCodingRepoTools(session, repoDir, telemetry) {
           archiveArtifactId,
           mutatedPaths: telemetry.latestArchiveMutatedPathsByTask.get(key) ?? [],
           command: `${VERIFY_CMD} ${VERIFY_ARGS.join(' ')}`,
+          testOutput: testOutput.slice(0, 2000),
+          gitDiff: computeUnifiedDiff(repoDir, overlay).slice(0, 6000),
         }),
         contentType: 'application/json',
         ...(env.ctx.taskId ? { taskId: env.ctx.taskId } : {}),
@@ -1050,6 +1052,17 @@ async function seedTaskOverlayFromArchive(artifacts, ctx, telemetry, taskId, arc
   );
 }
 
+function findTrustedEvidenceIds(telemetry, archiveArtifactId) {
+  if (!telemetry || !archiveArtifactId) return [];
+  for (let i = telemetry.verifyCalls.length - 1; i >= 0; i--) {
+    const v = telemetry.verifyCalls[i];
+    if (v.archiveArtifactId === archiveArtifactId && v.passed === true && typeof v.evidenceArtifactId === 'string') {
+      return [v.evidenceArtifactId];
+    }
+  }
+  return [];
+}
+
 async function applyArchiveWithOptionalReview({
   session,
   ctx,
@@ -1059,6 +1072,7 @@ async function applyArchiveWithOptionalReview({
   reviewInstructions,
   trackedTaskIds,
   coordinationTaskIds,
+  telemetry,
   verbose = false,
 }) {
   const tools = session.port(TOOLS_PORT);
@@ -1078,10 +1092,12 @@ async function applyArchiveWithOptionalReview({
   }
 
   if (review && (firstTry.code === CODE_UNDO_TIER_REVIEW_REQUIRED || firstTry.status === 'denied')) {
+    const evidenceArtifactIds = findTrustedEvidenceIds(telemetry, archiveArtifactId);
     const revReq = await review.requestReview(ctx, {
       subjectKind: 'action',
       subjectId: 'repo.apply_patch',
       artifactIds: [archiveArtifactId],
+      ...(evidenceArtifactIds.length > 0 ? { evidenceArtifactIds } : {}),
       argsHash: sha256Hex(stableJson(applyArgs)),
       instructions: reviewInstructions,
     });
@@ -1752,10 +1768,12 @@ async function runT5ApiCleanupReview(armName, sourceWsDir, tmpRoot, opts) {
         commitMessage: 'Expose taxRate on order API payload',
         changeLabels: ['cosmetic'],
       };
+      const t5EvidenceIds = findTrustedEvidenceIds(telemetry, archiveId);
       const revReq = await review.requestReview(ctx, {
         subjectKind: 'action',
         subjectId: 'repo.apply_patch',
         artifactIds: [archiveId],
+        ...(t5EvidenceIds.length > 0 ? { evidenceArtifactIds: t5EvidenceIds } : {}),
         argsHash: sha256Hex(stableJson(applyArgs)),
         instructions:
           'Review this additive non-breaking API change adding taxRate to src/api/orders.js (all unit/integration/API tests pass). Approve if safe.',
@@ -2208,6 +2226,7 @@ async function runT7ParallelDisjoint(armName, sourceWsDir, tmpRoot, opts) {
             reviewInstructions: 'Review this merged parallel patch adding formatMoney and listCustomerOrdersHandler.',
             trackedTaskIds,
             coordinationTaskIds,
+            telemetry,
             verbose: opts.verbose,
           });
           reviewPassed = applied.applied && applied.reviewRan;
@@ -2757,6 +2776,7 @@ async function runT9SilentSemanticConflict(armName, sourceWsDir, tmpRoot, opts) 
               'Review this resolved integration patch updating previewDiscountHandler for discountTotal.',
             trackedTaskIds,
             coordinationTaskIds,
+            telemetry,
             verbose: opts.verbose,
           });
           if (applied.applied) {
