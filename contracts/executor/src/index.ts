@@ -300,6 +300,8 @@ export const GUARD_COMMIT_CONFLICT = 'GUARD_COMMIT_CONFLICT' as const;
 export const CODE_TRAJECTORY_EVAL_RUN_FORBIDDEN = 'TRAJECTORY_EVAL_RUN_FORBIDDEN' as const;
 /** Refusal code when trajectory export is requested below `capture: 'content'`. */
 export const CODE_CAPTURE_INSUFFICIENT = 'CAPTURE_INSUFFICIENT' as const;
+/** Refusal code when trajectory export is requested without `redactor@1` bound (fail closed). */
+export const CODE_REDACTOR_UNAVAILABLE = 'REDACTOR_UNAVAILABLE' as const;
 /** Canonical trajectory export schema identifier. */
 export const TRAJECTORY_FORMAT = 'neusym-trajectory/1' as const;
 /** Media type for optional per-step redacted outbound request/response trace blobs. */

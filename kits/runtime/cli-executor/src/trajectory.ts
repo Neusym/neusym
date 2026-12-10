@@ -1,5 +1,6 @@
 import {
   CODE_CAPTURE_INSUFFICIENT,
+  CODE_REDACTOR_UNAVAILABLE,
   CODE_TRAJECTORY_EVAL_RUN_FORBIDDEN,
   TRAJECTORY_FORMAT,
   type RunTrajectoryRecord,
@@ -56,8 +57,14 @@ export async function exportCliTrajectory(
   if (!state) return undefined;
 
   const redactor = rt.handles.getPort<RedactorPort>(REDACTOR_PORT);
-  await redactor?.warmTenant(ctx);
-  const scrub = <T>(value: T): T => (redactor ? redactor.redactValue(ctx, value) : value);
+  if (!redactor) {
+    throw codedError(
+      CODE_REDACTOR_UNAVAILABLE,
+      'Trajectory export requires redactor@1 to scrub secrets and refuses to export unredacted content.'
+    );
+  }
+  await redactor.warmTenant(ctx);
+  const scrub = <T>(value: T): T => redactor.redactValue(ctx, value);
 
   const usage = run.checkpoint.usage ?? {
     inputTokens: 0,
