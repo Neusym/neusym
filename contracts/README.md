@@ -21,7 +21,7 @@ Every built extension point and event is owned by its contract package.
 | [`constraints`](./constraints/README.md) | `constraints@1` | `kit` | — | — | `constraints.changed` | Yes |
 | [`convergence`](./convergence/README.md) | `convergence@1` | `kit` | — | — | `convergence.stalled` | Yes |
 | [`delegation`](./delegation/README.md) | `delegation@1` | `kit` | — | `delegation.spawn` | `delegation.dispute_opened`, `delegation.barrier_timed_out` | Yes |
-| [`diagnostics`](./diagnostics/README.md) | `diagnostics@1` | `kit` | — | — | `feedback.recorded`, `defect.tagged`, `defect.recorded` | Yes |
+| [`diagnostics`](./diagnostics/README.md) | `diagnostics@1` | `kit` | — | — | `feedback.recorded`, `defect.tagged`, `defect.recorded`, `run.recovered` | Yes |
 | [`digital-twin`](./digital-twin/README.md) | `digital-twin@1` | `kit` | — | — | — | Yes |
 | [`dlp`](./dlp/README.md) | `dlp@1` | `kit` | — | — | — | Yes |
 | [`embedding`](./embedding/README.md) | `embedding@1` | `driver` | — | — | — | Yes |

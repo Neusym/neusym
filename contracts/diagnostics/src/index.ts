@@ -21,7 +21,11 @@ export const DIAGNOSTICS_CONTRACT: PortContract = {
 export const EVENT_FEEDBACK_RECORDED = 'feedback.recorded' as const;
 export const EVENT_DEFECT_TAGGED = 'defect.tagged' as const;
 export const EVENT_DEFECT_RECORDED = 'defect.recorded' as const;
+export const EVENT_RUN_RECOVERED = 'run.recovered' as const;
 export const CODE_DEFECT_NOT_DEFINED = 'DEFECT_NOT_DEFINED' as const;
+
+export type DefectSignalTier = 'deterministic' | 'heuristic' | 'verified';
+export const DEFECT_SIGNAL_TIERS: readonly DefectSignalTier[] = ['deterministic', 'heuristic', 'verified'];
 
 export interface DefectTaggedPayload {
   readonly recordId: string;
@@ -35,14 +39,31 @@ export interface DefectTaggedPayload {
 
 export interface DefectRecordedPayload extends DefectTaggedPayload {
   readonly synthesized?: boolean;
+  readonly signalTier?: DefectSignalTier;
+}
+
+export interface RunRecoveredPayload {
+  readonly runId: string;
+  readonly taskId?: string;
+  readonly agentDefId?: string;
+  readonly failedTools: readonly string[];
+  readonly refusalCodes: readonly string[];
+  readonly steps: number;
+  readonly costUsd: number;
 }
 
 export interface AutoDefectRulesConfig {
   readonly enabled?: boolean;
   readonly haltCodes?: readonly string[];
   readonly guardRefusalThreshold?: number;
+  readonly toolFailureThreshold?: number;
+  readonly modelErrorThreshold?: number;
+  readonly onMcpSchemaDrift?: boolean;
+  readonly onPlanStepFailed?: boolean;
+  readonly onBudgetExceeded?: boolean;
   readonly onReviewRejected?: boolean;
   readonly onSagaCompensationFailed?: boolean;
+  readonly emitRecoveredRuns?: boolean;
 }
 
 /** The events this contract owns. */
@@ -93,11 +114,17 @@ export interface RunDefectRecord {
   readonly defectId: string;
   readonly source: RunDefectSource;
   /**
-   * True for a tag an automatic rule (`autoDefectRules`) made from a heuristic signal (a halt code,
-   * repeated refusals, a rejected review): nothing verified it, whatever its `source`. Absent for a
-   * tag made through `tagRunDefect`.
+   * True for a tag an automatic rule (`autoDefectRules`) made rather than an explicit `tagRunDefect`
+   * call. Inspect `signalTier` to distinguish deterministic platform-fact defects (`'deterministic'`)
+   * from heuristic or untrusted self-reported signals (`'heuristic'`).
    */
   readonly synthesized?: boolean;
+  /**
+   * Provenance tier of the defect signal: `'verified'` for explicit verifier/validator/person tags,
+   * `'deterministic'` for unforgeable kernel/platform facts with closed code/count summaries, and
+   * `'heuristic'` for unverified or untrusted self-reported signals.
+   */
+  readonly signalTier?: DefectSignalTier;
   readonly summary?: string;
   readonly evidenceArtifactId?: string;
   readonly manifestId?: string;
@@ -111,6 +138,7 @@ export interface TagRunDefectInput {
   readonly runId: string;
   readonly defectId: string;
   readonly source: RunDefectSource;
+  readonly signalTier?: DefectSignalTier;
   readonly summary?: string;
   readonly evidenceArtifactId?: string;
   readonly dedupeKey?: string;

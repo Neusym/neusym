@@ -137,7 +137,14 @@ export function emptySummary(runId: string, ev: StoredEvent): StoredSummary {
 
 /** The public view of a stored summary (without the storage-only fields). */
 export function toSummary(stored: StoredSummary): RunSummary {
-  const { kind: _kind, interrupted: _interrupted, costByModel: _costByModel, ...summary } = stored;
+  const {
+    kind: _kind,
+    interrupted: _interrupted,
+    costByModel: _costByModel,
+    argsParseErrorCount: _argsParseErrorCount,
+    recoveredEmitted: _recoveredEmitted,
+    ...summary
+  } = stored;
   // Summaries stored before refusals were counted read back with none.
   return { ...summary, refusals: summary.refusedBy ? summary.refusals : (summary.refusals ?? 0), refusedBy: summary.refusedBy ?? {} };
 }
