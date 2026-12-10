@@ -11,11 +11,17 @@ export function createConstraintsCollectors(rt: ConstraintsRuntime): NonNullable
       const scope = await deriveTaskScope(rt, ctx, taskId);
       const sets = await effectiveSetsFor(rt, ctx, taskId);
       const matched: ConstraintEntry[] = [];
+      const artifactRefs: { kind: 'constraint_set'; id: string; version: number }[] = [];
       for (const set of sets) {
+        let setMatched = false;
         for (const entry of set.entries) {
           if (matchesConstraintScope(entry.scopeMatch, scope)) {
             matched.push(entry);
+            setMatched = true;
           }
+        }
+        if (setMatched) {
+          artifactRefs.push({ kind: 'constraint_set', id: set.id, version: set.version });
         }
       }
       if (matched.length === 0) return [];
@@ -32,6 +38,9 @@ export function createConstraintsCollectors(rt: ConstraintsRuntime): NonNullable
               kind: c.kind,
               rule: c.rule,
             })),
+          },
+          meta: {
+            artifactRefs,
           },
         },
       ];

@@ -35,6 +35,11 @@ export function createSkillsCollectors(rt: SkillsRuntime): NonNullable<KitInstan
               ...(tool ?? {}),
             },
             tainted: false,
+            meta: {
+              artifactKind: 'skill',
+              artifactId: pkg.version !== undefined ? `${pkg.id}@v${pkg.version}` : pkg.id,
+              ...(pkg.version !== undefined ? { artifactVersion: pkg.version } : {}),
+            },
           };
         });
     },

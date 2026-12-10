@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
-import type { DeploymentInfo, EventContract, ExtensionPointContract, PortContract, RuntimeContext } from '@neusym/sdk';
-import type { ModelStreamChunk } from '@neusym/contract-model';
-import type { RunCheckpoint, RunRecord, TaskRecord } from '@neusym/contract-tasks';
+import type {
+  CaptureLevel,
+  DeploymentInfo,
+  EventContract,
+  ExecutionMode,
+  ExtensionPointContract,
+  PortContract,
+  RuntimeContext,
+} from '@neusym/sdk';
+import type { ModelMessage, ModelStreamChunk } from '@neusym/contract-model';
+import type { RunCheckpoint, RunRecord, TaskRecord, TaskStatus, ToolObservation } from '@neusym/contract-tasks';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const EXECUTOR_PORT = 'executor@1' as const;
@@ -128,6 +136,8 @@ export interface AgentDefRecord {
   readonly id: string;
   readonly name: string;
   readonly version: number;
+  /** Optional immutable operator-owned base instructions composed ahead of `instructions`. */
+  readonly baseInstructions?: string;
   readonly instructions: string;
   readonly model?: string;
   readonly toolAllowlist?: readonly string[];
@@ -140,6 +150,8 @@ export interface AgentDefRecord {
 
 export interface RegisterAgentDefInput {
   readonly name?: string;
+  /** Optional immutable operator-owned base instructions composed ahead of `instructions`. */
+  readonly baseInstructions?: string;
   readonly instructions: string;
   readonly model?: string;
   readonly toolAllowlist?: readonly string[];
@@ -270,6 +282,76 @@ export const HALT_LEASE_LOST = 'LEASE_LOST' as const;
  * `TOKENS_RESERVED`) instead of halting it, and the worker pool backs the retry off with jitter.
  */
 export const GUARD_COMMIT_CONFLICT = 'GUARD_COMMIT_CONFLICT' as const;
+/** Refusal code when kit-callable `exportRunTrajectory` is asked for an eval or non-live run. */
+export const CODE_TRAJECTORY_EVAL_RUN_FORBIDDEN = 'TRAJECTORY_EVAL_RUN_FORBIDDEN' as const;
+/** Refusal code when trajectory export is requested below `capture: 'content'`. */
+export const CODE_CAPTURE_INSUFFICIENT = 'CAPTURE_INSUFFICIENT' as const;
+/** Canonical trajectory export schema identifier. */
+export const TRAJECTORY_FORMAT = 'neusym-trajectory/1' as const;
+/** Media type for optional per-step redacted outbound request/response trace blobs. */
+export const STEP_TRACE_MEDIA_TYPE = 'application/vnd.neusym.step-trace+json' as const;
+
+export type HarnessArtifactKind =
+  | 'agent_def'
+  | 'prompt_note'
+  | 'skill'
+  | 'constraint_set'
+  | 'rule_table'
+  | 'model_route'
+  | 'memory'
+  | 'working_state';
+
+export interface HarnessArtifactRef {
+  readonly kind: HarnessArtifactKind;
+  readonly id: string;
+  readonly version?: number;
+  readonly step: number;
+  readonly untrusted: boolean;
+}
+
+export interface RedactedCliToolCall {
+  readonly toolName: string;
+  readonly status: 'ok' | 'error';
+  readonly exitCode?: number;
+  readonly durationMs?: number;
+  readonly step: number;
+}
+
+export interface StepTraceBlobRef {
+  readonly step: number;
+  readonly blobSha256: string;
+}
+
+export interface RunTrajectoryRecord {
+  readonly format: typeof TRAJECTORY_FORMAT;
+  readonly tenantId: string;
+  readonly runId: string;
+  readonly taskId: string;
+  readonly traceId?: string;
+  readonly sessionId?: string;
+  readonly manifestId?: string;
+  readonly agentDefId?: string;
+  readonly releaseId?: string;
+  readonly mode: ExecutionMode;
+  readonly evalRunId?: string;
+  readonly capture: CaptureLevel;
+  readonly tainted: boolean;
+  readonly status: TaskStatus;
+  readonly haltCode?: string;
+  readonly activeHarnessRefs: readonly HarnessArtifactRef[];
+  readonly messages: readonly ModelMessage[];
+  readonly observations: readonly ToolObservation[];
+  readonly cliToolCalls?: readonly RedactedCliToolCall[];
+  readonly streamBlobSha256?: string;
+  readonly stepTraceBlobs?: readonly StepTraceBlobRef[];
+  readonly usage: {
+    readonly inputTokens: number;
+    readonly outputTokens: number;
+    readonly costUsd: number;
+    readonly modelCalls: number;
+    readonly modelIds: readonly string[];
+  };
+}
 
 /**
  * Runs or resumes one run of a task and returns the task as it stands afterwards. `tasks@1` calls it
@@ -292,6 +374,17 @@ export interface ExecutorPort {
   setActiveAgentDef?(ctx: RuntimeContext, input: ActivateAgentDefInput): Promise<ActiveAgentDefPointer>;
   getActiveAgentDef?(ctx: RuntimeContext, name?: string): Promise<ActiveAgentDefPointer | undefined>;
   getRunManifest?(ctx: RuntimeContext, runId: string): Promise<RunManifestRecord | undefined>;
+  /**
+   * Kit-callable redacted trajectory export for a single live run. Refuses eval/non-live runs
+   * (`TRAJECTORY_EVAL_RUN_FORBIDDEN`) and capture below `content` (`CAPTURE_INSUFFICIENT`).
+   */
+  exportRunTrajectory?(ctx: RuntimeContext, runId: string): Promise<RunTrajectoryRecord | undefined>;
+  /**
+   * Host-only redacted trajectory export (stripped from all kit facades via `hostMembers`) that
+   * also permits inspecting eval, trial, and non-live runs. Still enforces tenant confinement,
+   * `capture: 'content'`, and `redactor@1` scrubbing.
+   */
+  exportEvalRunTrajectory?(ctx: RuntimeContext, runId: string): Promise<RunTrajectoryRecord | undefined>;
   /**
    * @hostSetup Host-only live token stream subscription for active runs. Returns an unsubscribe
    * function. Emitted chunks are secret-redacted when `secrets@1` is bound and never bypass
@@ -525,6 +618,27 @@ export function buildExecutorContractCases(
           await fixture.executor.executeTask(fixture.ctx, second.task, second.run);
           assert.equal((await manifestOf(fixture.ctx, second.run.id))?.manifestId, manifest?.manifestId);
           assert.equal(await manifestOf(fixture.otherTenantCtx, first.run.id), undefined);
+        }),
+    },
+    {
+      name: 'trajectories, when provided, stay per tenant and refuse export below capture content',
+      run: () =>
+        withFixture(async (fixture) => {
+          const { executor } = fixture;
+          if (!executor.exportRunTrajectory) return;
+          const prepared = await fixture.prepare();
+          await executor.executeTask(fixture.ctx, prepared.task, prepared.run);
+          const traj = await executor.exportRunTrajectory(fixture.ctx, prepared.run.id);
+          assert.ok(traj);
+          assert.equal(traj.format, TRAJECTORY_FORMAT);
+          assert.equal(traj.runId, prepared.run.id);
+          assert.equal(traj.taskId, prepared.task.id);
+          assert.equal(traj.tenantId, fixture.ctx.tenantId);
+          assert.equal(await executor.exportRunTrajectory(fixture.otherTenantCtx, prepared.run.id), undefined);
+          await assert.rejects(
+            () => executor.exportRunTrajectory!({ ...fixture.ctx, capture: 'metadata' }, prepared.run.id),
+            (err: unknown) => (err as { code?: unknown }).code === CODE_CAPTURE_INSUFFICIENT
+          );
         }),
     },
   ];

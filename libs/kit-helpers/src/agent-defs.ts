@@ -102,6 +102,9 @@ export const registerAgentDef = async (
   if (typeof input.instructions !== 'string') {
     throw new Error('Agent definition instructions must be a string.');
   }
+  if (input.baseInstructions !== undefined && typeof input.baseInstructions !== 'string') {
+    throw new Error('Agent definition baseInstructions must be a string when provided.');
+  }
   if (input.model !== undefined && (typeof input.model !== 'string' || input.model.trim().length === 0)) {
     throw new Error('Agent definition model must be a non-empty string when provided.');
   }
@@ -133,6 +136,7 @@ export const registerAgentDef = async (
   const modelName = input.model?.trim();
   const specHash = stableHash({
     name,
+    ...(input.baseInstructions !== undefined ? { baseInstructions: input.baseInstructions } : {}),
     instructions: input.instructions,
     ...(modelName !== undefined ? { model: modelName } : {}),
     ...(toolAllowlist !== undefined ? { toolAllowlist } : {}),
@@ -148,6 +152,7 @@ export const registerAgentDef = async (
       id,
       name,
       version,
+      ...(input.baseInstructions !== undefined ? { baseInstructions: input.baseInstructions } : {}),
       instructions: input.instructions,
       ...(modelName !== undefined ? { model: modelName } : {}),
       ...(toolAllowlist !== undefined ? { toolAllowlist } : {}),

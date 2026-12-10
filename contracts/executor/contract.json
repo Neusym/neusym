@@ -6,7 +6,8 @@
   "description": "The loop that runs or resumes one task run (model proposals, tool calls, checkpoints, completion).",
   "capabilities": [],
   "hostMembers": [
-    "subscribeStream"
+    "subscribeStream",
+    "exportEvalRunTrajectory"
   ],
   "points": [
     {

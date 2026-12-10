@@ -12,10 +12,13 @@ import {
 } from '@neusym/sdk';
 import {
   AGENT_DEFS_COLLECTION,
+  composeAgentInstructions,
+  extractHarnessArtifactRefs,
   getActiveAgentDef,
   getAgentDef,
   getRunManifest,
   listAgentDefs,
+  mergeHarnessArtifactRefs,
   pinAgentDefForRun,
   pinRunManifest,
   registerAgentDef,
@@ -253,5 +256,80 @@ describe('@neusym/lib-kit-helpers agent definitions', () => {
       reason: 'Active agent definition "gone@v1" was not found.',
     });
     assert.equal(RUN_MANIFESTS_COLLECTION, 'run_manifests');
+  });
+
+  it('includes baseInstructions in specHash and composes base ahead of supplemental instructions', async () => {
+    const store = memoryStore();
+    const ctx = ctxOf();
+    const plain = await registerAgentDef(store, ctx, { name: 'helper', instructions: 'Supplemental note.' });
+    const withBase = await registerAgentDef(store, ctx, {
+      name: 'helper',
+      baseInstructions: 'Immutable safety rules.',
+      instructions: 'Supplemental note.',
+    });
+    const withDifferentBase = await registerAgentDef(store, ctx, {
+      name: 'helper',
+      baseInstructions: 'Changed base rules.',
+      instructions: 'Supplemental note.',
+    });
+    assert.equal(withBase.baseInstructions, 'Immutable safety rules.');
+    assert.notEqual(plain.specHash, withBase.specHash);
+    assert.notEqual(withBase.specHash, withDifferentBase.specHash);
+    assert.equal(composeAgentInstructions(plain), 'Supplemental note.');
+    assert.equal(composeAgentInstructions(withBase), 'Immutable safety rules.\n\nSupplemental note.');
+    assert.equal(composeAgentInstructions({ baseInstructions: 'Only base.', instructions: '' }), 'Only base.');
+    assert.equal(composeAgentInstructions(undefined), '');
+  });
+
+  it('extracts singular and plural harness artifact refs from ContextItem.meta and deduplicates merges', () => {
+    const refs = extractHarnessArtifactRefs(
+      [
+        {
+          id: 'skill:triage',
+          source: 'system',
+          tenantId: 't1',
+          kind: 'skill_playbook',
+          content: 'x',
+          tainted: false,
+          meta: { artifactKind: 'skill', artifactId: 'triage@v2', artifactVersion: 2 },
+        },
+        {
+          id: 'constraints:active',
+          source: 'system',
+          tenantId: 't1',
+          kind: 'constraints',
+          content: {},
+          tainted: false,
+          meta: {
+            artifactRefs: [
+              { kind: 'constraint_set', id: 'ops@v1', version: 1 },
+              { kind: 'constraint_set', id: 'sec@v3', version: 3 },
+              { kind: 'unknown_kind', id: 'ignored' },
+            ],
+          },
+        },
+        {
+          id: 'mem:1',
+          source: 'memory',
+          tenantId: 't1',
+          kind: 'memory',
+          content: 'y',
+          tainted: true,
+          meta: { artifactKind: 'memory', artifactId: 'claim_1' },
+        },
+      ],
+      0
+    );
+    assert.deepEqual(refs, [
+      { kind: 'skill', id: 'triage@v2', version: 2, step: 0, untrusted: false },
+      { kind: 'constraint_set', id: 'ops@v1', version: 1, step: 0, untrusted: false },
+      { kind: 'constraint_set', id: 'sec@v3', version: 3, step: 0, untrusted: false },
+      { kind: 'memory', id: 'claim_1', step: 0, untrusted: true },
+    ]);
+    const merged = mergeHarnessArtifactRefs(refs, [
+      refs[0]!,
+      { kind: 'model_route', id: 'route@v2', version: 2, step: 1, untrusted: false },
+    ]);
+    assert.equal(merged.length, 5);
   });
 });
