@@ -1,5 +1,7 @@
-// `neusym events`, `session` and `sessions`: the event log and the sessions it records.
+// `neusym events`, `session`, `sessions` and `trace`: the event log, sessions, and unified trace views.
 
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@neusym/contract-diagnostics';
 import type { EventQuery } from '@neusym/kernel';
 import { assembleRunTrace, assembleSessionTrace } from '@neusym/operator';
@@ -148,6 +150,33 @@ export async function showTrace(session: WorkspaceSession, args: ParsedArgs): Pr
     readSpans,
   });
   if (!trace) return { exitCode: 1, stdout: `No recorded trace for run "${runId}".` };
+  const exportPath = one(args, 'export');
+  if (exportPath !== undefined) {
+    if (!trace.trajectory) {
+      const reason = trace.trajectoryOmittedReason ?? 'TRAJECTORY_UNAVAILABLE';
+      const payload = { exported: false, runId: trace.runId, reason };
+      return args.switches.has('json')
+        ? { exitCode: 1, stdout: JSON.stringify(payload, null, 2) }
+        : { exitCode: 1, stdout: `Could not export trajectory for run "${trace.runId}": ${reason}.` };
+    }
+    const resolvedOut = resolve(exportPath);
+    mkdirSync(dirname(resolvedOut), { recursive: true });
+    writeFileSync(resolvedOut, JSON.stringify(trace.trajectory, null, 2) + '\n', 'utf8');
+    const summary = {
+      exported: true,
+      path: resolvedOut,
+      runId: trace.trajectory.runId,
+      format: trace.trajectory.format,
+      messages: trace.trajectory.messages.length,
+      observations: trace.trajectory.observations.length,
+    };
+    return args.switches.has('json')
+      ? json(summary)
+      : {
+          exitCode: 0,
+          stdout: `exported ${trace.trajectory.format} for ${trace.trajectory.runId} (${summary.messages} messages, ${summary.observations} observations) -> ${resolvedOut}`,
+        };
+  }
   return args.switches.has('json')
     ? json(trace)
     : { exitCode: 0, stdout: renderRunTrace(trace, { full, showTrajectory }) };
