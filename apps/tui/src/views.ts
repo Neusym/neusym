@@ -121,6 +121,7 @@ const HINTS: Readonly<Record<ScreenId, string>> = {
   releases: 'b roll back · tab next screen · ctrl+p commands · ? keys',
   envs: 'enter use for prompt · e new · d delete · tab next screen · ctrl+p commands · ? keys',
   events: 'f follow on/off · ↑↓ scroll · home/end · tab next screen · ctrl+p commands · ? keys',
+  refinements: 'b roll back · ↑↓ select · tab next screen · ctrl+p commands · ? keys',
 };
 
 function drawFooter(s: Screen, m: Model): void {
@@ -456,6 +457,85 @@ function drawEvents(s: Screen, m: Model, body: Rect): void {
   }
 }
 
+function drawRefinementDetail(s: Screen, m: Model, r: Rect): void {
+  const ref = m.refinements[m.sel.refinements];
+  if (ref === undefined) {
+    const c = panel(s, r, { title: 'Detail', icon: '◇' });
+    s.put(c.x, c.y, 'Select a refinement.', STYLES.muted);
+    return;
+  }
+  const c = panel(s, r, { title: ref.id, sub: `${ref.scope} · ${ref.status}`, icon: '◇' });
+  if (c.w < 8) return;
+  let y = c.y;
+  const bottom = c.y + c.h;
+  const rows: [string, string][] = [
+    ['Layer', `${ref.layer}:${ref.targetKey}`],
+    ['Scope', ref.sessionId !== undefined ? `${ref.scope} (${ref.sessionId})` : ref.scope],
+    ['Trigger', ref.triggerKind],
+    ['Updated', `${clock(ref.updatedAt)} (${ago(m.nowMs, ref.updatedAt)} ago)`],
+    ...(ref.noteId !== undefined ? [['Note', ref.noteId] as [string, string]] : []),
+    ...(ref.proposalId !== undefined ? [['Proposal', ref.proposalId] as [string, string]] : []),
+    ...(ref.releaseId !== undefined ? [['Release', ref.releaseId] as [string, string]] : []),
+    ...(ref.errorCode !== undefined ? [['Error', `${ref.errorCode}${ref.errorMessage ? `: ${ref.errorMessage}` : ''}`] as [string, string]] : []),
+    ...(ref.revertReason !== undefined ? [['Reverted', `${ref.revertReason}${ref.revertedBy ? ` (${ref.revertedBy})` : ''}`] as [string, string]] : []),
+    ...(ref.operatorAction !== undefined ? [['Action', ref.operatorAction] as [string, string]] : []),
+  ];
+  for (const [k, v] of rows) {
+    if (y >= bottom) return;
+    kv(s, c.x, y++, c.w, k, v);
+  }
+  if (y + 2 < bottom) {
+    y = section(s, c.x, y, c.w, 'Evidence');
+    if (ref.triggerEvidence.runIds.length > 0 && y < bottom) {
+      kv(s, c.x, y++, c.w, 'Runs', ref.triggerEvidence.runIds.join(', '));
+    }
+    if (ref.triggerEvidence.defectIds.length > 0 && y < bottom) {
+      kv(s, c.x, y++, c.w, 'Defects', ref.triggerEvidence.defectIds.join(', '));
+    }
+    for (const line of wrap(ref.triggerEvidence.reason, c.w, Math.max(1, bottom - y))) {
+      if (y >= bottom) break;
+      s.put(c.x, y++, line, STYLES.text);
+    }
+  }
+}
+
+function drawRefinements(s: Screen, m: Model, body: Rect): void {
+  const wide = body.w >= 90;
+  const listRect: Rect = wide ? { x: body.x, y: body.y, w: Math.floor(body.w * 0.52), h: body.h } : body;
+  const c = panel(s, listRect, {
+    title: 'Refinements',
+    sub: 'b rolls back the selected refinement',
+    right: String(m.refinements.length),
+    icon: '✦',
+    focused: true,
+  });
+  if (m.refinements.length === 0) {
+    s.put(c.x, c.y, truncate(m.loadedOnce ? 'No harness-refinement refinements recorded.' : 'Loading…', c.w), STYLES.muted);
+    if (wide) drawRefinementDetail(s, m, { x: body.x + listRect.w + 1, y: body.y, w: body.w - listRect.w - 1, h: body.h });
+    return;
+  }
+  const start = windowStart(m.sel.refinements, m.refinements.length, c.h);
+  for (let i = 0; i < c.h; i++) {
+    const ref = m.refinements[start + i];
+    if (ref === undefined) break;
+    const statusStyle: Style =
+      ref.status === 'applied' || ref.status === 'proposed'
+        ? STYLES.ok
+        : ref.status === 'queued'
+          ? STYLES.warn
+          : ref.status === 'failed' || ref.status === 'reverted'
+            ? STYLES.danger
+            : STYLES.muted;
+    listRow(s, c.x, c.y + i, c.w, start + i === m.sel.refinements, [
+      { text: ref.id, width: 14 },
+      { text: ref.status, width: 9, style: statusStyle },
+      { text: `${ref.scope}:${ref.layer}:${ref.targetKey}`, width: 0, style: STYLES.muted },
+      { text: ago(m.nowMs, ref.updatedAt), width: 7, align: 'right', style: STYLES.muted },
+    ]);
+  }
+  if (wide) drawRefinementDetail(s, m, { x: body.x + listRect.w + 1, y: body.y, w: body.w - listRect.w - 1, h: body.h });
+}
+
 // ---------------------------------------------------------------------------------------------
 // Modals
 // ---------------------------------------------------------------------------------------------
@@ -660,7 +740,7 @@ function drawPalette(s: Screen, modal: Extract<NonNullable<Model['modal']>, { ki
 }
 
 const HELP_LINES: readonly string[] = [
-  '1-6 / tab         switch screen',
+  '1-7 / tab         switch screen',
   'ctrl+p            command palette',
   'i or /            ask an agent (enter sends, esc stops typing)',
   '[ ]               pick the agent definition the prompt runs',
@@ -669,7 +749,7 @@ const HELP_LINES: readonly string[] = [
   't                 inspect the selected task run trace',
   'a / x             approve / reject (Waiting); on Home, a opens Waiting',
   's                 sweep UNKNOWN operations',
-  'b                 roll back the selected release',
+  'b                 roll back the selected release or refinement',
   'n / e             new agent definition / new environment',
   'd                 delete the selected environment',
   'k                 kill switch on or off',
@@ -708,6 +788,9 @@ export function view(m: Model): Frame {
       break;
     case 'events':
       drawEvents(s, m, body);
+      break;
+    case 'refinements':
+      drawRefinements(s, m, body);
       break;
   }
   const promptCursor = drawPrompt(s, m);

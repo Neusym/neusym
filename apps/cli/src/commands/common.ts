@@ -38,6 +38,7 @@ const SWITCHES = new Set([
   'active-only',
   'frozen-only',
   'include-invalidated',
+  'include-expired',
   'spans',
   'trajectory',
   'no-trajectory',

@@ -4,6 +4,7 @@ import type {
   ApprovalRow,
   LedgerView,
   OperationRow,
+  RefinementRow,
   ReleaseRow,
   RunTraceView,
   SnapshotView,
@@ -13,7 +14,7 @@ import type {
   TaskTreeView,
 } from '@neusym/lib-server-protocol';
 
-export type ScreenId = 'home' | 'agents' | 'waiting' | 'releases' | 'envs' | 'events';
+export type ScreenId = 'home' | 'agents' | 'waiting' | 'releases' | 'envs' | 'events' | 'refinements';
 
 export const SCREENS: readonly { readonly id: ScreenId; readonly label: string }[] = [
   { id: 'home', label: 'Home' },
@@ -22,6 +23,7 @@ export const SCREENS: readonly { readonly id: ScreenId; readonly label: string }
   { id: 'releases', label: 'Releases' },
   { id: 'envs', label: 'Environments' },
   { id: 'events', label: 'Events' },
+  { id: 'refinements', label: 'Refinements' },
 ];
 
 /**
@@ -74,6 +76,7 @@ export type Effect =
   | { readonly t: 'reconcile'; readonly opKey: string; readonly status: 'CONFIRMED' | 'REJECTED' }
   | { readonly t: 'sweep' }
   | { readonly t: 'rollback'; readonly name: string }
+  | { readonly t: 'rollbackRefinement'; readonly refinement: RefinementRow }
   | { readonly t: 'killSwitch'; readonly enabled: boolean }
   | {
       readonly t: 'createTask';
@@ -122,6 +125,7 @@ export interface Model {
   readonly approvals: readonly ApprovalRow[];
   readonly operations: readonly OperationRow[];
   readonly releases: readonly ReleaseRow[];
+  readonly refinements: readonly RefinementRow[];
   readonly agentDefs: readonly AgentDefRow[];
   readonly killSwitch: boolean | undefined;
   readonly audit: { readonly ok: boolean; readonly count: number } | undefined;
@@ -159,6 +163,7 @@ export function initialModel(over: Partial<Model> = {}): Model {
     approvals: [],
     operations: [],
     releases: [],
+    refinements: [],
     agentDefs: [],
     killSwitch: undefined,
     audit: undefined,
@@ -167,7 +172,7 @@ export function initialModel(over: Partial<Model> = {}): Model {
     loadedOnce: false,
     events: [],
     screen: 'home',
-    sel: { home: 0, agents: 0, waiting: 0, releases: 0, envs: 0, events: 0 },
+    sel: { home: 0, agents: 0, waiting: 0, releases: 0, envs: 0, events: 0, refinements: 0 },
     followEvents: true,
     eventScroll: 0,
     prompt: { text: '', cursor: 0, focused: false },
@@ -184,7 +189,7 @@ export function initialModel(over: Partial<Model> = {}): Model {
 }
 
 export type DataPatch = Partial<
-  Pick<Model, 'tasks' | 'approvals' | 'operations' | 'releases' | 'agentDefs' | 'killSwitch' | 'audit' | 'snapshot' | 'ledger'>
+  Pick<Model, 'tasks' | 'approvals' | 'operations' | 'releases' | 'refinements' | 'agentDefs' | 'killSwitch' | 'audit' | 'snapshot' | 'ledger'>
 >;
 
 export type Msg =

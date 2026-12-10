@@ -1,4 +1,4 @@
-import type { AgentDefRow, ApprovalRow, OperationRow, ReleaseRow, TaskRow } from '@neusym/lib-server-protocol';
+import type { AgentDefRow, ApprovalRow, OperationRow, RefinementRow, ReleaseRow, TaskRow } from '@neusym/lib-server-protocol';
 import { initialModel, type Environment, type Model } from '../src/model.js';
 
 export const NOW = Date.parse('2026-11-30T12:00:00Z');
@@ -37,6 +37,46 @@ export const ENVS: readonly Environment[] = [
   { name: 'scratch', workspace: '/tmp/scratch', baseDir: 'src' },
 ];
 
+export const REFINEMENTS: readonly RefinementRow[] = [
+  {
+    id: 'href_1',
+    scope: 'session',
+    sessionId: 'sess-alpha',
+    layer: 'prompt_note',
+    targetKey: 'retry-schema',
+    status: 'applied',
+    triggerKind: 'operator_explicit',
+    triggerEvidence: {
+      runIds: ['run_6'],
+      defectIds: ['def_1'],
+      reason: 'Validate payload schema before invoking external write tool',
+    },
+    noteId: 'pnote_1',
+    afterRef: 'prompt_note:pnote_1@v1',
+    createdAt: at(180_000),
+    updatedAt: at(120_000),
+    createdBy: 'ops-1',
+  },
+  {
+    id: 'href_2',
+    scope: 'global',
+    layer: 'skill',
+    targetKey: 'ops-runbook',
+    status: 'reverted',
+    triggerKind: 'defect_burst',
+    triggerEvidence: {
+      runIds: ['run_1', 'run_2'],
+      defectIds: ['def_2'],
+      reason: 'Repeated timeout defect on retry loop',
+    },
+    proposalId: 'prop_7',
+    revertReason: 'superseded by manual fix',
+    revertedBy: 'ops-1',
+    createdAt: at(3_600_000),
+    updatedAt: at(600_000),
+  },
+];
+
 /** A model with data loaded, as it looks a moment after connecting. */
 export function loaded(over: Partial<Model> = {}): Model {
   return initialModel({
@@ -63,6 +103,7 @@ export function loaded(over: Partial<Model> = {}): Model {
     ledger: { scopeId: 'scope-a', limits: { maxCostUsd: 20 }, usedSteps: 41, usedActions: 9, usedTokens: 183_000, usedCostUsd: 4.2 },
     loadedOnce: true,
     envs: ENVS,
+    refinements: REFINEMENTS,
     ...over,
   });
 }

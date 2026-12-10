@@ -34,6 +34,7 @@
     "@neusym/contract-blackboard": "^0.1.0",
     "@neusym/contract-budget": "^0.1.0",
     "@neusym/contract-constraints": "^0.1.0",
+    "@neusym/contract-harness-refinement": "^0.1.0",
     "@neusym/contract-convergence": "^0.1.0",
     "@neusym/contract-delegation": "^0.1.0",
     "@neusym/contract-diagnostics": "^0.1.0",
