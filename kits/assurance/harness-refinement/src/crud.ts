@@ -40,6 +40,7 @@ import {
   getStoredRefinement,
   isCasConflict,
   listStoredNotes,
+  listStoredRefinements,
   mutateRefinement,
   redactText,
   revertedEvent,
@@ -306,6 +307,23 @@ export async function purgeSessionOverlays(
   for (const note of activeNotes) {
     await deactivatePromptNote(rt, ctx, { noteId: note.id, reason });
     deactivatedNotes++;
+  }
+  // Invalidate any episodic memory claims admitted by this session's refinements and fence off
+  // queued session refinement jobs so purged sessions leave no lingering overlays or claims.
+  const sessionRefs = await listStoredRefinements(rt, ctx, { sessionId: sid, limit: 200 });
+  const memory = rt.handles.getPort<MemoryPort>(MEMORY_PORT);
+  const fencedKeys = new Set<string>();
+  for (const ref of sessionRefs) {
+    if (ref.memoryClaimId !== undefined && memory?.invalidateClaim) {
+      await memory.invalidateClaim(ctx, ref.memoryClaimId, `Session ${sid} purged: ${reason}`).catch(() => undefined);
+    }
+    if (ref.status === 'queued') {
+      const fk = `${ref.layer}:${ref.targetKey}`;
+      if (!fencedKeys.has(fk)) {
+        fencedKeys.add(fk);
+        await advanceTargetFence(rt, ctx, 'session', sid, ref.layer, ref.targetKey);
+      }
+    }
   }
   return { sessionId: sid, deactivatedNotes };
 }
