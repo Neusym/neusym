@@ -10,7 +10,7 @@ import {
 } from '@neusym/sdk';
 import { resolveWorkspaceDomain } from './domain-packs.js';
 import { mergeProfileBinding, selectNeededDriverPorts } from './drivers.js';
-import { libDependencies } from './libs.js';
+import { libDependencies, verifyLibDependencies } from './libs.js';
 import {
   loadWorkspacePackManifests,
   locateConnectorManifestPath,
@@ -35,6 +35,7 @@ import {
   CODE_PACKAGE_DIGEST_MISMATCH,
   CODE_PACKAGE_NOT_IN_LOCK,
   computePackageDigest,
+  runPackageVerification,
   type VerifyPackageFn,
 } from './verify.js';
 
@@ -366,4 +367,77 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     packages: sorted,
     ...(Object.keys(localDomainFiles).length > 0 ? { domainFiles: localDomainFiles } : {}),
   };
+}
+
+export interface VerifyWorkspacePlannedPackagesOptions {
+  readonly kitSpecs: readonly string[];
+  readonly driverSpecs: readonly string[];
+  readonly packs?: readonly LoadedWorkspacePackManifest[];
+  readonly fromDir: string;
+  readonly fallbackDirs?: readonly string[];
+  readonly verifyPackage?: VerifyPackageFn;
+}
+
+/**
+ * Verifies every kit, selected driver, pack connector, and their transitive `@neusym/lib-*`
+ * dependencies against `verifyPackage` (for example a `NEUSYM_PACKAGE_LOCK` digest verifier)
+ * without importing any package code. Used by `planWorkspaceDir` so planning enforces the same
+ * package integrity checks as booting.
+ */
+export async function verifyWorkspacePlannedPackages(
+  options: VerifyWorkspacePlannedPackagesOptions
+): Promise<void> {
+  const { kitSpecs, driverSpecs, packs = [], fromDir, fallbackDirs = [], verifyPackage } = options;
+  if (!verifyPackage) return;
+  const verifiedLibs = new Set<string>();
+
+  for (const spec of kitSpecs) {
+    const manifestPath = resolvePackagePath(spec, 'kit.json', fromDir, fallbackDirs);
+    const manifest = readJsonFile<KitManifest>(manifestPath);
+    assertSpecVersion(spec, manifest.version, 'Kit');
+    const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Kit');
+    const pkgDir = dirname(manifestPath);
+    await verifyLibDependencies(pkgDir, verifyPackage, verifiedLibs);
+    await runPackageVerification(verifyPackage, {
+      kind: 'kit',
+      packageName: parsePackageSpec(spec).name,
+      version: manifest.version,
+      digest: computePackageDigest(pkgDir, entry),
+      entryPath: entry,
+    });
+  }
+
+  for (const spec of driverSpecs) {
+    const manifestPath = resolvePackagePath(spec, 'driver.json', fromDir, fallbackDirs);
+    const manifest = readJsonFile<DriverManifest>(manifestPath);
+    assertSpecVersion(spec, manifest.version, 'Driver');
+    const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Driver');
+    const pkgDir = dirname(manifestPath);
+    await verifyLibDependencies(pkgDir, verifyPackage, verifiedLibs);
+    await runPackageVerification(verifyPackage, {
+      kind: 'driver',
+      packageName: parsePackageSpec(spec).name,
+      version: manifest.version,
+      digest: computePackageDigest(pkgDir, entry),
+      entryPath: entry,
+    });
+  }
+
+  const searchFallback = [fromDir, ...fallbackDirs];
+  for (const loadedPack of packs) {
+    for (const spec of Object.values(loadedPack.manifest.connectors ?? {})) {
+      const located = locateConnectorManifestPath(spec, loadedPack.packDir, searchFallback);
+      const manifest = readJsonFile<ConnectorManifest>(located.manifestPath);
+      if (!located.isPath) assertSpecVersion(spec, manifest.version, 'Connector');
+      const pkgDir = dirname(located.manifestPath);
+      await verifyLibDependencies(pkgDir, verifyPackage, verifiedLibs);
+      await runPackageVerification(verifyPackage, {
+        kind: 'connector',
+        packageName: located.isPath ? manifest.id : parsePackageSpec(spec).name,
+        version: manifest.version,
+        digest: computePackageDigest(pkgDir, located.entry),
+        entryPath: located.entry,
+      });
+    }
+  }
 }
