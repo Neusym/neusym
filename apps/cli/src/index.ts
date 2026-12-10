@@ -40,6 +40,7 @@ import {
   verifyPackageDigestLockSignature,
   verifyWorkspaceDomainLock,
   verifyWorkspacePackPackages,
+  verifyWorkspacePlannedPackages,
   workspacePackPorts,
   type VerifyPackageFn,
 } from '@neusym/loader';
@@ -162,6 +163,15 @@ export async function planWorkspaceDir(
       );
     }
   }
+
+  await verifyWorkspacePlannedPackages({
+    kitSpecs: ws.kits,
+    driverSpecs,
+    packs: packManifests,
+    fromDir: wsDir,
+    fallbackDirs,
+    ...(packageVerifier ? { verifyPackage: packageVerifier } : {}),
+  });
 
   const contracts = await loadWorkspaceContracts({
     kitSpecs: ws.kits,
