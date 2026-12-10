@@ -24,6 +24,7 @@ import { captureAllows, captureOf, stableJson, validateJsonValue, type ActiveSpa
 import { hydrateMessagesForModel } from './attachments.js';
 import { resolveInputTokenEstimate } from './estimate.js';
 import { callModel } from './model-call.js';
+import { collectContextDeltas, gateTaintedOnlyOverlays } from './run-context.js';
 import { snapshot, type RunLoop } from './run-loop.js';
 import { countTrailing, extractBlobAttachment, posesAsPrompt } from './state.js';
 import { checkStep, failStep, persistUsageCheckpointBestEffort } from './step-guard.js';
@@ -53,6 +54,9 @@ export const runStep = async (
   const stepCtx = span.ctx;
   const fail = (haltCode: string, haltReason: string): Promise<TaskRecord> => failStep(loop, span, haltCode, haltReason);
 
+  // 0. Optional mid-run incremental session overlays (`context.delta`, KV-cache-safe append)
+  await collectContextDeltas(loop, stepCtx);
+
   // 1. Run `harness.step` guards, telling them what the step's model call will read (§7 #13)
   const maxContextTokens = await resolveContextTokenBudget(loop, stepCtx);
   let compacted = compactMessagesForBudget(loop.messages, {
@@ -71,12 +75,13 @@ export const runStep = async (
         m.content.startsWith('[compacted conversation summary:')
     );
     if (summaryIdx > 0) {
-      const refreshed = await handles.runContextPipeline(
+      const refreshedRaw = await handles.runContextPipeline(
         POINT_CONTEXT_BUILD,
         stepCtx,
         { taskId: task.id, goalId: task.goalId, query: task.prompt },
         []
       );
+      const { kept: refreshed } = gateTaintedOnlyOverlays(loop, refreshedRaw, false);
       const refreshedMsgs: ModelMessage[] = [];
       const refreshedKinds = new Set<string>();
       let refreshedTainted = false;
