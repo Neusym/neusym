@@ -12,6 +12,8 @@ import {
   REDACTED,
   redactSecrets,
   sha256Hex,
+  stableFraction,
+  stableHash,
   StoreError,
   validateConfig,
   validateConfigSchemaDefaults,
@@ -248,6 +250,18 @@ describe('@neusym/sdk level contracts, config schema & authority ceiling', () =>
     for (const [key, message] of cases) {
       assert.equal(hmacSha256Hex(key, message), createHmac('sha256', key).update(message, 'utf8').digest('hex'));
     }
+  });
+
+  it('stableFraction spreads over all of [0, 1) and is fixed by its value, unlike a sliced stableHash', () => {
+    const fractions = Array.from({ length: 2000 }, (_, i) => stableFraction(['task', i]));
+    for (const f of fractions) assert.ok(f >= 0 && f < 1, `${f} is outside [0, 1)`);
+    assert.ok(Math.max(...fractions) > 0.99);
+    assert.ok(Math.min(...fractions) < 0.01);
+    const mean = fractions.reduce((a, b) => a + b, 0) / fractions.length;
+    assert.ok(Math.abs(mean - 0.5) < 0.03, `mean ${mean}`);
+    assert.equal(stableFraction(['task', 7]), stableFraction(['task', 7]));
+    // The trap it replaces: stableHash holds 53 bits, so its first hex digit is only ever 0 or 1.
+    assert.ok(Array.from({ length: 2000 }, (_, i) => stableHash(['task', i])).every((h) => h.length === 14 && /^[01]/.test(h)));
   });
 
   it('review #7: compareText orders strings the same on every host, whatever its locale', () => {
