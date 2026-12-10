@@ -1,0 +1,95 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../../core/sdk"
+    },
+    {
+      "path": "../../../contracts/budget"
+    },
+    {
+      "path": "../../../contracts/constraints"
+    },
+    {
+      "path": "../../../contracts/harness-refinement"
+    },
+    {
+      "path": "../../../contracts/convergence"
+    },
+    {
+      "path": "../../../contracts/diagnostics"
+    },
+    {
+      "path": "../../../contracts/evals"
+    },
+    {
+      "path": "../../../contracts/executor"
+    },
+    {
+      "path": "../../../contracts/jobs"
+    },
+    {
+      "path": "../../../contracts/memory"
+    },
+    {
+      "path": "../../../contracts/model"
+    },
+    {
+      "path": "../../../contracts/model-router"
+    },
+    {
+      "path": "../../../contracts/proposals"
+    },
+    {
+      "path": "../../../contracts/redactor"
+    },
+    {
+      "path": "../../../contracts/releases"
+    },
+    {
+      "path": "../../../contracts/review"
+    },
+    {
+      "path": "../../../contracts/rules"
+    },
+    {
+      "path": "../../../contracts/skills"
+    },
+    {
+      "path": "../../../contracts/tasks"
+    },
+    {
+      "path": "../../../contracts/telemetry"
+    },
+    {
+      "path": "../../../contracts/tools"
+    },
+    {
+      "path": "../../../contracts/working-state"
+    },
+    {
+      "path": "../../../core/testkit"
+    },
+    {
+      "path": "../../../drivers/bus/inproc"
+    },
+    {
+      "path": "../../../drivers/model/scripted"
+    },
+    {
+      "path": "../../../drivers/queue/memory"
+    },
+    {
+      "path": "../../../drivers/store/memory"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "kit.json"
+  ]
+}

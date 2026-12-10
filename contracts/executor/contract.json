@@ -29,6 +29,16 @@
       "description": "Collects and filters context items before model input."
     },
     {
+      "point": "context.delta",
+      "phases": {
+        "collect": [
+          "notes"
+        ]
+      },
+      "requiresAuthority": false,
+      "description": "Collects incremental session overlay notes between turns (filtered through context.build filters before entering model context)."
+    },
+    {
       "point": "harness.step",
       "phases": {
         "guard": [

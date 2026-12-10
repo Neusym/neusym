@@ -71,6 +71,9 @@
       "path": "./contracts/evals"
     },
     {
+      "path": "./contracts/harness-refinement"
+    },
+    {
       "path": "./core/kernel"
     },
     {
@@ -147,6 +150,9 @@
     },
     {
       "path": "./kits/assurance/evals"
+    },
+    {
+      "path": "./kits/assurance/harness-refinement"
     },
     {
       "path": "./examples/demo-product/connectors/connector-demo"

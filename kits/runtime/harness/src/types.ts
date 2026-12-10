@@ -49,6 +49,8 @@ export interface HarnessState {
   readonly toolCallSignatures: readonly string[];
   readonly activeHarnessRefs?: readonly HarnessArtifactRef[];
   readonly stepTraceBlobs?: readonly StepTraceBlobRef[];
+  /** Incremental context delta IDs already applied to this run (KV-cache-safe append tracking). */
+  readonly seenDeltaIds?: readonly string[];
   readonly appliedSignalKey?: string;
   /** Consecutive `TOKENS_RESERVED` requeues at `step` (cleared once a step's guards pass). */
   readonly tokenRequeues?: { readonly step: number; readonly count: number };
@@ -81,5 +83,7 @@ export interface HarnessRuntime {
   readonly watchdogIntervalMs: number;
   readonly maxCompletionRetries: number;
   readonly recordStepBlobs: boolean;
+  readonly enableContextDelta: boolean;
+  readonly allowSessionOverlayRoles: readonly string[];
   readonly streamListeners: Set<(event: ExecutorStreamEvent) => void>;
 }

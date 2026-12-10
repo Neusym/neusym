@@ -55,6 +55,7 @@
   ],
   "runs": [
     "context.build",
+    "context.delta",
     "harness.step"
   ],
   "contributes": [],
@@ -145,6 +146,20 @@
         "description": "When true and blobs@1 is bound under capture content, stores each step's redacted outbound model request and response as a content-addressed trace blob.",
         "type": "boolean",
         "default": false
+      },
+      "enableContextDelta": {
+        "description": "When true, collects incremental session overlays via context.delta on step > 0, filters them through context.build filters, and appends kept items into checkpointed loop messages without shifting earlier prefix positions.",
+        "type": "boolean",
+        "default": false
+      },
+      "allowSessionOverlayRoles": {
+        "description": "Explicit worker roles permitted to receive tainted-only session overlays even when a run starts clean (never list read-only delegated helper roles that return results to clean writers).",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default": []
       }
     }
   }

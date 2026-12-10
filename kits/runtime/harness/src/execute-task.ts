@@ -91,6 +91,7 @@ export const executeTask = async (
         : []
     ),
     stepTraceBlobs: [...(resumed.stepTraceBlobs ?? [])],
+    seenDeltaIds: [...(resumed.seenDeltaIds ?? [])],
     appliedSignalKey: resumed.appliedSignalKey,
     tokenRequeues: resumed.tokenRequeues,
     completionRetries:

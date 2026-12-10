@@ -24,6 +24,10 @@ export const EXECUTOR_CONTRACT: PortContract = {
 
 /** Collects and filters context before model input; run by the `executor@1` provider. */
 export const POINT_CONTEXT_BUILD = 'context.build' as const;
+/** Collects incremental session overlay deltas between turns; run by the `executor@1` provider. */
+export const POINT_CONTEXT_DELTA = 'context.delta' as const;
+/** `ContextItem.meta.overlayPolicy` value for tainted-only session overlays (gated post-filter by harness). */
+export const CONTEXT_OVERLAY_POLICY_TAINTED_ONLY = 'tainted-only' as const;
 /** Guards checked before each step of a run; run by the `executor@1` provider. */
 export const POINT_HARNESS_STEP = 'harness.step' as const;
 export const EVENT_MODEL_CALLED = 'model.called' as const;
@@ -96,6 +100,16 @@ export interface ContextBuildInput {
    * and its `tainted` flag is the gateway's verdict. The executor sets this, never the items' producer.
    */
   readonly toolResult?: { readonly callId: string; readonly toolName: string };
+}
+
+/** Input passed by an executor to `context.delta` collectors on `step > 0` when incremental deltas are enabled. */
+export interface ContextDeltaInput {
+  readonly taskId: string;
+  readonly goalId?: string;
+  readonly sessionId?: string;
+  readonly step: number;
+  /** Context item IDs already applied to this run, so collectors return only unseen deltas. */
+  readonly seenDeltaIds: readonly string[];
 }
 
 export interface HarnessStepInput {

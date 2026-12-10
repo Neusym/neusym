@@ -270,13 +270,14 @@ export function levelContractRules(policy: LevelPolicy): readonly CompositionRul
 /** Ports through which learned or candidate memory can be read (review #12). */
 export const CANDIDATE_MEMORY_PORTS = ['memory@1', 'retrieval@1', 'search-index@1'] as const;
 
-/**
- * Which candidate-memory ports (`CANDIDATE_MEMORY_PORTS`) `kit` can read, and how: directly, through
- * the providers of the ports it depends on (and theirs), or because one of those providers also
- * provides a candidate-memory port itself and so holds that data (contract review #16: a provider
- * of `facts@1` that also provides `memory@1` can hand memory over through `facts@1`).
- */
-export function candidateMemoryReach(plan: CompositionPlan, kit: KitManifest): Map<string, string> {
+/** Ports through which harness-refinement session overlays or online refinements can be read (Z15). */
+export const HARNESS_REFINEMENT_PORTS = ['harness-refinement@1'] as const;
+
+function transitivePortReach(
+  plan: CompositionPlan,
+  kit: KitManifest,
+  targetPorts: readonly string[]
+): Map<string, string> {
   const byId = new Map(plan.kits.map((k) => [k.id, k] as const));
   const seen = new Map<string, string>();
   const reached = new Map<string, string>();
@@ -285,13 +286,13 @@ export function candidateMemoryReach(plan: CompositionPlan, kit: KitManifest): M
     const [port, via] = queue.shift()!;
     if (seen.has(port)) continue;
     seen.set(port, via);
-    if ((CANDIDATE_MEMORY_PORTS as readonly string[]).includes(port) && !reached.has(port)) reached.set(port, via);
-    // Providers are recorded as "kit:<id>" or "driver:<id>"; drivers read no memory of their own.
+    if (targetPorts.includes(port) && !reached.has(port)) reached.set(port, via);
+    // Providers are recorded as "kit:<id>" or "driver:<id>"; drivers read no kit state of their own.
     const providerRef = plan.portProviders.get(port) ?? '';
     const provider = providerRef.startsWith('kit:') ? byId.get(providerRef.slice('kit:'.length)) : undefined;
     if (!provider || provider.id === kit.id) continue;
     for (const held of provider.provides) {
-      if ((CANDIDATE_MEMORY_PORTS as readonly string[]).includes(held) && !reached.has(held)) {
+      if (targetPorts.includes(held) && !reached.has(held)) {
         reached.set(held, `through ${provider.id} (${port}), which also provides ${held}`);
       }
     }
@@ -300,6 +301,24 @@ export function candidateMemoryReach(plan: CompositionPlan, kit: KitManifest): M
     }
   }
   return reached;
+}
+
+/**
+ * Which candidate-memory ports (`CANDIDATE_MEMORY_PORTS`) `kit` can read, and how: directly, through
+ * the providers of the ports it depends on (and theirs), or because one of those providers also
+ * provides a candidate-memory port itself and so holds that data (contract review #16: a provider
+ * of `facts@1` that also provides `memory@1` can hand memory over through `facts@1`).
+ */
+export function candidateMemoryReach(plan: CompositionPlan, kit: KitManifest): Map<string, string> {
+  return transitivePortReach(plan, kit, CANDIDATE_MEMORY_PORTS);
+}
+
+/**
+ * Which harness-refinement ports (`HARNESS_REFINEMENT_PORTS`) `kit` can reach, directly or
+ * transitively through the providers of ports it depends on (Z15).
+ */
+export function harnessRefinementReach(plan: CompositionPlan, kit: KitManifest): Map<string, string> {
+  return transitivePortReach(plan, kit, HARNESS_REFINEMENT_PORTS);
 }
 
 /**
@@ -345,6 +364,35 @@ export function checkNoMemoryInGuards(plan: CompositionPlan): CompositionDiagnos
         severity: 'error',
         subject: kit.id,
         message: `Guard-contributing kit "${kit.id}" sets allowCandidateClaims=true, which Z14 forbids.`,
+      });
+    }
+  }
+  return diags;
+}
+
+/**
+ * Z15 — Guard, intercept, and filter isolation from harness-refinement online refinements:
+ * No kit contributing a guard, intercept, or filter stage may provide `harness-refinement@1` or
+ * depend on `harness-refinement@1` directly or transitively through any provider.
+ */
+export function checkNoHarnessRefinementInGuards(plan: CompositionPlan): CompositionDiagnostic[] {
+  const diags: CompositionDiagnostic[] = [];
+  for (const kit of plan.kits) {
+    if (!contributesControlStage(kit)) continue;
+    if (kit.provides.includes('harness-refinement@1')) {
+      diags.push({
+        rule: 'Z15',
+        severity: 'error',
+        subject: kit.id,
+        message: `Kit "${kit.id}" provides harness-refinement@1 and also contributes a guard, intercept or filter stage, violating Z15 guard isolation.`,
+      });
+    }
+    for (const [port, via] of harnessRefinementReach(plan, kit)) {
+      diags.push({
+        rule: 'Z15',
+        severity: 'error',
+        subject: kit.id,
+        message: `Kit "${kit.id}", which contributes a guard, intercept or filter stage, depends on "${port}" ${via}; harness-refinement refinements cannot feed safety decisions (Z15).`,
       });
     }
   }

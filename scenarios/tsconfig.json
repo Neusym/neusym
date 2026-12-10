@@ -66,6 +66,12 @@
       "path": "../contracts/evals"
     },
     {
+      "path": "../contracts/harness-refinement"
+    },
+    {
+      "path": "../kits/assurance/harness-refinement"
+    },
+    {
       "path": "../drivers/bus/inproc"
     },
     {

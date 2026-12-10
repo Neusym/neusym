@@ -48,6 +48,7 @@ export interface RunLoop {
   readonly toolCallSignatures: string[];
   activeHarnessRefs: HarnessArtifactRef[];
   readonly stepTraceBlobs: StepTraceBlobRef[];
+  readonly seenDeltaIds: string[];
   appliedSignalKey: string | undefined;
   tokenRequeues: HarnessState['tokenRequeues'];
   completionRetries: number;
@@ -88,6 +89,7 @@ export const snapshot = (loop: RunLoop, finalAnswer?: string): RunCheckpoint => 
     toolCallSignatures,
     activeHarnessRefs,
     stepTraceBlobs,
+    seenDeltaIds,
     appliedSignalKey,
     tokenRequeues,
     completionRetries,
@@ -100,6 +102,7 @@ export const snapshot = (loop: RunLoop, finalAnswer?: string): RunCheckpoint => 
     toolCallSignatures: [...toolCallSignatures],
     ...(activeHarnessRefs.length > 0 ? { activeHarnessRefs: [...activeHarnessRefs] } : {}),
     ...(stepTraceBlobs.length > 0 ? { stepTraceBlobs: [...stepTraceBlobs] } : {}),
+    ...(seenDeltaIds.length > 0 ? { seenDeltaIds: [...seenDeltaIds] } : {}),
     ...(appliedSignalKey !== undefined ? { appliedSignalKey } : {}),
     ...(tokenRequeues !== undefined ? { tokenRequeues } : {}),
     ...(completionRetries > 0 ? { completionRetries } : {}),
