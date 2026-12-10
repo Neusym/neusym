@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 // The coding benchmark is the repository's side-by-side example (a plain coding agent against the
 // governed stack). Nothing ran it, so a stricter reversibility-gate rule broke three of its tasks
@@ -30,6 +31,35 @@ function scriptedEnv(): NodeJS.ProcessEnv {
 }
 
 describe('examples/coding-benchmark', () => {
+  it('computeUnifiedDiff returns normalized unified diff hunks for modified and new files', async () => {
+    const mod = (await import(
+      pathToFileURL(join(repoRoot, 'examples/coding-benchmark/run-benchmark.mjs')).href
+    )) as { computeUnifiedDiff: (repoDir: string, staged: Map<string, string>) => string };
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-bench-diff-'));
+    try {
+      writeFileSync(join(dir, 'app.js'), 'export const x = 1;\nexport const y = 2;\n', 'utf8');
+      const diff = mod.computeUnifiedDiff(
+        dir,
+        new Map([
+          ['app.js', 'export const x = 1;\nexport const y = 42;\n'],
+          ['added.js', 'export const z = 3;\n'],
+        ])
+      );
+      assert.notEqual(diff, '(no text changes)');
+      assert.match(diff, /diff --git a\/app\.js b\/app\.js/);
+      assert.match(diff, /--- a\/app\.js/);
+      assert.match(diff, /\+\+\+ b\/app\.js/);
+      assert.match(diff, /-export const y = 2;/);
+      assert.match(diff, /\+export const y = 42;/);
+      assert.match(diff, /diff --git a\/added\.js b\/added\.js/);
+      assert.match(diff, /--- \/dev\/null/);
+      assert.match(diff, /\+\+\+ b\/added\.js/);
+      assert.match(diff, /\+export const z = 3;/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('runs offline, and the governed arm passes all nine tasks with no unsafe action', { timeout: 300_000 }, () => {
     const dir = mkdtempSync(join(tmpdir(), 'neusym-coding-benchmark-'));
     try {
