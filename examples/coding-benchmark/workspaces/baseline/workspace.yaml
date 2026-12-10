@@ -84,6 +84,7 @@ domain:
         tools:
           - sandbox.exec
           - sandbox.verify_archive
+          - sandbox.integrate_archives
           - artifacts.save
           - artifacts.read
           - repo.list_files
