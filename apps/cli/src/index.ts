@@ -29,6 +29,7 @@ import {
   loadWorkspaceContracts,
   loadWorkspacePackManifests,
   mergeProfileBinding,
+  parsePackageSpec,
   parseTrustedPublicKeys,
   planWorkspacePacks,
   readConfigFile,
@@ -112,13 +113,26 @@ export async function planWorkspaceDir(
     }
   }
   const profile = loadProfileBySpec(ws.profile, wsDir, fallbackDirs);
+  const isUninstalledPkgErr = (err: unknown): boolean =>
+    err instanceof Error && err.message.startsWith('Could not resolve package ');
+  const missingEntries: { readonly kind: 'kit' | 'driver'; readonly pkg: string; readonly port?: string }[] = [];
+
   // Manifests are checked against the requested `@version`, and every kit must have code to run:
   // a manifest-only scaffold would plan cleanly and then fail at boot.
-  const kits = ws.kits.map((spec) => {
-    const manifest = loadKitManifestByPackage(spec, wsDir, fallbackDirs);
-    resolvePackageEntry(spec, wsDir, fallbackDirs, 'Kit');
-    return manifest;
-  });
+  const kits = [];
+  for (const spec of ws.kits) {
+    try {
+      const manifest = loadKitManifestByPackage(spec, wsDir, fallbackDirs);
+      resolvePackageEntry(spec, wsDir, fallbackDirs, 'Kit');
+      kits.push(manifest);
+    } catch (err) {
+      if (isUninstalledPkgErr(err)) {
+        missingEntries.push({ kind: 'kit', pkg: parsePackageSpec(spec).name });
+        continue;
+      }
+      throw err;
+    }
+  }
 
   // The packs come before the drivers: the ports they and their connectors ask for load drivers too,
   // as they do when the workspace boots.
@@ -133,9 +147,34 @@ export async function planWorkspaceDir(
     bindingOverrides: ws.bindingOverrides,
     ...(ws.observe ? { observe: ws.observe } : {}),
     packPorts: workspacePackPorts(wsDir, packManifests, fallbackDirs),
-    getDriverManifest: (_port, driverSpec) =>
-      loadDriverManifestByPackage(driverSpec, wsDir, fallbackDirs),
+    getDriverManifest: (port, driverSpec) => {
+      try {
+        return loadDriverManifestByPackage(driverSpec, wsDir, fallbackDirs);
+      } catch (err) {
+        if (isUninstalledPkgErr(err)) {
+          missingEntries.push({ kind: 'driver', port, pkg: parsePackageSpec(driverSpec).name });
+          return undefined;
+        }
+        throw err;
+      }
+    },
   });
+
+  if (missingEntries.length > 0) {
+    const missingPackages = [...new Set(missingEntries.map((m) => m.pkg))].sort();
+    const lines = [
+      `Missing ${missingPackages.length} workspace package(s) for level "${ws.level}" / profile "${ws.profile}":`,
+      ...missingEntries.map((m) =>
+        m.kind === 'driver' ? `  - driver (${m.port}): ${m.pkg}` : `  - kit: ${m.pkg}`
+      ),
+      'Install them with:',
+      `  npm install ${missingPackages.join(' ')}`,
+    ];
+    throw Object.assign(new Error(lines.join('\n')), {
+      code: 'MISSING_WORKSPACE_PACKAGES',
+      missingPackages,
+    });
+  }
 
   // Rule 11: Validate selected driver configs against each driver's configSchema
   const driverSpecs: string[] = [];
