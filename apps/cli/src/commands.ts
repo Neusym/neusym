@@ -28,6 +28,7 @@ import {
 } from './commands/inspect.js';
 import { proposalsCommand, releasesCommand, constraintsCommand } from './commands/releases.js';
 import { refineCommand } from './commands/refine.js';
+import { replayTrajectory } from './commands/replay.js';
 import { runTask, goalsCommand, plansCommand, cancelTask, listTasksCommand } from './commands/tasks.js';
 import { work, showStatus } from './commands/work.js';
 
@@ -191,7 +192,8 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   simulate: { values: ['file', 'get', 'id', 'goal', 'goal-revision', 'as'], switches: ['json'] },
   session: { values: ['limit'], switches: ['full', 'json'] },
   sessions: { values: ['limit'], switches: ['json'] },
-  trace: { values: ['run', 'session', 'limit'], switches: ['spans', 'trajectory', 'no-trajectory', 'full', 'json'] },
+  trace: { values: ['run', 'session', 'limit', 'export'], switches: ['spans', 'trajectory', 'no-trajectory', 'full', 'json'] },
+  replay: { values: ['agent-def'], switches: ['recorded-turns', 'live', 'json'] },
   'refine:request': {
     values: ['scope', 'session', 'layer', 'target-key', 'agent-def', 'run', 'defect', 'reason', 'as', 'note-key', 'note-title', 'note-content'],
     switches: ['json'],
@@ -284,6 +286,7 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'session',
   'sessions',
   'trace',
+  'replay',
   'refine',
 ]);
 
@@ -373,6 +376,8 @@ export async function executeCommand(
       return listSessions(session, args);
     case 'trace':
       return showTrace(session, args);
+    case 'replay':
+      return replayTrajectory(session, args);
     case 'refine':
       return refineCommand(session, sub, args);
     default:

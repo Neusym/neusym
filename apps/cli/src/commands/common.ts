@@ -42,6 +42,8 @@ const SWITCHES = new Set([
   'spans',
   'trajectory',
   'no-trajectory',
+  'recorded-turns',
+  'live',
 ]);
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {

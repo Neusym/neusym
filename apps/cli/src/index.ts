@@ -3,6 +3,7 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { executeCommand, SESSION_COMMANDS, SUBCOMMAND_COMMANDS } from './commands.js';
+import { extractRecordedModelTurns, loadTrajectoryFile } from './commands/replay.js';
 import {
   canonicalKitRegistryPayload,
   runKitCliSubcommand,
@@ -344,6 +345,8 @@ export const USAGE = [
   '  neusym convergence show|reset <dir> <scopeId> [--as actorId] [--json]',
   '  neusym reversibility list|upsert <dir> ... [--json]',
   '  neusym refine request|history|get|rollback|components|notes|purge <dir> ... [--json]',
+  '  neusym trace <dir> (<runId> | --run <runId> | --session <sessionId>) [--export <file>] [--trajectory | --no-trajectory] [--full] [--json]',
+  '  neusym replay <dir> <trajectory.json> [--agent-def <id>] [--recorded-turns] [--live] [--json]',
   '  neusym simulate <dir> (--file <candidates.json> [--id id] [--goal id] [--goal-revision n] | --get <id>) [--as actorId] [--json]',
   'Options for every command but plan, lock, kit and db migrate: --tenant <id> (default "default"), --model-turns <file.json|yaml> (turns for a scripted model driver),',
   '  --capture none|metadata|content (what may be kept of the work this command starts; never more than workspace config "observe" allows).',
@@ -558,8 +561,14 @@ export async function runCli(
   const [dir, ...commandArgs] = rest;
   if (dir === undefined) return { exitCode: 1, stdout: USAGE };
 
-  const turns = turnsFile !== undefined ? readConfigFile<unknown>(resolve(turnsFile)) : undefined;
+  let turns = turnsFile !== undefined ? readConfigFile<unknown>(resolve(turnsFile)) : undefined;
   if (turns !== undefined && !Array.isArray(turns)) throw new Error('--model-turns must name a JSON or YAML array of model turns.');
+  if (cmd === 'replay' && turns === undefined && commandArgs.includes('--recorded-turns')) {
+    const trajArg = commandArgs.find((a) => !a.startsWith('--'));
+    if (trajArg !== undefined) {
+      turns = extractRecordedModelTurns(loadTrajectoryFile(trajArg));
+    }
+  }
   const session = await openWorkspace(dir, {
     ...options,
     ...(fallbackRoot !== undefined ? { fallbackRoot } : {}),
