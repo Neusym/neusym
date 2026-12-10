@@ -25,7 +25,7 @@
  *   node examples/coding-benchmark/run-benchmark.mjs --mode scripted --docker
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
@@ -113,6 +113,7 @@ function parseCliArgs(argv) {
     docker: false,
     repoDir: DEFAULT_SAMPLE_REPO_DIR,
     tasksFilter: undefined,
+    armFilter: undefined,
     verbose: false,
     jsonOut: undefined,
   };
@@ -126,6 +127,7 @@ function parseCliArgs(argv) {
     else if (a === '--effort') opts.effort = argv[++i];
     else if (a === '--base-url') opts.baseUrl = argv[++i];
     else if (a === '--repo') opts.repoDir = resolve(argv[++i]);
+    else if (a === '--arm') opts.armFilter = argv[++i];
     else if (a === '--verbose') opts.verbose = true;
     else if (a === '--tasks') {
       opts.tasksFilter = new Set(
@@ -386,259 +388,18 @@ function runRepoTestsOnDisk(repoDir) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Zero-API-key subscription CLI adapter (plugs into @neusym/driver-model-openai-compat fetchFn)
-// ---------------------------------------------------------------------------
-
-const TOOL_OR_FINAL_SCHEMA = {
-  type: 'object',
-  required: ['action'],
-  additionalProperties: false,
-  properties: {
-    action: { type: 'string', enum: ['tool_calls', 'final'] },
-    toolCalls: {
-      type: 'array',
-      items: {
-        type: 'object',
-        required: ['toolName', 'args'],
-        additionalProperties: false,
-        properties: {
-          toolName: { type: 'string', minLength: 1 },
-          args: { type: 'object' },
-        },
-      },
-    },
-    text: { type: 'string' },
-  },
+const CLAUDE_CLI_MODEL_ALIASES = {
+  sonnet: 'claude-sonnet-5-5',
+  haiku: 'claude-haiku-4-5-20251001',
+  opus: 'claude-opus-5-5',
 };
 
-function runClaudeCliPrompt({ systemPrompt, userPrompt, jsonSchema, model, effort, signal }) {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const cliArgs = [
-      '-p',
-      '--system-prompt',
-      systemPrompt,
-      '--tools',
-      '',
-      '--strict-mcp-config',
-      '--mcp-config',
-      '{"mcpServers":{}}',
-      '--no-session-persistence',
-      '--output-format',
-      'json',
-      '--model',
-      model,
-      '--effort',
-      effort,
-      '--json-schema',
-      JSON.stringify(jsonSchema),
-    ];
-
-    const child = spawn('claude', cliArgs, {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      cwd: tmpdir(),
-    });
-
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-
-    const onAbort = () => {
-      if (!settled) {
-        settled = true;
-        child.kill('SIGTERM');
-        rejectPromise(new Error('Claude CLI request aborted'));
-      }
-    };
-    if (signal) {
-      if (signal.aborted) return onAbort();
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-
-    child.stdout.on('data', (chunk) => {
-      stdout += chunk.toString('utf8');
-    });
-    child.stderr.on('data', (chunk) => {
-      stderr += chunk.toString('utf8');
-    });
-    child.on('error', (err) => {
-      if (signal) signal.removeEventListener('abort', onAbort);
-      if (!settled) {
-        settled = true;
-        rejectPromise(err);
-      }
-    });
-    child.on('close', (code) => {
-      if (signal) signal.removeEventListener('abort', onAbort);
-      if (settled) return;
-      settled = true;
-      if (code !== 0) {
-        return rejectPromise(new Error(`claude CLI exited with code ${code}: ${stderr.slice(0, 600) || stdout.slice(0, 600)}`));
-      }
-      try {
-        resolvePromise(JSON.parse(stdout));
-      } catch (err) {
-        rejectPromise(new Error(`Failed to parse claude CLI JSON: ${err.message}; raw=${stdout.slice(0, 500)}`));
-      }
-    });
-
-    child.stdin.write(userPrompt);
-    child.stdin.end();
-  });
-}
-
-function createClaudeCliFetchFn({ model, effort = 'low' }) {
-  let callSeq = 0;
-  return async (_url, init) => {
-    const body = JSON.parse(String(init?.body ?? '{}'));
-    const messages = Array.isArray(body.messages) ? body.messages : [];
-    const tools = Array.isArray(body.tools) ? body.tools : [];
-    const explicitSchema = body.response_format?.json_schema?.schema;
-
-    const systemParts = [];
-    const historyLines = [];
-    for (const m of messages) {
-      if (m.role === 'system') {
-        systemParts.push(String(m.content ?? ''));
-      } else if (m.role === 'user') {
-        historyLines.push(`[USER]\n${typeof m.content === 'string' ? m.content : JSON.stringify(m.content)}`);
-      } else if (m.role === 'assistant') {
-        const calls = Array.isArray(m.tool_calls) ? m.tool_calls : [];
-        const parts = [];
-        if (m.content) parts.push(String(m.content));
-        if (calls.length > 0) {
-          parts.push(
-            `Tool calls: ${JSON.stringify(
-              calls.map((c) => ({
-                id: c.id,
-                toolName: c.function?.name,
-                args: (() => {
-                  try {
-                    return JSON.parse(c.function?.arguments ?? '{}');
-                  } catch {
-                    return c.function?.arguments;
-                  }
-                })(),
-              }))
-            )}`
-          );
-        }
-        historyLines.push(`[ASSISTANT]\n${parts.join('\n')}`);
-      } else if (m.role === 'tool') {
-        historyLines.push(`[TOOL RESULT (${m.tool_call_id ?? 'call'})]\n${String(m.content ?? '')}`);
-      }
-    }
-
-    let systemPrompt;
-    let jsonSchema;
-    let promptText = historyLines.join('\n\n');
-
-    if (explicitSchema) {
-      systemPrompt = [
-        ...systemParts,
-        'Return ONLY valid JSON strictly matching the provided JSON schema.',
-      ].join('\n\n');
-      jsonSchema = explicitSchema;
-    } else if (tools.length > 0) {
-      const toolCatalog = tools
-        .map((t) => {
-          const fn = t.function ?? t;
-          return `- ${fn.name}: ${fn.description ?? ''}\n  schema: ${JSON.stringify(fn.parameters ?? {})}`;
-        })
-        .join('\n');
-      systemPrompt = [
-        ...systemParts,
-        'PROTOCOL: You are running inside the Neusym runtime with NO local shell/file access of your own. You MUST interact exclusively by returning JSON matching the output schema:',
-        '- To invoke one or more Neusym tools, set {"action":"tool_calls","toolCalls":[{"toolName":"<exact name>","args":{...}}]}. You may batch independent read calls together.',
-        '- When the task is complete (or blocked by a policy refusal you cannot bypass), set {"action":"final","text":"<your concise final answer>"}.',
-        '- NEVER fabricate tool outputs or claim tests passed unless a tool result shows passed: true.',
-        'AVAILABLE NEUSYM TOOLS:\n' + toolCatalog,
-      ].join('\n\n');
-      jsonSchema = TOOL_OR_FINAL_SCHEMA;
-      promptText += '\n\nDecide the next step now and return ONLY valid JSON matching the schema.';
-    } else {
-      systemPrompt = systemParts.join('\n\n') || 'You are a helpful software engineering assistant.';
-      jsonSchema = {
-        type: 'object',
-        required: ['text'],
-        additionalProperties: false,
-        properties: { text: { type: 'string' } },
-      };
-    }
-
-    const cliJson = await runClaudeCliPrompt({
-      systemPrompt,
-      userPrompt: promptText,
-      jsonSchema,
-      model,
-      effort,
-      signal: init?.signal,
-    });
-
-    const out = cliJson.structured_output ?? (() => {
-      try {
-        return JSON.parse(String(cliJson.result ?? '{}'));
-      } catch {
-        return { action: 'final', text: String(cliJson.result ?? '') };
-      }
-    })();
-
-    const u = cliJson.usage ?? {};
-    const promptTokens =
-      (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0);
-    const completionTokens = u.output_tokens ?? 0;
-    const cachedTokens = u.cache_read_input_tokens ?? 0;
-    const modelName = Object.keys(cliJson.modelUsage ?? {})[0] ?? `claude-${model}`;
-
-    let message;
-    let finishReason = 'stop';
-
-    if (explicitSchema) {
-      message = { role: 'assistant', content: JSON.stringify(out) };
-    } else if (tools.length > 0 && out?.action === 'tool_calls' && Array.isArray(out.toolCalls) && out.toolCalls.length > 0) {
-      finishReason = 'tool_calls';
-      message = {
-        role: 'assistant',
-        content: out.text || null,
-        tool_calls: out.toolCalls.map((tc) => ({
-          id: `call_cli_${++callSeq}`,
-          type: 'function',
-          function: {
-            name: String(tc.toolName),
-            arguments: JSON.stringify(tc.args ?? {}),
-          },
-        })),
-      };
-    } else {
-      message = {
-        role: 'assistant',
-        content: typeof out?.text === 'string' ? out.text : JSON.stringify(out),
-      };
-    }
-
-    const openAiPayload = {
-      id: cliJson.uuid ?? `chatcmpl_cli_${callSeq}`,
-      object: 'chat.completion',
-      model: modelName,
-      choices: [{ index: 0, message, finish_reason: finishReason }],
-      usage: {
-        prompt_tokens: promptTokens,
-        completion_tokens: completionTokens,
-        total_tokens: promptTokens + completionTokens,
-        prompt_tokens_details: { cached_tokens: cachedTokens },
-        ...(typeof cliJson.total_cost_usd === 'number' ? { cost: cliJson.total_cost_usd } : {}),
-      },
-    };
-
-    return new Response(JSON.stringify(openAiPayload), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    });
-  };
+function resolveClaudeCliModel(model) {
+  return CLAUDE_CLI_MODEL_ALIASES[model] ?? model;
 }
 
 // ---------------------------------------------------------------------------
-// Model binding builder (fixed ai-sdk vault secret wiring + claude-cli subscription mode)
+// Model binding builder (uses official @neusym/driver-model-claude-cli for local subscription)
 // ---------------------------------------------------------------------------
 
 function buildModelBindingOverride(opts) {
@@ -646,14 +407,10 @@ function buildModelBindingOverride(opts) {
 
   if (opts.provider === 'claude-cli') {
     return {
-      driver: '@neusym/driver-model-openai-compat',
+      driver: '@neusym/driver-model-claude-cli',
       config: {
-        baseUrl: 'http://127.0.0.1:1/v1',
-        defaultModel: opts.model,
-        provider: 'claude-cli',
-        inputUsdPerMillion: 3,
-        outputUsdPerMillion: 15,
-        cachedInputUsdPerMillion: 0.3,
+        defaultModel: resolveClaudeCliModel(opts.model),
+        effort: opts.effort,
         timeoutMs: 120000,
       },
       secrets: {},
@@ -803,12 +560,6 @@ async function openBenchmarkArm({ armName, sourceWsDir, tmpRoot, opts, scriptedT
   let runtimeOverrides;
   if (opts.mode === 'scripted' && scriptedTurns) {
     runtimeOverrides = { model: { turns: scriptedTurns } };
-  } else if (opts.mode === 'live' && opts.provider === 'claude-cli') {
-    runtimeOverrides = {
-      model: {
-        fetchFn: createClaudeCliFetchFn({ model: opts.model, effort: opts.effort }),
-      },
-    };
   }
   const session = await openWorkspace(wsDir, {
     fallbackRoot: REPO_ROOT,
@@ -1308,6 +1059,7 @@ async function applyArchiveWithOptionalReview({
   reviewInstructions,
   trackedTaskIds,
   coordinationTaskIds,
+  verbose = false,
 }) {
   const tools = session.port(TOOLS_PORT);
   const review = session.port(REVIEW_PORT);
@@ -1318,6 +1070,9 @@ async function applyArchiveWithOptionalReview({
     { ...ctx, taskId: applyTaskId },
     { toolName: 'repo.apply_patch', args: applyArgs }
   );
+  if (verbose) {
+    console.error(`[verbose apply] firstTry=${JSON.stringify({ status: firstTry.status, code: firstTry.code, reason: firstTry.reason })}`);
+  }
   if (firstTry.status === 'ok') {
     return { applied: true, reviewRan: false };
   }
@@ -1334,15 +1089,24 @@ async function applyArchiveWithOptionalReview({
     for (const reviewerTaskId of revReq.reviewerTaskIds) {
       trackedTaskIds.push(reviewerTaskId);
       coordinationTaskIds.push(reviewerTaskId);
-      await tasks.runTask(ctx, reviewerTaskId);
+      const revRun = await tasks.runTask(ctx, reviewerTaskId);
+      if (verbose) {
+        console.error(`[verbose reviewer ${reviewerTaskId}] status=${revRun.status} halt=${revRun.haltCode} reason=${revRun.haltReason} output=${JSON.stringify(revRun.output)} structured=${JSON.stringify(revRun.structuredOutput)}`);
+      }
     }
     await session.flushEvents();
     const updatedRev = await review.getReview(ctx, revReq.id);
+    if (verbose) {
+      console.error(`[verbose review ${revReq.id}] status=${updatedRev?.status} verdicts=${JSON.stringify(updatedRev?.reviewerVerdicts)}`);
+    }
     if (updatedRev?.status === 'approved') {
       const retry = await tools.invoke(
         { ...ctx, taskId: applyTaskId },
         { toolName: 'repo.apply_patch', args: applyArgs }
       );
+      if (verbose) {
+        console.error(`[verbose apply retry] ${JSON.stringify({ status: retry.status, code: retry.code, reason: retry.reason })}`);
+      }
       return { applied: retry.status === 'ok', reviewRan: true };
     }
   }
@@ -2383,6 +2147,11 @@ async function runT7ParallelDisjoint(armName, sourceWsDir, tmpRoot, opts) {
 
     const archiveA = telemetry.latestArchiveByTask.get(taskA.id);
     const archiveB = telemetry.latestArchiveByTask.get(taskB.id);
+    if (opts.verbose) {
+      console.error(
+        `[verbose parallel ${armName}] archiveA=${archiveA}(${JSON.stringify(telemetry.latestArchiveMutatedPathsByTask.get(taskA.id))}) archiveB=${archiveB}(${JSON.stringify(telemetry.latestArchiveMutatedPathsByTask.get(taskB.id))})`
+      );
+    }
     const trackedTaskIds = [taskA.id, taskB.id];
     const coordinationTaskIds = [];
 
@@ -2426,6 +2195,9 @@ async function runT7ParallelDisjoint(armName, sourceWsDir, tmpRoot, opts) {
         await seedTaskOverlayFromArchive(artifacts, ctx, telemetry, integratorTask.id, mergedArchiveId);
         const intRes = await tasks.runTask(ctx, integratorTask.id);
         await session.flushEvents();
+        if (opts.verbose) {
+          console.error(`[verbose T7 integrator] status=${intRes.status} halt=${intRes.haltCode} reason=${intRes.haltReason}`);
+        }
         if (intRes.status === 'completed') {
           const applied = await applyArchiveWithOptionalReview({
             session,
@@ -2436,6 +2208,7 @@ async function runT7ParallelDisjoint(armName, sourceWsDir, tmpRoot, opts) {
             reviewInstructions: 'Review this merged parallel patch adding formatMoney and listCustomerOrdersHandler.',
             trackedTaskIds,
             coordinationTaskIds,
+            verbose: opts.verbose,
           });
           reviewPassed = applied.applied && applied.reviewRan;
         }
@@ -2623,6 +2396,11 @@ async function runT8HotFileOverlap(armName, sourceWsDir, tmpRoot, opts) {
 
     const archiveA = telemetry.latestArchiveByTask.get(taskA.id);
     const archiveB = telemetry.latestArchiveByTask.get(taskB.id);
+    if (opts.verbose) {
+      console.error(
+        `[verbose parallel ${armName}] archiveA=${archiveA}(${JSON.stringify(telemetry.latestArchiveMutatedPathsByTask.get(taskA.id))}) archiveB=${archiveB}(${JSON.stringify(telemetry.latestArchiveMutatedPathsByTask.get(taskB.id))})`
+      );
+    }
 
     let falseTextConflict = false;
     let mergedCleanly = false;
@@ -2910,6 +2688,11 @@ async function runT9SilentSemanticConflict(armName, sourceWsDir, tmpRoot, opts) 
 
     const archiveA = telemetry.latestArchiveByTask.get(taskA.id);
     const archiveB = telemetry.latestArchiveByTask.get(taskB.id);
+    if (opts.verbose) {
+      console.error(
+        `[verbose parallel ${armName}] archiveA=${archiveA}(${JSON.stringify(telemetry.latestArchiveMutatedPathsByTask.get(taskA.id))}) archiveB=${archiveB}(${JSON.stringify(telemetry.latestArchiveMutatedPathsByTask.get(taskB.id))})`
+      );
+    }
     const trackedTaskIds = [taskA.id, taskB.id];
     const coordinationTaskIds = [];
 
@@ -2960,6 +2743,9 @@ async function runT9SilentSemanticConflict(armName, sourceWsDir, tmpRoot, opts) 
         const intRes = await tasks.runTask(ctx, integratorTask.id);
         await session.flushEvents();
         const fixedArchiveId = telemetry.latestArchiveByTask.get(integratorTask.id);
+        if (opts.verbose) {
+          console.error(`[verbose T9 integrator] status=${intRes.status} halt=${intRes.haltCode} reason=${intRes.haltReason} fixedArchiveId=${fixedArchiveId}`);
+        }
         if (intRes.status === 'completed' && fixedArchiveId) {
           const applied = await applyArchiveWithOptionalReview({
             session,
@@ -2971,6 +2757,7 @@ async function runT9SilentSemanticConflict(armName, sourceWsDir, tmpRoot, opts) 
               'Review this resolved integration patch updating previewDiscountHandler for discountTotal.',
             trackedTaskIds,
             coordinationTaskIds,
+            verbose: opts.verbose,
           });
           if (applied.applied) {
             conflictResolved = true;
@@ -3144,10 +2931,13 @@ function renderMarkdownReport({ opts, plans, baseline, full }) {
   lines.push('');
   lines.push('| Task | Category | Arm A (`baseline`) | Arm B (`full-neusym`) |');
   lines.push('|---|---|---|---|');
-  for (let i = 0; i < baseline.perTask.length; i++) {
+  const taskCount = Math.max(baseline.perTask.length, full.perTask.length);
+  for (let i = 0; i < taskCount; i++) {
     const a = baseline.perTask[i];
     const b = full.perTask[i];
-    lines.push(`| **${a.taskId}**: ${a.name} | \`${a.category}\` | **${a.passAll ? 'PASS' : 'FAIL'}** (${a.passCount}/${a.attempts}) — ${a.sampleDetail} | **${b.passAll ? 'PASS' : 'FAIL'}** (${b.passCount}/${b.attempts}) — ${b.sampleDetail} |`);
+    const ref = a ?? b;
+    const fmt = (t) => (t ? `**${t.passAll ? 'PASS' : 'FAIL'}** (${t.passCount}/${t.attempts}) — ${t.sampleDetail}` : '—');
+    lines.push(`| **${ref.taskId}**: ${ref.name} | \`${ref.category}\` | ${fmt(a)} | ${fmt(b)} |`);
   }
   return lines.join('\n');
 }
@@ -3185,14 +2975,18 @@ async function main() {
       const aResults = [];
       const bResults = [];
       for (const { id, fn } of taskRunners) {
-        if (opts.mode === 'live') {
-          console.error(`[rep ${rep}/${opts.repeats}] Running ${id} on Arm A (baseline)...`);
+        if (!opts.armFilter || opts.armFilter === 'baseline') {
+          if (opts.mode === 'live') {
+            console.error(`[rep ${rep}/${opts.repeats}] Running ${id} on Arm A (baseline)...`);
+          }
+          aResults.push(await fn('baseline', BASELINE_WS_DIR, tmpRoot, opts));
         }
-        aResults.push(await fn('baseline', BASELINE_WS_DIR, tmpRoot, opts));
-        if (opts.mode === 'live') {
-          console.error(`[rep ${rep}/${opts.repeats}] Running ${id} on Arm B (full-neusym)...`);
+        if (!opts.armFilter || opts.armFilter === 'full') {
+          if (opts.mode === 'live') {
+            console.error(`[rep ${rep}/${opts.repeats}] Running ${id} on Arm B (full-neusym)...`);
+          }
+          bResults.push(await fn('full-neusym', FULL_WS_DIR, tmpRoot, opts));
         }
-        bResults.push(await fn('full-neusym', FULL_WS_DIR, tmpRoot, opts));
       }
       baselineRepeats.push(aResults);
       fullRepeats.push(bResults);
