@@ -121,6 +121,8 @@ export interface ReviewRequestRecord {
   readonly evidenceArtifactIds?: readonly string[];
   readonly argsHash?: string;
   readonly parentTaskId?: string;
+  readonly parentRunId?: string;
+  readonly callId?: string;
   readonly goalId?: string;
   readonly instructions?: string;
   readonly reviewerCount: number;
@@ -151,6 +153,8 @@ export interface RequestReviewInput {
   readonly args?: Readonly<Record<string, unknown>>;
   readonly argsHash?: string;
   readonly parentTaskId?: string;
+  readonly parentRunId?: string;
+  readonly callId?: string;
   readonly goalId?: string;
   /** The reviewers' instructions, from the operator requesting the review (they lead the prompt). */
   readonly instructions?: string;
