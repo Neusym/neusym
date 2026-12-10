@@ -74,6 +74,20 @@ describe('the kill switch and cancel', () => {
     assert.equal(finished.model.modal, undefined);
     assert.match(finished.model.toast?.text ?? '', /already finished/);
   });
+
+  it('opens the trace modal on t for a task with an activeRunId and toasts when none exists', () => {
+    // task_4 (sel 0, queued) has no activeRunId yet; task_2 (sel 1) has activeRunId run_2.
+    const noRun = press(loaded({ screen: 'agents' }), ch('t'));
+    assert.equal(noRun.model.modal, undefined);
+    assert.match(noRun.model.toast?.text ?? '', /no recorded run/);
+
+    const withRun = press(loaded({ screen: 'agents', sel: { home: 0, agents: 1, waiting: 0, releases: 0, envs: 0, events: 0 } }), ch('t'));
+    assert.deepEqual(withRun.model.modal, { kind: 'trace', runId: 'run_2', scroll: 0 });
+    assert.deepEqual(withRun.effects, [{ t: 'loadTrace', runId: 'run_2' }]);
+    const scrolled = press(withRun.model, k('down')).model.modal;
+    assert.ok(scrolled?.kind === 'trace' && scrolled.scroll === 1);
+    assert.equal(press(withRun.model, k('escape')).model.modal, undefined);
+  });
 });
 
 describe('the waiting screen', () => {

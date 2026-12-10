@@ -5,6 +5,7 @@ import type {
   LedgerView,
   OperationRow,
   ReleaseRow,
+  RunTraceView,
   SnapshotView,
   StreamEvent,
   TargetStateView,
@@ -91,6 +92,7 @@ export type Effect =
       readonly maxSteps?: number;
     }
   | { readonly t: 'loadTree'; readonly taskId: string }
+  | { readonly t: 'loadTrace'; readonly runId: string }
   | { readonly t: 'saveEnvs'; readonly envs: readonly Environment[] }
   | { readonly t: 'quit' };
 
@@ -99,7 +101,8 @@ export type Modal =
   | { readonly kind: 'form'; readonly form: FormKind; readonly title: string; readonly fields: readonly FormField[]; readonly focus: number; readonly error?: string }
   | { readonly kind: 'palette'; readonly query: string; readonly index: number }
   | { readonly kind: 'help' }
-  | { readonly kind: 'task'; readonly taskId: string; readonly scroll: number };
+  | { readonly kind: 'task'; readonly taskId: string; readonly scroll: number }
+  | { readonly kind: 'trace'; readonly runId: string; readonly scroll: number };
 
 export interface Toast {
   readonly text: string;
@@ -138,6 +141,7 @@ export interface Model {
   /** Name of the environment the prompt launches in. */
   readonly envName: string | undefined;
   readonly trees: Readonly<Record<string, TaskTreeView>>;
+  readonly traces: Readonly<Record<string, RunTraceView>>;
   readonly modal: Modal | undefined;
   readonly toast: Toast | undefined;
   /** Where the budget warning marker sits on the meter (0..1). */
@@ -171,6 +175,7 @@ export function initialModel(over: Partial<Model> = {}): Model {
     envs: [],
     envName: undefined,
     trees: {},
+    traces: {},
     modal: undefined,
     toast: undefined,
     budgetMarker: 0.8,
@@ -191,6 +196,7 @@ export type Msg =
   | { readonly t: 'conn'; readonly state: Model['conn']; readonly error?: string }
   | { readonly t: 'toast'; readonly text: string; readonly kind: Toast['kind'] }
   | { readonly t: 'tree'; readonly taskId: string; readonly view: TaskTreeView | undefined }
+  | { readonly t: 'trace'; readonly runId: string; readonly view: RunTraceView | undefined }
   | { readonly t: 'envs'; readonly envs: readonly Environment[] }
   | { readonly t: 'pickAgent'; readonly id: string; readonly name: string }
   | { readonly t: 'targetState'; readonly approval: ApprovalRow; readonly view: TargetStateView | undefined }

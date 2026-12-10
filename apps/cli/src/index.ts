@@ -239,6 +239,7 @@ export const USAGE = [
   '  neusym feedback <dir> (<runId> | --task <taskId>) <up|down> [--comment text] [--correction text] [--label l]... [--source person|scorer]',
   '  neusym session <dir> <sessionId> [--limit n] [--full] [--json]',
   '  neusym sessions <dir> [--limit n] [--json]',
+  '  neusym trace <dir> (<runId> | --run <runId> | --session <sessionId>) [--limit n] [--spans] [--trajectory | --no-trajectory] [--full] [--json]',
   '  neusym eval configure <dir> <suite> [--kind replay|trial] [--held-out] [--lock] [--description text] [--json]',
   '  neusym eval capture <dir> --suite <name> (--run <runId> | --task <taskId>) [--expect-includes text]... [--expect-excludes text]... [--expect-status s] [--max-steps n]',
   '  neusym eval trial-add <dir> --suite <name> (--file <case.json|yaml> | --name <name> --prompt <text> (--expect-status s | --expect-includes t | --expect-excludes t)...) [--json]',

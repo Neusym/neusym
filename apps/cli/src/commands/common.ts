@@ -38,6 +38,9 @@ const SWITCHES = new Set([
   'active-only',
   'frozen-only',
   'include-invalidated',
+  'spans',
+  'trajectory',
+  'no-trajectory',
 ]);
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {

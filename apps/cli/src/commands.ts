@@ -4,7 +4,7 @@
 import type { WorkspaceSession } from './session.js';
 import { type CommandResult, type ParsedArgs, parseArgs } from './commands/common.js';
 import { blackboardCommand, sagasCommand, a2aCommand, convergenceCommand } from './commands/coordination.js';
-import { listEvents, showSession, listSessions } from './commands/events.js';
+import { listEvents, showSession, listSessions, showTrace } from './commands/events.js';
 import {
   showWaiting,
   decideApproval,
@@ -190,6 +190,7 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   simulate: { values: ['file', 'get', 'id', 'goal', 'goal-revision', 'as'], switches: ['json'] },
   session: { values: ['limit'], switches: ['full', 'json'] },
   sessions: { values: ['limit'], switches: ['json'] },
+  trace: { values: ['run', 'session', 'limit'], switches: ['spans', 'trajectory', 'no-trajectory', 'full', 'json'] },
 };
 
 function assertAllowedFlags(commandKey: string, args: ParsedArgs): void {
@@ -269,6 +270,7 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'simulate',
   'session',
   'sessions',
+  'trace',
 ]);
 
 /**
@@ -355,6 +357,8 @@ export async function executeCommand(
       return showSession(session, args);
     case 'sessions':
       return listSessions(session, args);
+    case 'trace':
+      return showTrace(session, args);
     default:
       throw new Error(`Unknown command "${command}".`);
   }

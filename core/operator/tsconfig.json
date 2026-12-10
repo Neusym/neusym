@@ -18,6 +18,9 @@
       "path": "../../contracts/approvals"
     },
     {
+      "path": "../../contracts/audit"
+    },
+    {
       "path": "../../contracts/budget"
     },
     {
@@ -73,6 +76,9 @@
     },
     {
       "path": "../../contracts/tasks"
+    },
+    {
+      "path": "../../contracts/telemetry"
     },
     {
       "path": "../../contracts/timers"

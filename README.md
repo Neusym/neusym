@@ -100,7 +100,7 @@ neusym/
 ├── apps/        cli · server · tui · builder · neusym        operator entrypoints and the terminal UI that talks to the server (import core + contracts, never kits/drivers)
 ├── profiles/    @neusym/profiles                             Apache-2.0 OSS profiles: test · local
 ├── schemas/     *.schema.json                                JSON Schemas for kit, driver, contract, profile, pack, workspace, connector
-├── scenarios/   catalog.json · test/                         27 catalog scenarios + 3 platform proofs + acceptance & swap tests
+├── scenarios/   catalog.json · test/                         27 catalog scenarios + 4 platform proofs + acceptance & swap tests
 ├── examples/    demo-product · coding-benchmark              runnable reference workspace & real-repo A/B benchmark
 ├── docs/        getting-started · concepts · guides · operations · design   documentation and design records
 ├── scripts/     boundaries · ci · release                    allow-list boundary, domain-free, licensing, doc-sync, pack & OSS export gates

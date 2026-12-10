@@ -133,6 +133,7 @@
     "@neusym/kit-reversibility-gate": "^0.1.0",
     "@neusym/cli": "^0.1.0",
     "@neusym/loader": "^0.1.0",
+    "@neusym/operator": "^0.1.0",
     "@neusym/sdk": "^0.1.0",
     "@neusym/lib-workspace-merge": "^0.1.0",
     "@neusym/server": "^0.1.0",

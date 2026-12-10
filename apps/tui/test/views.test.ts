@@ -158,6 +158,35 @@ describe('dialogs', () => {
     const t = text(loaded({ modal: { kind: 'help' } }));
     assert.ok(t.includes('command palette') && t.includes('quit'));
   });
+
+  it('draws the run trace dialog with spans, harness refs, defects, audit, and events', () => {
+    const trace = {
+      tenantId: 'default',
+      runId: 'run_6',
+      taskId: 'task_6',
+      traceId: 'tr_6',
+      summary: { status: 'failed', haltCode: 'TOOL_FAILED', steps: 2, refusals: 1, costUsd: 0.0123, inputTokens: 120, outputTokens: 30 },
+      feedback: [],
+      defects: [{ id: 'd1', defectId: 'tool.failure', source: 'rule', summary: 'vault refused' }],
+      trajectory: {
+        format: 'neusym-trajectory/1',
+        mode: 'live',
+        status: 'failed',
+        haltCode: 'TOOL_FAILED',
+        activeHarnessRefs: [{ kind: 'skill', id: 'ops-runbook', version: 2, step: 0, untrusted: false }],
+        messages: [{ role: 'user', content: 'rotate the keys' }],
+      },
+      spans: [{ traceId: 'tr_6', spanId: 'sp1', name: 'task.run', startedAt: new Date(NOW).toISOString(), durationMs: 42, status: 'error' as const, errorMessage: 'vault refused' }],
+      spanTree: [{ span: { traceId: 'tr_6', spanId: 'sp1', name: 'task.run', startedAt: new Date(NOW).toISOString(), durationMs: 42, status: 'error' as const, errorMessage: 'vault refused' }, children: [] }],
+      events: [{ seq: 9, type: 'task.changed', source: 'tasks', occurredAt: new Date(NOW).toISOString() }],
+      audit: { valid: true, count: 412, entriesCount: 3 },
+    };
+    const t = text(loaded({ traces: { run_6: trace }, modal: { kind: 'trace', runId: 'run_6', scroll: 0 } }));
+    for (const want of ['Trace · run_6', 'ACTIVE HARNESS REFS', 'skill:ops-runbook@v2', 'DEFECTS', 'tool.failure', 'SPANS', 'task.run (42ms)', 'EVENTS', '#9']) {
+      assert.ok(t.includes(want), `missing "${want}" in:\n${t}`);
+    }
+    assert.ok(text(loaded({ modal: { kind: 'trace', runId: 'run_pending', scroll: 0 } })).includes('Loading trace for run_pending'));
+  });
 });
 
 describe('safety', () => {
@@ -187,6 +216,7 @@ describe('every screen and dialog fits every size', () => {
     { kind: 'confirm', title: 'T', body: ['a', 'b'], danger: false, effects: [] },
     { kind: 'help' },
     { kind: 'task', taskId: 'task_1', scroll: 3 },
+    { kind: 'trace', runId: 'run_6', scroll: 0 },
     { kind: 'palette', query: '', index: 2 },
     { kind: 'form', form: 'new-agent', title: 'New agent definition', focus: 0, error: 'Name is required.', fields: [
       { id: 'name', label: 'Name', value: '', cursor: 0, hint: 'h', required: true },
