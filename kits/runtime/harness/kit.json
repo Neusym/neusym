@@ -140,6 +140,11 @@
         "type": "integer",
         "minimum": 0,
         "default": 0
+      },
+      "recordStepBlobs": {
+        "description": "When true and blobs@1 is bound under capture content, stores each step's redacted outbound model request and response as a content-addressed trace blob.",
+        "type": "boolean",
+        "default": false
       }
     }
   }

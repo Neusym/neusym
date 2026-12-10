@@ -1,14 +1,25 @@
-import { POINT_CONTEXT_BUILD, type ContextBuildInput } from '@neusym/contract-executor';
+import { POINT_CONTEXT_BUILD, type ContextBuildInput, type HarnessArtifactRef } from '@neusym/contract-executor';
 import { TASK_PROMPT_CONTEXT_KIND, TASK_PROMPT_ITEM_ID_PREFIX, type TaskRecord } from '@neusym/contract-tasks';
+import { extractHarnessArtifactRefs } from '@neusym/lib-kit-helpers';
 import type { ContextItem, RuntimeContext, RuntimeHandles } from '@neusym/sdk';
 import { outputSchemaNote, posesAsPrompt } from './parsing.js';
+
+export interface BuiltCliPrompt {
+  readonly prompt: string;
+  readonly activeHarnessRefs: readonly HarnessArtifactRef[];
+}
 
 /**
  * The prompt the CLI agent is given: the task prompt through the `context.build` pipeline (or a note
  * that a filter removed it), the output schema note, then the filtered context items, untrusted ones
  * marked as reference data.
  */
-export const buildCliPrompt = async (handles: RuntimeHandles, ctx: RuntimeContext, task: TaskRecord): Promise<string> => {
+export const buildCliPrompt = async (
+  handles: RuntimeHandles,
+  ctx: RuntimeContext,
+  task: TaskRecord,
+  step = 0
+): Promise<BuiltCliPrompt> => {
   const promptItemId = `${TASK_PROMPT_ITEM_ID_PREFIX}${task.id}`;
   const promptItem: ContextItem = {
     id: promptItemId,
@@ -50,5 +61,8 @@ export const buildCliPrompt = async (handles: RuntimeHandles, ctx: RuntimeContex
   // The task's own prompt and output format come first; context sections (often untrusted) follow.
   const promptHead =
     task.outputSchema !== undefined ? `${basePromptText}\n\n${outputSchemaNote(task.outputSchema)}` : basePromptText;
-  return contextSections.length > 0 ? `${promptHead}\n\n${contextSections.join('\n\n')}` : promptHead;
+  return {
+    prompt: contextSections.length > 0 ? `${promptHead}\n\n${contextSections.join('\n\n')}` : promptHead,
+    activeHarnessRefs: extractHarnessArtifactRefs(filteredContext, step),
+  };
 };

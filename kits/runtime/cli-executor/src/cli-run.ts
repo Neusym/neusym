@@ -1,6 +1,6 @@
 import type { BlackboardPort, PathLease } from '@neusym/contract-blackboard';
 import { countableModelUsage, type BudgetPort } from '@neusym/contract-budget';
-import type { AgentDefRecord } from '@neusym/contract-executor';
+import type { AgentDefRecord, HarnessArtifactRef, RedactedCliToolCall } from '@neusym/contract-executor';
 import type {
   RunCheckpoint,
   RunRecord,
@@ -31,9 +31,13 @@ export interface CliRun {
   readonly manifestId: string;
   /** A CLI run is one step: the step it runs. */
   readonly step: number;
+  readonly traceId: string;
   readonly observations: readonly ToolObservation[];
 
   baseDigestSha256: string | undefined;
+  activeHarnessRefs: HarnessArtifactRef[];
+  readonly cliToolCalls: RedactedCliToolCall[];
+  streamBlobSha256: string | undefined;
   tokenRequeues: CliExecutorState['tokenRequeues'];
   leaseRequeues: CliExecutorState['leaseRequeues'];
   totalInputTokens: number;
@@ -65,7 +69,19 @@ export const addUsage = (
 };
 
 export const snapshot = (cliRun: CliRun, nextStep = cliRun.step, extraObs?: readonly ToolObservation[]): RunCheckpoint => {
-  const { observations, manifestId, pinnedAgentDef, pinnedReleaseId, baseDigestSha256, tokenRequeues, leaseRequeues } = cliRun;
+  const {
+    traceId,
+    observations,
+    manifestId,
+    pinnedAgentDef,
+    pinnedReleaseId,
+    baseDigestSha256,
+    activeHarnessRefs,
+    cliToolCalls,
+    streamBlobSha256,
+    tokenRequeues,
+    leaseRequeues,
+  } = cliRun;
   const usage: RunUsageSummary | undefined =
     cliRun.totalModelCalls > 0
       ? {
@@ -78,7 +94,11 @@ export const snapshot = (cliRun: CliRun, nextStep = cliRun.step, extraObs?: read
       : undefined;
   const state: CliExecutorState = {
     format: STATE_FORMAT,
+    traceId,
     ...(baseDigestSha256 !== undefined ? { baseDigestSha256 } : {}),
+    ...(activeHarnessRefs.length > 0 ? { activeHarnessRefs: [...activeHarnessRefs] } : {}),
+    ...(cliToolCalls.length > 0 ? { cliToolCalls: [...cliToolCalls] } : {}),
+    ...(streamBlobSha256 !== undefined ? { streamBlobSha256 } : {}),
     ...(tokenRequeues !== undefined ? { tokenRequeues } : {}),
     ...(leaseRequeues !== undefined ? { leaseRequeues } : {}),
   };

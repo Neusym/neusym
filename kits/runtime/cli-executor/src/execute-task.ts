@@ -34,7 +34,14 @@ import {
   type TasksPort,
   type ToolObservation,
 } from '@neusym/contract-tasks';
-import { CODE_FENCE_STALE, getRunManifest, isFenceStale, pinAgentDefForRun } from '@neusym/lib-kit-helpers';
+import {
+  CODE_FENCE_STALE,
+  composeAgentInstructions,
+  getRunManifest,
+  isFenceStale,
+  mergeHarnessArtifactRefs,
+  pinAgentDefForRun,
+} from '@neusym/lib-kit-helpers';
 import { captureAllows, sha256Hex, type KitDriverPort, type RuntimeContext } from '@neusym/sdk';
 import { loadPreApplyArchives } from './archives.js';
 import { snapshot, type CliRun } from './cli-run.js';
@@ -142,7 +149,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
   }
   const { agentDef: pinnedAgentDef, releaseId: pinnedReleaseId } = pinned;
 
-  const instructions = pinnedAgentDef?.instructions ?? '';
+  const instructions = composeAgentInstructions(pinnedAgentDef);
   const instructionsSha256 = sha256Hex(instructions);
   const parsedTaskSession = parseSessionSource(task.procedureInput?.session);
   if (parsedTaskSession.error !== undefined) {
@@ -174,8 +181,17 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     pinnedReleaseId,
     manifestId,
     step,
+    traceId: resumed.traceId ?? ctx.traceId,
     observations: [...(run.checkpoint.observations ?? [])],
     baseDigestSha256: resumed.baseDigestSha256,
+    activeHarnessRefs: mergeHarnessArtifactRefs(
+      resumed.activeHarnessRefs ?? [],
+      pinnedAgentDef !== undefined
+        ? [{ kind: 'agent_def', id: pinnedAgentDef.id, version: pinnedAgentDef.version, step, untrusted: false }]
+        : []
+    ),
+    cliToolCalls: [...(resumed.cliToolCalls ?? [])],
+    streamBlobSha256: resumed.streamBlobSha256,
     tokenRequeues: resumed.tokenRequeues,
     leaseRequeues: resumed.leaseRequeues,
     totalInputTokens: run.checkpoint.usage?.inputTokens ?? 0,
@@ -191,7 +207,11 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
   await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
 
   // 3. Context build
-  const fullPrompt = await buildCliPrompt(handles, ctx, task);
+  const builtPrompt = await buildCliPrompt(handles, ctx, task, step);
+  const fullPrompt = builtPrompt.prompt;
+  if (builtPrompt.activeHarnessRefs.length > 0) {
+    cliRun.activeHarnessRefs = mergeHarnessArtifactRefs(cliRun.activeHarnessRefs, builtPrompt.activeHarnessRefs);
+  }
 
   // 4. Guards (`harness.step`). Unless an external proxy bills the run's model calls (and reserves
   //    each one itself), the guard reserves what the scope has left for this run, as for a harness
@@ -452,7 +472,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
 
     if (allowContent && runResult.rawStreamLog !== undefined && maxRawStreamBytes > 0) {
       const safeLog = truncateUtf8Bytes(redact(runResult.rawStreamLog), maxRawStreamBytes);
-      await artifacts.saveArtifact(ctx, {
+      const streamArtifact = await artifacts.saveArtifact(ctx, {
         key: `stream/${run.id}`,
         kind: 'data',
         content: safeLog,
@@ -467,6 +487,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
           eventCount: runResult.eventCount,
         },
       });
+      cliRun.streamBlobSha256 = streamArtifact.artifact.sha256;
     }
 
     // 8.5. The run had exclusive use of its leased paths only if it still holds the lease now: it
