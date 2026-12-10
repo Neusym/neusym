@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { buildModelContractCases, isModelError, type ModelRequest } from '@neusym/contract-model';
 import type { RuntimeContext } from '@neusym/sdk';
-import { cliEnv, createClaudeCliModel, replySchema, transcript } from '../src/index.js';
+import { cliEnv, createClaudeCliModel, replySchema, systemPrompt, transcript } from '../src/index.js';
 
 const scratch = mkdtempSync(join(tmpdir(), 'neusym-claude-cli-test-'));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -303,5 +303,23 @@ describe('@neusym/driver-model-claude-cli', () => {
     assert.equal((await failure(model('flood', {}, undefined, 65_536).m.propose(ask, ctx()))).code, 'MODEL_INVALID_RESPONSE');
     const missing = createClaudeCliModel({ command: join(scratch, 'no-such-cli'), baseEnv: {} });
     assert.equal((await failure(missing.propose(ask, ctx()))).code, 'MODEL_UNAVAILABLE');
+  });
+
+  it('systemPrompt makes listed host tools explicitly available alongside responseSchema', () => {
+    const promptWithTools = systemPrompt({
+      messages: [{ role: 'system', content: 'Review the artifact.' }],
+      tools,
+      responseSchema: { type: 'object', properties: { verdict: { type: 'string' } } },
+    });
+    assert.match(promptWithTools, /# Available tools/);
+    assert.match(promptWithTools, /ARE available in this session/);
+    assert.doesNotMatch(promptWithTools, /You have no tools of your own/);
+    assert.match(promptWithTools, /Only after calling any needed tools/);
+
+    const promptNoTools = systemPrompt({
+      messages: [{ role: 'user', content: 'Hello' }],
+    });
+    assert.match(promptNoTools, /There are no tools in this session/);
+    assert.doesNotMatch(promptNoTools, /# Available tools/);
   });
 });
