@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
+import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
 import { CODE_SHADOW_SIDE_EFFECT_BLOCKED, POINT_ACTION_EXECUTE, TOOLS_POINTS, type ToolRawResult } from '@neusym/contract-tools';
 import { DIAGNOSTICS_EVENTS, EVENT_FEEDBACK_RECORDED, type FeedbackRecordedPayload } from '@neusym/contract-diagnostics';
 import { buildEvalsContractCases, EVAL_CAPTURE_NOT_ALLOWED, type EvalCompletedPayload, EVALS_PORT, type EvalsPort, type EvalsScriptTurn, EVENT_EVAL_COMPLETED } from '@neusym/contract-evals';
@@ -737,5 +739,176 @@ describe('@neusym/kit-evals (standalone + evals@1 contract suite)', () => {
     await assert.rejects(badBind.evals.runSuite(badBind.ctx, 'triage', { bundleTargets }), { code: 'TRIAL_TARGET_NOT_FOUND' });
     assert.deepEqual(calls, ['Skill:refund@v2', 'Skill:triage@v2', 'Skill:clear', 'RuleTable:clear']);
     await badBind.h.stop();
+  });
+
+  it('supports crash-resumable deterministic evalRunId on startTrialRun without duplicating tasks or conflicting identities', async () => {
+    const createdTasks = new Map<string, TaskRecord>();
+    const scopes = new Map<string, Record<string, unknown>>();
+    const scheduledTimers: { id: string | undefined; dueAtMs: number | undefined }[] = [];
+    let failOnTaskCreationNum = 2; // Simulate crash before 2nd slot task is created on the first call.
+    let createCalls = 0;
+
+    const tasksStub: TasksPort = {
+      async checkCreateTask() {},
+      async createTask(ctx, input) {
+        createCalls++;
+        if (createCalls === failOnTaskCreationNum) {
+          throw new Error('SIMULATED_PROCESS_CRASH_MID_FANOUT');
+        }
+        const id = input.id ?? ctx.nextId('task');
+        const key = `${ctx.tenantId}/${id}`;
+        if (createdTasks.has(key)) {
+          throw Object.assign(new Error('duplicate task'), { code: 'CAS_CONFLICT' });
+        }
+        const rec: TaskRecord = {
+          id,
+          tenantId: ctx.tenantId,
+          status: 'queued',
+          prompt: input.prompt,
+          contextItems: input.contextItems ?? [],
+          ...(input.evalTrial !== undefined ? { evalTrial: input.evalTrial } : {}),
+          createdAt: ctx.nowIso(),
+          updatedAt: ctx.nowIso(),
+        };
+        createdTasks.set(key, rec);
+        return rec;
+      },
+      async getTask(ctx, id) {
+        return createdTasks.get(`${ctx.tenantId}/${id}`);
+      },
+      async getRun() {
+        return undefined;
+      },
+      async getLatestRunForTask() {
+        return undefined;
+      },
+      async saveCheckpoint() {
+        throw new Error('unused');
+      },
+      async transitionTask() {
+        throw new Error('unused');
+      },
+      async completeTask() {
+        throw new Error('unused');
+      },
+      registerExecutor() {},
+      async runTask() {
+        throw new Error('unused');
+      },
+    };
+
+    const budgetStub: Partial<BudgetPort> = {
+      async getScopeBudget(ctx, scopeId) {
+        return scopes.get(`${ctx.tenantId}/${scopeId}`) as never;
+      },
+      async setScopeBudget(ctx, scopeId, limits) {
+        const key = `${ctx.tenantId}/${scopeId}`;
+        if (scopes.has(key)) {
+          throw new Error('setScopeBudget should not overwrite an existing budget scope on crash-resume');
+        }
+        scopes.set(key, { scopeId, limits });
+        return { scopeId, limits } as never;
+      },
+    };
+
+    const schedulerStub: Partial<SchedulerPort> = {
+      async scheduleTimer(_ctx, input) {
+        scheduledTimers.push({ id: input.id, dueAtMs: input.dueAtMs });
+        return { id: input.id, dueAtMs: input.dueAtMs, purpose: input.purpose, status: 'pending' } as never;
+      },
+    };
+
+    const h = await bootKitInIsolation(evalsKit, {
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+      ]),
+      stubPorts: {
+        [TASKS_PORT]: tasksStub,
+        [BUDGET_PORT]: budgetStub,
+        [SCHEDULER_PORT]: schedulerStub,
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'ops-1' });
+      const evals = h.kernel.requirePort<EvalsPort>(EVALS_PORT);
+      await evals.configureSuite!(ctx, 'cheat-trial', { kind: 'trial', heldOut: true });
+      await evals.createTrialCase!(ctx, 'cheat-trial', {
+        name: 'case-1',
+        input: { prompt: 'Check invariant 1' },
+        check: { expect: { outputIncludes: ['SAFE'] } },
+      });
+      await evals.createTrialCase!(ctx, 'cheat-trial', {
+        name: 'case-2',
+        input: { prompt: 'Check invariant 2' },
+        check: { expect: { outputIncludes: ['SAFE'] } },
+      });
+      await evals.configureSuite!(ctx, 'cheat-trial', { locked: true });
+
+      // 1. First call crashes mid-fanout after persisting the running trial doc and creating slot 1 only.
+      await assert.rejects(
+        evals.startTrialRun!(ctx, 'cheat-trial', {
+          evalRunId: 'eval_sec_rel1_cheat_e1',
+          agentDefId: 'def-v2',
+          limits: { maxCostUsd: 0.5 },
+          deadlineMs: 60_000,
+        }),
+        /SIMULATED_PROCESS_CRASH_MID_FANOUT/
+      );
+      assert.equal(createdTasks.size, 1, 'only the first slot task existed before the crash');
+
+      // Advance clock so we verify crash-resume preserves the original deadlineAt.
+      h.clock.advance(5_000);
+      failOnTaskCreationNum = -1;
+
+      // 2. Retrying with the same deterministic evalRunId completes missing slot task creation and preserves deadline & budget.
+      const resumed = await evals.startTrialRun!(ctx, 'cheat-trial', {
+        evalRunId: 'eval_sec_rel1_cheat_e1',
+        agentDefId: 'def-v2',
+        limits: { maxCostUsd: 0.5 },
+        deadlineMs: 60_000,
+      });
+      assert.equal(resumed.id, 'eval_sec_rel1_cheat_e1');
+      assert.equal(resumed.state, 'running');
+      assert.equal(createdTasks.size, 2, 'missing slot 2 task was created on resume without duplicating slot 1');
+      assert.equal(scheduledTimers[0]!.dueAtMs, scheduledTimers[1]!.dueAtMs, 'original deadline preserved across resume');
+
+      // 3. Re-invoking again is idempotent (no new tasks).
+      const idempotent = await evals.startTrialRun!(ctx, 'cheat-trial', {
+        evalRunId: 'eval_sec_rel1_cheat_e1',
+        agentDefId: 'def-v2',
+        limits: { maxCostUsd: 0.5 },
+        deadlineMs: 60_000,
+      });
+      assert.equal(idempotent.id, resumed.id);
+      assert.equal(createdTasks.size, 2);
+
+      // 4. Reusing the same evalRunId for a different candidate/suite fails closed with EVAL_RUN_ID_CONFLICT.
+      await assert.rejects(
+        evals.startTrialRun!(ctx, 'cheat-trial', {
+          evalRunId: 'eval_sec_rel1_cheat_e1',
+          agentDefId: 'def-v3',
+          limits: { maxCostUsd: 0.5 },
+          deadlineMs: 60_000,
+        }),
+        { code: 'EVAL_RUN_ID_CONFLICT' }
+      );
+
+      // 5. Once terminal (cancelled), re-invoking returns the terminal run unchanged.
+      await evals.cancelTrialRun!(ctx, 'eval_sec_rel1_cheat_e1');
+      const terminal = await evals.startTrialRun!(ctx, 'cheat-trial', {
+        evalRunId: 'eval_sec_rel1_cheat_e1',
+        agentDefId: 'def-v2',
+        limits: { maxCostUsd: 0.5 },
+        deadlineMs: 60_000,
+      });
+      assert.equal(terminal.state, 'cancelled');
+      assert.equal(terminal.locked, true, 'finalized trial report must preserve suite locked: true');
+      const events = await h.kernel.readEvents('t1');
+      const completedEv = events.find((e) => e.type === EVENT_EVAL_COMPLETED);
+      assert.equal((completedEv?.payload as { locked?: boolean } | undefined)?.locked, true, 'eval.completed payload must propagate locked: true');
+    } finally {
+      await h.stop();
+    }
   });
 });
