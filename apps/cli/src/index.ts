@@ -294,6 +294,7 @@ export const USAGE = [
   '  neusym constraints list|register|activate <dir> ... [--json]',
   '  neusym convergence show|reset <dir> <scopeId> [--as actorId] [--json]',
   '  neusym reversibility list|upsert <dir> ... [--json]',
+  '  neusym refine request|history|get|rollback|components|notes|purge <dir> ... [--json]',
   '  neusym simulate <dir> (--file <candidates.json> [--id id] [--goal id] [--goal-revision n] | --get <id>) [--as actorId] [--json]',
   'Options for every command but plan, lock, kit and db migrate: --tenant <id> (default "default"), --model-turns <file.json|yaml> (turns for a scripted model driver),',
   '  --capture none|metadata|content (what may be kept of the work this command starts; never more than workspace config "observe" allows).',
