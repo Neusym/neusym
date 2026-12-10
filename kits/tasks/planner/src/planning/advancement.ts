@@ -15,7 +15,12 @@ import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { isTerminalTaskStatus, type TaskChangedPayload } from '@neusym/contract-tasks';
 import { normalizeFailureText, sha256Hex, type RuntimeContext } from '@neusym/sdk';
 import { MAX_CAS_RETRIES, MAX_RETRY_REASON_CHARS, PLANNER_KIT, PLANS_COLLECTION } from '../constants.js';
-import { isCasConflict } from '../helpers.js';
+import {
+  activeWindowTimestamps,
+  effectiveSubtaskWindowMs,
+  isCasConflict,
+  isSubtaskAllowanceExhausted,
+} from '../helpers.js';
 import { hasBudgetCapacity, mutatePlan, planTransitionEvents } from '../store.js';
 import type { PlannerRuntime } from '../types.js';
 import { loadRetryFailureDetail } from './context-refs.js';
@@ -423,16 +428,44 @@ export const handleTaskCompletedOrEnded = async (
     return;
   }
 
-  if (transitioned.subtasksCreated >= maxSubtasksPerGoal) {
+  const nowMs = ctx.nowMs();
+  const windowMs = effectiveSubtaskWindowMs(transitioned, rt.subtaskWindowMs);
+  if (isSubtaskAllowanceExhausted(transitioned, nowMs, maxSubtasksPerGoal, rt.subtaskWindowMs)) {
+    if (windowMs === undefined) {
+      await mutatePlan(rt, ctx, transitioned.id, (curr) =>
+        curr.status === 'active' && activeIdsOf(curr).length === 0
+          ? {
+              ...curr,
+              status: 'paused',
+              haltCode: PLAN_BUDGET_LIMIT_EXCEEDED,
+              nextTimerId: undefined,
+              updatedAt: ctx.nowIso(),
+            }
+          : undefined
+      );
+      return;
+    }
+    // Rolling window cap reached: schedule the next check right after the oldest slot expires.
+    if (!(await hasBudgetCapacity(rt, ctx, goal.id))) {
+      await pauseWhenBudgetBlocked(rt, ctx, transitioned.id);
+      return;
+    }
+    if (transitioned.nextTimerId !== undefined) return;
+    const activeTs = activeWindowTimestamps(transitioned, nowMs, windowMs);
+    const oldestTs = activeTs.length > 0 ? Math.min(...activeTs) : nowMs;
+    const baseDelayMs = transitioned.checkIntervalMs ?? defaultCheckIntervalMs;
+    const waitForSlotMs = Math.max(1, oldestTs + windowMs - nowMs + 1);
+    const delayMs = Math.max(baseDelayMs, waitForSlotMs);
+    const timer = await scheduler.scheduleTimer(ctx, {
+      delayMs,
+      purpose: `plan:${transitioned.id}:check:${transitioned.checksCompleted + 1}`,
+    });
     await mutatePlan(rt, ctx, transitioned.id, (curr) =>
-      curr.status === 'active' && activeIdsOf(curr).length === 0
-        ? {
-            ...curr,
-            status: 'paused',
-            haltCode: PLAN_BUDGET_LIMIT_EXCEEDED,
-            nextTimerId: undefined,
-            updatedAt: ctx.nowIso(),
-          }
+      curr.status === 'active' &&
+      !curr.stale &&
+      activeIdsOf(curr).length === 0 &&
+      curr.nextTimerId === undefined
+        ? { ...curr, nextTimerId: timer.id, updatedAt: ctx.nowIso() }
         : undefined
     );
     return;

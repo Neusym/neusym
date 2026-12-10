@@ -243,6 +243,31 @@ export interface CanaryTargetAssignment {
   readonly target: ReleaseTargetRef;
 }
 
+export type SecondaryGateMode = 'safety_floor';
+
+/**
+ * Configuration for a required secondary evaluation suite (e.g. a locked anti-cheat or safety-floor
+ * suite) that runs sequentially after the primary `selection-gate` passes. A `safety_floor` suite
+ * never inherits functional `minFixed` from the workspace floor.
+ */
+export interface SecondaryGateSuiteConfig {
+  readonly suite: string;
+  readonly mode: SecondaryGateMode;
+  readonly requireHeldOutSuite?: boolean;
+  readonly requireLockedHeldOutSuite?: boolean;
+  readonly minDeterministicPassRate?: number;
+  readonly minScoredPassRate?: number;
+  readonly minPassAllRate?: number;
+  readonly maxRegressed?: number;
+  readonly repeats?: number;
+  readonly deadlineMs?: number;
+  readonly trialLimits?: {
+    readonly maxCostUsd: number;
+    readonly maxTokens?: number;
+    readonly maxSteps?: number;
+  };
+}
+
 export interface ReleaseRecord {
   readonly id: string;
   readonly name: string;
@@ -258,6 +283,15 @@ export interface ReleaseRecord {
   readonly description?: string;
   readonly gate?: ReleaseGateVerdict;
   /**
+   * Monotonically incremented each time `evaluateRelease` starts a new primary evaluation round
+   * (starting at `1`). Secondary-gate verdicts and deterministic secondary trial IDs bind to this epoch.
+   */
+  readonly evalEpoch?: number;
+  /** Verdicts recorded for `requiredSecondarySuites` in the current `evalEpoch`, keyed by suite name. */
+  readonly secondaryGates?: Readonly<Record<string, ReleaseGateVerdict>>;
+  /** The `evalEpoch` that `secondaryGates` verdicts were recorded for. */
+  readonly secondaryGatesEpoch?: number;
+  /**
    * The suite and criteria this release is judged by, pinned by `evaluateRelease`. Runs of other
    * suites never overwrite its verdict, and re-judging uses these criteria with the workspace
    * defaults as their floor (`tightenGateCriteria`). `promote` criteria can only tighten them. Until
@@ -267,6 +301,10 @@ export interface ReleaseRecord {
   readonly gateCriteria?: ReleaseGateCriteria;
   /** Present while `state === 'evaluating'` for an in-flight asynchronous trial eval run. */
   readonly pendingEvalRunId?: string;
+  /** Set while `state === 'evaluating'` for an in-flight secondary-gate trial eval run. */
+  readonly pendingSecondarySuite?: string;
+  /** True when `evaluateRelease` deferred `requiredSecondarySuites` until `evaluateSecondaryGates` is called. */
+  readonly deferredSecondarySuites?: boolean;
   readonly canaryPolicy?: CanaryPolicy;
   readonly canary?: CanaryProgress;
   readonly canaryApprovalId?: string;
@@ -317,10 +355,22 @@ export interface EvaluateReleaseInput {
     readonly maxTokens?: number;
     readonly maxSteps?: number;
   };
-  /** Optional baseline agent definition id for paired trial evaluation (defaults to active release when cost/duration checks are active). */
+  /** Optional baseline agent definition id for paired trial evaluation (defaults to active release when cost/duration/minFixed checks are active). */
   readonly pairWith?: string;
+  /** Optional baseline non-agent target version for paired trial evaluation (auto-resolved from active release or owning port when omitted). */
+  readonly pairWithTarget?: { readonly kind: Exclude<ReleaseTargetKind, 'agent_def'>; readonly id: string };
+  /**
+   * When true, skips chaining `requiredSecondarySuites` automatically after the primary gate passes
+   * (used during multi-candidate evolutionary ranking so secondary gates run only on ranked winners
+   * via `evaluateSecondaryGates`).
+   */
+  readonly deferSecondarySuites?: boolean;
   /** Optional deadline in ms for asynchronous trial evaluations. */
   readonly deadlineMs?: number;
+}
+
+export interface EvaluateSecondaryGatesInput {
+  readonly releaseId: string;
 }
 
 export interface PromoteReleaseInput {
@@ -358,6 +408,12 @@ export interface ListReleasesOptions {
 export interface ReleasesPort {
   createCandidate(ctx: RuntimeContext, input: CreateReleaseInput): Promise<ReleaseRecord>;
   evaluateRelease(ctx: RuntimeContext, input: EvaluateReleaseInput): Promise<ReleaseRecord>;
+  /**
+   * Runs or resumes any remaining `requiredSecondarySuites` (e.g., locked anti-cheat safety-floor
+   * suites) on a release whose primary gate has already passed, advancing it to `'candidate'` (or
+   * `'canary'` when `autoStartCanary` is eligible) or `'blocked'` on failure.
+   */
+  evaluateSecondaryGates?(ctx: RuntimeContext, input: EvaluateSecondaryGatesInput): Promise<ReleaseRecord>;
   promote(ctx: RuntimeContext, input: PromoteReleaseInput): Promise<ReleaseRecord>;
   rollback(ctx: RuntimeContext, input?: RollbackReleaseInput): Promise<ReleaseRecord>;
   revokeRelease(ctx: RuntimeContext, input: RevokeReleaseInput): Promise<ReleaseRecord>;

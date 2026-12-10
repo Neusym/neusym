@@ -272,6 +272,10 @@ export interface PlanRecord {
   readonly status: PlanStatus;
   readonly steps: readonly PlanStep[];
   readonly checkIntervalMs?: number;
+  /** Optional rolling window (ms) over which `maxSubtasksPerGoal` is rate-limited for continuous plans. */
+  readonly subtaskWindowMs?: number;
+  /** Timestamps (epoch ms) of continuous subtasks started within the active `subtaskWindowMs`. */
+  readonly subtaskWindowTimestampsMs?: readonly number[];
   readonly checkPrompt?: string;
   readonly checksCompleted: number;
   readonly subtasksCreated: number;
@@ -312,6 +316,8 @@ export interface CreatePlanInput {
   readonly goalId: string;
   readonly steps?: readonly PlanStepInput[];
   readonly checkIntervalMs?: number;
+  /** Optional rolling window (ms, >= 1000) for continuous plans so `maxSubtasksPerGoal` acts as a rolling rate cap instead of a permanent lifetime cap. */
+  readonly subtaskWindowMs?: number;
   readonly checkPrompt?: string;
   /** Default true: kicks off ready step(s) (finite) or check 1 (continuous) immediately on active goals. */
   readonly startImmediately?: boolean;

@@ -26,6 +26,7 @@ export interface PlannerRuntime {
   readonly budget: BudgetPort;
   readonly scheduler: SchedulerPort;
   readonly maxSubtasksPerGoal: number;
+  readonly subtaskWindowMs?: number;
   readonly defaultCheckIntervalMs: number;
   readonly maxParallelSteps: number;
   readonly allowModelProcedureInput: boolean;

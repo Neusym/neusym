@@ -1615,6 +1615,72 @@ describe('@neusym/kit-planner reacts to goal status changes', () => {
       await h.stop();
     }
   });
+
+  it('continuous plan with subtaskWindowMs enforces rolling window cap and resumes once oldest slot expires instead of permanently pausing', async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      driverDefinitions: drivers(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+      kitConfig: { maxSubtasksPerGoal: 2 },
+    });
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const timers = h.kernel.requirePort<TimersPort>(TIMERS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      tasks.registerExecutor(async (runCtx, task) => (await tasks.completeTask(runCtx, task.id, { output: 'healthy' })).task);
+
+      const goal = await goals.createGoal(ctx, { title: 'Continuous review', kind: 'continuous', requireEvidence: false });
+      const plan = await planner.createPlan(ctx, {
+        goalId: goal.id,
+        checkIntervalMs: 10_000,
+        subtaskWindowMs: 60_000,
+      });
+
+      // Check 1 at t = 0
+      const task1Id = plan.activeTaskId!;
+      await tasks.runTask(ctx, task1Id);
+      await h.kernel.drainEvents('t1');
+
+      // Advance 10s -> Check 2 spawns at t = 10_000
+      h.clock.advance(10_000);
+      await timers.fireDue();
+      await h.kernel.drainEvents('t1');
+      const afterCheck2Spawn = (await planner.getPlan(ctx, plan.id))!;
+      assert.equal(afterCheck2Spawn.subtasksCreated, 2);
+      const task2Id = afterCheck2Spawn.activeTaskId!;
+      assert.notEqual(task2Id, task1Id);
+      await tasks.runTask(ctx, task2Id);
+      await h.kernel.drainEvents('t1');
+
+      // Window [0, 10_000] is now full (2/2), so plan stays active and schedules next timer after t = 60_000.
+      const capped = (await planner.getPlan(ctx, plan.id))!;
+      assert.equal(capped.status, 'active', 'must not permanently pause with MAX_SUBTASKS_EXCEEDED');
+      assert.equal(capped.haltCode, undefined);
+      assert.ok(capped.nextTimerId, 'must schedule retry timer for when the oldest window slot expires');
+
+      // At t = 20_000 (still within 60s window), firing timers must not spawn a 3rd task.
+      h.clock.advance(10_000);
+      await timers.fireDue();
+      await h.kernel.drainEvents('t1');
+      assert.equal((await planner.getPlan(ctx, plan.id))?.subtasksCreated, 2);
+      assert.equal((await planner.getPlan(ctx, plan.id))?.activeTaskId, undefined);
+
+      // Advance past t = 60_001 -> oldest slot expires and Check 3 spawns cleanly!
+      h.clock.advance(45_000);
+      await timers.fireDue();
+      await h.kernel.drainEvents('t1');
+      const resumed = (await planner.getPlan(ctx, plan.id))!;
+      assert.equal(resumed.status, 'active');
+      assert.equal(resumed.subtasksCreated, 3);
+      assert.ok(resumed.activeTaskId);
+      assert.notEqual(resumed.activeTaskId, task2Id);
+    } finally {
+      await h.stop();
+    }
+  });
 });
 
 describe('@neusym/kit-planner one open plan per goal', () => {

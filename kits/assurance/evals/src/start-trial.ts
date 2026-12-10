@@ -28,6 +28,27 @@ import {
 } from './trials.js';
 import type { EvalsRuntime, StoredSuite } from './types.js';
 
+const EVAL_RUN_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+function sameTargetRef(a: EvalTargetRef | undefined, b: EvalTargetRef | undefined): boolean {
+  return a?.kind === b?.kind && a?.id === b?.id;
+}
+
+function matchesTrialIdentity(
+  existing: StoredTrialRun,
+  suite: string,
+  options: StartTrialRunOptions
+): boolean {
+  return (
+    existing.trial === true &&
+    existing.suite === suite &&
+    existing.agentDefId === options.agentDefId &&
+    sameTargetRef(existing.target, options.target) &&
+    existing.baselineAgentDefId === options.pairWith &&
+    sameTargetRef(existing.baselineTarget, options.pairWithTarget)
+  );
+}
+
 /**
  * Starts a live trial run of trial suite `suite`: checks the options and every task it will create,
  * budgets the run's scope, stores the run, schedules its deadline and creates its tasks.
@@ -44,6 +65,12 @@ export async function startTrialRun(
       EVAL_TRIAL_LIVE_ONLY,
       `startTrialRun requires live execution mode, got "${ctx.mode}".`
     );
+  }
+  if (
+    options.evalRunId !== undefined &&
+    (typeof options.evalRunId !== 'string' || !EVAL_RUN_ID_RE.test(options.evalRunId))
+  ) {
+    throw new Error(`startTrialRun evalRunId must match ${EVAL_RUN_ID_RE.source}, got ${JSON.stringify(options.evalRunId)}.`);
   }
   const store = handles.storeFor(ctx);
   const suiteDoc = await store.get<StoredSuite>(SUITES, suite);
@@ -188,8 +215,83 @@ export async function startTrialRun(
     throw new Error(`costIncreaseThresholdRatio must be >= 1, got ${ratioThreshold}.`);
   }
 
-  const evalRunId = ctx.nextId('evalrun');
+  const evalRunId = options.evalRunId ?? ctx.nextId('evalrun');
   const budgetScopeId = `eval:${evalRunId}`;
+  const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
+
+  const ensureScheduledAndTasksCreated = async (activeDoc: StoredTrialRun): Promise<EvalRunReport> => {
+    const trialState = activeDoc._trial;
+    if (!trialState) return stripTrialInternal(activeDoc);
+    const activeCasesById = new Map(trialState.cases.map((c) => [c.id, c]));
+    const activeScopeId = activeDoc.budgetScopeId ?? budgetScopeId;
+    if (!(await budget.getScopeBudget?.(ctx, activeScopeId))) {
+      await budget.setScopeBudget(ctx, activeScopeId, {
+        maxCostUsd,
+        ...(options.limits.maxTokens !== undefined ? { maxTokens: options.limits.maxTokens } : {}),
+        ...(options.limits.maxSteps !== undefined ? { maxSteps: options.limits.maxSteps } : {}),
+      });
+    }
+    const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
+    if (scheduler) {
+      const parsedDue = activeDoc.deadlineAt !== undefined ? Date.parse(activeDoc.deadlineAt) : NaN;
+      const dueAtMs = Number.isFinite(parsedDue) ? parsedDue : ctx.nowMs() + deadlineMs;
+      await scheduler.scheduleTimer(ctx, {
+        id: trialDeadlineTimerId(activeDoc.id),
+        dueAtMs,
+        purpose: trialDeadlineTimerId(activeDoc.id),
+      });
+    }
+    for (const slot of trialState.slots) {
+      const trialCase = activeCasesById.get(slot.caseId);
+      if (!trialCase) continue;
+      try {
+        await tasks.createTask(ctx, {
+          id: slot.taskId,
+          prompt: trialCase.input.prompt,
+          ...(trialCase.input.contextItems !== undefined
+            ? { contextItems: trialCase.input.contextItems }
+            : {}),
+          ...(trialCase.input.procedureInput !== undefined
+            ? { procedureInput: trialCase.input.procedureInput }
+            : {}),
+          ...(trialCase.input.outputSchema !== undefined
+            ? { outputSchema: trialCase.input.outputSchema }
+            : {}),
+          workerRole: trialCase.input.workerRole ?? trialRole,
+          scopeId: activeScopeId,
+          ...(slot.agentDefId !== undefined ? { agentDefId: slot.agentDefId } : {}),
+          evalTrial: {
+            evalRunId: activeDoc.id,
+            caseId: trialCase.id,
+            attempt: slot.attempt,
+            ...(trialState.paired ? { arm: slot.arm } : {}),
+            ...(slot.target !== undefined ? { target: slot.target } : {}),
+          },
+        });
+      } catch (err) {
+        if (!isCasConflict(err)) throw err;
+      }
+    }
+    return stripTrialInternal(activeDoc);
+  };
+
+  if (options.evalRunId !== undefined) {
+    const existingDoc = await store.get<StoredTrialRun>(RUNS, evalRunId);
+    if (existingDoc) {
+      if (!matchesTrialIdentity(existingDoc.data, suite, options)) {
+        throw codedError(
+          'EVAL_RUN_ID_CONFLICT',
+          `Deterministic evalRunId "${evalRunId}" already belongs to a different trial run.`
+        );
+      }
+      if (existingDoc.data.state !== 'running') {
+        return stripTrialInternal(existingDoc.data);
+      }
+      // Crash-resume: re-run idempotent timer + slot task creation for any missing tasks.
+      return ensureScheduledAndTasksCreated(existingDoc.data);
+    }
+  }
+
   const startedMs = ctx.nowMs();
   const startedAt = ctx.nowIso();
   const deadlineAt = new Date(startedMs + deadlineMs).toISOString();
@@ -229,7 +331,6 @@ export async function startTrialRun(
     }
   }
 
-  const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
   const casesById = new Map(cases.map((c) => [c.id, c]));
   // Validate every primary and verification task input before mutating the budget ledger or run document.
   for (const slot of slots) {
@@ -312,57 +413,28 @@ export async function startTrialRun(
     },
   };
 
-  await store.commit({
-    writes: [
-      {
-        kind: 'put',
-        collection: RUNS,
-        id: evalRunId,
-        data: initialDoc as unknown as Record<string, unknown>,
-        expectedVersion: 0,
-      },
-    ],
-  });
-
-  const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
-  if (scheduler) {
-    await scheduler.scheduleTimer(ctx, {
-      id: trialDeadlineTimerId(evalRunId),
-      dueAtMs: startedMs + deadlineMs,
-      purpose: trialDeadlineTimerId(evalRunId),
-    });
-  }
-
-  for (const slot of slots) {
-    const trialCase = casesById.get(slot.caseId)!;
-    try {
-      await tasks.createTask(ctx, {
-        id: slot.taskId,
-        prompt: trialCase.input.prompt,
-        ...(trialCase.input.contextItems !== undefined
-          ? { contextItems: trialCase.input.contextItems }
-          : {}),
-        ...(trialCase.input.procedureInput !== undefined
-          ? { procedureInput: trialCase.input.procedureInput }
-          : {}),
-        ...(trialCase.input.outputSchema !== undefined
-          ? { outputSchema: trialCase.input.outputSchema }
-          : {}),
-        workerRole: trialCase.input.workerRole ?? trialRole,
-        scopeId: budgetScopeId,
-        ...(slot.agentDefId !== undefined ? { agentDefId: slot.agentDefId } : {}),
-        evalTrial: {
-          evalRunId,
-          caseId: trialCase.id,
-          attempt: slot.attempt,
-          ...(paired ? { arm: slot.arm } : {}),
-          ...(slot.target !== undefined ? { target: slot.target } : {}),
+  try {
+    await store.commit({
+      writes: [
+        {
+          kind: 'put',
+          collection: RUNS,
+          id: evalRunId,
+          data: initialDoc as unknown as Record<string, unknown>,
+          expectedVersion: 0,
         },
-      });
-    } catch (err) {
-      if (!isCasConflict(err)) throw err;
+      ],
+    });
+  } catch (err) {
+    if (options.evalRunId !== undefined && isCasConflict(err)) {
+      const raced = await store.get<StoredTrialRun>(RUNS, evalRunId);
+      if (raced && matchesTrialIdentity(raced.data, suite, options)) {
+        if (raced.data.state !== 'running') return stripTrialInternal(raced.data);
+        return ensureScheduledAndTasksCreated(raced.data);
+      }
     }
+    throw err;
   }
 
-  return stripTrialInternal(initialDoc);
+  return ensureScheduledAndTasksCreated(initialDoc);
 }
