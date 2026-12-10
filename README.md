@@ -91,10 +91,10 @@ Then the concepts ([Architecture](./docs/concepts/architecture.md) · [Authority
 ```text
 neusym/
 ├── core/        sdk · kernel · loader · operator · testkit   thin runtime; names no kit or product
-├── contracts/   <port>/ · levels/ · points/ · events/        67 open contract packages (Apache-2.0)
+├── contracts/   <port>/ · levels/ · points/ · events/        68 open contract packages (Apache-2.0)
 ├── libs/        <name>/ (@neusym/lib-<name>)                 7 shared libraries: code that kits, drivers and apps import (contracts never do)
 ├── drivers/     <port>/<driver>/                             27 drivers across 15 driver ports
-├── kits/        <section>/<kit-id>/                          43 kits in 8 sections:
+├── kits/        <section>/<kit-id>/                          44 kits in 8 sections:
 │                                                               runtime · tasks · knowledge · model · reasoning
 │                                                               safety · tools · collaboration · assurance
 ├── apps/        cli · server · tui · builder · neusym        operator entrypoints and the terminal UI that talks to the server (import core + contracts, never kits/drivers)

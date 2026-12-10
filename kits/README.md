@@ -5,7 +5,7 @@ Kits are the parts an environment is built from. Each kit adds one rule or capab
 Section folders organize the repository only—kits are always loaded by npm package name (`@neusym/kit-<id>`).
 
 <!-- BEGIN:AUTO:KITS_CATALOG -->
-> **Inventory:** **43** built kits = **43** kits across **8** sections (all `Apache-2.0`).
+> **Inventory:** **44** built kits = **44** kits across **8** sections (all `Apache-2.0`).
 
 | Section | Kit | Status | Edition | Min Level | Provides |
 |---|---|---|---|---|---|
@@ -50,6 +50,7 @@ Section folders organize the repository only—kits are always loaded by npm pac
 | `assurance` | [`audit-ledger`](./assurance/audit-ledger/README.md) | Built | Apache-2.0 | `execute` | `audit@1` |
 | `assurance` | [`diagnostics`](./assurance/diagnostics/README.md) | Built | Apache-2.0 | `review` | `diagnostics@1` |
 | `assurance` | [`evals`](./assurance/evals/README.md) | Built | Apache-2.0 | `review` | `evals@1` |
+| `assurance` | [`harness-refinement`](./assurance/harness-refinement/README.md) | Built | Apache-2.0 | `review` | `harness-refinement@1` |
 | `assurance` | [`independent-review`](./assurance/independent-review/README.md) | Built | Apache-2.0 | `draft` | `review@1` |
 | `assurance` | [`observability`](./assurance/observability/README.md) | Built | Apache-2.0 | `review` | — |
 <!-- END:AUTO:KITS_CATALOG -->

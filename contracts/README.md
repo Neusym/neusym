@@ -3,7 +3,7 @@
 Every built extension point and event is owned by its contract package.
 
 <!-- BEGIN:AUTO:CONTRACTS_CATALOG -->
-> **Inventory:** **67** contract packages (all `Apache-2.0`): **15** driver port contracts, **49** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`.
+> **Inventory:** **68** contract packages (all `Apache-2.0`): **15** driver port contracts, **50** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`.
 
 | Contract | Port | Kind | Rules | Owned Points | Owned Events | Suite |
 |---|---|---|---|---|---|---|
@@ -31,6 +31,7 @@ Every built extension point and event is owned by its contract package.
 | [`executor`](./executor/README.md) | `executor@1` | `kit` | — | `context.build`, `context.delta`, `harness.step` | `model.called`, `agent.tool_called` | Yes |
 | [`goals`](./goals/README.md) | `goals@1` | `kit` | — | — | `goal.revised`, `goal.status_changed` | Yes |
 | [`grants`](./grants/README.md) | `grants@1` | `kit` | — | — | `grant.issued`, `grant.revoked`, `standing_seal.changed` | Yes |
+| [`harness-refinement`](./harness-refinement/README.md) | `harness-refinement@1` | `kit` | `Z15` | — | `harness.refined`, `harness.reverted` | Yes |
 | [`identity`](./identity/README.md) | `identity@1` | `driver` | — | — | — | Yes |
 | [`ingestion`](./ingestion/README.md) | `ingestion@1` | `kit` | — | — | `source.changed` | Yes |
 | [`intake`](./intake/README.md) | `intake@1` | `kit` | — | `trigger.admit` | `intake.accepted`, `intake.rejected`, `external.event.received` | Yes |
