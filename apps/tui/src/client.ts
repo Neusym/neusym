@@ -16,6 +16,9 @@ import type {
   LedgerView,
   OperationListResponse,
   OperationRow,
+  RefinementResponse,
+  RefinementRow,
+  RefinementsListResponse,
   ReleaseListResponse,
   ReleaseRow,
   RunTraceResponse,
@@ -219,6 +222,19 @@ export class NeusymClient {
 
   async rollback(name: string, reason: string): Promise<void> {
     await this.request('POST', '/releases/rollback', { name, reason });
+  }
+
+  async refinements(limit = 50): Promise<readonly RefinementRow[]> {
+    try {
+      return (await this.request<Partial<RefinementsListResponse>>('GET', `/refinements?limit=${limit}`)).refinements ?? [];
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 503)) return [];
+      throw err;
+    }
+  }
+
+  async rollbackRefinement(id: string, reason: string): Promise<RefinementRow> {
+    return (await this.request<RefinementResponse>('POST', `/refinements/${encodeURIComponent(id)}/rollback`, { reason })).refinement;
   }
 
   async killSwitch(): Promise<boolean> {

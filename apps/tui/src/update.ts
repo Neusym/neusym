@@ -27,7 +27,7 @@ const same = (model: Model): Update => ({ model, effects: [] });
 const TOAST_MS = 4500;
 const OPEN_STATUSES = ['queued', 'running', 'waiting', 'reconciling'];
 /** Event types that mean something on screen changed and the data should be re-read. */
-const REFRESH_EVENT = /^(task|approval|operation|release|kill_switch|budget|signal|plan|guard|delegation)\b/;
+const REFRESH_EVENT = /^(task|approval|operation|release|kill_switch|budget|signal|plan|guard|delegation|harness)\b/;
 
 export function listLength(m: Model, screen: ScreenId): number {
   switch (screen) {
@@ -42,6 +42,8 @@ export function listLength(m: Model, screen: ScreenId): number {
       return m.envs.length;
     case 'events':
       return m.events.length;
+    case 'refinements':
+      return m.refinements.length;
   }
 }
 
@@ -533,11 +535,29 @@ function normalKey(m: Model, key: Key): Update {
       );
     }
     case 'b': {
-      if (m.screen !== 'releases') return same(m);
-      const r = m.releases[m.sel.releases];
-      if (r === undefined) return same(m);
-      if (r.state !== 'active' && r.state !== 'canary') return same(toast(m, 'Only active or canary releases can be rolled back.', 'info'));
-      return confirm(m, `Roll back ${r.name}?`, [`${r.name}@v${r.version} is ${r.state}.`], [{ t: 'rollback', name: r.name }], true);
+      if (m.screen === 'releases') {
+        const r = m.releases[m.sel.releases];
+        if (r === undefined) return same(m);
+        if (r.state !== 'active' && r.state !== 'canary') return same(toast(m, 'Only active or canary releases can be rolled back.', 'info'));
+        return confirm(m, `Roll back ${r.name}?`, [`${r.name}@v${r.version} is ${r.state}.`], [{ t: 'rollback', name: r.name }], true);
+      }
+      if (m.screen === 'refinements') {
+        const ref = m.refinements[m.sel.refinements];
+        if (ref === undefined) return same(m);
+        if (ref.status !== 'applied' && ref.status !== 'proposed' && ref.status !== 'queued') {
+          return same(toast(m, `Refinement ${ref.id} is already ${ref.status}.`, 'info'));
+        }
+        const target = `${ref.scope} · ${ref.layer}:${ref.targetKey}`;
+        const artifact = ref.noteId ?? ref.releaseId ?? ref.proposalId ?? ref.afterRef;
+        return confirm(
+          m,
+          `Roll back refinement ${ref.id}?`,
+          [target, ...(artifact !== undefined ? [`artifact: ${artifact}`] : []), ref.triggerEvidence.reason.slice(0, 160)],
+          [{ t: 'rollbackRefinement', refinement: ref }],
+          true
+        );
+      }
+      return same(m);
     }
     case 'd': {
       if (m.screen !== 'envs') return same(m);

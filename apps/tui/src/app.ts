@@ -191,6 +191,7 @@ export class App {
       c.approvals().then((v) => { patch.approvals = v; ok++; }, (e: unknown) => note('Approvals', e)),
       c.operations().then((v) => { patch.operations = v; ok++; }, (e: unknown) => note('Operations', e)),
       c.releases().then((v) => { patch.releases = v; ok++; }, (e: unknown) => note('Releases', e)),
+      c.refinements(50).then((v) => { patch.refinements = v; ok++; }, (e: unknown) => note('Refinements', e)),
       c.killSwitch().then((v) => { patch.killSwitch = v; ok++; }, (e: unknown) => note('Kill switch', e)),
       c.snapshot().then((v) => { patch.snapshot = v; ok++; }, (e: unknown) => note('Workspace', e)),
       c.agentDefs().then((v) => { patch.agentDefs = v.defs; ok++; }, (e: unknown) => note('Agents', e)),
@@ -283,6 +284,10 @@ export class App {
         case 'rollback':
           await c.rollback(effect.name, 'rolled back in neusym-tui');
           this.ok(`Rolled back ${effect.name}.`);
+          return;
+        case 'rollbackRefinement':
+          await c.rollbackRefinement(effect.refinement.id, 'rolled back in neusym-tui');
+          this.ok(`Reverted refinement ${effect.refinement.id}.`);
           return;
         case 'killSwitch':
           await c.setKillSwitch(effect.enabled, effect.enabled ? 'turned on in neusym-tui' : 'turned off in neusym-tui');
