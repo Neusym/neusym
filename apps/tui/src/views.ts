@@ -116,7 +116,7 @@ function drawPrompt(s: Screen, m: Model): { x: number; y: number } | undefined {
 
 const HINTS: Readonly<Record<ScreenId, string>> = {
   home: 'enter open · c cancel · a approvals · n new agent · e new env · k kill switch · ctrl+p commands · ? keys',
-  agents: 'enter open · c cancel · n new agent · [ ] pick agent · i ask · ctrl+p commands · ? keys',
+  agents: 'enter open · t trace · c cancel · n new agent · [ ] pick agent · i ask · ctrl+p commands · ? keys',
   waiting: 'a approve · x reject · s sweep UNKNOWN · tab next screen · ctrl+p commands · ? keys',
   releases: 'b roll back · tab next screen · ctrl+p commands · ? keys',
   envs: 'enter use for prompt · e new · d delete · tab next screen · ctrl+p commands · ? keys',
@@ -505,7 +505,97 @@ function drawTaskModal(s: Screen, m: Model, taskId: string, scroll: number): voi
   const at = Math.min(scroll, maxScroll);
   lines.slice(at, at + h).forEach((l, i) => s.put(pad.x, pad.y + i, l.text, l.style));
   const open = ['queued', 'running', 'waiting', 'reconciling'].includes(t.status);
-  const hint = `esc close · ↑↓ scroll${open ? ' · c cancel task' : ''}${maxScroll > 0 ? `  (${at + 1}-${Math.min(lines.length, at + h)} of ${lines.length})` : ''}`;
+  const hint = `esc close · ↑↓ scroll${t.activeRunId !== undefined ? ' · t trace' : ''}${open ? ' · c cancel task' : ''}${maxScroll > 0 ? `  (${at + 1}-${Math.min(lines.length, at + h)} of ${lines.length})` : ''}`;
+  s.put(pad.x, inner.y + inner.h - 1, truncate(hint, pad.w), STYLES.muted);
+}
+
+function drawTraceModal(s: Screen, m: Model, runId: string, scroll: number): void {
+  const trace = m.traces[runId];
+  const r: Rect = { x: 3, y: 2, w: Math.max(20, s.cols - 6), h: Math.max(8, s.rows - 5) };
+  s.fill(r, { bg: COLORS.panelBg });
+  const inner = box(s, r, true);
+  const pad = inset(inner, 1, 0);
+  if (trace === undefined) {
+    s.put(pad.x, pad.y, truncate(`Loading trace for ${runId}…`, pad.w), STYLES.muted);
+    s.put(pad.x, inner.y + inner.h - 1, truncate('esc close', pad.w), STYLES.muted);
+    return;
+  }
+  const lines: { text: string; style: Style }[] = [];
+  const push = (text: string, style: Style = STYLES.text) => {
+    for (const l of wrap(text, pad.w)) lines.push({ text: l, style });
+  };
+  const status = trace.summary?.status ?? trace.trajectory?.status ?? 'unknown';
+  const haltCode = trace.summary?.haltCode ?? trace.trajectory?.haltCode;
+  const look = statusLook(status);
+  push(`${look.glyph} Trace · ${trace.runId}${haltCode !== undefined ? ` (${haltCode})` : ''}`, look.style);
+  const ids = [
+    trace.taskId !== undefined ? `task ${trace.taskId}` : '',
+    trace.traceId !== undefined ? `trace ${trace.traceId}` : '',
+    trace.sessionId !== undefined ? `session ${trace.sessionId}` : '',
+  ].filter((x) => x.length > 0);
+  if (ids.length > 0) push(ids.join(' · '), STYLES.muted);
+
+  if (trace.summary !== undefined) {
+    const tokens = (trace.summary.inputTokens ?? 0) + (trace.summary.outputTokens ?? 0);
+    const cost = trace.summary.costUsd !== undefined ? `$${trace.summary.costUsd.toFixed(4)}` : '-';
+    push(`steps ${trace.summary.steps ?? 0} · tokens ${tokens} · cost ${cost} · refusals ${trace.summary.refusals ?? 0}`, STYLES.muted);
+  }
+  if (trace.audit !== undefined) {
+    push(
+      `Audit chain: ${trace.audit.valid ? 'verified' : 'BROKEN'} (${trace.audit.entriesCount} task entries, ${trace.audit.count} total)`,
+      trace.audit.valid ? STYLES.ok : STYLES.dangerBold
+    );
+  }
+
+  const refs = trace.trajectory?.activeHarnessRefs ?? [];
+  if (refs.length > 0) {
+    lines.push({ text: '', style: STYLES.text });
+    push(`ACTIVE HARNESS REFS (${refs.length})`, STYLES.label);
+    for (const ref of refs) {
+      push(`  ${ref.kind}:${ref.id}${ref.version !== undefined ? `@v${ref.version}` : ''}`, STYLES.text);
+    }
+  } else if (trace.trajectoryOmittedReason !== undefined) {
+    lines.push({ text: '', style: STYLES.text });
+    push(`TRAJECTORY OMITTED (${trace.trajectoryOmittedReason})`, STYLES.warn);
+  }
+
+  if (trace.defects.length > 0) {
+    lines.push({ text: '', style: STYLES.text });
+    push(`DEFECTS (${trace.defects.length})`, STYLES.label);
+    for (const d of trace.defects) {
+      push(`  [${d.source}] ${d.defectId}${d.summary ? `: ${d.summary}` : ''}`, STYLES.warn);
+    }
+  }
+
+  if (trace.spanTree.length > 0) {
+    lines.push({ text: '', style: STYLES.text });
+    push(`SPANS (${trace.spans.length})`, STYLES.label);
+    const walk = (nodes: typeof trace.spanTree, depth: number) => {
+      for (const node of nodes) {
+        const prefix = '  '.repeat(Math.min(6, depth));
+        const mark = node.span.status === 'error' ? '✕' : '·';
+        const err = node.span.errorMessage !== undefined ? ` — ${node.span.errorMessage}` : '';
+        push(`${prefix}${mark} ${node.span.name} (${node.span.durationMs}ms)${err}`, node.span.status === 'error' ? STYLES.danger : STYLES.text);
+        walk(node.children, depth + 1);
+      }
+    };
+    walk(trace.spanTree, 0);
+  }
+
+  if (trace.events.length > 0) {
+    lines.push({ text: '', style: STYLES.text });
+    push(`EVENTS (${trace.events.length})`, STYLES.label);
+    for (const ev of trace.events.slice(0, 60)) {
+      push(`  #${ev.seq} ${clock(ev.occurredAt)} ${ev.type} (${ev.source})`, STYLES.muted);
+    }
+    if (trace.events.length > 60) push(`  … ${trace.events.length - 60} more event(s)`, STYLES.dim);
+  }
+
+  const h = pad.h - 1;
+  const maxScroll = Math.max(0, lines.length - h);
+  const at = Math.min(scroll, maxScroll);
+  lines.slice(at, at + h).forEach((l, i) => s.put(pad.x, pad.y + i, l.text, l.style));
+  const hint = `esc close · ↑↓ scroll${maxScroll > 0 ? `  (${at + 1}-${Math.min(lines.length, at + h)} of ${lines.length})` : ''}`;
   s.put(pad.x, inner.y + inner.h - 1, truncate(hint, pad.w), STYLES.muted);
 }
 
@@ -576,6 +666,7 @@ const HELP_LINES: readonly string[] = [
   '[ ]               pick the agent definition the prompt runs',
   'up/down  pgup/pgdn  move in a list     enter  open / use',
   'c                 cancel the selected task',
+  't                 inspect the selected task run trace',
   'a / x             approve / reject (Waiting); on Home, a opens Waiting',
   's                 sweep UNKNOWN operations',
   'b                 roll back the selected release',
@@ -634,6 +725,9 @@ export function view(m: Model): Frame {
         break;
       case 'task':
         drawTaskModal(s, m, modal.taskId, modal.scroll);
+        break;
+      case 'trace':
+        drawTraceModal(s, m, modal.runId, modal.scroll);
         break;
       case 'form':
         cursor = drawForm(s, modal);

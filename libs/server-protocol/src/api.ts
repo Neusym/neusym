@@ -7,6 +7,7 @@ export interface TaskRow {
   readonly id: string;
   readonly status: string;
   readonly prompt: string;
+  readonly activeRunId?: string;
   readonly agentDefId?: string;
   readonly scopeId?: string;
   readonly workerRole?: string;
@@ -224,4 +225,99 @@ export interface AgentDefListResponse {
 export interface AgentDefCreatedResponse {
   readonly agentDef: AgentDefRow;
   readonly active?: ActiveAgentDefView;
+}
+
+export interface TraceSpanView {
+  readonly traceId: string;
+  readonly spanId: string;
+  readonly parentSpanId?: string;
+  readonly name: string;
+  readonly startedAt: string;
+  readonly durationMs: number;
+  readonly status: 'ok' | 'error';
+  readonly errorMessage?: string;
+  readonly attributes?: Readonly<Record<string, string | number | boolean | readonly string[]>>;
+}
+
+export interface TraceSpanTreeNodeView {
+  readonly span: TraceSpanView;
+  readonly children: readonly TraceSpanTreeNodeView[];
+}
+
+export interface TraceArtifactRefView {
+  readonly kind: string;
+  readonly id: string;
+  readonly version?: number;
+  readonly step?: number;
+  readonly untrusted?: boolean;
+}
+
+export interface TraceDefectView {
+  readonly id: string;
+  readonly defectId: string;
+  readonly severity?: string;
+  readonly summary?: string;
+  readonly source: string;
+}
+
+export interface TraceFeedbackView {
+  readonly id: string;
+  readonly rating: 'up' | 'down';
+  readonly comment?: string;
+  readonly source?: string;
+}
+
+export interface TraceEventRowView {
+  readonly seq: number;
+  readonly id?: string;
+  readonly type: string;
+  readonly source: string;
+  readonly occurredAt: string;
+  readonly causationId?: string;
+  readonly taskId?: string;
+  readonly runId?: string;
+}
+
+export interface RunTraceView {
+  readonly tenantId: string;
+  readonly runId: string;
+  readonly taskId?: string;
+  readonly traceId?: string;
+  readonly sessionId?: string;
+  readonly summary?: {
+    readonly status: string;
+    readonly haltCode?: string;
+    readonly category?: string;
+    readonly steps?: number;
+    readonly refusals?: number;
+    readonly refusalCodes?: Readonly<Record<string, number>>;
+    readonly costUsd?: number;
+    readonly inputTokens?: number;
+    readonly outputTokens?: number;
+    readonly durationMs?: number;
+  };
+  readonly feedback: readonly TraceFeedbackView[];
+  readonly defects: readonly TraceDefectView[];
+  readonly trajectory?: {
+    readonly format?: string;
+    readonly mode?: string;
+    readonly activeHarnessRefs: readonly TraceArtifactRefView[];
+    readonly messages: readonly { readonly role: string; readonly content?: string }[];
+    readonly status: string;
+    readonly haltCode?: string;
+  };
+  readonly trajectoryOmittedReason?: string;
+  readonly spans: readonly TraceSpanView[];
+  readonly spanTree: readonly TraceSpanTreeNodeView[];
+  readonly events: readonly TraceEventRowView[];
+  readonly audit?: {
+    readonly valid: boolean;
+    readonly count: number;
+    readonly entriesCount: number;
+  };
+}
+
+/** `GET /diagnostics/runs/:id/trace`. */
+export interface RunTraceResponse {
+  readonly trace: RunTraceView;
 }

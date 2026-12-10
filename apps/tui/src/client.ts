@@ -18,6 +18,8 @@ import type {
   OperationRow,
   ReleaseListResponse,
   ReleaseRow,
+  RunTraceResponse,
+  RunTraceView,
   SnapshotView,
   StreamEvent,
   TargetStateResponse,
@@ -153,6 +155,15 @@ export class NeusymClient {
   async taskTree(id: string): Promise<TaskTreeView | undefined> {
     try {
       return await this.request<TaskTreeView>('GET', `/workspace/tasks/${encodeURIComponent(id)}/tree`);
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 503)) return undefined;
+      throw err;
+    }
+  }
+
+  async runTrace(runId: string): Promise<RunTraceView | undefined> {
+    try {
+      return (await this.request<Partial<RunTraceResponse>>('GET', `/diagnostics/runs/${encodeURIComponent(runId)}/trace`)).trace;
     } catch (err) {
       if (err instanceof ApiError && (err.status === 404 || err.status === 503)) return undefined;
       throw err;

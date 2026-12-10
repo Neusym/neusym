@@ -28,6 +28,11 @@ export function createWorkingStateCollectors(rt: WorkingStateRuntime, workingSta
             ...(state.operatorGoalSummary !== undefined ? { goalSummary: state.operatorGoalSummary } : {}),
             ...(state.fence !== undefined ? { fence: state.fence } : {}),
           },
+          meta: {
+            artifactKind: 'working_state',
+            artifactId: scopeId,
+            artifactVersion: state.version,
+          },
         });
       }
       items.push({
@@ -44,6 +49,11 @@ export function createWorkingStateCollectors(rt: WorkingStateRuntime, workingSta
           next: state.next,
           never: state.never,
           version: state.version,
+        },
+        meta: {
+          artifactKind: 'working_state',
+          artifactId: scopeId,
+          artifactVersion: state.version,
         },
       });
       return items;

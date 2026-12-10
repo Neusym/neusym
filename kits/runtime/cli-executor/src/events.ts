@@ -56,6 +56,15 @@ export const createEventHandler = (
         ...(ev.durationMs !== undefined ? { durationMs: ev.durationMs } : {}),
         step,
       };
+      if (cliRun.cliToolCalls.length < 200) {
+        cliRun.cliToolCalls.push({
+          toolName: redact(ev.toolName).slice(0, 128),
+          status: toolPayload.status,
+          ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
+          ...(ev.durationMs !== undefined ? { durationMs: ev.durationMs } : {}),
+          step,
+        });
+      }
       await handles.storeFor(ctx).commit({
         events: [{ type: EVENT_AGENT_TOOL_CALLED, source: CLI_EXECUTOR_KIT.id, traceId: ctx.traceId, payload: toolPayload }],
       });

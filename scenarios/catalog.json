@@ -373,6 +373,16 @@
         "workspace-ui"
       ],
       "level": "review"
+    },
+    {
+      "id": "full-system-tracing",
+      "kits": [
+        "harness",
+        "cli-executor",
+        "diagnostics",
+        "observability"
+      ],
+      "level": "review"
     }
   ]
 }

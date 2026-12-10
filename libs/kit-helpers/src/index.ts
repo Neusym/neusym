@@ -28,6 +28,11 @@ export {
 } from './agent-defs.js';
 export { casRetryDelay, casRetryDelayMs, isCasConflict, withCasRetry, type CasRetryOptions } from './cas.js';
 export {
+  composeAgentInstructions,
+  extractHarnessArtifactRefs,
+  mergeHarnessArtifactRefs,
+} from './artifact-refs.js';
+export {
   CODE_CAS_CONFLICT,
   CODE_FENCE_STALE,
   CODE_RESTORE_MODE_BLOCKED,

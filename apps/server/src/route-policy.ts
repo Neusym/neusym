@@ -76,10 +76,12 @@ export interface ServerRoutePolicy {
     | 'evals.trial_runs.cancel'
     | 'diagnostics.runs.list'
     | 'diagnostics.runs.get'
+    | 'diagnostics.runs.trace.get'
     | 'diagnostics.reports.get'
     | 'diagnostics.feedback.create'
     | 'diagnostics.sessions.list'
     | 'diagnostics.sessions.get'
+    | 'diagnostics.sessions.trace.get'
     | 'diagnostics.defect_definitions.list'
     | 'diagnostics.defect_definitions.register'
     | 'diagnostics.defects.list'
@@ -753,6 +755,15 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     port: 'diagnostics@1',
   },
   {
+    id: 'diagnostics.runs.trace.get',
+    method: 'GET',
+    segments: ['diagnostics', 'runs', ':id', 'trace'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'diagnostics@1',
+  },
+  {
     id: 'diagnostics.reports.get',
     method: 'GET',
     segments: ['diagnostics', 'reports'],
@@ -782,6 +793,15 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     id: 'diagnostics.sessions.get',
     method: 'GET',
     segments: ['diagnostics', 'sessions', ':id'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'diagnostics@1',
+  },
+  {
+    id: 'diagnostics.sessions.trace.get',
+    method: 'GET',
+    segments: ['diagnostics', 'sessions', ':id', 'trace'],
     auth: 'bearer',
     roles: ['operator', 'approver'],
     access: 'read',

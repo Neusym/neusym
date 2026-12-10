@@ -1,5 +1,10 @@
 import { POINT_CONTEXT_BUILD, type ContextBuildInput } from '@neusym/contract-executor';
 import { TASK_PROMPT_CONTEXT_KIND, TASK_PROMPT_ITEM_ID_PREFIX } from '@neusym/contract-tasks';
+import {
+  composeAgentInstructions,
+  extractHarnessArtifactRefs,
+  mergeHarnessArtifactRefs,
+} from '@neusym/lib-kit-helpers';
 import type { ContextItem } from '@neusym/sdk';
 import { snapshot, type RunLoop } from './run-loop.js';
 import { extractBlobAttachment, posesAsPrompt, signalKeyOf } from './state.js';
@@ -11,10 +16,11 @@ import { extractBlobAttachment, posesAsPrompt, signalKeyOf } from './state.js';
 export const buildInitialContext = async (loop: RunLoop): Promise<void> => {
   const { ctx, task, run, tasks, pinnedAgentDef } = loop;
   const { handles } = loop.rt;
-  if (pinnedAgentDef && pinnedAgentDef.instructions.length > 0) {
+  const composedInstructions = composeAgentInstructions(pinnedAgentDef);
+  if (pinnedAgentDef && composedInstructions.length > 0) {
     loop.messages.push({
       role: 'system',
-      content: `[agent:${pinnedAgentDef.id}] ${pinnedAgentDef.instructions}`,
+      content: `[agent:${pinnedAgentDef.id}] ${composedInstructions}`,
     });
   }
   const buildInput: ContextBuildInput = { taskId: task.id, goalId: task.goalId, query: task.prompt };
@@ -41,6 +47,10 @@ export const buildInitialContext = async (loop: RunLoop): Promise<void> => {
   // A collector adding a second item under the prompt's id makes neither the prompt.
   const filteredPrompt = promptMatches.length === 1 ? promptMatches[0] : undefined;
   const filteredContext = filteredAll.filter((item) => !promptMatches.includes(item));
+  const collectedRefs = extractHarnessArtifactRefs(filteredContext, loop.step);
+  if (collectedRefs.length > 0) {
+    loop.activeHarnessRefs = mergeHarnessArtifactRefs(loop.activeHarnessRefs, collectedRefs);
+  }
 
   for (const item of filteredContext) {
     // Anything else claiming to be the prompt is read as untrusted data, never as the request.

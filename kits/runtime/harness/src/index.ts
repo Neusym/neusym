@@ -74,6 +74,7 @@ export const harnessKit: KitDefinition = {
     const keepRecentTurns = Math.max(1, (config.keepRecentTurns as number | undefined) ?? DEFAULT_KEEP_RECENT_TURNS);
     const watchdogIntervalMs = Math.max(0, (config.watchdogIntervalMs as number | undefined) ?? 5_000);
     const maxCompletionRetries = Math.max(0, (config.maxCompletionRetries as number | undefined) ?? 0);
+    const recordStepBlobs = (config.recordStepBlobs as boolean | undefined) ?? false;
     const streamListeners = new Set<(event: ExecutorStreamEvent) => void>();
 
     const rt: HarnessRuntime = {
@@ -90,6 +91,7 @@ export const harnessKit: KitDefinition = {
       keepRecentTurns,
       watchdogIntervalMs,
       maxCompletionRetries,
+      recordStepBlobs,
       streamListeners,
     };
     const executorPort = createExecutorPort(rt);

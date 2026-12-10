@@ -325,6 +325,11 @@ export class App {
           this.dispatch({ t: 'tree', taskId: effect.taskId, view });
           return;
         }
+        case 'loadTrace': {
+          const view = await c.runTrace(effect.runId);
+          this.dispatch({ t: 'trace', runId: effect.runId, view });
+          return;
+        }
         case 'saveEnvs':
           this.opts.envStore.save(effect.envs);
           this.dispatch({ t: 'envs', envs: effect.envs });

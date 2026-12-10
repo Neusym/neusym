@@ -257,6 +257,7 @@ export const COMMANDS: readonly Command[] = [
   { id: 'new-env', label: 'New environment', keys: 'e' },
   { id: 'kill', label: 'Toggle kill switch', keys: 'k' },
   { id: 'cancel', label: 'Cancel the selected task', keys: 'c' },
+  { id: 'trace', label: 'Inspect selected run trace', keys: 't' },
   { id: 'sweep', label: 'Sweep UNKNOWN operations', keys: 's' },
   { id: 'refresh', label: 'Refresh now', keys: 'r' },
   { id: 'follow', label: 'Follow live events on/off', keys: 'f' },
@@ -308,6 +309,15 @@ function runCommand(m: Model, id: string): Update {
       if (t === undefined) return same(toast({ ...m, modal: undefined }, 'No task selected.', 'error'));
       if (!OPEN_STATUSES.includes(t.status)) return same(toast({ ...m, modal: undefined }, 'That task has already finished.', 'info'));
       return confirm(m, 'Cancel this task?', [t.prompt.slice(0, 200), `status: ${t.status}`], [{ t: 'cancelTask', id: t.id }], true);
+    }
+    case 'trace': {
+      const t = selectedTask(m, m.screen === 'agents' ? 'agents' : 'home');
+      if (t === undefined) return same(toast({ ...m, modal: undefined }, 'No task selected.', 'error'));
+      if (t.activeRunId === undefined) return same(toast({ ...m, modal: undefined }, 'That task has no recorded run yet.', 'info'));
+      return {
+        model: { ...m, modal: { kind: 'trace', runId: t.activeRunId, scroll: 0 } },
+        effects: [{ t: 'loadTrace', runId: t.activeRunId }],
+      };
     }
     case 'sweep':
       return confirm(m, 'Sweep UNKNOWN operations?', ['Probes every UNKNOWN operation and settles those it can verify.'], [{ t: 'sweep' }], false);
@@ -374,6 +384,23 @@ function modalKey(m: Model, modal: Modal, key: Key): Update {
       if (key.name === 'pageup') return same({ ...m, modal: { ...modal, scroll: Math.max(0, modal.scroll - 10) } });
       if (key.name === 'pagedown') return same({ ...m, modal: { ...modal, scroll: modal.scroll + 10 } });
       if (isChar(key, 'c')) return runCommand({ ...m, modal: undefined, screen: m.screen }, 'cancel');
+      if (isChar(key, 't')) {
+        const task = m.tasks.find((x) => x.id === modal.taskId);
+        if (task?.activeRunId === undefined) {
+          return same(toast(m, 'That task has no recorded run yet.', 'info'));
+        }
+        return {
+          model: { ...m, modal: { kind: 'trace', runId: task.activeRunId, scroll: 0 } },
+          effects: [{ t: 'loadTrace', runId: task.activeRunId }],
+        };
+      }
+      return same(m);
+    case 'trace':
+      if (key.name === 'escape' || key.name === 'enter' || isChar(key, 'q')) return same({ ...m, modal: undefined });
+      if (key.name === 'up' || key.name === 'wheelup') return same({ ...m, modal: { ...modal, scroll: Math.max(0, modal.scroll - 1) } });
+      if (key.name === 'down' || key.name === 'wheeldown') return same({ ...m, modal: { ...modal, scroll: modal.scroll + 1 } });
+      if (key.name === 'pageup') return same({ ...m, modal: { ...modal, scroll: Math.max(0, modal.scroll - 10) } });
+      if (key.name === 'pagedown') return same({ ...m, modal: { ...modal, scroll: modal.scroll + 10 } });
       return same(m);
     case 'palette': {
       const items = filterCommands(modal.query);
@@ -460,6 +487,8 @@ function normalKey(m: Model, key: Key): Update {
       return m.screen === 'events' ? runCommand(m, 'follow') : same(m);
     case 'c':
       return m.screen === 'home' || m.screen === 'agents' ? runCommand(m, 'cancel') : same(m);
+    case 't':
+      return m.screen === 'home' || m.screen === 'agents' ? runCommand(m, 'trace') : same(m);
     case 's':
       return m.screen === 'waiting' || m.screen === 'home' ? runCommand(m, 'sweep') : same(m);
     case '[':
@@ -564,6 +593,16 @@ export function update(m: Model, msg: Msg): Update {
     case 'tree': {
       if (msg.view === undefined) return same(m);
       return same({ ...m, trees: { ...m.trees, [msg.taskId]: msg.view } });
+    }
+    case 'trace': {
+      if (msg.view === undefined) {
+        return same(
+          m.modal?.kind === 'trace' && m.modal.runId === msg.runId
+            ? toast(m, `No trace recorded for run ${msg.runId}.`, 'info')
+            : m
+        );
+      }
+      return same({ ...m, traces: { ...m.traces, [msg.runId]: msg.view } });
     }
     case 'pickAgent':
       return same(toast({ ...m, agentDefId: msg.id }, `Prompt runs ${msg.name}.`, 'ok'));

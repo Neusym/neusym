@@ -5,12 +5,12 @@ export const NOW = Date.parse('2026-11-30T12:00:00Z');
 const at = (msAgo: number) => new Date(NOW - msAgo).toISOString();
 
 export const TASKS: readonly TaskRow[] = [
-  { id: 'task_1', status: 'running', prompt: 'fix the login redirect loop', agentDefId: 'agt_1', scopeId: 'scope-a', createdAt: at(130_000), updatedAt: at(1000) },
-  { id: 'task_2', status: 'running', prompt: 'add tests for the parser', createdAt: at(41_000), updatedAt: at(1000), procedureInput: { session: { workspace: '/work/web-app' } } },
-  { id: 'task_3', status: 'waiting', prompt: 'migrate the database', createdAt: at(302_000), updatedAt: at(2000), waitingFor: { kind: 'approval', ref: 'apr_1' } },
+  { id: 'task_1', status: 'running', prompt: 'fix the login redirect loop', activeRunId: 'run_1', agentDefId: 'agt_1', scopeId: 'scope-a', createdAt: at(130_000), updatedAt: at(1000) },
+  { id: 'task_2', status: 'running', prompt: 'add tests for the parser', activeRunId: 'run_2', createdAt: at(41_000), updatedAt: at(1000), procedureInput: { session: { workspace: '/work/web-app' } } },
+  { id: 'task_3', status: 'waiting', prompt: 'migrate the database', activeRunId: 'run_3', createdAt: at(302_000), updatedAt: at(2000), waitingFor: { kind: 'approval', ref: 'apr_1' } },
   { id: 'task_4', status: 'queued', prompt: 'write the docs', createdAt: at(10_000), updatedAt: at(10_000) },
-  { id: 'task_5', status: 'completed', prompt: 'summarize the incident', output: 'The outage lasted 12 minutes.', createdAt: at(3_600_000), updatedAt: at(3_000_000) },
-  { id: 'task_6', status: 'failed', prompt: 'rotate the keys', haltCode: 'TOOL_FAILED', haltReason: 'vault refused', createdAt: at(7_200_000), updatedAt: at(7_000_000) },
+  { id: 'task_5', status: 'completed', prompt: 'summarize the incident', activeRunId: 'run_5', output: 'The outage lasted 12 minutes.', createdAt: at(3_600_000), updatedAt: at(3_000_000) },
+  { id: 'task_6', status: 'failed', prompt: 'rotate the keys', activeRunId: 'run_6', haltCode: 'TOOL_FAILED', haltReason: 'vault refused', createdAt: at(7_200_000), updatedAt: at(7_000_000) },
 ];
 
 export const APPROVALS: readonly ApprovalRow[] = [
