@@ -264,6 +264,47 @@ describe('Governed Harness Refinement Acceptance (OSS)', () => {
         [callsBeforeRole]!.request.messages.map((m) => m.content)
         .join('\n');
       assert.ok(rolePromptText.includes('OVERLAY_MARKER_901'), 'opted-in allowSessionOverlayRoles worker must receive overlay');
+
+      // Security proof: harness_refinement read tools MUST mark outputs untrusted:true (tainting clean writers
+      // so notes cannot be laundered past injection-guard) and enforce strict session confinement across sessions.
+      const sessBCtx = h.kernel.createContext({ tenantId: 't-ch-oss', actorId: 'ops-1', sessionId: 'sess-other' });
+      const crossList = await tools.invoke(sessBCtx, {
+        toolName: HARNESS_REFINEMENT_LIST_TOOL,
+        args: { layer: 'prompt_note', sessionId: 'sess-p2' },
+      });
+      assert.equal(crossList.status, 'error', 'cross-session list must be refused');
+      const scopedList = await tools.invoke(sessBCtx, {
+        toolName: HARNESS_REFINEMENT_LIST_TOOL,
+        args: { layer: 'prompt_note' },
+      });
+      assert.equal(scopedList.status, 'ok');
+      assert.equal(scopedList.untrusted, true, 'list tool must return untrusted:true');
+      assert.deepEqual((scopedList.data as { items: unknown[] }).items, [], 'default list in sess-other must not leak sess-p2 notes');
+
+      const crossGet = await tools.invoke(sessBCtx, {
+        toolName: HARNESS_REFINEMENT_GET_TOOL,
+        args: { layer: 'prompt_note', id: note.id },
+      });
+      assert.equal(crossGet.status, 'ok');
+      assert.equal(crossGet.untrusted, true);
+      assert.equal((crossGet.data as { found: boolean }).found, false, 'cross-session get must hide foreign prompt_note');
+
+      const crossPropose = await tools.invoke(sessBCtx, {
+        toolName: HARNESS_REFINEMENT_PROPOSE_NOTE_TOOL,
+        args: { sessionId: 'sess-p2', key: 'hijack', title: 'Hijack', content: 'Injected' },
+      });
+      assert.equal(crossPropose.status, 'error', 'cross-session propose_note must be refused');
+
+      const ownReadThenWrite = await tasks.createTask(ctx, { prompt: 'Inspect note then try draft write' });
+      model.enqueue(
+        { toolCalls: [{ id: 'g1', toolName: HARNESS_REFINEMENT_GET_TOOL, args: { layer: 'prompt_note', id: note.id } }] },
+        { toolCalls: [{ id: 'wd-2', toolName: 'write_draft_report', args: { body: 'Should be blocked after untrusted read' } }] },
+        { text: 'Write was blocked as expected.' }
+      );
+      await tasks.runTask(ctx, ownReadThenWrite.id);
+      const readWriteRun = (await tasks.getLatestRunForTask(ctx, ownReadThenWrite.id))!;
+      assert.equal(readWriteRun.checkpoint.tainted, true, 'reading prompt_note via tool must taint the run');
+      assert.equal(draftWrites, 1, 'draft write after reading prompt_note via tool must be blocked by injection-guard');
     } finally {
       await h.stop();
     }
