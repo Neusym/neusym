@@ -859,4 +859,29 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
       await h.stop();
     }
   });
+
+  it('handles 50 concurrent workers acquiring non-overlapping leases on the same scope without CAS_CONFLICT', async () => {
+    const h = await bootKitInIsolation(blackboardKit, {
+      level: 'review',
+      driverDefinitions: drivers(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+    });
+    try {
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const results = await Promise.all(
+        Array.from({ length: 50 }, async (_, i) => {
+          const wctx = h.kernel.createContext({ tenantId: 't1', runId: `run-bb-${i}`, taskId: `task-bb-${i}` });
+          return blackboard.acquireLease(wctx, {
+            resourceScope: 'hot-repo',
+            paths: [`src/file-${i}.ts`],
+            holderRunId: `run-bb-${i}`,
+          });
+        })
+      );
+      assert.equal(results.length, 50);
+      assert.ok(results.every((r) => r.ok === true));
+    } finally {
+      await h.stop();
+    }
+  });
 });
