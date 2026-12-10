@@ -192,6 +192,7 @@ export class App {
       c.operations().then((v) => { patch.operations = v; ok++; }, (e: unknown) => note('Operations', e)),
       c.releases().then((v) => { patch.releases = v; ok++; }, (e: unknown) => note('Releases', e)),
       c.refinements(50).then((v) => { patch.refinements = v; ok++; }, (e: unknown) => note('Refinements', e)),
+      c.promptNotes(100).then((v) => { patch.promptNotes = v; ok++; }, (e: unknown) => note('Notes', e)),
       c.killSwitch().then((v) => { patch.killSwitch = v; ok++; }, (e: unknown) => note('Kill switch', e)),
       c.snapshot().then((v) => { patch.snapshot = v; ok++; }, (e: unknown) => note('Workspace', e)),
       c.agentDefs().then((v) => { patch.agentDefs = v.defs; ok++; }, (e: unknown) => note('Agents', e)),
@@ -333,6 +334,11 @@ export class App {
         case 'loadTrace': {
           const view = await c.runTrace(effect.runId);
           this.dispatch({ t: 'trace', runId: effect.runId, view });
+          return;
+        }
+        case 'loadProposal': {
+          const view = await c.proposal(effect.proposalId);
+          this.dispatch({ t: 'proposal', proposalId: effect.proposalId, view });
           return;
         }
         case 'saveEnvs':

@@ -124,7 +124,7 @@ describe('screens', () => {
     assert.ok(!scrolled.includes('n=29') && scrolled.includes('n=19') && scrolled.includes('PAUSED'));
   });
 
-  it('lists harness-refinement refinements with detail panel and empty state', () => {
+  it('lists harness-refinement refinements with detail panel (note content & proposal diff) and empty state', () => {
     const r = text(loaded({ screen: 'refinements', cols: 120, rows: 32 }));
     for (const want of [
       'Refinements',
@@ -133,12 +133,21 @@ describe('screens', () => {
       'prompt_note:retry-schema',
       'sess-alpha',
       'pnote_1',
+      'NOTE CONTENT (ACTIVE)',
+      'Validate ERP payload keys',
+      'Always pass iso_date (YYYY-MM-DD)',
       'Validate payload schema',
       'run_6',
       'def_1',
     ]) {
       assert.ok(r.includes(want), `missing "${want}" in:\n${r}`);
     }
+    const rGlobal = text(loaded({ screen: 'refinements', cols: 120, rows: 32, sel: { ...loaded().sel, refinements: 1 } }));
+    for (const want of ['PROPOSAL DIFF', '- Retry immediately.', '+ Retry with exponential backoff.']) {
+      assert.ok(rGlobal.includes(want), `missing "${want}" in:\n${rGlobal}`);
+    }
+    const modalText = text(loaded({ modal: { kind: 'refinement', refinementId: 'href_1', scroll: 0 }, cols: 120, rows: 32 }));
+    assert.ok(modalText.includes('PROMPT NOTE') && modalText.includes('Always pass iso_date (YYYY-MM-DD)'));
     const empty = text(loaded({ screen: 'refinements', refinements: [] }));
     assert.ok(empty.includes('No harness-refinement refinements recorded.'));
   });

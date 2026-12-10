@@ -1,4 +1,13 @@
-import type { AgentDefRow, ApprovalRow, OperationRow, RefinementRow, ReleaseRow, TaskRow } from '@neusym/lib-server-protocol';
+import type {
+  AgentDefRow,
+  ApprovalRow,
+  OperationRow,
+  PromptNoteRow,
+  ProposalRow,
+  RefinementRow,
+  ReleaseRow,
+  TaskRow,
+} from '@neusym/lib-server-protocol';
 import { initialModel, type Environment, type Model } from '../src/model.js';
 
 export const NOW = Date.parse('2026-11-30T12:00:00Z');
@@ -77,6 +86,39 @@ export const REFINEMENTS: readonly RefinementRow[] = [
   },
 ];
 
+export const PROMPT_NOTES: readonly PromptNoteRow[] = [
+  {
+    id: 'pnote_1',
+    sessionId: 'sess-alpha',
+    key: 'retry-schema',
+    title: 'Validate ERP payload keys',
+    content: 'Always pass iso_date (YYYY-MM-DD) and currency before calling erp.order.',
+    version: 1,
+    active: true,
+    expiresAtMs: NOW + 3_600_000,
+    refinementId: 'href_1',
+    createdAt: at(180_000),
+    updatedAt: at(120_000),
+  },
+];
+
+export const PROPOSALS: Readonly<Record<string, ProposalRow>> = {
+  prop_7: {
+    id: 'prop_7',
+    state: 'evaluated',
+    targetKind: 'skill',
+    targetName: 'ops-runbook',
+    diff: {
+      before: 'Retry immediately.',
+      after: 'Retry with exponential backoff.',
+      lines: [
+        { op: 'removed', text: 'Retry immediately.' },
+        { op: 'added', text: 'Retry with exponential backoff.' },
+      ],
+    },
+  },
+};
+
 /** A model with data loaded, as it looks a moment after connecting. */
 export function loaded(over: Partial<Model> = {}): Model {
   return initialModel({
@@ -104,6 +146,8 @@ export function loaded(over: Partial<Model> = {}): Model {
     loadedOnce: true,
     envs: ENVS,
     refinements: REFINEMENTS,
+    promptNotes: PROMPT_NOTES,
+    proposals: PROPOSALS,
     ...over,
   });
 }

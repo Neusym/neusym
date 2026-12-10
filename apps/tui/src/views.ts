@@ -484,6 +484,31 @@ function drawRefinementDetail(s: Screen, m: Model, r: Rect): void {
     if (y >= bottom) return;
     kv(s, c.x, y++, c.w, k, v);
   }
+  const matchedNote = ref.noteId !== undefined ? m.promptNotes.find((n) => n.id === ref.noteId) : undefined;
+  if (matchedNote !== undefined && y + 2 < bottom) {
+    y = section(s, c.x, y, c.w, `Note Content (${matchedNote.active ? 'active' : 'inactive'})`);
+    if (y < bottom) kv(s, c.x, y++, c.w, 'Title', matchedNote.title);
+    const maxNoteLines = Math.max(1, Math.min(4, bottom - y - 3));
+    for (const line of wrap(matchedNote.content, c.w, maxNoteLines)) {
+      if (y >= bottom) break;
+      s.put(c.x, y++, line, STYLES.text);
+    }
+  }
+  const matchedProposal = ref.proposalId !== undefined ? m.proposals[ref.proposalId] : undefined;
+  if (matchedProposal?.diff !== undefined && y + 2 < bottom) {
+    y = section(s, c.x, y, c.w, 'Proposal Diff');
+    const changed = matchedProposal.diff.lines.filter((l) => l.op !== 'same');
+    const preview = changed.length > 0 ? changed : matchedProposal.diff.lines;
+    const maxDiffLines = Math.max(1, Math.min(5, bottom - y - 2));
+    for (const d of preview.slice(0, maxDiffLines)) {
+      if (y >= bottom) break;
+      const prefix = d.op === 'added' ? '+ ' : d.op === 'removed' ? '- ' : '  ';
+      const style = d.op === 'added' ? STYLES.ok : d.op === 'removed' ? STYLES.danger : STYLES.muted;
+      s.put(c.x, y++, truncate(`${prefix}${d.text}`, c.w), style);
+    }
+  } else if (ref.proposalId !== undefined && y + 1 < bottom) {
+    s.put(c.x, y++, truncate('Press enter to load and inspect proposal diff.', c.w), STYLES.dim);
+  }
   if (y + 2 < bottom) {
     y = section(s, c.x, y, c.w, 'Evidence');
     if (ref.triggerEvidence.runIds.length > 0 && y < bottom) {
@@ -504,7 +529,7 @@ function drawRefinements(s: Screen, m: Model, body: Rect): void {
   const listRect: Rect = wide ? { x: body.x, y: body.y, w: Math.floor(body.w * 0.52), h: body.h } : body;
   const c = panel(s, listRect, {
     title: 'Refinements',
-    sub: 'b rolls back the selected refinement',
+    sub: 'enter inspect · b rollback',
     right: String(m.refinements.length),
     icon: '✦',
     focused: true,
@@ -679,6 +704,71 @@ function drawTraceModal(s: Screen, m: Model, runId: string, scroll: number): voi
   s.put(pad.x, inner.y + inner.h - 1, truncate(hint, pad.w), STYLES.muted);
 }
 
+function drawRefinementModal(s: Screen, m: Model, refinementId: string, scroll: number): void {
+  const ref = m.refinements.find((r) => r.id === refinementId);
+  const r: Rect = { x: 3, y: 2, w: Math.max(20, s.cols - 6), h: Math.max(8, s.rows - 5) };
+  s.fill(r, { bg: COLORS.panelBg });
+  const inner = box(s, r, true);
+  const pad = inset(inner, 1, 0);
+  if (ref === undefined) {
+    s.put(pad.x, pad.y, 'This refinement is gone.', STYLES.muted);
+    s.put(pad.x, inner.y + inner.h - 1, truncate('esc close', pad.w), STYLES.muted);
+    return;
+  }
+  const lines: { text: string; style: Style }[] = [];
+  const push = (text: string, style: Style = STYLES.text) => {
+    for (const l of wrap(text, pad.w)) lines.push({ text: l, style });
+  };
+  push(`✦ Refinement · ${ref.id} (${ref.status})`, ref.status === 'failed' || ref.status === 'reverted' ? STYLES.danger : STYLES.ok);
+  push(
+    `scope ${ref.scope}${ref.sessionId !== undefined ? ` (${ref.sessionId})` : ''} · layer ${ref.layer}:${ref.targetKey} · trigger ${ref.triggerKind}`,
+    STYLES.muted
+  );
+  if (ref.noteId !== undefined) push(`note ${ref.noteId}`, STYLES.muted);
+  if (ref.proposalId !== undefined) push(`proposal ${ref.proposalId}`, STYLES.muted);
+  if (ref.releaseId !== undefined) push(`release ${ref.releaseId}`, STYLES.muted);
+  if (ref.errorCode !== undefined) push(`error ${ref.errorCode}${ref.errorMessage ? `: ${ref.errorMessage}` : ''}`, STYLES.danger);
+  if (ref.revertReason !== undefined) push(`reverted: ${ref.revertReason}${ref.revertedBy ? ` (${ref.revertedBy})` : ''}`, STYLES.warn);
+
+  const note = ref.noteId !== undefined ? m.promptNotes.find((n) => n.id === ref.noteId) : undefined;
+  if (note !== undefined) {
+    lines.push({ text: '', style: STYLES.text });
+    push(`PROMPT NOTE · ${note.title} (${note.active ? 'active' : 'inactive'}, v${note.version})`, STYLES.label);
+    push(note.content);
+  }
+
+  if (ref.proposalId !== undefined) {
+    const prop = m.proposals[ref.proposalId];
+    lines.push({ text: '', style: STYLES.text });
+    if (prop === undefined) {
+      push(`PROPOSAL DIFF (${ref.proposalId}) — loading…`, STYLES.muted);
+    } else if (prop.diff !== undefined) {
+      push(`PROPOSAL DIFF · ${prop.id} (${prop.state})`, STYLES.label);
+      for (const d of prop.diff.lines) {
+        const prefix = d.op === 'added' ? '+ ' : d.op === 'removed' ? '- ' : '  ';
+        const style = d.op === 'added' ? STYLES.ok : d.op === 'removed' ? STYLES.danger : STYLES.muted;
+        push(`${prefix}${d.text}`, style);
+      }
+    } else {
+      push(`PROPOSAL ${prop.id} (${prop.state}) — no diff recorded.`, STYLES.muted);
+    }
+  }
+
+  lines.push({ text: '', style: STYLES.text });
+  push('EVIDENCE', STYLES.label);
+  if (ref.triggerEvidence.runIds.length > 0) push(`runs: ${ref.triggerEvidence.runIds.join(', ')}`, STYLES.muted);
+  if (ref.triggerEvidence.defectIds.length > 0) push(`defects: ${ref.triggerEvidence.defectIds.join(', ')}`, STYLES.muted);
+  push(ref.triggerEvidence.reason);
+
+  const h = pad.h - 1;
+  const maxScroll = Math.max(0, lines.length - h);
+  const at = Math.min(scroll, maxScroll);
+  lines.slice(at, at + h).forEach((l, i) => s.put(pad.x, pad.y + i, l.text, l.style));
+  const rollbackable = ref.status === 'applied' || ref.status === 'proposed' || ref.status === 'queued';
+  const hint = `esc close · ↑↓ scroll${rollbackable ? ' · b rollback' : ''}${maxScroll > 0 ? `  (${at + 1}-${Math.min(lines.length, at + h)} of ${lines.length})` : ''}`;
+  s.put(pad.x, inner.y + inner.h - 1, truncate(hint, pad.w), STYLES.muted);
+}
+
 function drawForm(s: Screen, modal: Extract<NonNullable<Model['modal']>, { kind: 'form' }>): { x: number; y: number } | undefined {
   const w = Math.min(s.cols - 2, 72);
   const h = Math.min(s.rows - 2, modal.fields.length * 2 + 5);
@@ -811,6 +901,9 @@ export function view(m: Model): Frame {
         break;
       case 'trace':
         drawTraceModal(s, m, modal.runId, modal.scroll);
+        break;
+      case 'refinement':
+        drawRefinementModal(s, m, modal.refinementId, modal.scroll);
         break;
       case 'form':
         cursor = drawForm(s, modal);
