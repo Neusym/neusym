@@ -225,6 +225,8 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         ...(trustedEvidenceIds.length > 0 ? { evidenceArtifactIds: trustedEvidenceIds } : {}),
         ...(argsHash !== undefined ? { argsHash } : {}),
         ...(parentTaskId !== undefined ? { parentTaskId } : {}),
+        ...(input.parentRunId !== undefined ? { parentRunId: input.parentRunId } : {}),
+        ...(input.callId !== undefined ? { callId: input.callId } : {}),
         ...(resolvedGoalId !== undefined ? { goalId: resolvedGoalId } : {}),
         ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
         ...(resolvedArbiterId !== undefined ? { arbiterId: resolvedArbiterId } : {}),
