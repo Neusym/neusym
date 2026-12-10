@@ -9,6 +9,7 @@ import {
 } from '@neusym/contract-diagnostics';
 import {
   CODE_CAPTURE_INSUFFICIENT,
+  CODE_REDACTOR_UNAVAILABLE,
   EXECUTOR_PORT,
   type ExecutorPort,
   type RunManifestRecord,
@@ -159,8 +160,8 @@ async function exportHostTrajectory(
     return trajectory ? { trajectory } : {};
   } catch (err) {
     const code = errorCodeOf(err);
-    if (code === CODE_CAPTURE_INSUFFICIENT) {
-      return { omittedReason: CODE_CAPTURE_INSUFFICIENT };
+    if (code === CODE_CAPTURE_INSUFFICIENT || code === CODE_REDACTOR_UNAVAILABLE) {
+      return { omittedReason: code };
     }
     throw err;
   }

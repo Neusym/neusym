@@ -4,6 +4,7 @@ import { AUDIT_PORT, type AuditPort } from '@neusym/contract-audit';
 import { DIAGNOSTICS_PORT, type DiagnosticsPort, type RunSummary, type SessionSummary } from '@neusym/contract-diagnostics';
 import {
   CODE_CAPTURE_INSUFFICIENT,
+  CODE_REDACTOR_UNAVAILABLE,
   EXECUTOR_PORT,
   TRAJECTORY_FORMAT,
   type ExecutorPort,
@@ -255,5 +256,24 @@ describe('@neusym/operator trace assembly', () => {
     assert.ok(metaSess);
     assert.equal(metaSess.trajectories.length, 0);
     assert.equal(metaSess.trajectoryOmittedReason, CODE_CAPTURE_INSUFFICIENT);
+
+    // Missing redactor@1 omits trajectory cleanly with REDACTOR_UNAVAILABLE instead of throwing.
+    const unredactedKernel: TraceKernel = {
+      getPort<T>(port: string): T | undefined {
+        if (port === EXECUTOR_PORT) {
+          return {
+            async exportEvalRunTrajectory() {
+              throw Object.assign(new Error('no redactor'), { code: CODE_REDACTOR_UNAVAILABLE });
+            },
+          } as unknown as T;
+        }
+        return kernel.getPort<T>(port);
+      },
+      readEvents: kernel.readEvents,
+    };
+    const noRedactorTrace = await assembleRunTrace(unredactedKernel, makeCtx(), 'run_1');
+    assert.ok(noRedactorTrace);
+    assert.equal(noRedactorTrace.trajectory, undefined);
+    assert.equal(noRedactorTrace.trajectoryOmittedReason, CODE_REDACTOR_UNAVAILABLE);
   });
 });
