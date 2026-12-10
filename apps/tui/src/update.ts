@@ -404,6 +404,36 @@ function modalKey(m: Model, modal: Modal, key: Key): Update {
       if (key.name === 'pageup') return same({ ...m, modal: { ...modal, scroll: Math.max(0, modal.scroll - 10) } });
       if (key.name === 'pagedown') return same({ ...m, modal: { ...modal, scroll: modal.scroll + 10 } });
       return same(m);
+    case 'refinement': {
+      if (key.name === 'escape' || key.name === 'enter' || isChar(key, 'q')) return same({ ...m, modal: undefined });
+      if (key.name === 'up' || key.name === 'wheelup') return same({ ...m, modal: { ...modal, scroll: Math.max(0, modal.scroll - 1) } });
+      if (key.name === 'down' || key.name === 'wheeldown') return same({ ...m, modal: { ...modal, scroll: modal.scroll + 1 } });
+      if (key.name === 'pageup') return same({ ...m, modal: { ...modal, scroll: Math.max(0, modal.scroll - 10) } });
+      if (key.name === 'pagedown') return same({ ...m, modal: { ...modal, scroll: modal.scroll + 10 } });
+      if (isChar(key, 'b')) {
+        const ref = m.refinements.find((r) => r.id === modal.refinementId);
+        if (ref === undefined) return same({ ...m, modal: undefined });
+        if (ref.status !== 'applied' && ref.status !== 'proposed' && ref.status !== 'queued') {
+          return same(toast(m, `Refinement ${ref.id} is already ${ref.status}.`, 'info'));
+        }
+        const note = ref.noteId !== undefined ? m.promptNotes.find((n) => n.id === ref.noteId) : undefined;
+        const target = `${ref.scope} · ${ref.layer}:${ref.targetKey}`;
+        const artifact = ref.noteId ?? ref.releaseId ?? ref.proposalId ?? ref.afterRef;
+        return confirm(
+          { ...m, modal: undefined },
+          `Roll back refinement ${ref.id}?`,
+          [
+            target,
+            ...(artifact !== undefined ? [`artifact: ${artifact}`] : []),
+            ...(note !== undefined ? [`note: ${note.content.slice(0, 140)}`] : []),
+            ref.triggerEvidence.reason.slice(0, 160),
+          ],
+          [{ t: 'rollbackRefinement', refinement: ref }],
+          true
+        );
+      }
+      return same(m);
+    }
     case 'palette': {
       const items = filterCommands(modal.query);
       if (key.name === 'escape') return same({ ...m, modal: undefined });
@@ -462,6 +492,15 @@ function normalKey(m: Model, key: Key): Update {
       if (e === undefined) return same(m);
       const next = m.envName === e.name ? undefined : e.name;
       return same(toast({ ...m, envName: next }, next === undefined ? 'Prompt runs without an environment.' : `Prompt launches in ${e.name}.`));
+    }
+    if (m.screen === 'refinements') {
+      const ref = m.refinements[m.sel.refinements];
+      if (ref === undefined) return same(m);
+      const effects: Effect[] =
+        ref.proposalId !== undefined && m.proposals[ref.proposalId] === undefined
+          ? [{ t: 'loadProposal', proposalId: ref.proposalId }]
+          : [];
+      return { model: { ...m, modal: { kind: 'refinement', refinementId: ref.id, scroll: 0 } }, effects };
     }
     return same(m);
   }
@@ -547,12 +586,18 @@ function normalKey(m: Model, key: Key): Update {
         if (ref.status !== 'applied' && ref.status !== 'proposed' && ref.status !== 'queued') {
           return same(toast(m, `Refinement ${ref.id} is already ${ref.status}.`, 'info'));
         }
+        const note = ref.noteId !== undefined ? m.promptNotes.find((n) => n.id === ref.noteId) : undefined;
         const target = `${ref.scope} · ${ref.layer}:${ref.targetKey}`;
         const artifact = ref.noteId ?? ref.releaseId ?? ref.proposalId ?? ref.afterRef;
         return confirm(
           m,
           `Roll back refinement ${ref.id}?`,
-          [target, ...(artifact !== undefined ? [`artifact: ${artifact}`] : []), ref.triggerEvidence.reason.slice(0, 160)],
+          [
+            target,
+            ...(artifact !== undefined ? [`artifact: ${artifact}`] : []),
+            ...(note !== undefined ? [`note: ${note.content.slice(0, 140)}`] : []),
+            ref.triggerEvidence.reason.slice(0, 160),
+          ],
           [{ t: 'rollbackRefinement', refinement: ref }],
           true
         );
@@ -623,6 +668,10 @@ export function update(m: Model, msg: Msg): Update {
         );
       }
       return same({ ...m, traces: { ...m.traces, [msg.runId]: msg.view } });
+    }
+    case 'proposal': {
+      if (msg.view === undefined) return same(m);
+      return same({ ...m, proposals: { ...m.proposals, [msg.proposalId]: msg.view } });
     }
     case 'pickAgent':
       return same(toast({ ...m, agentDefId: msg.id }, `Prompt runs ${msg.name}.`, 'ok'));

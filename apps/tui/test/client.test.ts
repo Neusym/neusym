@@ -148,7 +148,23 @@ describe('NeusymClient', () => {
     assert.deepEqual(calls[1]?.body, { reason: 'bad note' });
 
     const unavailable = fakeFetch(() => json(503, { error: 'PORT_UNAVAILABLE', message: 'not loaded' }));
-    assert.deepEqual(await new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl: unavailable.fetchImpl }).refinements(), []);
+    const uClient = new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl: unavailable.fetchImpl });
+    assert.deepEqual(await uClient.refinements(), []);
+    assert.deepEqual(await uClient.promptNotes(), []);
+    assert.equal(await uClient.proposal('prop_1'), undefined);
+
+    const detailFetch = fakeFetch((c) =>
+      c.url.includes('/refinements/notes')
+        ? json(200, { notes: [{ id: 'pnote_1', sessionId: 's1', key: 'k1', title: 'T', content: 'Body', version: 1, active: true, expiresAtMs: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }] })
+        : json(200, { proposal: { id: 'prop/7', state: 'evaluated', diff: { before: 'a', after: 'b', lines: [{ op: 'added', text: 'b' }] } } })
+    );
+    const dClient = new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl: detailFetch.fetchImpl });
+    assert.equal((await dClient.promptNotes(50))[0]?.content, 'Body');
+    assert.equal((await dClient.proposal('prop/7'))?.diff?.after, 'b');
+    assert.deepEqual(
+      detailFetch.calls.map((c) => `${c.method} ${c.url.replace('http://h', '')}`),
+      ['GET /refinements/notes?activeOnly=false&includeExpired=true&limit=50', 'GET /proposals/prop%2F7']
+    );
   });
 
   it('streams events, resuming from a cursor, skipping comments and bad frames', async () => {

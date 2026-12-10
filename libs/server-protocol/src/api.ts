@@ -404,3 +404,31 @@ export interface PurgeSessionOverlaysResponse {
   readonly sessionId: string;
   readonly deactivatedNotes: number;
 }
+
+/** One line of a proposal diff returned by `GET /proposals/:id`. */
+export interface ProposalDiffLineRow {
+  readonly op: 'same' | 'added' | 'removed';
+  readonly text: string;
+}
+
+/** Proposal record returned by `GET /proposals/:id`. */
+export interface ProposalRow {
+  readonly id: string;
+  readonly state: string;
+  readonly agentDefName?: string;
+  readonly targetKind?: string;
+  readonly targetName?: string;
+  readonly releaseId?: string;
+  readonly reason?: string;
+  readonly diff?: {
+    readonly before: string;
+    readonly after: string;
+    readonly lines: readonly ProposalDiffLineRow[];
+  };
+  readonly updatedAt?: string;
+}
+
+/** `GET /proposals/:id`. */
+export interface ProposalResponse {
+  readonly proposal: ProposalRow;
+}

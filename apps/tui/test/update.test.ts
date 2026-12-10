@@ -175,6 +175,20 @@ describe('releases and environments', () => {
     assert.equal(reverted.modal, undefined);
     assert.match(reverted.toast?.text ?? '', /already reverted/);
   });
+
+  it('opens refinement detail modal on enter, loads uncached proposal diffs, and supports rollback from modal', () => {
+    const r = loaded({ screen: 'refinements', proposals: {} });
+    const openedNote = press(r, k('enter'));
+    assert.deepEqual(openedNote.model.modal, { kind: 'refinement', refinementId: 'href_1', scroll: 0 });
+    assert.deepEqual(openedNote.effects, []);
+    const rbFromModal = press(openedNote.model, ch('b'));
+    assert.equal(rbFromModal.model.modal?.kind, 'confirm');
+    assert.deepEqual(press(rbFromModal.model, k('enter')).effects, [{ t: 'rollbackRefinement', refinement: REFINEMENTS[0] }]);
+
+    const openedGlobal = press(r, k('down'), k('enter'));
+    assert.deepEqual(openedGlobal.model.modal, { kind: 'refinement', refinementId: 'href_2', scroll: 0 });
+    assert.deepEqual(openedGlobal.effects, [{ t: 'loadProposal', proposalId: 'prop_7' }]);
+  });
 });
 
 describe('the prompt', () => {

@@ -16,6 +16,10 @@ import type {
   LedgerView,
   OperationListResponse,
   OperationRow,
+  PromptNoteRow,
+  PromptNotesResponse,
+  ProposalResponse,
+  ProposalRow,
   RefinementResponse,
   RefinementRow,
   RefinementsListResponse,
@@ -235,6 +239,29 @@ export class NeusymClient {
 
   async rollbackRefinement(id: string, reason: string): Promise<RefinementRow> {
     return (await this.request<RefinementResponse>('POST', `/refinements/${encodeURIComponent(id)}/rollback`, { reason })).refinement;
+  }
+
+  async promptNotes(limit = 100): Promise<readonly PromptNoteRow[]> {
+    try {
+      return (
+        await this.request<Partial<PromptNotesResponse>>(
+          'GET',
+          `/refinements/notes?activeOnly=false&includeExpired=true&limit=${limit}`
+        )
+      ).notes ?? [];
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 503)) return [];
+      throw err;
+    }
+  }
+
+  async proposal(id: string): Promise<ProposalRow | undefined> {
+    try {
+      return (await this.request<Partial<ProposalResponse>>('GET', `/proposals/${encodeURIComponent(id)}`)).proposal;
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 503)) return undefined;
+      throw err;
+    }
   }
 
   async killSwitch(): Promise<boolean> {
