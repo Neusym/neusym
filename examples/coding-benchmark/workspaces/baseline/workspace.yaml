@@ -28,6 +28,8 @@ grants:
     - tenancy
 
 kitConfigs:
+  harness:
+    maxSeenToolChars: 32000
   tasks:
     allowedCreateRoles:
       - coder

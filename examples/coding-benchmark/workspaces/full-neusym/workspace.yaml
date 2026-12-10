@@ -41,6 +41,8 @@ grants:
     - scheduler
 
 kitConfigs:
+  harness:
+    maxSeenToolChars: 32000
   tasks:
     allowedCreateRoles:
       - coder
