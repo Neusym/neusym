@@ -11,7 +11,12 @@ import {
 } from '@neusym/contract-planner';
 import { isTaskCreateRefusal } from '@neusym/contract-tasks';
 import type { ContextItem, RuntimeContext } from '@neusym/sdk';
-import { isCasConflict } from '../helpers.js';
+import {
+  activeWindowTimestamps,
+  effectiveSubtaskWindowMs,
+  isCasConflict,
+  isSubtaskAllowanceExhausted,
+} from '../helpers.js';
 import { hasBudgetCapacity, mutatePlan } from '../store.js';
 import type { ClaimedTaskSpec, PlannerRuntime } from '../types.js';
 import {
@@ -57,7 +62,7 @@ export const spawnCheckOrStepTask = async (
     plan = await expandReadyForEachSteps(rt, ctx, plan);
     if (plan.status !== 'active') return plan;
   }
-  if (plan.subtasksCreated >= maxSubtasksPerGoal) {
+  if (isSubtaskAllowanceExhausted(plan, ctx.nowMs(), maxSubtasksPerGoal, rt.subtaskWindowMs)) {
     return plan;
   }
   if (!(await hasBudgetCapacity(rt, ctx, goal.id))) {
@@ -258,15 +263,21 @@ export const spawnCheckOrStepTask = async (
   let taskId = '';
   let prompt = '';
   let previousTimerId: string | undefined;
+  const nowMs = ctx.nowMs();
+  let appendedTs: number | undefined;
   const claimed = await mutatePlan(rt, ctx, plan.id, (curr) => {
     if (
       curr.status !== 'active' ||
       curr.stale ||
       activeIdsOf(curr).length > 0 ||
-      curr.subtasksCreated >= maxSubtasksPerGoal
+      isSubtaskAllowanceExhausted(curr, nowMs, maxSubtasksPerGoal, rt.subtaskWindowMs)
     ) {
       return undefined;
     }
+    const windowMs = effectiveSubtaskWindowMs(curr, rt.subtaskWindowMs);
+    const nextWindowTs =
+      windowMs !== undefined ? [...activeWindowTimestamps(curr, nowMs, windowMs), nowMs] : undefined;
+    appendedTs = windowMs !== undefined ? nowMs : undefined;
     taskId = `${curr.id}-task-${curr.subtasksCreated + 1}`;
     prompt = curr.checkPrompt ?? goal.title;
     previousTimerId = curr.nextTimerId;
@@ -275,6 +286,7 @@ export const spawnCheckOrStepTask = async (
         ...curr,
         nextTimerId: undefined,
         subtasksCreated: curr.subtasksCreated + 1,
+        ...(nextWindowTs !== undefined ? { subtaskWindowTimestampsMs: nextWindowTs } : {}),
         updatedAt: now,
       },
       [taskId]
@@ -288,19 +300,26 @@ export const spawnCheckOrStepTask = async (
     if (isCasConflict(err) && (await tasks.getTask(ctx, taskId).catch(() => undefined)) !== undefined) {
       return claimed;
     }
-    await mutatePlan(rt, ctx, plan.id, (curr) =>
-      activeIdsOf(curr).includes(taskId)
-        ? withActiveIds(
-            {
-              ...curr,
-              ...(previousTimerId !== undefined ? { nextTimerId: previousTimerId } : {}),
-              subtasksCreated: Math.max(0, curr.subtasksCreated - 1),
-              updatedAt: ctx.nowIso(),
-            },
-            activeIdsOf(curr).filter((id) => id !== taskId)
-          )
-        : undefined
-    ).catch(() => undefined);
+    await mutatePlan(rt, ctx, plan.id, (curr) => {
+      if (!activeIdsOf(curr).includes(taskId)) return undefined;
+      let rolledWindowTs = curr.subtaskWindowTimestampsMs;
+      if (appendedTs !== undefined && rolledWindowTs !== undefined) {
+        const idx = rolledWindowTs.lastIndexOf(appendedTs);
+        if (idx >= 0) {
+          rolledWindowTs = [...rolledWindowTs.slice(0, idx), ...rolledWindowTs.slice(idx + 1)];
+        }
+      }
+      return withActiveIds(
+        {
+          ...curr,
+          ...(previousTimerId !== undefined ? { nextTimerId: previousTimerId } : {}),
+          subtasksCreated: Math.max(0, curr.subtasksCreated - 1),
+          ...(rolledWindowTs !== undefined ? { subtaskWindowTimestampsMs: rolledWindowTs } : {}),
+          updatedAt: ctx.nowIso(),
+        },
+        activeIdsOf(curr).filter((id) => id !== taskId)
+      );
+    }).catch(() => undefined);
     throw err;
   }
   return claimed;
