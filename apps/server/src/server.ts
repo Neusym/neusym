@@ -45,6 +45,7 @@ import { type RouteHandler, type RouteId, type RouteScope } from './routes/scope
 import { createAdminRoutes } from './routes/admin.js';
 import { createTaskRoutes } from './routes/tasks.js';
 import { createGovernanceRoutes } from './routes/governance.js';
+import { createHarnessRefinementRoutes } from './routes/harness-refinement.js';
 import { createKnowledgeRoutes } from './routes/knowledge.js';
 import { createReleaseRoutes } from './routes/releases.js';
 import { createEventRoutes, createEventStreams } from './routes/events.js';
@@ -465,6 +466,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     ...createTaskRoutes(routeScope),
     ...createGovernanceRoutes(routeScope),
     ...createKnowledgeRoutes(routeScope),
+    ...createHarnessRefinementRoutes(routeScope),
     ...createReleaseRoutes(routeScope),
     ...createEventRoutes(routeScope, eventStreams),
     ...createAdminRoutes(routeScope),

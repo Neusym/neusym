@@ -321,3 +321,86 @@ export interface RunTraceView {
 export interface RunTraceResponse {
   readonly trace: RunTraceView;
 }
+
+/** One harness-refinement refinement record returned by `GET /refinements` and `POST /refinements`. */
+export interface RefinementRow {
+  readonly id: string;
+  readonly scope: 'session' | 'global';
+  readonly sessionId?: string;
+  readonly layer: string;
+  readonly targetKey: string;
+  readonly status: string;
+  readonly triggerKind: string;
+  readonly triggerEvidence: {
+    readonly runIds: readonly string[];
+    readonly defectIds: readonly string[];
+    readonly spanCount?: number;
+    readonly reason: string;
+  };
+  readonly beforeRef?: string;
+  readonly afterRef?: string;
+  readonly noteId?: string;
+  readonly proposalId?: string;
+  readonly releaseId?: string;
+  readonly memoryClaimId?: string;
+  readonly operatorAction?: string;
+  readonly revertedBy?: string;
+  readonly revertedAt?: string;
+  readonly revertReason?: string;
+  readonly errorCode?: string;
+  readonly errorMessage?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly createdBy?: string;
+}
+
+/** `GET /refinements`. */
+export interface RefinementsListResponse {
+  readonly refinements: readonly RefinementRow[];
+}
+
+/** `GET /refinements/:id`, `POST /refinements`, `POST /refinements/:id/rollback`. */
+export interface RefinementResponse {
+  readonly refinement: RefinementRow;
+}
+
+/** One component summary returned by `GET /refinements/components`. */
+export interface HarnessComponentRow {
+  readonly layer: string;
+  readonly id: string;
+  readonly name: string;
+  readonly version?: number;
+  readonly active: boolean;
+  readonly scope: 'session' | 'global';
+  readonly sessionId?: string;
+  readonly summary?: string;
+  readonly updatedAt?: string;
+}
+
+export interface HarnessComponentsResponse {
+  readonly components: readonly HarnessComponentRow[];
+}
+
+/** One session prompt note returned by `GET /refinements/notes`. */
+export interface PromptNoteRow {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly key: string;
+  readonly title: string;
+  readonly content: string;
+  readonly version: number;
+  readonly active: boolean;
+  readonly expiresAtMs: number;
+  readonly refinementId?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface PromptNotesResponse {
+  readonly notes: readonly PromptNoteRow[];
+}
+
+export interface PurgeSessionOverlaysResponse {
+  readonly sessionId: string;
+  readonly deactivatedNotes: number;
+}

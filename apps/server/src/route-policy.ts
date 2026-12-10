@@ -86,6 +86,13 @@ export interface ServerRoutePolicy {
     | 'diagnostics.defect_definitions.register'
     | 'diagnostics.defects.list'
     | 'diagnostics.defects.tag'
+    | 'refinements.list'
+    | 'refinements.request'
+    | 'refinements.components.list'
+    | 'refinements.notes.list'
+    | 'refinements.sessions.purge'
+    | 'refinements.get'
+    | 'refinements.rollback'
     | 'blackboard.leases.list'
     | 'blackboard.contracts.list'
     | 'blackboard.notes.list'
@@ -1388,6 +1395,70 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     roles: ['operator'],
     access: 'write',
     port: 'a2a@1',
+  },
+  // harness-refinement@1
+  {
+    id: 'refinements.list',
+    method: 'GET',
+    segments: ['refinements'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'harness-refinement@1',
+  },
+  {
+    id: 'refinements.request',
+    method: 'POST',
+    segments: ['refinements'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'harness-refinement@1',
+  },
+  {
+    id: 'refinements.components.list',
+    method: 'GET',
+    segments: ['refinements', 'components'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'harness-refinement@1',
+  },
+  {
+    id: 'refinements.notes.list',
+    method: 'GET',
+    segments: ['refinements', 'notes'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'harness-refinement@1',
+  },
+  {
+    id: 'refinements.sessions.purge',
+    method: 'POST',
+    segments: ['refinements', 'sessions', ':id', 'purge'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'harness-refinement@1',
+  },
+  {
+    id: 'refinements.get',
+    method: 'GET',
+    segments: ['refinements', ':id'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'harness-refinement@1',
+  },
+  {
+    id: 'refinements.rollback',
+    method: 'POST',
+    segments: ['refinements', ':id', 'rollback'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'harness-refinement@1',
   },
   // retention (per-tenant archival pruning across tasks, feedback, evals, and events)
   {

@@ -63,6 +63,9 @@
       "path": "../../contracts/constraints"
     },
     {
+      "path": "../../contracts/harness-refinement"
+    },
+    {
       "path": "../../contracts/convergence"
     },
     {
