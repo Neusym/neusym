@@ -386,7 +386,7 @@ export async function runCli(
       workspaceDir: wsDir,
       levelPolicy: PLATFORM_LEVEL_POLICY,
       fallbackDirs: fallbackRoot ? [resolve(fallbackRoot)] : [],
-      extraPorts: ['identity'],
+      optionalExtraPorts: ['identity'],
     });
     if (signKeySpec !== undefined) {
       const env = options.env ?? process.env;

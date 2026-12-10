@@ -234,8 +234,14 @@ export interface ComputeWorkspaceDigestLockOptions {
   readonly workspaceDir: string;
   readonly levelPolicy: LevelPolicy;
   readonly fallbackDirs?: readonly string[];
-  /** Extra optional driver ports to include if bound in the profile (e.g. `['identity']`). */
+  /** Extra driver ports to require and include if bound in the profile. */
   readonly extraPorts?: readonly string[];
+  /**
+   * Extra host-optional driver ports (e.g. `['identity']` for `neusym-server`): locked when the
+   * profile binds them AND the driver package is installed, skipped gracefully on CLI-only installs
+   * where no kit demands the port.
+   */
+  readonly optionalExtraPorts?: readonly string[];
 }
 
 /**
@@ -301,6 +307,20 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     kitManifests.push(manifest);
   }
 
+  const effectiveExtraPorts: string[] = [...(options.extraPorts ?? [])];
+  for (const portSpec of options.optionalExtraPorts ?? []) {
+    const portName = portSpec.split('@')[0]!;
+    const merged = mergeProfileBinding(profile.bindings[portName], ws.bindingOverrides?.[portName]);
+    if (!merged.driver) continue;
+    try {
+      resolvePackagePath(merged.driver, 'driver.json', wsDir, fallbackDirs);
+      effectiveExtraPorts.push(portSpec);
+    } catch {
+      // Optional host port (e.g. identity for neusym-server) is not installed in this CLI-only workspace;
+      // if any kit or pack actually requires it, selectNeededDriverPorts still demands and fails on it.
+    }
+  }
+
   const loadedPacks = loadWorkspacePackManifests(wsDir, ws.packs, fallbackDirs);
   const selectedDrivers = selectNeededDriverPorts({
     profile,
@@ -309,7 +329,7 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     kits: kitManifests,
     bindingOverrides: ws.bindingOverrides,
     ...(ws.observe ? { observe: ws.observe } : {}),
-    ...(options.extraPorts ? { extraPorts: options.extraPorts } : {}),
+    ...(effectiveExtraPorts.length > 0 ? { extraPorts: effectiveExtraPorts } : {}),
     packPorts: workspacePackPorts(wsDir, loadedPacks, fallbackDirs),
     getDriverManifest: (_port, driverSpec) => loadDriverManifestByPackage(driverSpec, wsDir, fallbackDirs),
   });
