@@ -38,6 +38,22 @@ export const EVENT_TASK_CHANGED = 'task.changed' as const;
 export const EVENT_SIGNAL_RESOLVED = 'signal.resolved' as const;
 
 /**
+ * Prefix of the signal kinds the host may resolve from outside (`TasksPort.resolveExternalSignal`).
+ * A tool that waits for something that happens outside the workspace (a check that finishes
+ * elsewhere) parks on `external.<name>`. Every other kind belongs to the kit that resolves it
+ * (approvals, reviews, timers, delegations, operations and the rest) and is never resolved from outside.
+ */
+export const EXTERNAL_SIGNAL_KIND_PREFIX = 'external.' as const;
+/** `resolveExternalSignal` input that is malformed (kind, ref, resolution id or task id). */
+export const CODE_INVALID_SIGNAL = 'INVALID_SIGNAL' as const;
+/** `resolveExternalSignal` for a kind outside `external.*`: a kit owns it. */
+export const CODE_SIGNAL_KIND_RESERVED = 'SIGNAL_KIND_RESERVED' as const;
+/** `resolveExternalSignal` with a resolution id already recorded for another kind, ref or task. */
+export const CODE_SIGNAL_RESOLUTION_MISMATCH = 'SIGNAL_RESOLUTION_MISMATCH' as const;
+/** `resolveExternalSignal` called by a kit: only the host resolves signals from outside. */
+export const CODE_EXTERNAL_SIGNAL_HOST_ONLY = 'EXTERNAL_SIGNAL_HOST_ONLY' as const;
+
+/**
  * Guard denial code returned on `task.complete` when an external operation for the task has an
  * unresolved (`UNKNOWN` or `PREPARED`) outcome. `tasks@1` `completeTask` transitions a running
  * task to `reconciling` on this code rather than failing or completing it.
@@ -629,6 +645,26 @@ export interface SignalResolvedPayload {
   readonly byClock?: boolean;
 }
 
+export interface ResolveExternalSignalInput {
+  /** `external.<name>` (`EXTERNAL_SIGNAL_KIND_PREFIX`). */
+  readonly kind: string;
+  /** What the waiting task waits for, as its tool named it (`waitingFor.ref`). */
+  readonly ref: string;
+  /** The caller's id for this resolution: the same id again publishes nothing (idempotent). */
+  readonly resolutionId: string;
+  /** Wake only this task, if it waits on `kind` and `ref`; otherwise every task that does. */
+  readonly taskId?: string;
+}
+
+export interface ResolveExternalSignalResult {
+  readonly kind: string;
+  readonly ref: string;
+  readonly resolutionId: string;
+  readonly taskId?: string;
+  /** True when the resolution id was already recorded for this signal: nothing was published again. */
+  readonly duplicate: boolean;
+}
+
 export type TaskExecutorFn = (ctx: RuntimeContext, task: TaskRecord, run: RunRecord) => Promise<TaskRecord>;
 
 export interface PruneTasksOptions {
@@ -728,6 +764,16 @@ export interface TasksPort {
    * cutoff. Non-terminal tasks (`queued`, `running`, `waiting`, `reconciling`) are never deleted.
    */
   pruneTasks?(ctx: RuntimeContext, options: PruneTasksOptions): Promise<PruneTasksResult>;
+  /**
+   * Wakes the tasks waiting on an `external.*` signal: publishes `signal.resolved` for `kind` and
+   * `ref` (and `taskId`), once per `resolutionId`. The signal carries no outcome, so the woken run
+   * learns nothing from it and reads the real state again (a woken procedure step calls its tool
+   * again). The caller is recorded as the resolver. Only the host may call it (an operator route, a
+   * host-side adapter): a kit's call is refused (`EXTERNAL_SIGNAL_HOST_ONLY`), as is any kind
+   * outside `external.*` (`SIGNAL_KIND_RESERVED`) and a resolution id reused for another signal
+   * (`SIGNAL_RESOLUTION_MISMATCH`).
+   */
+  resolveExternalSignal?(ctx: RuntimeContext, input: ResolveExternalSignalInput): Promise<ResolveExternalSignalResult>;
   /**
    * Halts every non-terminal task (`queued`, `running`, `waiting`, `reconciling`) of this tenant
    * belonging to live sandbox trial `evalRunId` (top-level attempts and any spawned/delegated
