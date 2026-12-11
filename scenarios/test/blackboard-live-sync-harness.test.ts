@@ -28,11 +28,12 @@ import type { DriverDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 
 const CONTRACT_TEXT = 'orders API is frozen';
+const TAINTED_CONTRACT_TEXT = 'billing API copied from a model-written plan';
 const PEER_NOTE_TEXT = 'peer note: orders endpoint allows 50 rps';
 const OTHER_SCOPE_TEXT = 'note on a scope the run does not lease';
 
 describe('blackboard live sync reaches a harness run that leases a scope mid-run', () => {
-  it('delivers the frozen contracts and peer notes of a scope leased at step 0 on step 1, once, through context.delta', async () => {
+  it('delivers the frozen contracts and peer notes of a scope leased at step 0 on step 1, once, through context.delta, trusting only a contract the system froze from clean context', async () => {
     const h = await createBaseplateHarness({
       level: 'review',
       kits: [
@@ -82,6 +83,17 @@ describe('blackboard live sync reaches a harness run that leases a scope mid-run
         freeze: true,
         authorKind: 'system',
       });
+      // Frozen by the system too, but from tainted context (a plan a model wrote).
+      await blackboard.publishContract(ctx, {
+        resourceScope: 'repo',
+        contractKey: 'billing-api',
+        boundPaths: ['src/api/billing.ts'],
+        summary: TAINTED_CONTRACT_TEXT,
+        schemaOrSignature: { charge: '(input: ChargeInput) => Receipt' },
+        freeze: true,
+        authorKind: 'system',
+        tainted: true,
+      });
       await blackboard.putNote(peer, {
         resourceScope: 'repo',
         key: 'orders-rate',
@@ -113,21 +125,27 @@ describe('blackboard live sync reaches a harness run that leases a scope mid-run
       assert.equal(count(step0, CONTRACT_TEXT), 0);
       assert.equal(count(step0, PEER_NOTE_TEXT), 0);
 
-      // Step 1 gets the leased scope's contract and peer note, appended after step 0's messages,
-      // which stay where they were. Both pass the context.build filters: injection-guard (the taint
-      // phase every review-or-higher level requires) treats every source but system, user and policy
-      // as untrusted, so even a system-frozen contract arrives as reference data.
+      // Step 1 gets the leased scope's contracts and peer note, appended after step 0's messages,
+      // which stay where they were, through the context.build filters. injection-guard (the taint
+      // phase every review-or-higher level requires) trusts only the system, user and policy
+      // sources: the contract the system froze from clean context comes as `policy` and stays
+      // trusted; the one frozen from tainted context and the peer's note are reference data.
       for (let i = 0; i < step0!.length; i++) assert.deepEqual(step1![i], step0![i]);
-      for (const text of [CONTRACT_TEXT, PEER_NOTE_TEXT]) {
+      const trusted = step1!.find((m) => m.content.includes(CONTRACT_TEXT));
+      assert.equal(trusted?.role, 'system');
+      assert.ok(trusted?.content.startsWith('[context:blackboard.live_sync:policy]'), String(trusted?.content));
+      for (const text of [TAINTED_CONTRACT_TEXT, PEER_NOTE_TEXT]) {
         const msg = step1!.find((m) => m.content.includes(text));
         assert.equal(msg?.role, 'user');
         assert.ok(msg?.content.startsWith('[untrusted context:blackboard.live_sync:blackboard]'), String(msg?.content));
       }
       assert.equal(count(step1, CONTRACT_TEXT), 1);
+      assert.equal(count(step1, TAINTED_CONTRACT_TEXT), 1);
       assert.equal(count(step1, PEER_NOTE_TEXT), 1);
 
       // Seen items are not sent again, and a scope the run does not lease never reaches it.
       assert.equal(count(step2, CONTRACT_TEXT), 1);
+      assert.equal(count(step2, TAINTED_CONTRACT_TEXT), 1);
       assert.equal(count(step2, PEER_NOTE_TEXT), 1);
       for (const msgs of [step0, step1, step2]) assert.equal(count(msgs, OTHER_SCOPE_TEXT), 0);
     } finally {

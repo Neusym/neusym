@@ -168,7 +168,9 @@ export async function registerBlackboardTools(rt: BlackboardRuntime, blackboardP
           schemaOrSignature: args.schemaOrSignature as Readonly<Record<string, unknown>>,
           ...(typeof args.freeze === 'boolean' ? { freeze: args.freeze } : {}),
           ...(typeof args.allowRevision === 'boolean' ? { allowRevision: args.allowRevision } : {}),
-          authorKind: 'agent',
+          // `system` only where the workspace says no model calls tools (`contractToolAuthor`).
+          authorKind: rt.contractToolAuthor,
+          ...(env.tainted === true ? { tainted: true } : {}),
         });
         return {
           untrusted: true,
