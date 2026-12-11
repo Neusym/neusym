@@ -16,6 +16,10 @@ let sessionCwd = '';
 // Like Claude Code's adapter, the agent starts in a mode of its own choosing.
 let sessionMode = 'auto';
 let sessionMeta = {};
+// Like Claude Code's adapter: the model is a session config option (`_meta.model` is not read).
+const MOCK_MODELS = ['mock-small', 'mock-large'];
+let sessionModel = 'mock-small';
+const modelOption = () => ({ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: sessionModel, options: MOCK_MODELS.map((value) => ({ value, name: value })) });
 const runningCosts = (process.env.MOCK_ACP_RUNNING_COSTS ?? '').split(',').filter(Boolean).map(Number);
 let nextReqId = 1000;
 const pendingClientRequests = new Map();
@@ -95,8 +99,19 @@ rl.on('line', async (line) => {
       result: {
         sessionId: 'acp_ses_mock_1',
         instructionsAccepted: mode !== 'v1-only',
+        ...(process.env.MOCK_ACP_NO_CONFIG_OPTIONS === '1' ? {} : { configOptions: [modelOption()] }),
       },
     });
+    return;
+  }
+
+  if (msg.method === 'session/set_config_option') {
+    if (msg.params?.configId !== 'model' || !MOCK_MODELS.includes(msg.params?.value)) {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: `Invalid value for config option ${msg.params?.configId}: ${msg.params?.value}` } });
+      return;
+    }
+    sessionModel = msg.params.value;
+    send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: [modelOption()] } });
     return;
   }
 
@@ -237,7 +252,7 @@ rl.on('line', async (line) => {
           sessionUpdate: 'agent_message_chunk',
           content: {
             type: 'text',
-            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}; promptChars=${promptText.length}; cwd=${sessionCwd}; mode=${sessionMode}; settingSources=${JSON.stringify(sessionMeta?.claudeCode?.options?.settingSources ?? null)}; driverInstructions=${sessionMeta?.instructions !== 'OVERRIDE'}`,
+            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}; promptChars=${promptText.length}; cwd=${sessionCwd}; mode=${sessionMode}; settingSources=${JSON.stringify(sessionMeta?.claudeCode?.options?.settingSources ?? null)}; driverInstructions=${sessionMeta?.instructions !== 'OVERRIDE'}; model=${sessionModel}`,
           },
         },
       },

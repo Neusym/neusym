@@ -4,6 +4,7 @@ import {
   CODE_CLI_HARNESS_FAILED,
   CODE_CLI_HARNESS_TIMEOUT,
   CODE_CLI_INSTRUCTIONS_HASH_MISMATCH,
+  CODE_CLI_MODEL_NOT_SELECTABLE,
   type CliHarnessAdapterDescriptor,
   type CliHarnessDriver,
   type CliHarnessEvent,
@@ -56,6 +57,14 @@ export interface AcpAdapterConfig {
    * settings, hooks and plugins out of the session.
    */
   readonly sessionMeta?: Readonly<Record<string, unknown>>;
+  /**
+   * How a run's `model` reaches the agent. `config-option` (default): through the session's `model`
+   * config option (`session/set_config_option`), which is how Claude Code's adapter chooses one; an
+   * agent without that option, or one that refuses the id, fails the run with
+   * `CLI_MODEL_NOT_SELECTABLE`. `meta`: only as `model` in `session/new` `_meta`, for an agent that
+   * reads it there.
+   */
+  readonly modelSelection?: 'config-option' | 'meta';
 }
 
 export interface AcpCliHarnessOptions {
@@ -380,6 +389,34 @@ export class AcpCliHarness implements CliHarnessDriver {
         // Refused or unknown: the request throws and the run fails, never runs in the agent's own mode.
         await rpcClient.sendRequest('session/set_mode', { sessionId: activeAcpSessionId, modeId: cfg.sessionMode }, startupTimeoutMs);
       }
+      if (request.model !== undefined && cfg.modelSelection !== 'meta') {
+        // ACP chooses a model through the session's `model` config option (Claude Code's adapter
+        // never reads `_meta.model`). An agent without one, or one that refuses the id, fails the
+        // run: a role never runs on a model other than its own.
+        const modelOptionId = modelConfigOptionId(sessionRes?.configOptions);
+        if (modelOptionId === undefined) {
+          throw Object.assign(
+            new Error(
+              `ACP agent offers no model config option, so model "${request.model}" cannot be selected (set the adapter's modelSelection to "meta" to only pass it in session/new _meta).`
+            ),
+            { code: CODE_CLI_MODEL_NOT_SELECTABLE }
+          );
+        }
+        let setRes: Record<string, unknown> | undefined;
+        try {
+          setRes = (await rpcClient.sendRequest(
+            'session/set_config_option',
+            { sessionId: activeAcpSessionId, configId: modelOptionId, value: request.model },
+            startupTimeoutMs
+          )) as Record<string, unknown> | undefined;
+        } catch (err) {
+          if (!(err instanceof JsonRpcRemoteError)) throw err;
+          throw Object.assign(new Error(`ACP agent refused model "${request.model}": ${err.message}`), {
+            code: CODE_CLI_MODEL_NOT_SELECTABLE,
+          });
+        }
+        effectiveModel = configOptionValue(setRes?.configOptions, modelOptionId) ?? request.model;
+      }
       const instructionsAccepted =
         negotiatedVersion >= 2 &&
         (sessionRes?.instructionsAccepted === true ||
@@ -511,7 +548,7 @@ export class AcpCliHarness implements CliHarnessDriver {
         streamStatus: streamStatusOf(raw.truncated, execRes.stdoutTruncated),
         exitCode: execRes.exitCode ?? 1,
         output: outputChunks.length > 0 ? outputChunks.join('') : msg,
-        errorCode: CODE_CLI_HARNESS_FAILED,
+        errorCode: (err as { code?: unknown }).code === CODE_CLI_MODEL_NOT_SELECTABLE ? CODE_CLI_MODEL_NOT_SELECTABLE : CODE_CLI_HARNESS_FAILED,
         ...(raw.text.length > 0 ? { rawStreamLog: raw.text } : {}),
         eventCount,
       };
@@ -544,3 +581,18 @@ export const acpCliHarnessDriver: DriverDefinition<CliHarnessDriver> = {
 };
 
 export default acpCliHarnessDriver;
+
+/** The id of the session config option that selects the model (category `model`, or id `model`). */
+function modelConfigOptionId(raw: unknown): string | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const options = raw.filter((o): o is Record<string, unknown> => o !== null && typeof o === 'object' && typeof (o as { id?: unknown }).id === 'string');
+  const found = options.find((o) => o.category === 'model') ?? options.find((o) => o.id === 'model');
+  return found?.id as string | undefined;
+}
+
+/** The current value of config option `id` in a `configOptions` list, when it is a string. */
+function configOptionValue(raw: unknown, id: string): string | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const found = raw.find((o) => o !== null && typeof o === 'object' && (o as { id?: unknown }).id === id) as { currentValue?: unknown } | undefined;
+  return typeof found?.currentValue === 'string' ? found.currentValue : undefined;
+}

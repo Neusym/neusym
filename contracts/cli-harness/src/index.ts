@@ -19,6 +19,8 @@ export const CODE_CLI_ADAPTER_NOT_FOUND = 'CLI_ADAPTER_NOT_FOUND' as const;
 export const CODE_CLI_SESSION_SOURCE_MISSING = 'CLI_SESSION_SOURCE_MISSING' as const;
 export const CODE_CLI_HARNESS_TIMEOUT = 'CLI_HARNESS_TIMEOUT' as const;
 export const CODE_CLI_HARNESS_FAILED = 'CLI_HARNESS_FAILED' as const;
+/** The agent could not be set to the run's `model` (it offers no way to choose one, or refused the id). */
+export const CODE_CLI_MODEL_NOT_SELECTABLE = 'CLI_MODEL_NOT_SELECTABLE' as const;
 
 export type CliHarnessEvent =
   | {
