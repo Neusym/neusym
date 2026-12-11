@@ -166,6 +166,18 @@ export interface TaskResponse {
   readonly task: TaskRow;
 }
 
+/**
+ * `POST /signals/resolve`: the `external.*` signal published (`duplicate: false`), or found already
+ * resolved under the same resolution id (`duplicate: true`, nothing published again).
+ */
+export interface SignalResolvedResponse {
+  readonly kind: string;
+  readonly ref: string;
+  readonly resolutionId: string;
+  readonly taskId?: string;
+  readonly duplicate: boolean;
+}
+
 /** `GET /approvals`. */
 export interface ApprovalListResponse {
   readonly approvals: readonly ApprovalRow[];

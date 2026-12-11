@@ -24,6 +24,7 @@ export interface ServerRoutePolicy {
     | 'tasks.get'
     | 'tasks.run'
     | 'tasks.cancel'
+    | 'signals.resolve'
     | 'workers.run_pending'
     | 'workers.drain'
     | 'workers.queues'
@@ -237,6 +238,17 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     method: 'POST',
     segments: ['tasks', ':id', 'cancel'],
     auth: 'bearer',
+    access: 'write',
+    port: 'tasks@1',
+  },
+  {
+    // Wakes tasks parked on an `external.*` signal (a check that finished outside the workspace).
+    // The signal carries no data: the woken step reads the real state itself.
+    id: 'signals.resolve',
+    method: 'POST',
+    segments: ['signals', 'resolve'],
+    auth: 'bearer',
+    roles: ['operator'],
     access: 'write',
     port: 'tasks@1',
   },

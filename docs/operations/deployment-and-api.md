@@ -93,6 +93,7 @@ A `client` starts work and sees its own tasks, an `approver` decides approvals a
 | `/metrics` | Prometheus counts, no tenant labels | the scrape token |
 | `/webhooks/:source` | signed events from other systems | HMAC signature |
 | `/tasks` | create, run, cancel and list tasks | any role; a client sees only its own |
+| `/signals/resolve` | wake tasks waiting on an `external.*` signal, such as a check that finished in another system; the signal carries no data, and the woken step reads the state itself | operator |
 | `/waiting`, `/approvals`, `/audit`, `/events/stream` | what waits on a person, decisions, audit chain, live events | approver, operator |
 | `/budget`, `/grants` | kill switch, spending caps, grants and seals | approver reads, operator changes |
 | `/operations`, `/workers`, `/scopes`, `/evals`, `/retention/prune` | settling writes, workers and queues, actor scopes, evals, pruning | operator |
