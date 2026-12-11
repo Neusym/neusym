@@ -127,6 +127,13 @@
       "stage": "blackboard-live-sync",
       "phase": "plan",
       "optional": true
+    },
+    {
+      "point": "context.delta",
+      "kind": "collect",
+      "stage": "blackboard-live-sync-delta",
+      "phase": "notes",
+      "optional": true
     }
   ],
   "events": {

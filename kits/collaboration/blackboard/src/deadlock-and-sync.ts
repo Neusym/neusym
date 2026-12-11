@@ -5,6 +5,7 @@ import {
   type AcquireLeaseResult,
   type PathLease,
 } from '@neusym/contract-blackboard';
+import type { ContextDeltaInput } from '@neusym/contract-executor';
 import { stableHash, type ContextItem, type KitInstance, type RuntimeContext } from '@neusym/sdk';
 import kitManifestJson from '../kit.json' with { type: 'json' };
 import {
@@ -247,89 +248,99 @@ export async function evaluateConflictOrDeadlock(
 }
 
 export function createBlackboardCollectors(rt: BlackboardRuntime): NonNullable<KitInstance['collectors']> {
+  /** Active frozen contracts and other runs' unexpired notes on the scopes the caller's run (or task) leases. */
+  const liveSync = async (ctx: RuntimeContext): Promise<ContextItem[]> => {
+    if (!ctx.taskId && !ctx.runId) return [];
+    const store = rt.handles.storeFor(ctx);
+    const now = ctx.nowMs();
+
+    const leaseDocs =
+      ctx.taskId !== undefined
+        ? await store.query<StoredLeaseDoc>(LEASES_COLLECTION, {
+            index: 'by_task',
+            values: [ctx.taskId],
+            limit: 64,
+          })
+        : await store.query<StoredLeaseDoc>(LEASES_COLLECTION, {
+            index: 'by_tenant',
+            values: [ctx.tenantId],
+            limit: 128,
+          });
+
+    const activeScopes = new Set<string>();
+    for (const d of leaseDocs) {
+      const l = toPublicLease(d.data);
+      if (l.expiresAtMs <= now) continue;
+      if (ctx.runId !== undefined && l.holderRunId !== ctx.runId && l.holderTaskId !== ctx.taskId) continue;
+      activeScopes.add(l.resourceScope);
+    }
+    if (activeScopes.size === 0) return [];
+
+    const items: ContextItem[] = [];
+    for (const scope of [...activeScopes].sort()) {
+      const contractDocs = await store.query<StoredContractDoc>(CONTRACTS_COLLECTION, {
+        index: 'by_scope',
+        values: [scope],
+        limit: 32,
+      });
+      for (const cd of contractDocs) {
+        const ctr = toPublicContract(cd.data);
+        if (ctr.status !== 'active' || !ctr.frozen) continue;
+        items.push({
+          id: `bb-sync:ctr:${scope}:${ctr.contractKey}:v${ctr.version}`,
+          tenantId: ctx.tenantId,
+          source: kitManifestJson.id,
+          kind: BLACKBOARD_LIVE_SYNC_CONTEXT_KIND,
+          tainted: ctr.authorKind !== 'system',
+          content: {
+            syncKind: 'frozen_contract',
+            resourceScope: ctr.resourceScope,
+            contractKey: ctr.contractKey,
+            version: ctr.version,
+            boundPaths: ctr.boundPaths,
+            summary: ctr.summary,
+            schemaOrSignature: ctr.schemaOrSignature,
+            sha256: ctr.sha256,
+          },
+        });
+      }
+
+      const noteDocs = await store.query<StoredNoteDoc>(NOTES_COLLECTION, {
+        index: 'by_scope',
+        values: [scope],
+        limit: 32,
+      });
+      for (const nd of noteDocs) {
+        const note = toPublicNote(nd.data);
+        if (note.expiresAtMs !== undefined && note.expiresAtMs <= now) continue;
+        if (ctx.runId !== undefined && note.authorRunId === ctx.runId) continue;
+        items.push({
+          id: `bb-sync:note:${scope}:${note.key}:${note.updatedAtMs}`,
+          tenantId: ctx.tenantId,
+          source: kitManifestJson.id,
+          kind: BLACKBOARD_LIVE_SYNC_CONTEXT_KIND,
+          tainted: true,
+          content: {
+            syncKind: 'peer_note',
+            resourceScope: note.resourceScope,
+            key: note.key,
+            noteKind: note.kind,
+            data: note.data,
+          },
+        });
+      }
+    }
+    return items;
+  };
   return {
-    'blackboard-live-sync': async (ctx) => {
-      if (!ctx.taskId && !ctx.runId) return [];
-      const store = rt.handles.storeFor(ctx);
-      const now = ctx.nowMs();
-
-      const leaseDocs =
-        ctx.taskId !== undefined
-          ? await store.query<StoredLeaseDoc>(LEASES_COLLECTION, {
-              index: 'by_task',
-              values: [ctx.taskId],
-              limit: 64,
-            })
-          : await store.query<StoredLeaseDoc>(LEASES_COLLECTION, {
-              index: 'by_tenant',
-              values: [ctx.tenantId],
-              limit: 128,
-            });
-
-      const activeScopes = new Set<string>();
-      for (const d of leaseDocs) {
-        const l = toPublicLease(d.data);
-        if (l.expiresAtMs <= now) continue;
-        if (ctx.runId !== undefined && l.holderRunId !== ctx.runId && l.holderTaskId !== ctx.taskId) continue;
-        activeScopes.add(l.resourceScope);
-      }
-      if (activeScopes.size === 0) return [];
-
-      const items: ContextItem[] = [];
-      for (const scope of [...activeScopes].sort()) {
-        const contractDocs = await store.query<StoredContractDoc>(CONTRACTS_COLLECTION, {
-          index: 'by_scope',
-          values: [scope],
-          limit: 32,
-        });
-        for (const cd of contractDocs) {
-          const ctr = toPublicContract(cd.data);
-          if (ctr.status !== 'active' || !ctr.frozen) continue;
-          items.push({
-            id: `bb-sync:ctr:${scope}:${ctr.contractKey}:v${ctr.version}`,
-            tenantId: ctx.tenantId,
-            source: kitManifestJson.id,
-            kind: BLACKBOARD_LIVE_SYNC_CONTEXT_KIND,
-            tainted: ctr.authorKind !== 'system',
-            content: {
-              syncKind: 'frozen_contract',
-              resourceScope: ctr.resourceScope,
-              contractKey: ctr.contractKey,
-              version: ctr.version,
-              boundPaths: ctr.boundPaths,
-              summary: ctr.summary,
-              schemaOrSignature: ctr.schemaOrSignature,
-              sha256: ctr.sha256,
-            },
-          });
-        }
-
-        const noteDocs = await store.query<StoredNoteDoc>(NOTES_COLLECTION, {
-          index: 'by_scope',
-          values: [scope],
-          limit: 32,
-        });
-        for (const nd of noteDocs) {
-          const note = toPublicNote(nd.data);
-          if (note.expiresAtMs !== undefined && note.expiresAtMs <= now) continue;
-          if (ctx.runId !== undefined && note.authorRunId === ctx.runId) continue;
-          items.push({
-            id: `bb-sync:note:${scope}:${note.key}:${note.updatedAtMs}`,
-            tenantId: ctx.tenantId,
-            source: kitManifestJson.id,
-            kind: BLACKBOARD_LIVE_SYNC_CONTEXT_KIND,
-            tainted: true,
-            content: {
-              syncKind: 'peer_note',
-              resourceScope: note.resourceScope,
-              key: note.key,
-              noteKind: note.kind,
-              data: note.data,
-            },
-          });
-        }
-      }
-      return items;
+    'blackboard-live-sync': liveSync,
+    // Between harness steps (`context.delta`, with `harness.enableContextDelta`): a run that leases a
+    // scope mid-run (`blackboard.acquire`) held no lease at `context.build`, so it gets that scope's
+    // contracts and notes on its next step. An item's id names the contract version or the note's
+    // update time: a revision arrives as a new item, and one the run has seen is not sent again.
+    'blackboard-live-sync-delta': async (ctx, input: ContextDeltaInput | undefined) => {
+      const seen = new Set(input?.seenDeltaIds ?? []);
+      return (await liveSync(ctx)).filter((item) => !seen.has(item.id));
     },
   };
 }
