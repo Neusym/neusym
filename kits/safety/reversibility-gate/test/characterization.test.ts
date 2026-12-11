@@ -29,6 +29,9 @@ const drivers = (): Map<string, DriverDefinition> =>
     ['bus', inprocBusDriver],
   ]);
 
+/** A tools@1 with nothing registered: the gate registers its read tool on it when it starts. */
+const toolsStub = () => ({ getTool: () => undefined, registerTool: () => undefined });
+
 const TREE_DELTA = 'application/vnd.neusym.tree-delta+json';
 
 interface StubArtifact {
@@ -63,7 +66,7 @@ async function boot(kitConfig: Record<string, unknown>, stubs: Record<string, un
     level: 'execute',
     driverDefinitions: drivers(),
     kitConfig,
-    stubPorts: { [TOOLS_PORT]: {}, [TASKS_PORT]: {}, ...stubs },
+    stubPorts: { [TOOLS_PORT]: toolsStub(), [TASKS_PORT]: {}, ...stubs },
   });
 }
 

@@ -41,6 +41,18 @@ export const CODE_UNDO_TIER_EVIDENCE_REQUIRED = 'UNDO_TIER_EVIDENCE_REQUIRED' as
 export const CODE_UNDO_TIER_TRACE_REQUIRED = 'UNDO_TIER_TRACE_REQUIRED' as const;
 export const CODE_UNDO_TIER_TWIN_VIOLATION = 'UNDO_TIER_TWIN_VIOLATION' as const;
 
+/**
+ * Read tool (registered by the gate when `tools@1` is bound) that reports the undo tier a call
+ * would get, by the code path the gate itself uses: `{ toolName, args? }` in, `{ effectiveTier,
+ * baseTier, governed, matchedRuleIds, policyNames }` out, all of it from the operator's policies, so
+ * the result is trusted. `governed` is false when no active policy applies to the call (or it is a
+ * read), so the gate does not hold it. A plan reads it in a `when` condition to choose a branch, such
+ * as one that skips a review a low tier does not need.
+ */
+export const REVERSIBILITY_EVALUATE_TOOL = 'reversibility.evaluate' as const;
+/** `reversibility.evaluate` named a tool that is not registered, whose effect it cannot know. */
+export const CODE_REVERSIBILITY_UNKNOWN_TOOL = 'REVERSIBILITY_UNKNOWN_TOOL' as const;
+
 export interface ReversibilityRule {
   readonly id: string;
   readonly tier: UndoTier;

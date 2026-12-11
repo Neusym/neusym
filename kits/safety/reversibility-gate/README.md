@@ -44,6 +44,10 @@ Provides `reversibility@1`, deterministically classifying actions into `one_clic
 | `enforceOnTaskComplete` | `boolean` | `false` | No | When true, task.complete verifies trusted evidence requirements for active reversibility policies. |
 | `requireReviewOnCleanupWhenUnbound` | `boolean` | `true` | No | When no review@1 provider is bound, a cleanup-tier action requires explicit human approval instead of passing without an independent review. Set false only where another control reviews cleanup actions. |
 
+## Tools
+
+- **`reversibility.evaluate`** (`read`, trusted): `{ toolName, args? }` returns `{ effectiveTier, baseTier, governed, matchedRuleIds, policyNames }`, the tier the gate would give that call, computed by `evaluateAction` with the policies that govern that tool (the call's archives, paths and labels count as they do in the guard). `governed` is `false` for a read or a call no active policy applies to, which the gate does not hold. It echoes nothing the caller sent. A plan step runs it (through `procedure-executor`) and a later step's `when` condition reads `effectiveTier` to choose a branch. A step skipped by `when` also skips every step that depends on it, so a branch that leaves out a review needs its own copy of the steps after the review, not a dependency on the skipped one. Registered when `tools@1` is bound.
+
 ## Workspace Wiring
 
 ```yaml
