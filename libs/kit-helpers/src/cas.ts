@@ -1,4 +1,4 @@
-import { stableHash } from '@neusym/sdk';
+import { stableFraction } from '@neusym/sdk';
 import { CODE_CAS_CONFLICT, storeErrorCodeOf } from './store-codes.js';
 
 /**
@@ -12,15 +12,19 @@ export function isCasConflict(err: unknown): boolean {
 }
 
 /**
- * Waits before CAS attempt `attempt + 1`: a jittered backoff, growing with `attempt` up to 150 ms.
- * The jitter is a hash of `seed` and `attempt`, not a random number, so a replay waits the same and
- * concurrent writers with different seeds (`${ctx.runId ?? ctx.taskId ?? ctx.traceId}:${docId}`)
- * still spread apart.
+ * How long to wait before CAS attempt `attempt + 1`, in ms: a jittered backoff from 2 ms up to a cap
+ * that grows with `attempt` to 150 ms. The jitter is a hash of `seed` and `attempt`, not a random
+ * number, so a replay waits the same and concurrent writers with different seeds
+ * (`${ctx.runId ?? ctx.taskId ?? ctx.traceId}:${docId}`) still spread apart.
  */
-export async function casRetryDelay(attempt: number, seed: string): Promise<void> {
+export function casRetryDelayMs(attempt: number, seed: string): number {
   const capMs = Math.min(150, 25 * Math.pow(1.5, Math.min(attempt, 6)));
-  const bucket = parseInt(stableHash([seed, attempt]).slice(0, 8), 16) / 0x1_0000_0000;
-  const delayMs = 2 + Math.floor(bucket * Math.max(1, capMs - 1));
+  return 2 + Math.floor(stableFraction([seed, attempt]) * Math.max(1, capMs - 1));
+}
+
+/** Waits `casRetryDelayMs(attempt, seed)` before CAS attempt `attempt + 1`. */
+export async function casRetryDelay(attempt: number, seed: string): Promise<void> {
+  const delayMs = casRetryDelayMs(attempt, seed);
   await new Promise<void>((resolve) => {
     setTimeout(resolve, delayMs);
   });

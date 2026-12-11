@@ -46,6 +46,10 @@ export const plannerKit: KitDefinition = {
     const scheduler = handles.requirePort<SchedulerPort>(SCHEDULER_PORT);
 
     const maxSubtasksPerGoal = typeof config.maxSubtasksPerGoal === 'number' ? config.maxSubtasksPerGoal : 12;
+    const subtaskWindowMs =
+      typeof config.subtaskWindowMs === 'number' && Number.isFinite(config.subtaskWindowMs) && config.subtaskWindowMs >= 1000
+        ? Math.floor(config.subtaskWindowMs)
+        : undefined;
     const defaultCheckIntervalMs =
       typeof config.defaultCheckIntervalMs === 'number' ? config.defaultCheckIntervalMs : 60_000;
     const maxParallelSteps = typeof config.maxParallelSteps === 'number' ? config.maxParallelSteps : 1;
@@ -58,6 +62,7 @@ export const plannerKit: KitDefinition = {
       budget,
       scheduler,
       maxSubtasksPerGoal,
+      ...(subtaskWindowMs !== undefined ? { subtaskWindowMs } : {}),
       defaultCheckIntervalMs,
       maxParallelSteps,
       allowModelProcedureInput,

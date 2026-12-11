@@ -9,7 +9,7 @@ import { compareText, type RuntimeContext } from '@neusym/sdk';
 import { COLLECTION, MAX_CAS_ATTEMPTS } from './constants.js';
 import { collectMutatedPathsAndDigests, evaluateWithPolicies, loadActivePolicies } from './evaluation.js';
 import { isCasConflict } from './helpers.js';
-import { validatePolicyInput } from './rules.js';
+import { policyAppliesTo, validatePolicyInput } from './rules.js';
 import type { ReversibilityGateRuntime } from './types.js';
 
 export function createReversibilityPort(rt: ReversibilityGateRuntime): ReversibilityPort {
@@ -36,6 +36,9 @@ export function createReversibilityPort(rt: ReversibilityGateRuntime): Reversibi
           ...(input.requiredTraceToolsForCleanup !== undefined
             ? { requiredTraceToolsForCleanup: input.requiredTraceToolsForCleanup }
             : {}),
+          ...(input.evidenceScope !== undefined ? { evidenceScope: input.evidenceScope } : {}),
+          ...(input.evidenceTools !== undefined ? { evidenceTools: input.evidenceTools } : {}),
+          ...(input.appliesToTools !== undefined ? { appliesToTools: input.appliesToTools } : {}),
           createdAt: existing?.data.createdAt ?? now,
           updatedAt: now,
         };
@@ -104,7 +107,9 @@ export function createReversibilityPort(rt: ReversibilityGateRuntime): Reversibi
     },
 
     async evaluateAction(ctx: RuntimeContext, input: EvaluateReversibilityInput): Promise<ReversibilityEvaluation> {
-      const policies = await loadActivePolicies(rt, ctx, handles.storeFor(ctx));
+      const policies = (await loadActivePolicies(rt, ctx, handles.storeFor(ctx))).filter((p) =>
+        policyAppliesTo(p, input.toolName)
+      );
       const { paths, unreadable } = await collectMutatedPathsAndDigests(rt, ctx, input.args, input.mutatedPaths);
       return evaluateWithPolicies(policies, input, paths, unreadable);
     },

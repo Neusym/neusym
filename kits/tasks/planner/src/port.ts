@@ -13,7 +13,7 @@ import {
 } from '@neusym/contract-planner';
 import type { RuntimeContext } from '@neusym/sdk';
 import { PLAN_GOAL_CLAIMS_COLLECTION, PLANS_COLLECTION, VALID_PLAN_STATUSES } from './constants.js';
-import { codedError, isCasConflict } from './helpers.js';
+import { codedError, isCasConflict, isSubtaskAllowanceExhausted } from './helpers.js';
 import { checkStepsCreatable } from './planning/context-refs.js';
 import { activeIdsOf, resetStepToPending, usedStepAttempts, withActiveIds } from './planning/dag.js';
 import { spawnCheckOrStepTask } from './planning/dispatch.js';
@@ -73,6 +73,10 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
       if (interval !== undefined && (!Number.isInteger(interval) || interval < 1_000)) {
         throw codedError('INVALID_PLAN', 'checkIntervalMs must be an integer >= 1000.');
       }
+      const subtaskWindowMs = input.subtaskWindowMs;
+      if (subtaskWindowMs !== undefined && (!Number.isInteger(subtaskWindowMs) || subtaskWindowMs < 1_000)) {
+        throw codedError('INVALID_PLAN', 'subtaskWindowMs must be an integer >= 1000.');
+      }
       if (
         input.maxReplans !== undefined &&
         (!Number.isInteger(input.maxReplans) || input.maxReplans < 0 || input.maxReplans > MAX_PLAN_REPLANS)
@@ -95,6 +99,7 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         ...(input.replanAgentDefId !== undefined ? { replanAgentDefId: input.replanAgentDefId.trim() } : {}),
         ...(input.replanWorkerRole !== undefined ? { replanWorkerRole: input.replanWorkerRole.trim() } : {}),
         ...(interval !== undefined ? { checkIntervalMs: interval } : {}),
+        ...(goal.kind === 'continuous' && subtaskWindowMs !== undefined ? { subtaskWindowMs } : {}),
         ...(goal.kind === 'continuous' ? { checkPrompt: input.checkPrompt?.trim() || goal.title } : {}),
         checksCompleted: 0,
         subtasksCreated: 0,
@@ -338,7 +343,7 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
       }
       if (existing.status === 'active') return existing;
 
-      if (existing.subtasksCreated >= maxSubtasksPerGoal) {
+      if (isSubtaskAllowanceExhausted(existing, ctx.nowMs(), maxSubtasksPerGoal, rt.subtaskWindowMs)) {
         throw codedError(
           PLAN_BUDGET_LIMIT_EXCEEDED,
           `Plan "${planId}" used its ${maxSubtasksPerGoal} subtasks; it cannot resume.`

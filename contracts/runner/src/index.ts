@@ -275,6 +275,13 @@ export interface RunnerSessionProcess {
   endStdin(): void;
   kill(): void;
   readonly done: Promise<RunnerExecResult>;
+  /**
+   * The process's working directory as an absolute path, as the process itself sees it: a host
+   * path for a runner that runs it on the host, the container path for a container. A protocol
+   * that must name the directory to the process (ACP's `session/new` takes an absolute `cwd`) uses
+   * it. Absent when the runner cannot know it (a guest image decides).
+   */
+  readonly cwd?: string;
 }
 
 export interface RunnerReadSessionFilesRequest {

@@ -433,6 +433,9 @@ export async function applyDomainSeeds(
         ...(seed.requiredTraceToolsForCleanup !== undefined
           ? { requiredTraceToolsForCleanup: seed.requiredTraceToolsForCleanup }
           : {}),
+        ...(seed.evidenceScope !== undefined ? { evidenceScope: seed.evidenceScope } : {}),
+        ...(seed.evidenceTools !== undefined ? { evidenceTools: seed.evidenceTools } : {}),
+        ...(seed.appliesToTools !== undefined ? { appliesToTools: seed.appliesToTools } : {}),
       });
       reversibilityPoliciesCreated++;
     }

@@ -29,6 +29,11 @@ The tool's arguments are the task's `procedureInput`, so the call is tainted whe
 | `tools` | `object` | `{}` | No | Maps a task workerRole to the registered tool name this executor invokes for that role. |
 | `defaultTool` | `string` | — | No | Registered tool name invoked for tasks that carry no workerRole. *(minLength: 1)* |
 
+## Operation keys and evidence
+
+- **Operation key.** A tool that declares `opKeyFields` is called under its business key, `<opKeyPrefix ?? tool name>:<sha256 of those fields>`, the same key the gateway derives (`businessOpKey` in `@neusym/contract-tools`). A plan retry is a new task with a new run, so it finds the first attempt's journal record and gets its result instead of doing the write again. A record of that key made with other arguments fails the task with `OPERATION_PARAMS_MISMATCH`; a `procedureInput` without a key field fails it with `OP_KEY_FIELD_MISSING`. A tool without `opKeyFields` is keyed on the run (`proc:<run id>`). A resumed run keeps the key it was checkpointed with.
+- **Evidence.** Each result is saved as a JSON `evidence` artifact under `procedure/<run id>`, trusted only when the tool reported `untrusted: false`, with `metadata.producedByTool` set to the tool's name (`ARTIFACT_METADATA_PRODUCED_BY_TOOL`). The run's observation records the tool's effect and, for a trusted result, its declared `dataContract.evidenceFields`, as the harness records them.
+
 ## Workspace Wiring
 
 ```yaml

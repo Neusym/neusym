@@ -9,6 +9,9 @@
       "path": "../../../core/sdk"
     },
     {
+      "path": "../../../contracts/budget"
+    },
+    {
       "path": "../../../contracts/convergence"
     },
     {
@@ -22,6 +25,9 @@
     },
     {
       "path": "../../../contracts/intake"
+    },
+    {
+      "path": "../../../contracts/planner"
     },
     {
       "path": "../../../contracts/review"

@@ -42,14 +42,24 @@ export interface StoredSummary extends RunSummary {
   interrupted: boolean;
   /** Per-model cost breakdown so multi-model runs are not double-counted in `report('model')`. */
   costByModel?: Record<string, number>;
+  /** Total model tool-call JSON argument parse errors observed during this run. */
+  argsParseErrorCount?: number;
+  /** Guards against double-emitting `run.recovered` on event redelivery. */
+  recoveredEmitted?: boolean;
 }
 
 export interface AutoDefectRulesRuntime {
   readonly enabled: boolean;
   readonly haltCodes: ReadonlySet<string>;
   readonly guardRefusalThreshold: number;
+  readonly toolFailureThreshold: number;
+  readonly modelErrorThreshold: number;
+  readonly onMcpSchemaDrift: boolean;
+  readonly onPlanStepFailed: boolean;
+  readonly onBudgetExceeded: boolean;
   readonly onReviewRejected: boolean;
   readonly onSagaCompensationFailed: boolean;
+  readonly emitRecoveredRuns: boolean;
 }
 
 export interface DiagnosticsRuntime {

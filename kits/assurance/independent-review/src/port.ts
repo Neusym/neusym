@@ -1,5 +1,6 @@
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
+  actionArchiveArtifactIds,
   CODE_REVIEW_ALREADY_SETTLED,
   CODE_REVIEW_ARBITER_MISMATCH,
   CODE_REVIEW_DIVERSITY_UNSATISFIED,
@@ -72,7 +73,22 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
       const artifacts = handles.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
       const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
 
-      const artifactDigests = await loadArtifactDigests(rt, ctx, input.artifactIds ?? [], true);
+      // A review of an action binds the archives its arguments name, as the gates read them: taken
+      // from `args` when the caller lists none, and a different list is refused, since no call with
+      // these arguments could ever match the review.
+      let artifactIds = input.artifactIds ?? [];
+      if (input.subjectKind === 'action' && input.args !== undefined) {
+        const named = actionArchiveArtifactIds(input.args);
+        const listed = [...new Set(artifactIds.map((id) => id.trim()).filter(Boolean))].sort(compareText);
+        if (input.artifactIds !== undefined && stableJson(listed) !== stableJson(named)) {
+          throw codedError(
+            'INVALID_REVIEW_REQUEST',
+            `An action review binds the archives its args name (${named.join(', ') || 'none'}), not ${listed.join(', ') || 'none'}.`
+          );
+        }
+        artifactIds = named;
+      }
+      const artifactDigests = await loadArtifactDigests(rt, ctx, artifactIds, true);
       // Evidence artifacts passed to independent reviewers MUST be platform-vouched (`trusted: true`).
       const trustedEvidenceIds: string[] = [];
       const evidenceDigests: ReviewArtifactDigest[] = [];
@@ -225,6 +241,8 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         ...(trustedEvidenceIds.length > 0 ? { evidenceArtifactIds: trustedEvidenceIds } : {}),
         ...(argsHash !== undefined ? { argsHash } : {}),
         ...(parentTaskId !== undefined ? { parentTaskId } : {}),
+        ...(input.parentRunId !== undefined ? { parentRunId: input.parentRunId } : {}),
+        ...(input.callId !== undefined ? { callId: input.callId } : {}),
         ...(resolvedGoalId !== undefined ? { goalId: resolvedGoalId } : {}),
         ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
         ...(resolvedArbiterId !== undefined ? { arbiterId: resolvedArbiterId } : {}),

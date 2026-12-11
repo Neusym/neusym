@@ -40,6 +40,8 @@ export const DAY_MS = 24 * 60 * 60 * 1000;
  * same kind and ref waits for the next resolution instead of reusing it.
  */
 export const SIGNAL_WAITS = 'signal_waits';
+/** Collection of `resolveExternalSignal` resolutions, by resolution id (`ExternalSignalResolution`). */
+export const EXTERNAL_SIGNALS = 'signal_resolutions';
 
 /** Commits that race only on the wait document are retried this many times before giving up. */
 export const SIGNAL_WAIT_RETRIES = 4;

@@ -58,8 +58,10 @@ export {
   createDigestLockVerifier,
   readPackageDigestLock,
   verifyWorkspaceDomainLock,
+  verifyWorkspacePlannedPackages,
   type ComputeWorkspaceDigestLockOptions,
   type PackageDigestLock,
+  type VerifyWorkspacePlannedPackagesOptions,
 } from './lockfile.js';
 export { packageRoot } from './package-root.js';
 export {

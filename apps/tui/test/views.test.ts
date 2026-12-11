@@ -95,10 +95,10 @@ describe('screens', () => {
   });
 
   it('shows the selected task in detail beside the list on a wide terminal', () => {
-    const t = text(loaded({ screen: 'agents', sel: { home: 0, agents: 4, waiting: 0, releases: 0, envs: 0, events: 0 } }));
+    const t = text(loaded({ screen: 'agents', sel: { home: 0, agents: 4, waiting: 0, releases: 0, envs: 0, events: 0, refinements: 0 } }));
     assert.ok(t.includes('summarize the incident'));
     assert.ok(t.includes('The outage lasted 12 minutes.'));
-    const failed = text(loaded({ screen: 'agents', sel: { home: 0, agents: 5, waiting: 0, releases: 0, envs: 0, events: 0 } }));
+    const failed = text(loaded({ screen: 'agents', sel: { home: 0, agents: 5, waiting: 0, releases: 0, envs: 0, events: 0, refinements: 0 } }));
     assert.ok(failed.includes('HALTED TOOL_FAILED') && failed.includes('vault refused'));
   });
 
@@ -122,6 +122,34 @@ describe('screens', () => {
     assert.ok(bottom.includes('n=29') && !bottom.includes('n=0 '));
     const scrolled = text(loaded({ screen: 'events', events, rows: 20, eventScroll: 10, followEvents: false }));
     assert.ok(!scrolled.includes('n=29') && scrolled.includes('n=19') && scrolled.includes('PAUSED'));
+  });
+
+  it('lists harness-refinement refinements with detail panel (note content & proposal diff) and empty state', () => {
+    const r = text(loaded({ screen: 'refinements', cols: 120, rows: 32 }));
+    for (const want of [
+      'Refinements',
+      'href_1',
+      'applied',
+      'prompt_note:retry-schema',
+      'sess-alpha',
+      'pnote_1',
+      'NOTE CONTENT (ACTIVE)',
+      'Validate ERP payload keys',
+      'Always pass iso_date (YYYY-MM-DD)',
+      'Validate payload schema',
+      'run_6',
+      'def_1',
+    ]) {
+      assert.ok(r.includes(want), `missing "${want}" in:\n${r}`);
+    }
+    const rGlobal = text(loaded({ screen: 'refinements', cols: 120, rows: 32, sel: { ...loaded().sel, refinements: 1 } }));
+    for (const want of ['PROPOSAL DIFF', '- Retry immediately.', '+ Retry with exponential backoff.']) {
+      assert.ok(rGlobal.includes(want), `missing "${want}" in:\n${rGlobal}`);
+    }
+    const modalText = text(loaded({ modal: { kind: 'refinement', refinementId: 'href_1', scroll: 0 }, cols: 120, rows: 32 }));
+    assert.ok(modalText.includes('PROMPT NOTE') && modalText.includes('Always pass iso_date (YYYY-MM-DD)'));
+    const empty = text(loaded({ screen: 'refinements', refinements: [] }));
+    assert.ok(empty.includes('No harness-refinement refinements recorded.'));
   });
 });
 
@@ -158,6 +186,35 @@ describe('dialogs', () => {
     const t = text(loaded({ modal: { kind: 'help' } }));
     assert.ok(t.includes('command palette') && t.includes('quit'));
   });
+
+  it('draws the run trace dialog with spans, harness refs, defects, audit, and events', () => {
+    const trace = {
+      tenantId: 'default',
+      runId: 'run_6',
+      taskId: 'task_6',
+      traceId: 'tr_6',
+      summary: { status: 'failed', haltCode: 'TOOL_FAILED', steps: 2, refusals: 1, costUsd: 0.0123, inputTokens: 120, outputTokens: 30 },
+      feedback: [],
+      defects: [{ id: 'd1', defectId: 'tool.failure', source: 'rule', summary: 'vault refused' }],
+      trajectory: {
+        format: 'neusym-trajectory/1',
+        mode: 'live',
+        status: 'failed',
+        haltCode: 'TOOL_FAILED',
+        activeHarnessRefs: [{ kind: 'skill', id: 'ops-runbook', version: 2, step: 0, untrusted: false }],
+        messages: [{ role: 'user', content: 'rotate the keys' }],
+      },
+      spans: [{ traceId: 'tr_6', spanId: 'sp1', name: 'task.run', startedAt: new Date(NOW).toISOString(), durationMs: 42, status: 'error' as const, errorMessage: 'vault refused' }],
+      spanTree: [{ span: { traceId: 'tr_6', spanId: 'sp1', name: 'task.run', startedAt: new Date(NOW).toISOString(), durationMs: 42, status: 'error' as const, errorMessage: 'vault refused' }, children: [] }],
+      events: [{ seq: 9, type: 'task.changed', source: 'tasks', occurredAt: new Date(NOW).toISOString() }],
+      audit: { valid: true, count: 412, entriesCount: 3 },
+    };
+    const t = text(loaded({ traces: { run_6: trace }, modal: { kind: 'trace', runId: 'run_6', scroll: 0 } }));
+    for (const want of ['Trace · run_6', 'ACTIVE HARNESS REFS', 'skill:ops-runbook@v2', 'DEFECTS', 'tool.failure', 'SPANS', 'task.run (42ms)', 'EVENTS', '#9']) {
+      assert.ok(t.includes(want), `missing "${want}" in:\n${t}`);
+    }
+    assert.ok(text(loaded({ modal: { kind: 'trace', runId: 'run_pending', scroll: 0 } })).includes('Loading trace for run_pending'));
+  });
 });
 
 describe('safety', () => {
@@ -167,6 +224,18 @@ describe('safety', () => {
       tasks: [{ id: 'task_x', status: 'running', prompt: evil, output: evil, haltReason: evil, createdAt: new Date(NOW).toISOString(), updatedAt: new Date(NOW).toISOString() }],
       approvals: [{ id: 'a', status: 'pending', toolName: evil, args: { v: evil } }],
       events: [{ seq: 1, at: new Date(NOW).toISOString(), type: evil, taskId: evil, text: evil }],
+      refinements: [{
+        id: evil,
+        scope: 'session',
+        sessionId: evil,
+        layer: 'prompt_note',
+        targetKey: evil,
+        status: 'applied',
+        triggerKind: evil,
+        triggerEvidence: { runIds: [evil], defectIds: [evil], reason: evil },
+        createdAt: new Date(NOW).toISOString(),
+        updatedAt: new Date(NOW).toISOString(),
+      }],
       toast: { text: evil, kind: 'error', atMs: NOW },
       where: evil,
     });
@@ -187,6 +256,7 @@ describe('every screen and dialog fits every size', () => {
     { kind: 'confirm', title: 'T', body: ['a', 'b'], danger: false, effects: [] },
     { kind: 'help' },
     { kind: 'task', taskId: 'task_1', scroll: 3 },
+    { kind: 'trace', runId: 'run_6', scroll: 0 },
     { kind: 'palette', query: '', index: 2 },
     { kind: 'form', form: 'new-agent', title: 'New agent definition', focus: 0, error: 'Name is required.', fields: [
       { id: 'name', label: 'Name', value: '', cursor: 0, hint: 'h', required: true },
@@ -197,7 +267,7 @@ describe('every screen and dialog fits every size', () => {
     it(`${cols}x${rows}`, () => {
       for (const screen of SCREENS) {
         for (const modal of modals) {
-          for (const data of [loaded({ cols, rows, screen: screen.id, ...(modal !== undefined ? { modal } : {}) }), loaded({ cols, rows, screen: screen.id, tasks: [], approvals: [], operations: [], releases: [], envs: [], events: [], ledger: undefined, snapshot: undefined, ...(modal !== undefined ? { modal } : {}) })]) {
+          for (const data of [loaded({ cols, rows, screen: screen.id, ...(modal !== undefined ? { modal } : {}) }), loaded({ cols, rows, screen: screen.id, tasks: [], approvals: [], operations: [], releases: [], envs: [], events: [], refinements: [], ledger: undefined, snapshot: undefined, ...(modal !== undefined ? { modal } : {}) })]) {
             const frame = view(data);
             assert.equal(frame.screen.cols, cols);
             assert.equal(frame.screen.rows, rows);

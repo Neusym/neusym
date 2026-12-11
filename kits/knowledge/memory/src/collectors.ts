@@ -103,6 +103,8 @@ export function createMemoryCollectors(rt: MemoryRuntime): NonNullable<KitInstan
           },
           tainted: true,
           meta: {
+            artifactKind: 'memory',
+            artifactId: claim.id,
             claimId: claim.id,
             claimKind: claim.kind,
             claimStatus: claim.status,

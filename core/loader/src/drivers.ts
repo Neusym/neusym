@@ -189,7 +189,7 @@ export function selectNeededDriverPorts(options: {
   /** The level policy whose ports the workspace's level requires (for example `PLATFORM_LEVEL_POLICY`). */
   levelPolicy: LevelPolicy;
   kits: readonly KitManifest[];
-  getDriverManifest: (port: string, driverSpec: string) => DriverManifest;
+  getDriverManifest: (port: string, driverSpec: string) => DriverManifest | undefined;
   bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
   observe?: ObserveSettings;
   /** Additional host-requested driver ports to load when bound in the profile (e.g. `['identity']`). */
@@ -254,6 +254,7 @@ export function selectNeededDriverPorts(options: {
     if (!driver) continue;
 
     const manifest = getDriverManifest(port, driver);
+    if (!manifest) continue;
     // The bound driver serves another major than every request so far: not loaded unless a later
     // request (a driver's dependency) asks for its major.
     const asked = wanted.get(port)!;

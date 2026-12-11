@@ -7,7 +7,7 @@ import type {
   BlackboardNoteRecord,
   PathLease,
 } from '@neusym/contract-blackboard';
-import { stableHash } from '@neusym/sdk';
+import { stableFraction, stableHash } from '@neusym/sdk';
 import type { LockDoc, StoredContractDoc, StoredLeaseDoc, StoredNoteDoc } from './types.js';
 
 export function isCasConflict(err: unknown): boolean {
@@ -16,7 +16,7 @@ export function isCasConflict(err: unknown): boolean {
 
 export async function casRetryDelay(attempt: number, seed: string): Promise<void> {
   const capMs = Math.min(150, 25 * Math.pow(1.5, Math.min(attempt, 6)));
-  const bucket = parseInt(stableHash([seed, attempt]).slice(0, 8), 16) / 0x1_0000_0000;
+  const bucket = stableFraction([seed, attempt]);
   const delayMs = 2 + Math.floor(bucket * Math.max(1, capMs - 1));
   await new Promise<void>((resolve) => {
     setTimeout(resolve, delayMs);

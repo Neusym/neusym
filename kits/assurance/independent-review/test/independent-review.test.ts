@@ -7,13 +7,15 @@ import {
   CODE_INDEPENDENT_REVIEW_DISAGREED,
   CODE_INDEPENDENT_REVIEW_REQUIRED,
   REVIEW_PORT,
+  REVIEW_REQUEST_TOOL,
+  REVIEW_SIGNAL_KIND,
   buildReviewContractCases,
   CODE_REVIEW_DIVERSITY_UNSATISFIED,
   type ReviewPort,
   type ReviewVerdictOutput,
 } from '@neusym/contract-review';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import { POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import memoryBlobsDriver from '@neusym/driver-blobs-memory';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
@@ -334,6 +336,113 @@ describe('@neusym/kit-independent-review (contract suite + isolation + completio
       const ok = await request(['rev-a', 'plain']);
       assert.equal(ok.requireDistinctModels, true);
       assert.equal(ok.reviewerTaskIds.length, 2);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('review.request tool is idempotent across pendingTurn resumes and returns closed-vocabulary verdicts without duplicates', async () => {
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      kits: [tasksKit, goalsKit, artifactsKit, completionGateKit, toolGatewayKit, independentReviewKit],
+      driverDefinitions: drivers(),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const review = h.kernel.requirePort<ReviewPort>(REVIEW_PORT);
+
+      tasks.registerExecutor(async (runCtx, task) => {
+        const verdict: ReviewVerdictOutput = {
+          verdict: 'approve',
+          findings: [{ severity: 'low', summary: 'Untrusted free-form reviewer prose that must not leak back' }],
+        };
+        const done = await tasks.completeTask(runCtx, task.id, {
+          output: JSON.stringify(verdict),
+          structuredOutput: verdict,
+        });
+        assert.equal(done.completed, true);
+        return done.task;
+      });
+
+      const parent = await tasks.createTask(ctx, { prompt: 'Ship reviewed change' });
+      const runCtx = { ...ctx, taskId: parent.id, runId: 'run-parent-1' };
+      const callArgs = {
+        subjectKind: 'action',
+        subjectId: 'release.ship',
+        args: { version: '1.2.3' },
+        instructions: 'Please check version bump',
+      };
+
+      // 1. Initial call creates one review and parks on a wakeable review signal.
+      const first = await tools.invoke(runCtx, {
+        toolName: REVIEW_REQUEST_TOOL,
+        args: callArgs,
+        callId: 'call-rev-1',
+      });
+      assert.equal(first.status, 'ok');
+      assert.equal(first.untrusted, false);
+      assert.equal(first.wait?.kind, REVIEW_SIGNAL_KIND);
+      const revId = (first.data as { reviewId: string; status: string; reviewerTaskIds: string[] }).reviewId;
+      assert.equal(first.wait?.ref, revId);
+      assert.equal((first.data as { status: string }).status, 'pending');
+
+      // 2. Re-invoking with the same (runId, callId) while pending re-parks on the SAME review (no duplicate).
+      const whilePending = await tools.invoke(runCtx, {
+        toolName: REVIEW_REQUEST_TOOL,
+        args: callArgs,
+        callId: 'call-rev-1',
+      });
+      assert.equal(whilePending.status, 'ok');
+      assert.equal(whilePending.wait?.kind, REVIEW_SIGNAL_KIND);
+      assert.equal(whilePending.wait?.ref, revId);
+      assert.equal((await review.listReviews(ctx, {})).length, 1);
+
+      // 3. Complete both reviewers so the review settles to approved.
+      const reviewerIds = (first.data as { reviewerTaskIds: string[] }).reviewerTaskIds;
+      for (const id of reviewerIds) await tasks.runTask(ctx, id);
+      await h.kernel.drainEvents('t1');
+      assert.equal((await review.getReview(ctx, revId))?.status, 'approved');
+
+      // 4. Resuming the parked pendingTurn re-invokes the same (runId, callId): must return settled result with NO wait.
+      const resumed = await tools.invoke(runCtx, {
+        toolName: REVIEW_REQUEST_TOOL,
+        args: callArgs,
+        callId: 'call-rev-1',
+      });
+      assert.equal(resumed.status, 'ok');
+      assert.equal(resumed.untrusted, false);
+      assert.equal(resumed.wait, undefined);
+      const resumedData = resumed.data as {
+        reviewId: string;
+        status: string;
+        verdicts: Array<{ reviewerIndex: number; verdict: string; findingSeverities: string[] }>;
+      };
+      assert.equal(resumedData.reviewId, revId);
+      assert.equal(resumedData.status, 'approved');
+      assert.deepEqual(resumedData.verdicts, [
+        { reviewerIndex: 0, verdict: 'approve', findingSeverities: ['low'] },
+        { reviewerIndex: 1, verdict: 'approve', findingSeverities: ['low'] },
+      ]);
+      assert.equal(
+        JSON.stringify(resumedData).includes('Untrusted free-form reviewer prose'),
+        false,
+        'closed-vocabulary summary must not leak untrusted reviewer free text into clean writer runs'
+      );
+      assert.equal((await review.listReviews(ctx, {})).length, 1);
+
+      // 5. A fresh callId in the same run creates a new independent review normally.
+      const second = await tools.invoke(runCtx, {
+        toolName: REVIEW_REQUEST_TOOL,
+        args: { ...callArgs, args: { version: '1.2.4' } },
+        callId: 'call-rev-2',
+      });
+      assert.equal(second.status, 'ok');
+      assert.equal(second.wait?.kind, REVIEW_SIGNAL_KIND);
+      assert.notEqual(second.wait?.ref, revId);
+      assert.equal((await review.listReviews(ctx, {})).length, 2);
     } finally {
       await h.stop();
     }

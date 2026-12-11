@@ -12,7 +12,10 @@ export function codedError(code: string, message: string): Error {
 }
 
 export function isCasConflict(err: unknown): boolean {
-  return err instanceof StoreError && err.code === 'CAS_CONFLICT';
+  return (
+    (err instanceof StoreError && err.code === 'CAS_CONFLICT') ||
+    (typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'CAS_CONFLICT')
+  );
 }
 
 /**

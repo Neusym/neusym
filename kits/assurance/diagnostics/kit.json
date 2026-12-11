@@ -99,16 +99,19 @@
     "publishes": [
       "feedback.recorded",
       "defect.tagged",
-      "defect.recorded"
+      "defect.recorded",
+      "run.recovered"
     ],
     "listens": [
       "action.completed",
       "agent.tool_called",
+      "budget.exceeded",
       "convergence.stalled",
       "guard.refused",
       "intake.accepted",
       "intake.rejected",
       "model.called",
+      "plan.step_failed",
       "review.completed",
       "saga.compensation_failed",
       "task.changed"
@@ -152,6 +155,28 @@
             "minimum": 1,
             "default": 3
           },
+          "toolFailureThreshold": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 2
+          },
+          "modelErrorThreshold": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 2
+          },
+          "onMcpSchemaDrift": {
+            "type": "boolean",
+            "default": true
+          },
+          "onPlanStepFailed": {
+            "type": "boolean",
+            "default": true
+          },
+          "onBudgetExceeded": {
+            "type": "boolean",
+            "default": true
+          },
           "onReviewRejected": {
             "type": "boolean",
             "default": true
@@ -159,6 +184,10 @@
           "onSagaCompensationFailed": {
             "type": "boolean",
             "default": true
+          },
+          "emitRecoveredRuns": {
+            "type": "boolean",
+            "default": false
           }
         }
       }

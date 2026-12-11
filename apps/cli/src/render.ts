@@ -2,6 +2,7 @@ import type { FailureReport, RunSummary, SessionSummary } from '@neusym/contract
 import type { EvalCase, EvalRunReport, EvalSuiteSummary } from '@neusym/contract-evals';
 import type { RunRecord, TaskRecord } from '@neusym/contract-tasks';
 import type { JobOutcome, WorkOutcome } from '@neusym/contract-workers';
+import type { RunTraceSnapshot, SessionTraceSnapshot } from '@neusym/operator';
 import type { BusDeliveryFailure, DeliveryFailureRecord, SpanRecord, StoredEvent } from '@neusym/sdk';
 
 const STAGE_NAME = /^[a-z0-9-]+:[a-z0-9-]+$/;
@@ -397,4 +398,156 @@ export function renderSessions(sessions: readonly SessionSummary[]): string {
       s.lastEventAt,
     ]),
   ]);
+}
+
+/** One unified run trace: summary, active harness refs, defects, audit, span tree, events, trajectory. */
+export function renderRunTrace(
+  trace: RunTraceSnapshot,
+  options: { readonly full?: boolean; readonly showTrajectory?: boolean } = {}
+): string {
+  const header = [
+    `run ${trace.runId}`,
+    trace.taskId !== undefined ? `task ${trace.taskId}` : undefined,
+    trace.traceId !== undefined ? `trace ${trace.traceId}` : undefined,
+    trace.sessionId !== undefined ? `session ${trace.sessionId}` : undefined,
+  ].filter((p): p is string => p !== undefined);
+  const out: string[] = [header.join(' · ')];
+
+  if (trace.summary !== undefined) {
+    const s = trace.summary;
+    const status = s.haltCode ? `${s.status} (${s.haltCode})` : s.status;
+    out.push(
+      `  status: ${status} · category: ${s.category} · steps: ${s.steps} · tokens: ${s.inputTokens + s.outputTokens} · cost: ${usd(s.costUsd)}`
+    );
+    if (s.refusals > 0) {
+      const refusalCodes: Record<string, number> = {};
+      for (const stat of Object.values(s.refusedBy)) {
+        for (const [code, n] of Object.entries(stat.codes)) {
+          refusalCodes[code] = (refusalCodes[code] ?? 0) + n;
+        }
+      }
+      out.push(`  refusals: ${s.refusals} (${counts(refusalCodes)})`);
+    }
+  } else if (trace.trajectory !== undefined) {
+    const t = trace.trajectory;
+    out.push(
+      `  status: ${t.haltCode ? `${t.status} (${t.haltCode})` : t.status} · mode: ${t.mode} · messages: ${t.messages.length}`
+    );
+  }
+
+  if (trace.audit !== undefined) {
+    out.push(
+      `  audit: ${trace.audit.valid ? 'verified' : 'BROKEN'} (${trace.audit.entriesCount} task entries, ${trace.audit.count} chain total)`
+    );
+  }
+
+  const refs = trace.trajectory?.activeHarnessRefs ?? [];
+  if (refs.length > 0) {
+    out.push(
+      '',
+      'active harness refs',
+      ...refs.map(
+        (r) =>
+          `  - ${r.kind}:${r.id}${r.version !== undefined ? `@v${r.version}` : ''} (step ${r.step}${r.untrusted ? ', untrusted' : ''})`
+      )
+    );
+  }
+
+  if (trace.defects.length > 0) {
+    out.push(
+      '',
+      'defects',
+      ...trace.defects.map((d) => `  - [${d.source}] ${d.defectId}${d.summary ? `: ${d.summary}` : ''}`)
+    );
+  }
+
+  if (trace.feedback.length > 0) {
+    out.push(
+      '',
+      'feedback',
+      ...trace.feedback.map((f) => `  - ${f.rating === 'up' ? '↑' : '↓'} [${f.source}] ${f.comment ?? '(no comment)'}`)
+    );
+  }
+
+  out.push(
+    '',
+    'spans',
+    trace.spans.length > 0
+      ? renderSpanTree(trace.spans, { full: options.full ?? false })
+      : 'No spans recorded for this run.'
+  );
+
+  out.push('', 'events', renderEvents(trace.events));
+
+  if (trace.trajectory !== undefined) {
+    const t = trace.trajectory;
+    if (options.showTrajectory === true || options.full === true) {
+      out.push('', `trajectory (${t.format}, ${t.messages.length} messages)`);
+      for (let i = 0; i < t.messages.length; i++) {
+        const msg = t.messages[i]!;
+        const preview = (msg.content ?? '').replace(/\s+/g, ' ').trim();
+        const clipped = preview.length > 160 ? `${preview.slice(0, 159)}…` : preview;
+        const tools =
+          msg.toolCalls && msg.toolCalls.length > 0 ? ` [tools: ${msg.toolCalls.map((c) => c.toolName).join(', ')}]` : '';
+        out.push(`  [${i}] ${msg.role}${tools}${clipped ? `: ${clipped}` : ''}`);
+      }
+      if (t.cliToolCalls && t.cliToolCalls.length > 0) {
+        out.push(`  cli tool calls: ${t.cliToolCalls.length}`);
+        for (const c of t.cliToolCalls) {
+          out.push(`    - ${c.toolName} (${c.status}${c.durationMs !== undefined ? `, ${c.durationMs}ms` : ''})`);
+        }
+      }
+    } else {
+      out.push('', `trajectory: ${t.format} · ${t.messages.length} message(s) (pass --trajectory to inspect turns)`);
+    }
+  } else if (trace.trajectoryOmittedReason !== undefined) {
+    out.push('', `trajectory: omitted (${trace.trajectoryOmittedReason})`);
+  }
+
+  return out.join('\n');
+}
+
+/** One unified session trace: session summary, runs, audit, span trees, events, and trajectories. */
+export function renderSessionTrace(
+  trace: SessionTraceSnapshot,
+  options: { readonly full?: boolean; readonly showTrajectory?: boolean } = {}
+): string {
+  const out: string[] = [trace.session ? renderSessionSummary(trace.session) : `session ${trace.sessionId}`];
+  if (trace.audit !== undefined) {
+    out.push(`  audit: ${trace.audit.valid ? 'verified' : 'BROKEN'} (${trace.audit.count} chain total)`);
+  }
+  if (trace.runs.length > 0) {
+    out.push(
+      '',
+      'runs',
+      table([
+        ['run', 'task', 'status', 'category', 'steps', 'cost'],
+        ...trace.runs.map((r) => [
+          r.runId,
+          r.taskId ?? '-',
+          r.haltCode ? `${r.status} (${r.haltCode})` : r.status,
+          r.category,
+          String(r.steps),
+          usd(r.costUsd),
+        ]),
+      ])
+    );
+  }
+  out.push('', 'events', renderEvents(trace.events));
+  const traces = [...new Set(trace.spans.map((s) => s.traceId))];
+  for (const traceId of traces) {
+    out.push('', `trace ${traceId}`, renderSpanTree(trace.spans.filter((s) => s.traceId === traceId), { full: options.full ?? false }));
+  }
+  if (trace.spans.length === 0) out.push('', 'No spans recorded for this session.');
+  if (trace.trajectories.length > 0) {
+    out.push('', `trajectories: ${trace.trajectories.length} run(s)`);
+    if (options.showTrajectory === true || options.full === true) {
+      for (const t of trace.trajectories) {
+        out.push(`  run ${t.runId} (${t.mode}, ${t.status}, ${t.messages.length} msgs, ${t.activeHarnessRefs.length} harness refs)`);
+      }
+    }
+  } else if (trace.trajectoryOmittedReason !== undefined) {
+    out.push('', `trajectories: omitted (${trace.trajectoryOmittedReason})`);
+  }
+  return out.join('\n');
 }

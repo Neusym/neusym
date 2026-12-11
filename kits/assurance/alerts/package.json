@@ -1,0 +1,47 @@
+{
+  "name": "@neusym/kit-alerts",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./kit.json": "./kit.json"
+  },
+  "description": "Forwards the events an operator should know about (a spent budget, a failed plan step, a blocked write) to notifier@1 as alerts with an urgency, by rule.",
+  "dependencies": {
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-budget": "^0.1.0",
+    "@neusym/contract-notifier": "^0.1.0",
+    "@neusym/contract-planner": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0",
+    "@neusym/contract-tools": "^0.1.0"
+  },
+  "devDependencies": {
+    "@neusym/testkit": "^0.1.0",
+    "@neusym/driver-store-memory": "^0.1.0",
+    "@neusym/driver-bus-inproc": "^0.1.0",
+    "@neusym/driver-notifier-cli": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "kits/assurance/alerts"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/kits/assurance/alerts#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
+  "files": [
+    "dist/src",
+    "dist/kit.json",
+    "kit.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

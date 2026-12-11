@@ -1,0 +1,64 @@
+{
+  "name": "@neusym/kit-harness-refinement",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./kit.json": "./kit.json"
+  },
+  "description": "Governed harness refinement (harness-refinement@1): uniform 6-layer inspection, tainted-only session prompt overlays, async refinement jobs, evidence ledger, and rollback by ID.",
+  "dependencies": {
+    "@neusym/contract-budget": "^0.1.0",
+    "@neusym/contract-constraints": "^0.1.0",
+    "@neusym/contract-harness-refinement": "^0.1.0",
+    "@neusym/contract-convergence": "^0.1.0",
+    "@neusym/contract-diagnostics": "^0.1.0",
+    "@neusym/contract-evals": "^0.1.0",
+    "@neusym/contract-executor": "^0.1.0",
+    "@neusym/contract-jobs": "^0.1.0",
+    "@neusym/contract-memory": "^0.1.0",
+    "@neusym/contract-model": "^0.1.0",
+    "@neusym/contract-model-router": "^0.1.0",
+    "@neusym/contract-proposals": "^0.1.0",
+    "@neusym/contract-redactor": "^0.1.0",
+    "@neusym/contract-releases": "^0.1.0",
+    "@neusym/contract-review": "^0.1.0",
+    "@neusym/contract-rules": "^0.1.0",
+    "@neusym/contract-skills": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0",
+    "@neusym/contract-telemetry": "^0.1.0",
+    "@neusym/contract-tools": "^0.1.0",
+    "@neusym/contract-working-state": "^0.1.0",
+    "@neusym/sdk": "^0.1.0"
+  },
+  "devDependencies": {
+    "@neusym/driver-bus-inproc": "^0.1.0",
+    "@neusym/driver-model-scripted": "^0.1.0",
+    "@neusym/driver-queue-memory": "^0.1.0",
+    "@neusym/driver-store-memory": "^0.1.0",
+    "@neusym/testkit": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "kits/assurance/harness-refinement"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/kits/assurance/harness-refinement#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
+  "files": [
+    "dist/src",
+    "dist/kit.json",
+    "kit.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

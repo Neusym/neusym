@@ -3,6 +3,7 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { executeCommand, SESSION_COMMANDS, SUBCOMMAND_COMMANDS } from './commands.js';
+import { extractRecordedModelTurns, loadTrajectoryFile } from './commands/replay.js';
 import {
   canonicalKitRegistryPayload,
   runKitCliSubcommand,
@@ -29,6 +30,7 @@ import {
   loadWorkspaceContracts,
   loadWorkspacePackManifests,
   mergeProfileBinding,
+  parsePackageSpec,
   parseTrustedPublicKeys,
   planWorkspacePacks,
   readConfigFile,
@@ -40,6 +42,7 @@ import {
   verifyPackageDigestLockSignature,
   verifyWorkspaceDomainLock,
   verifyWorkspacePackPackages,
+  verifyWorkspacePlannedPackages,
   workspacePackPorts,
   type VerifyPackageFn,
 } from '@neusym/loader';
@@ -111,13 +114,26 @@ export async function planWorkspaceDir(
     }
   }
   const profile = loadProfileBySpec(ws.profile, wsDir, fallbackDirs);
+  const isUninstalledPkgErr = (err: unknown): boolean =>
+    err instanceof Error && err.message.startsWith('Could not resolve package ');
+  const missingEntries: { readonly kind: 'kit' | 'driver'; readonly pkg: string; readonly port?: string }[] = [];
+
   // Manifests are checked against the requested `@version`, and every kit must have code to run:
   // a manifest-only scaffold would plan cleanly and then fail at boot.
-  const kits = ws.kits.map((spec) => {
-    const manifest = loadKitManifestByPackage(spec, wsDir, fallbackDirs);
-    resolvePackageEntry(spec, wsDir, fallbackDirs, 'Kit');
-    return manifest;
-  });
+  const kits = [];
+  for (const spec of ws.kits) {
+    try {
+      const manifest = loadKitManifestByPackage(spec, wsDir, fallbackDirs);
+      resolvePackageEntry(spec, wsDir, fallbackDirs, 'Kit');
+      kits.push(manifest);
+    } catch (err) {
+      if (isUninstalledPkgErr(err)) {
+        missingEntries.push({ kind: 'kit', pkg: parsePackageSpec(spec).name });
+        continue;
+      }
+      throw err;
+    }
+  }
 
   // The packs come before the drivers: the ports they and their connectors ask for load drivers too,
   // as they do when the workspace boots.
@@ -132,9 +148,34 @@ export async function planWorkspaceDir(
     bindingOverrides: ws.bindingOverrides,
     ...(ws.observe ? { observe: ws.observe } : {}),
     packPorts: workspacePackPorts(wsDir, packManifests, fallbackDirs),
-    getDriverManifest: (_port, driverSpec) =>
-      loadDriverManifestByPackage(driverSpec, wsDir, fallbackDirs),
+    getDriverManifest: (port, driverSpec) => {
+      try {
+        return loadDriverManifestByPackage(driverSpec, wsDir, fallbackDirs);
+      } catch (err) {
+        if (isUninstalledPkgErr(err)) {
+          missingEntries.push({ kind: 'driver', port, pkg: parsePackageSpec(driverSpec).name });
+          return undefined;
+        }
+        throw err;
+      }
+    },
   });
+
+  if (missingEntries.length > 0) {
+    const missingPackages = [...new Set(missingEntries.map((m) => m.pkg))].sort();
+    const lines = [
+      `Missing ${missingPackages.length} workspace package(s) for level "${ws.level}" / profile "${ws.profile}":`,
+      ...missingEntries.map((m) =>
+        m.kind === 'driver' ? `  - driver (${m.port}): ${m.pkg}` : `  - kit: ${m.pkg}`
+      ),
+      'Install them with:',
+      `  npm install ${missingPackages.join(' ')}`,
+    ];
+    throw Object.assign(new Error(lines.join('\n')), {
+      code: 'MISSING_WORKSPACE_PACKAGES',
+      missingPackages,
+    });
+  }
 
   // Rule 11: Validate selected driver configs against each driver's configSchema
   const driverSpecs: string[] = [];
@@ -162,6 +203,15 @@ export async function planWorkspaceDir(
       );
     }
   }
+
+  await verifyWorkspacePlannedPackages({
+    kitSpecs: ws.kits,
+    driverSpecs,
+    packs: packManifests,
+    fromDir: wsDir,
+    fallbackDirs,
+    ...(packageVerifier ? { verifyPackage: packageVerifier } : {}),
+  });
 
   const contracts = await loadWorkspaceContracts({
     kitSpecs: ws.kits,
@@ -239,6 +289,7 @@ export const USAGE = [
   '  neusym feedback <dir> (<runId> | --task <taskId>) <up|down> [--comment text] [--correction text] [--label l]... [--source person|scorer]',
   '  neusym session <dir> <sessionId> [--limit n] [--full] [--json]',
   '  neusym sessions <dir> [--limit n] [--json]',
+  '  neusym trace <dir> (<runId> | --run <runId> | --session <sessionId>) [--limit n] [--spans] [--trajectory | --no-trajectory] [--full] [--json]',
   '  neusym eval configure <dir> <suite> [--kind replay|trial] [--held-out] [--lock] [--description text] [--json]',
   '  neusym eval capture <dir> --suite <name> (--run <runId> | --task <taskId>) [--expect-includes text]... [--expect-excludes text]... [--expect-status s] [--max-steps n]',
   '  neusym eval trial-add <dir> --suite <name> (--file <case.json|yaml> | --name <name> --prompt <text> (--expect-status s | --expect-includes t | --expect-excludes t)...) [--json]',
@@ -293,6 +344,9 @@ export const USAGE = [
   '  neusym constraints list|register|activate <dir> ... [--json]',
   '  neusym convergence show|reset <dir> <scopeId> [--as actorId] [--json]',
   '  neusym reversibility list|upsert <dir> ... [--json]',
+  '  neusym refine request|history|get|rollback|components|notes|purge <dir> ... [--json]',
+  '  neusym trace <dir> (<runId> | --run <runId> | --session <sessionId>) [--export <file>] [--trajectory | --no-trajectory] [--full] [--json]',
+  '  neusym replay <dir> <trajectory.json> [--agent-def <id>] [--recorded-turns] [--live] [--json]',
   '  neusym simulate <dir> (--file <candidates.json> [--id id] [--goal id] [--goal-revision n] | --get <id>) [--as actorId] [--json]',
   'Options for every command but plan, lock, kit and db migrate: --tenant <id> (default "default"), --model-turns <file.json|yaml> (turns for a scripted model driver),',
   '  --capture none|metadata|content (what may be kept of the work this command starts; never more than workspace config "observe" allows).',
@@ -384,7 +438,7 @@ export async function runCli(
       workspaceDir: wsDir,
       levelPolicy: PLATFORM_LEVEL_POLICY,
       fallbackDirs: fallbackRoot ? [resolve(fallbackRoot)] : [],
-      extraPorts: ['identity'],
+      optionalExtraPorts: ['identity'],
     });
     if (signKeySpec !== undefined) {
       const env = options.env ?? process.env;
@@ -507,8 +561,14 @@ export async function runCli(
   const [dir, ...commandArgs] = rest;
   if (dir === undefined) return { exitCode: 1, stdout: USAGE };
 
-  const turns = turnsFile !== undefined ? readConfigFile<unknown>(resolve(turnsFile)) : undefined;
+  let turns = turnsFile !== undefined ? readConfigFile<unknown>(resolve(turnsFile)) : undefined;
   if (turns !== undefined && !Array.isArray(turns)) throw new Error('--model-turns must name a JSON or YAML array of model turns.');
+  if (cmd === 'replay' && turns === undefined && commandArgs.includes('--recorded-turns')) {
+    const trajArg = commandArgs.find((a) => !a.startsWith('--'));
+    if (trajArg !== undefined) {
+      turns = extractRecordedModelTurns(loadTrajectoryFile(trajArg));
+    }
+  }
   const session = await openWorkspace(dir, {
     ...options,
     ...(fallbackRoot !== undefined ? { fallbackRoot } : {}),

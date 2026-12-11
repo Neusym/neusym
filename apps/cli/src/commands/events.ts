@@ -1,13 +1,18 @@
-// `neusym events`, `session` and `sessions`: the event log and the sessions it records.
+// `neusym events`, `session`, `sessions` and `trace`: the event log, sessions, and unified trace views.
 
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@neusym/contract-diagnostics';
 import type { EventQuery } from '@neusym/kernel';
+import { assembleRunTrace, assembleSessionTrace } from '@neusym/operator';
 import {
   renderDeliveryFailures,
   renderEvents,
   renderFailureRecords,
+  renderRunTrace,
   renderSession,
   renderSessions,
+  renderSessionTrace,
 } from '../render.js';
 import type { WorkspaceSession } from '../session.js';
 import { type CommandResult, type ParsedArgs, one, all, positiveInt, requirePort, json } from './common.js';
@@ -95,4 +100,84 @@ export async function listSessions(session: WorkspaceSession, args: ParsedArgs):
   const limit = positiveInt(args, 'limit');
   const sessions = await diagnostics.listSessions(session.newContext(), limit !== undefined ? { limit } : {});
   return args.switches.has('json') ? json(sessions) : { exitCode: 0, stdout: renderSessions(sessions) };
+}
+
+/**
+ * `neusym trace <dir> (<runId> | --run <runId> | --session <sessionId>) [--limit n] [--spans]
+ * [--trajectory | --no-trajectory] [--full] [--json]`: unified trace snapshot joining spans,
+ * causal events, diagnostics, redacted trajectory, and audit status.
+ */
+export async function showTrace(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
+  const runId = one(args, 'run') ?? args.positionals[0];
+  const sessionId = one(args, 'session');
+  if (runId === undefined && sessionId === undefined) {
+    throw new Error(
+      'Usage: neusym trace <dir> (<runId> | --run <runId> | --session <sessionId>) [--limit n] [--trajectory | --no-trajectory] [--full] [--json]'
+    );
+  }
+  const limit = positiveInt(args, 'limit');
+  const includeTrajectory = !args.switches.has('no-trajectory');
+  const showTrajectory = args.switches.has('trajectory');
+  const full = args.switches.has('full') || args.switches.has('spans');
+  const readSpans = (q: {
+    readonly runId?: string;
+    readonly sessionId?: string;
+    readonly traceId?: string;
+    readonly limit?: number;
+  }) =>
+    session.readSpans({
+      ...(q.runId !== undefined ? { runId: q.runId } : {}),
+      ...(q.sessionId !== undefined ? { sessionId: q.sessionId } : {}),
+      ...(q.traceId !== undefined ? { traceId: q.traceId } : {}),
+      ...(q.limit !== undefined ? { limit: q.limit } : {}),
+    });
+
+  if (sessionId !== undefined && one(args, 'run') === undefined) {
+    const trace = await assembleSessionTrace(session.kernel, session.newContext(), sessionId, {
+      includeTrajectory,
+      ...(limit !== undefined ? { eventLimit: limit, spanLimit: limit } : {}),
+      readSpans,
+    });
+    if (!trace) return { exitCode: 1, stdout: `No recorded trace for session "${sessionId}".` };
+    return args.switches.has('json')
+      ? json(trace)
+      : { exitCode: 0, stdout: renderSessionTrace(trace, { full, showTrajectory }) };
+  }
+
+  const trace = await assembleRunTrace(session.kernel, session.newContext(), runId!, {
+    includeTrajectory,
+    ...(limit !== undefined ? { eventLimit: limit, spanLimit: limit } : {}),
+    readSpans,
+  });
+  if (!trace) return { exitCode: 1, stdout: `No recorded trace for run "${runId}".` };
+  const exportPath = one(args, 'export');
+  if (exportPath !== undefined) {
+    if (!trace.trajectory) {
+      const reason = trace.trajectoryOmittedReason ?? 'TRAJECTORY_UNAVAILABLE';
+      const payload = { exported: false, runId: trace.runId, reason };
+      return args.switches.has('json')
+        ? { exitCode: 1, stdout: JSON.stringify(payload, null, 2) }
+        : { exitCode: 1, stdout: `Could not export trajectory for run "${trace.runId}": ${reason}.` };
+    }
+    const resolvedOut = resolve(exportPath);
+    mkdirSync(dirname(resolvedOut), { recursive: true });
+    writeFileSync(resolvedOut, JSON.stringify(trace.trajectory, null, 2) + '\n', 'utf8');
+    const summary = {
+      exported: true,
+      path: resolvedOut,
+      runId: trace.trajectory.runId,
+      format: trace.trajectory.format,
+      messages: trace.trajectory.messages.length,
+      observations: trace.trajectory.observations.length,
+    };
+    return args.switches.has('json')
+      ? json(summary)
+      : {
+          exitCode: 0,
+          stdout: `exported ${trace.trajectory.format} for ${trace.trajectory.runId} (${summary.messages} messages, ${summary.observations} observations) -> ${resolvedOut}`,
+        };
+  }
+  return args.switches.has('json')
+    ? json(trace)
+    : { exitCode: 0, stdout: renderRunTrace(trace, { full, showTrajectory }) };
 }

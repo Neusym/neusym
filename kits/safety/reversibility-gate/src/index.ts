@@ -16,6 +16,7 @@ import { REVERSIBILITY_GATE_KIT } from './constants.js';
 import { createReversibilityGuards } from './guards.js';
 import { createReversibilityPort } from './port.js';
 import { validatePolicyInput } from './rules.js';
+import { registerReversibilityTools } from './tools.js';
 import type { ReversibilityGateRuntime } from './types.js';
 
 export { REVERSIBILITY_GATE_KIT } from './constants.js';
@@ -56,6 +57,9 @@ export const reversibilityGateKit: KitDefinition = {
         ...(validated.requiredTraceToolsForCleanup !== undefined
           ? { requiredTraceToolsForCleanup: validated.requiredTraceToolsForCleanup }
           : {}),
+        ...(validated.evidenceScope !== undefined ? { evidenceScope: validated.evidenceScope } : {}),
+        ...(validated.evidenceTools !== undefined ? { evidenceTools: validated.evidenceTools } : {}),
+        ...(validated.appliesToTools !== undefined ? { appliesToTools: validated.appliesToTools } : {}),
         createdAt: '1970-01-01T00:00:00.000Z',
         updatedAt: '1970-01-01T00:00:00.000Z',
       };
@@ -74,6 +78,9 @@ export const reversibilityGateKit: KitDefinition = {
         [REVERSIBILITY_PORT]: reversibilityPort,
       },
       guards: createReversibilityGuards(rt),
+      start() {
+        registerReversibilityTools(rt, reversibilityPort);
+      },
     };
   },
 };

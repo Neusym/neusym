@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { StoreError } from '@neusym/sdk';
-import { casRetryDelay, isCasConflict, withCasRetry } from '../src/index.js';
+import { casRetryDelay, casRetryDelayMs, isCasConflict, withCasRetry } from '../src/index.js';
 
 const conflict = () => new StoreError('CAS_CONFLICT', 'version moved');
 
@@ -58,6 +58,18 @@ describe('@neusym/lib-kit-helpers CAS retries', () => {
       );
       assert.equal(ran, false);
     }
+  });
+
+  it('spreads the backoff over its whole range, from 2 ms up to a cap that grows to 150 ms', () => {
+    const seeds = Array.from({ length: 2000 }, (_, i) => `run-${i}:doc-1`);
+    for (const [attempt, capMs] of [[0, 25], [6, 150], [9, 150]] as const) {
+      const delays = seeds.map((seed) => casRetryDelayMs(attempt, seed));
+      for (const d of delays) assert.ok(Number.isInteger(d) && d >= 2 && d <= capMs, `attempt ${attempt}: ${d} ms`);
+      // A sliced 53-bit hash kept every delay under an eighth of the cap (at most 20 ms of 150).
+      assert.ok(Math.max(...delays) >= capMs * 0.9, `attempt ${attempt}: longest ${Math.max(...delays)} ms`);
+      assert.ok(Math.min(...delays) <= 2 + capMs * 0.1, `attempt ${attempt}: shortest ${Math.min(...delays)} ms`);
+    }
+    assert.equal(casRetryDelayMs(3, 'run-1:doc-1'), casRetryDelayMs(3, 'run-1:doc-1'));
   });
 
   it('waits between attempts and then resolves', async () => {

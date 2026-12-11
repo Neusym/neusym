@@ -3,7 +3,11 @@ import { describe, it } from 'node:test';
 import { budgetScopeFor, EVENT_BUDGET_EXCEEDED, EVENT_KILL_SWITCH_CHANGED, HALT_KILL_SWITCH_ACTIVE } from '@neusym/contract-budget';
 import {
   buildTasksContractCases,
+  CODE_EXTERNAL_SIGNAL_HOST_ONLY,
+  CODE_INVALID_SIGNAL,
   CODE_INVALID_TASK_INPUT,
+  CODE_SIGNAL_KIND_RESERVED,
+  CODE_SIGNAL_RESOLUTION_MISMATCH,
   CODE_WORKER_ROLE_NOT_CREATABLE,
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
@@ -679,6 +683,130 @@ describe('@neusym/kit-tasks listTasks cost', () => {
       const failed = await tasks.listTasks!(ctx, { status: 'failed' });
       assert.deepEqual(failed.map((t) => t.id), [newestFirst[0]]);
       assert.equal((await tasks.listTasks!(ctx, { limit: 500 })).length, 40);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+/** A kit that holds tasks@1, so a test can call the port as a kit would. */
+function portHolderKit(capture: (h: RuntimeHandles) => void): KitDefinition {
+  return {
+    manifest: {
+      id: 'port-holder',
+      version: '0.1.0',
+      needs: { minLevel: 'review' },
+      provides: [],
+      requires: [TASKS_PORT],
+      optional: [],
+      owns: [],
+      collections: [],
+      runs: [],
+      contributes: [],
+      events: { publishes: [], listens: [] },
+      configSchema: EMPTY_CONFIG_SCHEMA,
+    },
+    create(handles) {
+      capture(handles);
+      return {};
+    },
+  };
+}
+
+describe('@neusym/kit-tasks resolveExternalSignal (the host wakes a task from outside)', () => {
+  const boot = async () => {
+    let holder!: RuntimeHandles;
+    const h = await bootKitInIsolation(tasksKit, {
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+      ]),
+      extraKits: [portHolderKit((x) => (holder = x))],
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'operator-1' });
+    const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+    const parked = async (ref: string) => {
+      const task = await tasks.createTask(ctx, { prompt: `waits on ${ref}` });
+      await tasks.transitionTask(ctx, task.id, 'running');
+      return tasks.transitionTask(ctx, task.id, 'waiting', { waitingFor: { kind: 'external.checks', ref } });
+    };
+    const resolvedEvents = async () => (await h.kernel.readEvents('t1', { types: [EVENT_SIGNAL_RESOLVED] })).length;
+    return { h, ctx, tasks, holder, parked, resolvedEvents };
+  };
+
+  it('wakes the tasks waiting on the signal once per resolution id, with no outcome', async () => {
+    const { h, ctx, tasks, parked, resolvedEvents } = await boot();
+    try {
+      const a = await parked('repo@sha-1');
+      const b = await parked('repo@sha-1');
+      const other = await parked('repo@sha-2');
+      const first = await tasks.resolveExternalSignal!(ctx, { kind: 'external.checks', ref: 'repo@sha-1', resolutionId: 'delivery-1' });
+      assert.equal(first.duplicate, false);
+      await h.kernel.drainEvents('t1');
+      for (const id of [a.id, b.id]) {
+        const woken = await tasks.getTask(ctx, id);
+        assert.equal(woken?.status, 'queued');
+        assert.equal(woken?.signal?.kind, 'external.checks');
+        assert.equal(woken?.signal?.outcome, undefined);
+        assert.equal(woken?.signal?.resolvedBy, 'operator-1');
+      }
+      assert.equal((await tasks.getTask(ctx, other.id))?.status, 'waiting');
+
+      // The same delivery again publishes nothing.
+      const before = await resolvedEvents();
+      const again = await tasks.resolveExternalSignal!(ctx, { kind: 'external.checks', ref: 'repo@sha-1', resolutionId: 'delivery-1' });
+      assert.equal(again.duplicate, true);
+      await h.kernel.drainEvents('t1');
+      assert.equal(await resolvedEvents(), before);
+
+      // The same resolution id for another signal is refused.
+      await assert.rejects(
+        tasks.resolveExternalSignal!(ctx, { kind: 'external.checks', ref: 'repo@sha-2', resolutionId: 'delivery-1' }),
+        { code: CODE_SIGNAL_RESOLUTION_MISMATCH }
+      );
+      assert.equal((await tasks.getTask(ctx, other.id))?.status, 'waiting');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('wakes only the named task when the resolution names one', async () => {
+    const { h, ctx, tasks, parked } = await boot();
+    try {
+      const a = await parked('repo@sha-3');
+      const b = await parked('repo@sha-3');
+      await tasks.resolveExternalSignal!(ctx, { kind: 'external.checks', ref: 'repo@sha-3', resolutionId: 'd-3', taskId: b.id });
+      await h.kernel.drainEvents('t1');
+      assert.equal((await tasks.getTask(ctx, a.id))?.status, 'waiting');
+      assert.equal((await tasks.getTask(ctx, b.id))?.status, 'queued');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it("refuses a kit's own kinds, malformed input and any kit as caller", async () => {
+    const { h, ctx, tasks, holder, resolvedEvents } = await boot();
+    try {
+      for (const kind of ['approval', 'review', 'timer', 'delegation', 'operation', 'externalchecks']) {
+        await assert.rejects(tasks.resolveExternalSignal!(ctx, { kind, ref: 'x', resolutionId: `r-${kind}` }), {
+          code: CODE_SIGNAL_KIND_RESERVED,
+        });
+      }
+      for (const input of [
+        { kind: 'external.Checks', ref: 'x', resolutionId: 'r1' },
+        { kind: 'external.checks', ref: 'has space', resolutionId: 'r2' },
+        { kind: 'external.checks', ref: '', resolutionId: 'r3' },
+        { kind: 'external.checks', ref: 'x', resolutionId: 'bad id' },
+        { kind: 'external.checks', ref: 'x', resolutionId: 'r4', taskId: '' },
+      ]) {
+        await assert.rejects(tasks.resolveExternalSignal!(ctx, input), { code: CODE_INVALID_SIGNAL }, JSON.stringify(input));
+      }
+      const viaKit = holder.requirePort<TasksPort>(TASKS_PORT);
+      await assert.rejects(
+        viaKit.resolveExternalSignal!(ctx, { kind: 'external.checks', ref: 'x', resolutionId: 'r5' }),
+        { code: CODE_EXTERNAL_SIGNAL_HOST_ONLY }
+      );
+      assert.equal(await resolvedEvents(), 0);
     } finally {
       await h.stop();
     }

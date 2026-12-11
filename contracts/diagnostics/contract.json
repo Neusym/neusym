@@ -16,7 +16,11 @@
     },
     {
       "type": "defect.recorded",
-      "description": "Emitted when an automated or manual run defect record is synthesized or tagged. Payload: { recordId, defectId, runId, taskId?, severity, ownerLayer?, source, synthesized? }."
+      "description": "Emitted when an automated or manual run defect record is synthesized or tagged. Payload: { recordId, defectId, runId, taskId?, severity, ownerLayer?, source, synthesized?, signalTier? }."
+    },
+    {
+      "type": "run.recovered",
+      "description": "Emitted when a live non-trial run completes cleanly after encountering tool failures or guard refusals (contrastive recovery episode). Payload: { runId, taskId?, agentDefId?, failedTools, refusalCodes, steps, costUsd }."
     }
   ]
 }

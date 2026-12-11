@@ -21,7 +21,16 @@ export type NoticeKind =
   | 'approval_expired'
   | 'escalation'
   | 'reconciliation_needed'
-  | 'audit_witness';
+  | 'audit_witness'
+  /** A stop or refusal an operator should know about (a spent budget, a failed plan step, a blocked write), forwarded by rule. */
+  | 'alert';
+
+/**
+ * How soon a person should look: `urgent` pages someone, `normal` waits for the next look at the
+ * queue, `low` is for the record. A notice without one is `normal`.
+ */
+export type NoticeUrgency = 'low' | 'normal' | 'urgent';
+export const NOTICE_URGENCIES: readonly NoticeUrgency[] = Object.freeze(['low', 'normal', 'urgent'] as const);
 
 export interface NoticeInput {
   id?: string;
@@ -32,6 +41,7 @@ export interface NoticeInput {
   summary: string;
   taskId?: string;
   goalId?: string;
+  urgency?: NoticeUrgency;
   metadata?: Readonly<Record<string, unknown>>;
 }
 
@@ -44,6 +54,7 @@ export interface NoticeRecord {
   readonly summary: string;
   readonly taskId?: string;
   readonly goalId?: string;
+  readonly urgency?: NoticeUrgency;
   readonly metadata?: Readonly<Record<string, unknown>>;
   readonly acknowledged: boolean;
   readonly createdAt: string;
@@ -252,6 +263,29 @@ export function buildNotifierContractCases(
           assert.equal(stored[0]?.title, 'Approve payment');
           assert.equal(stored[0]?.acknowledged, true);
           assert.deepEqual(await fixture.notifier.listNotices({ tenantId: 'tenant-a', acknowledged: false }), []);
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: "keeps an alert's urgency, and stores none for a notice that gives none",
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          const urgent = await fixture.notifier.notify({
+            tenantId: 'tenant-a',
+            kind: 'alert',
+            ref: 'evt-1',
+            title: 'Budget spent',
+            summary: 'scopeId=scope-1',
+            urgency: 'urgent',
+          });
+          assert.equal(urgent.urgency, 'urgent');
+          const plain = await fixture.notifier.notify({ tenantId: 'tenant-a', kind: 'escalation', ref: 'esc-1', title: 't', summary: 's' });
+          assert.equal(plain.urgency, undefined);
+          const alerts = await fixture.notifier.listNotices({ tenantId: 'tenant-a', kind: 'alert' });
+          assert.deepEqual(alerts.map((n) => [n.id, n.urgency]), [[urgent.id, 'urgent']]);
         } finally {
           await fixture.cleanup?.();
         }

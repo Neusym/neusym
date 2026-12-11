@@ -1,6 +1,6 @@
 import type { BlobsKitPort } from '@neusym/contract-blobs';
 import type { BudgetPort } from '@neusym/contract-budget';
-import type { AgentDefRecord } from '@neusym/contract-executor';
+import type { AgentDefRecord, HarnessArtifactRef, StepTraceBlobRef } from '@neusym/contract-executor';
 import type { ModelDriver, ModelMessage, ModelPrices } from '@neusym/contract-model';
 import type { ModelRouterPort } from '@neusym/contract-model-router';
 import type { RedactorPort } from '@neusym/contract-redactor';
@@ -41,10 +41,14 @@ export interface RunLoop {
   readonly effectiveMaxSteps: number;
   /** The pinned agent definition's `toolAllowlist`, when it has one. */
   readonly allowedToolSet: ReadonlySet<string> | undefined;
+  readonly traceId: string;
 
   step: number;
   readonly messages: ModelMessage[];
   readonly toolCallSignatures: string[];
+  activeHarnessRefs: HarnessArtifactRef[];
+  readonly stepTraceBlobs: StepTraceBlobRef[];
+  readonly seenDeltaIds: string[];
   appliedSignalKey: string | undefined;
   tokenRequeues: HarnessState['tokenRequeues'];
   completionRetries: number;
@@ -79,11 +83,26 @@ export const addUsage = (
 };
 
 export const snapshot = (loop: RunLoop, finalAnswer?: string): RunCheckpoint => {
-  const { messages, toolCallSignatures, appliedSignalKey, tokenRequeues, completionRetries, pendingTurn } = loop;
+  const {
+    traceId,
+    messages,
+    toolCallSignatures,
+    activeHarnessRefs,
+    stepTraceBlobs,
+    seenDeltaIds,
+    appliedSignalKey,
+    tokenRequeues,
+    completionRetries,
+    pendingTurn,
+  } = loop;
   const state: HarnessState = {
     format: STATE_FORMAT,
+    traceId,
     messages: finalAnswer === undefined ? [...messages] : [...messages, { role: 'assistant', content: finalAnswer }],
     toolCallSignatures: [...toolCallSignatures],
+    ...(activeHarnessRefs.length > 0 ? { activeHarnessRefs: [...activeHarnessRefs] } : {}),
+    ...(stepTraceBlobs.length > 0 ? { stepTraceBlobs: [...stepTraceBlobs] } : {}),
+    ...(seenDeltaIds.length > 0 ? { seenDeltaIds: [...seenDeltaIds] } : {}),
     ...(appliedSignalKey !== undefined ? { appliedSignalKey } : {}),
     ...(tokenRequeues !== undefined ? { tokenRequeues } : {}),
     ...(completionRetries > 0 ? { completionRetries } : {}),

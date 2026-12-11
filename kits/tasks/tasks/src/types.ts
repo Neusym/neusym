@@ -32,3 +32,13 @@ export interface TasksRuntime {
   readonly claims: Map<string, number>;
   readonly inFlight: Map<string, Promise<TaskRecord>>;
 }
+
+/** One `resolveExternalSignal` call, kept under its resolution id so a repeat publishes nothing. */
+export interface ExternalSignalResolution {
+  readonly resolutionId: string;
+  readonly kind: string;
+  readonly ref: string;
+  readonly taskId?: string;
+  readonly resolvedBy?: string;
+  readonly createdAt: string;
+}

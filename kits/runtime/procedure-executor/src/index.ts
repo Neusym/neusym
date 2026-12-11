@@ -1,4 +1,9 @@
-import { ARTIFACTS_CONTRACT, ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import {
+  ARTIFACT_METADATA_PRODUCED_BY_TOOL,
+  ARTIFACTS_CONTRACT,
+  ARTIFACTS_PORT,
+  type ArtifactsPort,
+} from '@neusym/contract-artifacts';
 import {
   EXECUTOR_CONTRACT,
   EXECUTOR_POINTS,
@@ -11,6 +16,7 @@ import {
 } from '@neusym/contract-executor';
 import {
   CODE_OPERATION_OUTCOME_UNKNOWN,
+  CODE_OPERATION_PARAMS_MISMATCH,
   CODE_OPERATION_REJECTED,
   OPERATIONS_CONTRACT,
   OPERATIONS_PORT,
@@ -31,7 +37,10 @@ import {
 import {
   CODE_ACTION_DENIED,
   CODE_APPROVAL_REQUIRED,
+  CODE_OP_KEY_FIELD_MISSING,
   CODE_TOOL_EXECUTION_ERROR,
+  businessOpKey,
+  selectEvidenceFields,
   TOOLS_CONTRACT,
   TOOLS_PORT,
   type ToolsPort,
@@ -48,7 +57,7 @@ import {
   PROCEDURE_EXECUTOR_KIT,
   STATE_FORMAT,
 } from './constants.js';
-import { extractConfirmedOutcome, guardConflictPauseMs, marksInputTainted, parseState } from './helpers.js';
+import { extractConfirmedOutcome, guardConflictPauseMs, marksInputTainted, paramsHashOf, parseState } from './helpers.js';
 import type { ProcedureState } from './types.js';
 
 export {
@@ -122,7 +131,20 @@ export const procedureExecutorKit: KitDefinition = {
 
       const args: Record<string, unknown> = task.procedureInput ? { ...task.procedureInput } : {};
       const callId = `proc:${run.id}`;
-      const opKey = callId;
+      // The operation key. A tool that names its business operation (`opKeyFields`) is keyed on it,
+      // exactly as the gateway keys it (`businessOpKey`), so a plan retry of the same operation (a new
+      // task, a new run) finds the first attempt's journal record instead of doing it again. Any
+      // other call is keyed on this run. A resumed run keeps the key it was checkpointed with, so a
+      // run started before its tool declared `opKeyFields` still finds its own record.
+      const business = parsedState.kind === 'resumed' ? undefined : businessOpKey(toolDesc, args);
+      if (business !== undefined && 'missing' in business) {
+        return tasks.transitionTask(ctx, task.id, 'failed', {
+          haltCode: CODE_OP_KEY_FIELD_MISSING,
+          haltReason: `Tool "${toolName}" is keyed on ${business.missing.map((f) => `"${f}"`).join(', ')}, which the task's procedureInput lacks.`,
+        });
+      }
+      const opKey =
+        parsedState.kind === 'resumed' ? parsedState.state.opKey : business !== undefined ? business.opKey : callId;
       const priorObservations = [...(run.checkpoint.observations ?? [])];
       const isJournaledEffect = toolDesc.effect === 'execute' || toolDesc.effect === 'commit';
 
@@ -171,9 +193,16 @@ export const procedureExecutorKit: KitDefinition = {
       }): Promise<TaskRecord> => {
         const safeData = (secrets ? secrets.redactValue(ctx, outcome.data) : outcome.data) as Record<string, unknown>;
         const isUntrusted = outcome.untrusted;
+        // The declared evidence fields of a trusted result, recorded only when redaction left them as
+        // the tool returned them (as the harness records only fields its context filters kept).
+        const evidenceFields = toolDesc.dataContract?.evidenceFields;
+        const sourceEvidence = isUntrusted ? undefined : selectEvidenceFields(evidenceFields, outcome.data);
+        const evidence = sourceEvidence !== undefined ? selectEvidenceFields(evidenceFields, safeData) : undefined;
         const obs: ToolObservation = {
+          ...(evidence !== undefined && stableJson(evidence) === stableJson(sourceEvidence) ? { evidence } : {}),
           id: callId,
           toolName,
+          effect: toolDesc.effect,
           status: 'ok',
           ...(outcome.fetchedAtMs !== undefined ? { fetchedAtMs: outcome.fetchedAtMs } : {}),
           untrusted: isUntrusted,
@@ -205,6 +234,7 @@ export const procedureExecutorKit: KitDefinition = {
             runId: run.id,
             ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
             evidenceIds: [callId],
+            metadata: { [ARTIFACT_METADATA_PRODUCED_BY_TOOL]: toolName },
             trusted: !isUntrusted,
           });
         }
@@ -236,6 +266,17 @@ export const procedureExecutorKit: KitDefinition = {
         if (!operations || !isJournaledEffect) return { action: 'continue' };
         const op = await operations.getByOpKey(ctx, opKey);
         if (!op) return { action: 'continue' };
+        // A business key is shared across tasks: a record of the same operation made with other
+        // arguments is another call's outcome, never this one's (the gateway refuses that reuse too).
+        if (op.toolName !== toolName || op.paramsHash !== paramsHashOf(toolName, args)) {
+          return {
+            action: 'return',
+            task: await tasks.transitionTask(ctx, task.id, 'failed', {
+              haltCode: CODE_OPERATION_PARAMS_MISMATCH,
+              haltReason: `Operation key "${opKey}" is already recorded for "${op.toolName}" with other arguments.`,
+            }),
+          };
+        }
         if (op.status === 'CONFIRMED') {
           return { action: 'return', task: await finishWithEvidence(extractConfirmedOutcome(op)) };
         }

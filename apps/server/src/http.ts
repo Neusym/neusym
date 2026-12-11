@@ -133,6 +133,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'SELF_APPROVAL_FORBIDDEN':
     case 'STANDING_SEAL_REQUIRED':
     case 'TARGET_STATE_READ_DENIED':
+    case 'SIGNAL_KIND_RESERVED':
     case 'TASK_ACTOR_MISMATCH':
     case 'WORKER_ROLE_NOT_CREATABLE':
       return new HttpError(403, code, msg);
@@ -194,6 +195,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'ROLLBACK_TARGET_INELIGIBLE':
     case 'SCOPE_ID_IN_USE':
     case 'SCOPE_REVOKED':
+    case 'SIGNAL_RESOLUTION_MISMATCH':
     case 'AUDIT_CHAIN_INVALID':
       return new HttpError(409, code, msg);
     case 'CAPTURE_NOT_ALLOWED':
@@ -210,6 +212,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'INVALID_APPROVAL_REQUEST':
     case 'INVALID_EVENT_ROUTE':
     case 'INVALID_MODEL_ROUTE':
+    case 'INVALID_SIGNAL':
     case 'INVALID_PLAN':
     case 'INVALID_PLAN_CYCLE':
     case 'INVALID_PLAN_DEPENDENCY':

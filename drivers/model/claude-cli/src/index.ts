@@ -238,17 +238,23 @@ export function systemPrompt(request: ModelRequest): string {
   const tools = request.tools ?? [];
   const how = [
     '# How to reply in this session',
-    'You have no tools of your own here and cannot call any directly. You reply only through the structured output.',
     ...(tools.length > 0
       ? [
-          '- To use one or more of the actions below, reply {"kind":"tool_calls","toolCalls":[{"toolName":"<name>","args":{...}}]}. The host runs them in order and sends you their results in the next message.',
-          '- When you are done, reply {"kind":"answer","text":"<your reply>"}.',
+          'The host tools listed under "# Available tools" ARE available in this session. Do not try to invoke built-in CLI tools; call any listed host tool by returning the structured JSON envelope below:',
+          '- To call one or more listed tools, reply {"kind":"tool_calls","toolCalls":[{"toolName":"<name>","args":{...}}]}. The host runs them in order and sends you their results in the next message. Never claim a listed tool is unavailable.',
+          request.responseSchema !== undefined
+            ? '- Only after calling any needed tools and when ready to give the final answer, reply {"kind":"answer","text":"<your reply>","structured":<JSON matching the required schema>}.'
+            : '- When you are done, reply {"kind":"answer","text":"<your reply>"}.',
         ]
-      : ['- Reply {"kind":"answer","text":"<your reply>"}.']),
-    ...(request.responseSchema !== undefined ? ['- Put the answer as JSON matching the required schema in "structured".'] : []),
+      : [
+          'There are no tools in this session. Reply only through the structured output:',
+          request.responseSchema !== undefined
+            ? '- Reply {"kind":"answer","text":"<your reply>","structured":<JSON matching the required schema>}.'
+            : '- Reply {"kind":"answer","text":"<your reply>"}.',
+        ]),
   ];
   const actions = tools.map((t) => `## ${t.name}\n${t.description}\nArguments (JSON Schema): ${JSON.stringify(t.inputSchema)}`);
-  return [...own, how.join('\n'), ...(actions.length > 0 ? ['# Actions', ...actions] : [])].join('\n\n');
+  return [...own, how.join('\n'), ...(actions.length > 0 ? ['# Available tools', ...actions] : [])].join('\n\n');
 }
 
 function contentOf(m: ModelMessage): string {

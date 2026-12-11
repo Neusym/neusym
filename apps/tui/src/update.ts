@@ -27,7 +27,7 @@ const same = (model: Model): Update => ({ model, effects: [] });
 const TOAST_MS = 4500;
 const OPEN_STATUSES = ['queued', 'running', 'waiting', 'reconciling'];
 /** Event types that mean something on screen changed and the data should be re-read. */
-const REFRESH_EVENT = /^(task|approval|operation|release|kill_switch|budget|signal|plan|guard|delegation)\b/;
+const REFRESH_EVENT = /^(task|approval|operation|release|kill_switch|budget|signal|plan|guard|delegation|harness)\b/;
 
 export function listLength(m: Model, screen: ScreenId): number {
   switch (screen) {
@@ -42,6 +42,8 @@ export function listLength(m: Model, screen: ScreenId): number {
       return m.envs.length;
     case 'events':
       return m.events.length;
+    case 'refinements':
+      return m.refinements.length;
   }
 }
 
@@ -257,6 +259,7 @@ export const COMMANDS: readonly Command[] = [
   { id: 'new-env', label: 'New environment', keys: 'e' },
   { id: 'kill', label: 'Toggle kill switch', keys: 'k' },
   { id: 'cancel', label: 'Cancel the selected task', keys: 'c' },
+  { id: 'trace', label: 'Inspect selected run trace', keys: 't' },
   { id: 'sweep', label: 'Sweep UNKNOWN operations', keys: 's' },
   { id: 'refresh', label: 'Refresh now', keys: 'r' },
   { id: 'follow', label: 'Follow live events on/off', keys: 'f' },
@@ -308,6 +311,15 @@ function runCommand(m: Model, id: string): Update {
       if (t === undefined) return same(toast({ ...m, modal: undefined }, 'No task selected.', 'error'));
       if (!OPEN_STATUSES.includes(t.status)) return same(toast({ ...m, modal: undefined }, 'That task has already finished.', 'info'));
       return confirm(m, 'Cancel this task?', [t.prompt.slice(0, 200), `status: ${t.status}`], [{ t: 'cancelTask', id: t.id }], true);
+    }
+    case 'trace': {
+      const t = selectedTask(m, m.screen === 'agents' ? 'agents' : 'home');
+      if (t === undefined) return same(toast({ ...m, modal: undefined }, 'No task selected.', 'error'));
+      if (t.activeRunId === undefined) return same(toast({ ...m, modal: undefined }, 'That task has no recorded run yet.', 'info'));
+      return {
+        model: { ...m, modal: { kind: 'trace', runId: t.activeRunId, scroll: 0 } },
+        effects: [{ t: 'loadTrace', runId: t.activeRunId }],
+      };
     }
     case 'sweep':
       return confirm(m, 'Sweep UNKNOWN operations?', ['Probes every UNKNOWN operation and settles those it can verify.'], [{ t: 'sweep' }], false);
@@ -374,7 +386,54 @@ function modalKey(m: Model, modal: Modal, key: Key): Update {
       if (key.name === 'pageup') return same({ ...m, modal: { ...modal, scroll: Math.max(0, modal.scroll - 10) } });
       if (key.name === 'pagedown') return same({ ...m, modal: { ...modal, scroll: modal.scroll + 10 } });
       if (isChar(key, 'c')) return runCommand({ ...m, modal: undefined, screen: m.screen }, 'cancel');
+      if (isChar(key, 't')) {
+        const task = m.tasks.find((x) => x.id === modal.taskId);
+        if (task?.activeRunId === undefined) {
+          return same(toast(m, 'That task has no recorded run yet.', 'info'));
+        }
+        return {
+          model: { ...m, modal: { kind: 'trace', runId: task.activeRunId, scroll: 0 } },
+          effects: [{ t: 'loadTrace', runId: task.activeRunId }],
+        };
+      }
       return same(m);
+    case 'trace':
+      if (key.name === 'escape' || key.name === 'enter' || isChar(key, 'q')) return same({ ...m, modal: undefined });
+      if (key.name === 'up' || key.name === 'wheelup') return same({ ...m, modal: { ...modal, scroll: Math.max(0, modal.scroll - 1) } });
+      if (key.name === 'down' || key.name === 'wheeldown') return same({ ...m, modal: { ...modal, scroll: modal.scroll + 1 } });
+      if (key.name === 'pageup') return same({ ...m, modal: { ...modal, scroll: Math.max(0, modal.scroll - 10) } });
+      if (key.name === 'pagedown') return same({ ...m, modal: { ...modal, scroll: modal.scroll + 10 } });
+      return same(m);
+    case 'refinement': {
+      if (key.name === 'escape' || key.name === 'enter' || isChar(key, 'q')) return same({ ...m, modal: undefined });
+      if (key.name === 'up' || key.name === 'wheelup') return same({ ...m, modal: { ...modal, scroll: Math.max(0, modal.scroll - 1) } });
+      if (key.name === 'down' || key.name === 'wheeldown') return same({ ...m, modal: { ...modal, scroll: modal.scroll + 1 } });
+      if (key.name === 'pageup') return same({ ...m, modal: { ...modal, scroll: Math.max(0, modal.scroll - 10) } });
+      if (key.name === 'pagedown') return same({ ...m, modal: { ...modal, scroll: modal.scroll + 10 } });
+      if (isChar(key, 'b')) {
+        const ref = m.refinements.find((r) => r.id === modal.refinementId);
+        if (ref === undefined) return same({ ...m, modal: undefined });
+        if (ref.status !== 'applied' && ref.status !== 'proposed' && ref.status !== 'queued') {
+          return same(toast(m, `Refinement ${ref.id} is already ${ref.status}.`, 'info'));
+        }
+        const note = ref.noteId !== undefined ? m.promptNotes.find((n) => n.id === ref.noteId) : undefined;
+        const target = `${ref.scope} · ${ref.layer}:${ref.targetKey}`;
+        const artifact = ref.noteId ?? ref.releaseId ?? ref.proposalId ?? ref.afterRef;
+        return confirm(
+          { ...m, modal: undefined },
+          `Roll back refinement ${ref.id}?`,
+          [
+            target,
+            ...(artifact !== undefined ? [`artifact: ${artifact}`] : []),
+            ...(note !== undefined ? [`note: ${note.content.slice(0, 140)}`] : []),
+            ref.triggerEvidence.reason.slice(0, 160),
+          ],
+          [{ t: 'rollbackRefinement', refinement: ref }],
+          true
+        );
+      }
+      return same(m);
+    }
     case 'palette': {
       const items = filterCommands(modal.query);
       if (key.name === 'escape') return same({ ...m, modal: undefined });
@@ -434,6 +493,15 @@ function normalKey(m: Model, key: Key): Update {
       const next = m.envName === e.name ? undefined : e.name;
       return same(toast({ ...m, envName: next }, next === undefined ? 'Prompt runs without an environment.' : `Prompt launches in ${e.name}.`));
     }
+    if (m.screen === 'refinements') {
+      const ref = m.refinements[m.sel.refinements];
+      if (ref === undefined) return same(m);
+      const effects: Effect[] =
+        ref.proposalId !== undefined && m.proposals[ref.proposalId] === undefined
+          ? [{ t: 'loadProposal', proposalId: ref.proposalId }]
+          : [];
+      return { model: { ...m, modal: { kind: 'refinement', refinementId: ref.id, scroll: 0 } }, effects };
+    }
     return same(m);
   }
   if (key.name !== 'text' || key.text === undefined || key.alt === true) return same(m);
@@ -460,6 +528,8 @@ function normalKey(m: Model, key: Key): Update {
       return m.screen === 'events' ? runCommand(m, 'follow') : same(m);
     case 'c':
       return m.screen === 'home' || m.screen === 'agents' ? runCommand(m, 'cancel') : same(m);
+    case 't':
+      return m.screen === 'home' || m.screen === 'agents' ? runCommand(m, 'trace') : same(m);
     case 's':
       return m.screen === 'waiting' || m.screen === 'home' ? runCommand(m, 'sweep') : same(m);
     case '[':
@@ -504,11 +574,35 @@ function normalKey(m: Model, key: Key): Update {
       );
     }
     case 'b': {
-      if (m.screen !== 'releases') return same(m);
-      const r = m.releases[m.sel.releases];
-      if (r === undefined) return same(m);
-      if (r.state !== 'active' && r.state !== 'canary') return same(toast(m, 'Only active or canary releases can be rolled back.', 'info'));
-      return confirm(m, `Roll back ${r.name}?`, [`${r.name}@v${r.version} is ${r.state}.`], [{ t: 'rollback', name: r.name }], true);
+      if (m.screen === 'releases') {
+        const r = m.releases[m.sel.releases];
+        if (r === undefined) return same(m);
+        if (r.state !== 'active' && r.state !== 'canary') return same(toast(m, 'Only active or canary releases can be rolled back.', 'info'));
+        return confirm(m, `Roll back ${r.name}?`, [`${r.name}@v${r.version} is ${r.state}.`], [{ t: 'rollback', name: r.name }], true);
+      }
+      if (m.screen === 'refinements') {
+        const ref = m.refinements[m.sel.refinements];
+        if (ref === undefined) return same(m);
+        if (ref.status !== 'applied' && ref.status !== 'proposed' && ref.status !== 'queued') {
+          return same(toast(m, `Refinement ${ref.id} is already ${ref.status}.`, 'info'));
+        }
+        const note = ref.noteId !== undefined ? m.promptNotes.find((n) => n.id === ref.noteId) : undefined;
+        const target = `${ref.scope} · ${ref.layer}:${ref.targetKey}`;
+        const artifact = ref.noteId ?? ref.releaseId ?? ref.proposalId ?? ref.afterRef;
+        return confirm(
+          m,
+          `Roll back refinement ${ref.id}?`,
+          [
+            target,
+            ...(artifact !== undefined ? [`artifact: ${artifact}`] : []),
+            ...(note !== undefined ? [`note: ${note.content.slice(0, 140)}`] : []),
+            ref.triggerEvidence.reason.slice(0, 160),
+          ],
+          [{ t: 'rollbackRefinement', refinement: ref }],
+          true
+        );
+      }
+      return same(m);
     }
     case 'd': {
       if (m.screen !== 'envs') return same(m);
@@ -564,6 +658,20 @@ export function update(m: Model, msg: Msg): Update {
     case 'tree': {
       if (msg.view === undefined) return same(m);
       return same({ ...m, trees: { ...m.trees, [msg.taskId]: msg.view } });
+    }
+    case 'trace': {
+      if (msg.view === undefined) {
+        return same(
+          m.modal?.kind === 'trace' && m.modal.runId === msg.runId
+            ? toast(m, `No trace recorded for run ${msg.runId}.`, 'info')
+            : m
+        );
+      }
+      return same({ ...m, traces: { ...m.traces, [msg.runId]: msg.view } });
+    }
+    case 'proposal': {
+      if (msg.view === undefined) return same(m);
+      return same({ ...m, proposals: { ...m.proposals, [msg.proposalId]: msg.view } });
     }
     case 'pickAgent':
       return same(toast({ ...m, agentDefId: msg.id }, `Prompt runs ${msg.name}.`, 'ok'));

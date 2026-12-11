@@ -84,6 +84,24 @@ export interface ReviewArtifactDigest {
   readonly sha256: string;
 }
 
+/**
+ * The archives an action's arguments name (`archiveArtifactId`, `archiveArtifactIds`, `artifactIds`),
+ * trimmed, unique and sorted. A review of an action binds the digests of exactly these: the
+ * independent-review gate and the reversibility gate both read a call's archives this way, and a
+ * review requested with the call's `args` takes its archives from them, so the bindings match.
+ */
+export function actionArchiveArtifactIds(args: Readonly<Record<string, unknown>> | undefined): string[] {
+  if (!args) return [];
+  const ids: string[] = [];
+  const add = (item: unknown): void => {
+    if (typeof item === 'string' && item.trim().length > 0) ids.push(item.trim());
+  };
+  add(args.archiveArtifactId);
+  if (Array.isArray(args.archiveArtifactIds)) args.archiveArtifactIds.forEach(add);
+  if (Array.isArray(args.artifactIds)) args.artifactIds.forEach(add);
+  return [...new Set(ids)].sort(compareText);
+}
+
 export function computeReviewBindingHash(input: {
   readonly subjectKind: ReviewSubjectKind;
   readonly subjectId: string;
@@ -121,6 +139,8 @@ export interface ReviewRequestRecord {
   readonly evidenceArtifactIds?: readonly string[];
   readonly argsHash?: string;
   readonly parentTaskId?: string;
+  readonly parentRunId?: string;
+  readonly callId?: string;
   readonly goalId?: string;
   readonly instructions?: string;
   readonly reviewerCount: number;
@@ -146,11 +166,18 @@ export interface ReviewRequestRecord {
 export interface RequestReviewInput {
   readonly subjectKind: ReviewSubjectKind;
   readonly subjectId: string;
+  /**
+   * The artifacts under review. For an `action` review with `args`, the archives those arguments name
+   * (`actionArchiveArtifactIds`) are used when this is omitted; a different set is refused
+   * (`INVALID_REVIEW_REQUEST`), since no call with those arguments could match the review.
+   */
   readonly artifactIds?: readonly string[];
   readonly evidenceArtifactIds?: readonly string[];
   readonly args?: Readonly<Record<string, unknown>>;
   readonly argsHash?: string;
   readonly parentTaskId?: string;
+  readonly parentRunId?: string;
+  readonly callId?: string;
   readonly goalId?: string;
   /** The reviewers' instructions, from the operator requesting the review (they lead the prompt). */
   readonly instructions?: string;

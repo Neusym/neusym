@@ -90,6 +90,9 @@ export interface DomainReversibilityPolicySeed {
   readonly unknownLabelTier?: 'one_click' | 'cleanup' | 'no_undo';
   readonly requireTrustedEvidenceTiers?: readonly ('one_click' | 'cleanup' | 'no_undo')[];
   readonly requiredTraceToolsForCleanup?: readonly string[];
+  readonly evidenceScope?: 'task' | 'archive';
+  readonly evidenceTools?: readonly string[];
+  readonly appliesToTools?: readonly string[];
 }
 
 export interface DomainBudgetScopeSeed {
@@ -713,6 +716,27 @@ export function validateReversibilityPolicySeed(
     }
     requiredTraceToolsForCleanup = (raw.requiredTraceToolsForCleanup as string[]).map((t) => t.trim());
   }
+  if (raw.evidenceScope !== undefined && raw.evidenceScope !== 'task' && raw.evidenceScope !== 'archive') {
+    throw new Error(`${label}: reversibilityPolicy "${name}" evidenceScope must be task or archive.`);
+  }
+  let evidenceTools: readonly string[] | undefined;
+  if (raw.evidenceTools !== undefined) {
+    if (!Array.isArray(raw.evidenceTools) || raw.evidenceTools.some((t) => typeof t !== 'string' || t.trim().length === 0)) {
+      throw new Error(`${label}: reversibilityPolicy "${name}" evidenceTools must be an array of non-empty strings.`);
+    }
+    evidenceTools = (raw.evidenceTools as string[]).map((t) => t.trim());
+  }
+  let appliesToTools: readonly string[] | undefined;
+  if (raw.appliesToTools !== undefined) {
+    if (
+      !Array.isArray(raw.appliesToTools) ||
+      raw.appliesToTools.length === 0 ||
+      raw.appliesToTools.some((t) => typeof t !== 'string' || t.trim().length === 0)
+    ) {
+      throw new Error(`${label}: reversibilityPolicy "${name}" appliesToTools must be a non-empty array of non-empty strings.`);
+    }
+    appliesToTools = (raw.appliesToTools as string[]).map((t) => t.trim());
+  }
   return {
     name,
     ...(raw.active !== undefined ? { active: raw.active as boolean } : {}),
@@ -724,5 +748,8 @@ export function validateReversibilityPolicySeed(
       : {}),
     ...(requireTrustedEvidenceTiers !== undefined ? { requireTrustedEvidenceTiers } : {}),
     ...(requiredTraceToolsForCleanup !== undefined ? { requiredTraceToolsForCleanup } : {}),
+    ...(raw.evidenceScope !== undefined ? { evidenceScope: raw.evidenceScope as 'task' | 'archive' } : {}),
+    ...(evidenceTools !== undefined ? { evidenceTools } : {}),
+    ...(appliesToTools !== undefined ? { appliesToTools } : {}),
   };
 }

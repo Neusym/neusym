@@ -25,7 +25,12 @@ import {
   WORKER_ROLE_RE,
 } from '@neusym/contract-tasks';
 import { WORKSPACE_UI_PORT, type WorkspaceTaskTreeNode, type WorkspaceUiPort } from '@neusym/contract-workspace-ui';
-import type { TaskCreatedResponse, TaskListResponse, TaskResponse } from '@neusym/lib-server-protocol';
+import type {
+  SignalResolvedResponse,
+  TaskCreatedResponse,
+  TaskListResponse,
+  TaskResponse,
+} from '@neusym/lib-server-protocol';
 import { admitOrCreateTask, TaskAdmissionRejectedError } from '@neusym/operator';
 import {
   headerValue,
@@ -259,6 +264,31 @@ export function createTaskRoutes(scope: RouteScope) {
       }
       await kernel.settleEvents();
       sendJson(res, 200, { task } satisfies TaskResponse);
+      return;
+    },
+
+    'signals.resolve': async ({ principal, req, res }) => {
+      const tasks = kernel.getPort<TasksPort>(TASKS_PORT);
+      if (!tasks?.resolveExternalSignal) {
+        throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TASKS_PORT}" does not support resolving external signals.`);
+      }
+      const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+      for (const field of ['kind', 'ref', 'resolutionId'] as const) {
+        if (typeof body[field] !== 'string') throw new HttpError(400, 'INVALID_SIGNAL', `Field "${field}" must be a string.`);
+      }
+      if (body.taskId !== undefined && typeof body.taskId !== 'string') {
+        throw new HttpError(400, 'INVALID_SIGNAL', 'Field "taskId" must be a string when provided.');
+      }
+      const ctx = makeContext(principal, req);
+      const resolved = await tasks.resolveExternalSignal(ctx, {
+        kind: body.kind as string,
+        ref: body.ref as string,
+        resolutionId: body.resolutionId as string,
+        ...(typeof body.taskId === 'string' ? { taskId: body.taskId } : {}),
+      });
+      // The tasks kit's own listener wakes the waiting tasks; settle it before answering.
+      await kernel.settleEvents();
+      sendJson(res, resolved.duplicate ? 200 : 201, resolved satisfies SignalResolvedResponse);
       return;
     },
 

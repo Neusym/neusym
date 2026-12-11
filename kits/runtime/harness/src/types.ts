@@ -1,4 +1,9 @@
-import type { ExecutorStreamEvent, RunManifestRecord } from '@neusym/contract-executor';
+import type {
+  ExecutorStreamEvent,
+  HarnessArtifactRef,
+  RunManifestRecord,
+  StepTraceBlobRef,
+} from '@neusym/contract-executor';
 import type { ModelMessage, ModelPrices } from '@neusym/contract-model';
 import type { ToolInvocationResult } from '@neusym/contract-tools';
 import type { RuntimeHandles } from '@neusym/sdk';
@@ -39,8 +44,13 @@ export interface PendingTurn {
 /** What the harness needs to resume a run: the conversation so far and the steps' tool-call signatures. */
 export interface HarnessState {
   readonly format: typeof STATE_FORMAT;
+  readonly traceId?: string;
   readonly messages: readonly ModelMessage[];
   readonly toolCallSignatures: readonly string[];
+  readonly activeHarnessRefs?: readonly HarnessArtifactRef[];
+  readonly stepTraceBlobs?: readonly StepTraceBlobRef[];
+  /** Incremental context delta IDs already applied to this run (KV-cache-safe append tracking). */
+  readonly seenDeltaIds?: readonly string[];
   readonly appliedSignalKey?: string;
   /** Consecutive `TOKENS_RESERVED` requeues at `step` (cleared once a step's guards pass). */
   readonly tokenRequeues?: { readonly step: number; readonly count: number };
@@ -72,5 +82,8 @@ export interface HarnessRuntime {
   readonly keepRecentTurns: number;
   readonly watchdogIntervalMs: number;
   readonly maxCompletionRetries: number;
+  readonly recordStepBlobs: boolean;
+  readonly enableContextDelta: boolean;
+  readonly allowSessionOverlayRoles: readonly string[];
   readonly streamListeners: Set<(event: ExecutorStreamEvent) => void>;
 }
