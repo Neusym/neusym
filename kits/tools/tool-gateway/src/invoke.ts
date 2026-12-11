@@ -407,6 +407,7 @@ export const invokeTool = async (
               ...(opKey !== undefined ? { opKey } : {}),
               ...(targetStateHash !== undefined ? { targetStateHash } : {}),
               ...(request.tainted !== undefined ? { tainted: request.tainted } : {}),
+              ...(request.modelFree === true ? { modelFree: true } : {}),
             });
           } finally {
             // contract review #15: the credential was leased for this one call. A dynamic one is

@@ -326,6 +326,8 @@ export const procedureExecutorKit: KitDefinition = {
           tainted,
           callId,
           opKey,
+          // A procedure step's tool comes from its template, never from a model.
+          modelFree: true,
         });
       let result = await invokeTool();
       // A guard commit that kept losing compare-and-set races to sibling runs (the action budget of a

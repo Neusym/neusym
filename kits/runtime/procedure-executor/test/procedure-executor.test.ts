@@ -474,6 +474,7 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
       const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
       const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
       let applied = 0;
+      const checkEnvs: { tainted?: boolean; modelFree?: boolean }[] = [];
       tools.registerTool({
         name: 'ext.apply',
         description: 'Writes to an external system',
@@ -489,7 +490,8 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
         description: 'Reads an external system',
         effect: 'read',
         inputSchema: { type: 'object', properties: { target: { type: 'string' } } },
-        async execute(args) {
+        async execute(args, env) {
+          checkEnvs.push({ ...(env.tainted !== undefined ? { tainted: env.tainted } : {}), ...(env.modelFree !== undefined ? { modelFree: env.modelFree } : {}) });
           return { data: { seen: args.target }, untrusted: false };
         },
       });
@@ -547,6 +549,8 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
       assert.equal(readDone.status, 'completed');
       const readRun = (await tasks.getLatestRunForTask(ctx, read.id))!;
       assert.equal(readRun.checkpoint.tainted, true);
+      // The tool learns both: the call came from tainted data, and no model chose it (a procedure step).
+      assert.deepEqual(checkEnvs.at(-1), { tainted: true, modelFree: true });
 
       // Tainted context no model reads here (a retry's failure details) does not touch the
       // procedureInput, so it does not taint the call.
