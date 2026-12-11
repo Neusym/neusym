@@ -238,6 +238,8 @@ export default ledgerConnector;
 
 In `pack.yaml`, point `connectors` at the built module, not the folder; the loader finds `manifest.json` in that file's folder or a parent inside the pack. A published connector is named by package name instead and exports `.` and `./manifest.json`, like `examples/demo-product/connectors/connector-demo`. The key on the left (`ledger`) is only a label; the id comes from the manifest.
 
+A connector that needs to read platform records, such as the content of an artifact a step produced, lists the port in `requires` or `optional`. `create` then gets `runtime.ports`, with a read-only view of each listed port that a kit provides: `runtime.ports['artifacts@1'].getArtifactContent(ctx, id)`. A view has only the methods the port's contract lists as `readMembers`, so a connector cannot write through it. Pass the `ctx` your tool was given; a view refuses any context the kernel did not issue, and one changed to another tenant. Driver ports such as `vault@1` are never handed over: a connector reaches a credential only through its tool's `credentialTarget`.
+
 To change a connector's settings for one environment, use `connectorConfigs` in `workspace.yaml`, keyed by connector id. Plan checks the values: `Invalid config for connector "connector-ledger": connectorConfigs.connector-ledger.maxAgeMs: value 500 is less than minimum 1000.`
 
 ## Connect an MCP Server

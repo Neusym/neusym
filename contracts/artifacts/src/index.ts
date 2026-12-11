@@ -24,6 +24,7 @@ export const ARTIFACTS_CONTRACT: PortContract = {
   port: ARTIFACTS_PORT,
   kind: 'kit',
   capabilities: contractJson.capabilities,
+  readMembers: contractJson.readMembers,
   description: contractJson.description,
 };
 
