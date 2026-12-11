@@ -78,6 +78,13 @@ export interface ReversibilityPolicyRecord {
   readonly name: string;
   readonly tenantId: string;
   readonly active: boolean;
+  /**
+   * The tools this policy governs: exact names, or `prefix.*` for a namespace. Absent: every tool.
+   * A policy that names tools takes no part in classifying or gating any other call (its rules,
+   * defaults, labels, evidence and traces), and none in task completion, so a requirement meant for
+   * one kind of action (applying a change) does not fall on the calls around it.
+   */
+  readonly appliesToTools?: readonly string[];
   readonly defaultTierByEffect?: Readonly<Partial<Record<ActionEffectKind, UndoTier>>>;
   readonly rules: readonly ReversibilityRule[];
   readonly labelTierMap?: Readonly<Record<string, UndoTier>>;
@@ -101,6 +108,7 @@ export interface ReversibilityPolicyRecord {
 export interface UpsertReversibilityPolicyInput {
   readonly name: string;
   readonly active?: boolean;
+  readonly appliesToTools?: readonly string[];
   readonly defaultTierByEffect?: Readonly<Partial<Record<ActionEffectKind, UndoTier>>>;
   readonly rules: readonly ReversibilityRule[];
   readonly labelTierMap?: Readonly<Record<string, UndoTier>>;

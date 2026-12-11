@@ -435,6 +435,7 @@ export async function applyDomainSeeds(
           : {}),
         ...(seed.evidenceScope !== undefined ? { evidenceScope: seed.evidenceScope } : {}),
         ...(seed.evidenceTools !== undefined ? { evidenceTools: seed.evidenceTools } : {}),
+        ...(seed.appliesToTools !== undefined ? { appliesToTools: seed.appliesToTools } : {}),
       });
       reversibilityPoliciesCreated++;
     }

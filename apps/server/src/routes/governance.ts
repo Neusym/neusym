@@ -712,6 +712,7 @@ export function createGovernanceRoutes(scope: RouteScope) {
           : {}),
         ...(typeof body.evidenceScope === 'string' ? { evidenceScope: body.evidenceScope as ReversibilityEvidenceScope } : {}),
         ...(Array.isArray(body.evidenceTools) ? { evidenceTools: body.evidenceTools as readonly string[] } : {}),
+        ...(Array.isArray(body.appliesToTools) ? { appliesToTools: body.appliesToTools as readonly string[] } : {}),
       });
       await kernel.settleEvents();
       sendJson(res, 201, { policy });
