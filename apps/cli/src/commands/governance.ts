@@ -739,6 +739,7 @@ export async function reversibilityCommand(
         : {}),
       ...(typeof raw.evidenceScope === 'string' ? { evidenceScope: raw.evidenceScope as ReversibilityEvidenceScope } : {}),
       ...(Array.isArray(raw.evidenceTools) ? { evidenceTools: raw.evidenceTools as readonly string[] } : {}),
+      ...(Array.isArray(raw.appliesToTools) ? { appliesToTools: raw.appliesToTools as readonly string[] } : {}),
     });
     await session.flushEvents();
     if (args.switches.has('json')) return json(policy);

@@ -28,18 +28,23 @@ import {
   loadNamedEvidence,
   namedEvidenceCovers,
 } from './evaluation.js';
-import { extractArchiveArtifactIds, extractEvidenceArtifactIds, verifiedArchiveIds } from './rules.js';
+import { extractArchiveArtifactIds, extractEvidenceArtifactIds, policyAppliesTo, verifiedArchiveIds } from './rules.js';
 import type { ReversibilityGateRuntime } from './types.js';
 
 export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNullable<KitInstance['guards']> {
   const { handles, enforceOnTaskComplete } = rt;
   return {
     'undo-tier-gate': async ({ ctx, store }, input: ActionAuthorizeInput | TaskCompleteInput) => {
-      const policies = await loadActivePolicies(rt, ctx, store);
+      const loaded = await loadActivePolicies(rt, ctx, store);
+      // A policy that names its tools governs only calls to them, and never a task's completion.
+      const isCall = 'toolName' in input && 'effect' in input;
+      const policies = loaded.filter((p) =>
+        isCall ? policyAppliesTo(p, (input as ActionAuthorizeInput).toolName) : p.appliesToTools === undefined
+      );
       if (policies.length === 0) return { decision: 'abstain' };
 
       // Task completion path
-      if (!('toolName' in input && 'effect' in input)) {
+      if (!isCall) {
         if (!enforceOnTaskComplete) return { decision: 'abstain' };
         const completeInput = input as TaskCompleteInput;
         // Only task-scoped policies: an archive-scoped policy's evidence is about the archives a call

@@ -92,6 +92,7 @@ export interface DomainReversibilityPolicySeed {
   readonly requiredTraceToolsForCleanup?: readonly string[];
   readonly evidenceScope?: 'task' | 'archive';
   readonly evidenceTools?: readonly string[];
+  readonly appliesToTools?: readonly string[];
 }
 
 export interface DomainBudgetScopeSeed {
@@ -725,6 +726,17 @@ export function validateReversibilityPolicySeed(
     }
     evidenceTools = (raw.evidenceTools as string[]).map((t) => t.trim());
   }
+  let appliesToTools: readonly string[] | undefined;
+  if (raw.appliesToTools !== undefined) {
+    if (
+      !Array.isArray(raw.appliesToTools) ||
+      raw.appliesToTools.length === 0 ||
+      raw.appliesToTools.some((t) => typeof t !== 'string' || t.trim().length === 0)
+    ) {
+      throw new Error(`${label}: reversibilityPolicy "${name}" appliesToTools must be a non-empty array of non-empty strings.`);
+    }
+    appliesToTools = (raw.appliesToTools as string[]).map((t) => t.trim());
+  }
   return {
     name,
     ...(raw.active !== undefined ? { active: raw.active as boolean } : {}),
@@ -738,5 +750,6 @@ export function validateReversibilityPolicySeed(
     ...(requiredTraceToolsForCleanup !== undefined ? { requiredTraceToolsForCleanup } : {}),
     ...(raw.evidenceScope !== undefined ? { evidenceScope: raw.evidenceScope as 'task' | 'archive' } : {}),
     ...(evidenceTools !== undefined ? { evidenceTools } : {}),
+    ...(appliesToTools !== undefined ? { appliesToTools } : {}),
   };
 }

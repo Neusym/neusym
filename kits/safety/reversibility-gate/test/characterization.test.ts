@@ -555,6 +555,43 @@ describe('@neusym/kit-reversibility-gate characterization: undo-tier-gate guard'
     }
   });
 
+  it('appliesToTools: a policy governs only the tools it names, and never task completion', async () => {
+    const evidence: StubArtifact[] = [];
+    const scoped = {
+      name: 'apply-only',
+      appliesToTools: ['x.apply', 'deploy.*'],
+      rules: [{ id: 'mig', tier: 'no_undo', mutatedPathPrefixes: ['migrations/'] }],
+      requireTrustedEvidenceTiers: ['one_click'],
+    };
+    const h = await boot({ staticPolicies: [scoped], enforceOnTaskComplete: true }, { [ARTIFACTS_PORT]: artifactsStub(evidence) });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-1' });
+      const call = (toolName: string, args: Record<string, unknown> = {}) =>
+        h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, { toolName, effect: 'execute' as const, args });
+      // Named tools (exact or by namespace) need the evidence; any other tool is not governed at all.
+      assert.equal((await call('x.apply')).code, CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+      assert.equal((await call('deploy.ship')).code, CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+      assert.equal((await call('x.revert')).decision, 'allow');
+      assert.equal((await call('x.revert', { paths: ['migrations/001.sql'] })).decision, 'allow');
+      assert.equal((await call('deployer.ship')).decision, 'allow');
+      // Its rules classify only its tools.
+      const port = h.kernel.requirePort<ReversibilityPort>(REVERSIBILITY_PORT);
+      assert.equal((await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', mutatedPaths: ['migrations/1.sql'] })).effectiveTier, 'no_undo');
+      assert.equal((await port.evaluateAction(ctx, { toolName: 'x.revert', effect: 'execute', mutatedPaths: ['migrations/1.sql'] })).effectiveTier, 'one_click');
+      // A completion is no call to a named tool.
+      const done = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, { taskId: 'task-1', output: 'done', evidenceIds: [], observations: [] });
+      assert.equal(done.decision, 'allow');
+      // Once the evidence is there, the named tool passes.
+      evidence.push({ id: 'ev', sha256: 'e', contentType: 'application/json', sizeBytes: 15, trusted: true, kind: 'evidence', taskId: 'task-1', text: '{"passed":true}' });
+      assert.equal((await call('x.apply')).decision, 'allow');
+    } finally {
+      await h.stop();
+    }
+    for (const bad of [[], [''], ['x.*.y'], ['has space']]) {
+      await assert.rejects(boot({ staticPolicies: [{ ...scoped, appliesToTools: bad }] }), /appliesToTools/, JSON.stringify(bad));
+    }
+  });
+
   it('archive scope: a policy that requires evidence must name the tools whose evidence counts', async () => {
     const h = await boot({});
     try {

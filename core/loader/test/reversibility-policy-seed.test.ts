@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { validateReversibilityPolicySeed } from '../src/domain-seeds.js';
 
 describe('@neusym/loader reversibility policy seeds', () => {
-  it('carries evidenceScope and evidenceTools, and refuses malformed ones', () => {
+  it('carries evidenceScope, evidenceTools and appliesToTools, and refuses malformed ones', () => {
     const seed = validateReversibilityPolicySeed(
       {
         name: 'cross-task',
@@ -11,11 +11,13 @@ describe('@neusym/loader reversibility policy seeds', () => {
         requireTrustedEvidenceTiers: ['one_click', 'cleanup'],
         evidenceScope: 'archive',
         evidenceTools: [' check.verify '],
+        appliesToTools: ['x.apply'],
       },
       'pack'
     );
     assert.equal(seed.evidenceScope, 'archive');
     assert.deepEqual(seed.evidenceTools, ['check.verify']);
+    assert.deepEqual(seed.appliesToTools, ['x.apply']);
 
     const plain = validateReversibilityPolicySeed({ name: 'plain', rules: [] }, 'pack');
     assert.equal(plain.evidenceScope, undefined);
@@ -28,6 +30,10 @@ describe('@neusym/loader reversibility policy seeds', () => {
     assert.throws(
       () => validateReversibilityPolicySeed({ name: 'bad', rules: [], evidenceTools: ['ok', ''] }, 'pack'),
       /evidenceTools must be an array of non-empty strings/
+    );
+    assert.throws(
+      () => validateReversibilityPolicySeed({ name: 'bad', rules: [], appliesToTools: [] }, 'pack'),
+      /appliesToTools must be a non-empty array/
     );
   });
 });

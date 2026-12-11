@@ -5,7 +5,7 @@ import {
   type UpsertReversibilityPolicyInput,
 } from '@neusym/contract-reversibility';
 import { compareText, readOwnDottedPath, type ActionEffectKind } from '@neusym/sdk';
-import { MAX_NAMED_EVIDENCE, POLICY_NAME_RE } from './constants.js';
+import { MAX_NAMED_EVIDENCE, POLICY_NAME_RE, TOOL_PATTERN_RE } from './constants.js';
 
 export function validatePolicyInput(input: UpsertReversibilityPolicyInput): UpsertReversibilityPolicyInput {
   const name = typeof input.name === 'string' ? input.name.trim() : '';
@@ -54,6 +54,17 @@ export function validatePolicyInput(input: UpsertReversibilityPolicyInput): Upse
       }
     }
   }
+  if (input.appliesToTools !== undefined) {
+    if (
+      !Array.isArray(input.appliesToTools) ||
+      input.appliesToTools.length === 0 ||
+      input.appliesToTools.some((t) => typeof t !== 'string' || !TOOL_PATTERN_RE.test(t.trim()))
+    ) {
+      throw new Error(
+        `Reversibility policy "${name}" appliesToTools must be a non-empty array of tool names or "prefix.*" patterns.`
+      );
+    }
+  }
   if (input.evidenceScope !== undefined && !REVERSIBILITY_EVIDENCE_SCOPES.includes(input.evidenceScope)) {
     throw new Error(`Reversibility policy "${name}" has invalid evidenceScope "${String(input.evidenceScope)}".`);
   }
@@ -78,7 +89,14 @@ export function validatePolicyInput(input: UpsertReversibilityPolicyInput): Upse
     name,
     rules,
     ...(input.evidenceTools !== undefined ? { evidenceTools: [...new Set(input.evidenceTools.map((t) => t.trim()))] } : {}),
+    ...(input.appliesToTools !== undefined ? { appliesToTools: [...new Set(input.appliesToTools.map((t) => t.trim()))] } : {}),
   };
+}
+
+/** Whether `policy` governs calls to `toolName` (`appliesToTools`: exact names or `prefix.*`). */
+export function policyAppliesTo(policy: { readonly appliesToTools?: readonly string[] }, toolName: string): boolean {
+  if (policy.appliesToTools === undefined) return true;
+  return policy.appliesToTools.some((p) => (p.endsWith('.*') ? toolName.startsWith(p.slice(0, -1)) : p === toolName));
 }
 
 export function ruleMatches(
