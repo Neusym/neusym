@@ -318,6 +318,7 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
                 proc.kill();
               },
               done: proc.done,
+              ...(proc.cwd !== undefined ? { cwd: proc.cwd } : {}),
             };
           },
         };
@@ -418,6 +419,31 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         });
         assert.equal(okRes.status, 'ok');
         assert.ok(okRes.output?.includes('perm=allow_once'), okRes.output ?? '');
+
+        // The session opened on the absolute folder the runner reports (agents refuse anything else),
+        // and absolute paths are judged against it: inside is allowed, a sibling or a climb out is not.
+        const sessionCwd = /cwd=(\S+)/.exec(okRes.output ?? '')?.[1] ?? '';
+        assert.ok(sessionCwd.startsWith('/') && sessionCwd.includes(ses.sessionId), okRes.output ?? '');
+        for (const [path, decision] of [
+          ['{cwd}/src/app.js', 'perm=allow_once'],
+          ['{cwd}', 'perm=allow_once'],
+          ['{cwd}-other/src/app.js', 'perm=reject_once'],
+          ['{cwd}/../outside.txt', 'perm=reject_once'],
+          ['/etc/passwd', 'perm=reject_once'],
+        ] as const) {
+          const res = await driver.run({
+            tenantId: 't1',
+            adapter: 'ws',
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+            prompt: 'absolute',
+            instructions,
+            instructionsSha256: sha256Hex(instructions),
+            timeoutMs: 10_000,
+            env: { MOCK_ACP_PERM_PATH: path, MOCK_ACP_PERM_KIND: 'edit' },
+          });
+          assert.ok(res.output?.includes(decision), `${path}: ${res.output ?? ''}`);
+        }
 
         // Write rejected under read-only
         const roDeny = await driver.run({

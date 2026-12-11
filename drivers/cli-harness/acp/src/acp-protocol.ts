@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import type { CliHarnessEvent } from '@neusym/contract-cli-harness';
 import { assertSafeRelativePath } from '@neusym/contract-runner';
 
@@ -45,8 +46,18 @@ function collectCandidatePaths(params: Record<string, unknown>): string[] {
   return found;
 }
 
-function isWorkspaceSafePath(rawPath: string): boolean {
-  const trimmed = rawPath.trim();
+function isWorkspaceSafePath(rawPath: string, workspaceRoot: string | undefined): boolean {
+  let trimmed = rawPath.trim();
+  // Agents name files by absolute path (Claude Code always does): one inside the session folder is
+  // judged by its path below that folder, and one anywhere else escapes it.
+  if (trimmed.startsWith('/')) {
+    const root = workspaceRoot === undefined ? undefined : posix.normalize(workspaceRoot).replace(/\/+$/, '');
+    if (root === undefined || root.length === 0 || !root.startsWith('/')) return false;
+    const normalized = posix.normalize(trimmed);
+    if (normalized === root || normalized === `${root}/`) return true;
+    if (!normalized.startsWith(`${root}/`)) return false;
+    trimmed = normalized.slice(root.length + 1);
+  }
   if (trimmed === '.' || trimmed === './') return true;
   const normalized = trimmed.startsWith('./') ? trimmed.slice(2) : trimmed;
   try {
@@ -65,10 +76,13 @@ export interface PermissionEvaluationOutcome {
 
 /**
  * Evaluates an incoming ACP `session/request_permission` without blocking for human stdin.
+ * `workspaceRoot` is the session folder's absolute path as the agent sees it (the `cwd` the
+ * session was opened with); without it every absolute path is refused.
  */
 export function evaluateAcpPermission(
   policy: AcpPermissionPolicy,
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  workspaceRoot?: string
 ): PermissionEvaluationOutcome {
   const options: AcpPermissionOption[] = Array.isArray(params.options)
     ? (params.options as unknown[])
@@ -110,7 +124,7 @@ export function evaluateAcpPermission(
 
   const paths = collectCandidatePaths(params);
   for (const p of paths) {
-    if (!isWorkspaceSafePath(p)) {
+    if (!isWorkspaceSafePath(p, workspaceRoot)) {
       return rejectResponse(`Permission denied: path "${p}" escapes workspace boundary.`);
     }
   }
