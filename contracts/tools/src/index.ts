@@ -454,6 +454,8 @@ export interface ToolInvokeEnv {
    * between runs. Absent when the caller did not say.
    */
   readonly tainted?: boolean;
+  /** True when the caller said no model chose this call (the request's `modelFree`). */
+  readonly modelFree?: boolean;
 }
 
 export interface ToolProbeInput {
@@ -581,6 +583,14 @@ export interface ToolInvocationRequest {
   tainted?: boolean;
   /** The model's tool call id, carried onto the `action.completed` event to link outcome and call. */
   callId?: string;
+  /**
+   * The caller says no model chose this call: a procedure step (`procedure-executor`) made it from its
+   * template. The tool reads it as `ToolInvokeEnv.modelFree`; a tool that lets trusted code do more
+   * than an agent (blackboard's system contracts) checks it. Absent means a model may have chosen the
+   * call. An executor sets it only on requests it builds itself, never from a model's tool call; the
+   * call's arguments may still come from tainted data (`tainted`).
+   */
+  modelFree?: boolean;
 }
 
 export type ToolInvocationStatus =

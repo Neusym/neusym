@@ -168,8 +168,10 @@ export async function registerBlackboardTools(rt: BlackboardRuntime, blackboardP
           schemaOrSignature: args.schemaOrSignature as Readonly<Record<string, unknown>>,
           ...(typeof args.freeze === 'boolean' ? { freeze: args.freeze } : {}),
           ...(typeof args.allowRevision === 'boolean' ? { allowRevision: args.allowRevision } : {}),
-          // `system` only where the workspace says no model calls tools (`contractToolAuthor`).
-          authorKind: rt.contractToolAuthor,
+          // `system` only when the workspace asks for it (`contractToolAuthor`) and the caller says no
+          // model chose the call (a procedure step). A model's call (a harness agent's, a CLI run
+          // tool's, one through a bridge) records an agent contract even there.
+          authorKind: rt.contractToolAuthor === 'system' && env.modelFree === true ? 'system' : 'agent',
           ...(env.tainted === true ? { tainted: true } : {}),
         });
         return {

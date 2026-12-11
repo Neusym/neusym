@@ -519,7 +519,8 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
   });
 
   it('records the contract tool author the workspace sets (contractToolAuthor) and the caller taint on each version', async () => {
-    const publish = (contractKey: string, tainted: boolean, extra: Record<string, unknown> = {}) => ({
+    const publish = (contractKey: string, tainted: boolean, extra: Record<string, unknown> = {}, modelFree = false) => ({
+      ...(modelFree ? { modelFree: true } : {}),
       toolName: 'blackboard.contract_publish',
       args: {
         resourceScope: 'scope:auth',
@@ -554,8 +555,10 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
       await agentWs.stop();
     }
 
-    // A procedure-only workspace records the system as author: no agent can revise the contract,
-    // and a version published from tainted context stays tainted.
+    // With contractToolAuthor "system", a procedure step's call (modelFree) records the system as
+    // author: no agent can revise the contract, and a version published from tainted context stays
+    // tainted. A call a model may have chosen (a harness agent's, a CLI run tool's) still records
+    // an agent contract.
     const procedureWs = await bootKitInIsolation(blackboardKit, {
       level: 'draft',
       driverDefinitions: drivers(),
@@ -566,13 +569,17 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
       const blackboard = procedureWs.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
       const tools = procedureWs.kernel.requirePort<ToolsPort>(TOOLS_PORT);
       const runCtx = procedureWs.kernel.createContext({ tenantId: 't1', actorId: 'plan-check', runId: 'run-proc' });
-      assert.equal((await tools.invoke(runCtx, publish('clean', false))).status, 'ok');
-      assert.equal((await tools.invoke(runCtx, publish('from-plan', true))).status, 'ok');
+      assert.equal((await tools.invoke(runCtx, publish('clean', false, {}, true))).status, 'ok');
+      assert.equal((await tools.invoke(runCtx, publish('from-plan', true, {}, true))).status, 'ok');
+      assert.equal((await tools.invoke(runCtx, publish('by-model', true))).status, 'ok');
       const byKey = new Map((await blackboard.listContracts(runCtx, { resourceScope: 'scope:auth' })).map((c) => [c.contractKey, c]));
       assert.equal(byKey.get('clean')!.authorKind, 'system');
       assert.equal(byKey.get('clean')!.tainted, undefined);
       assert.equal(byKey.get('from-plan')!.authorKind, 'system');
       assert.equal(byKey.get('from-plan')!.tainted, true);
+      assert.equal(byKey.get('by-model')!.authorKind, 'agent');
+      const builder = procedureWs.kernel.createContext({ tenantId: 't1', actorId: 'builder', runId: 'run-builder' });
+      assert.equal((await tools.invoke(builder, publish('by-model', true, { allowRevision: true }))).status, 'ok');
       await assert.rejects(
         () =>
           blackboard.publishContract(runCtx, {
