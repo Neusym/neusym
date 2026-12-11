@@ -3,10 +3,12 @@
   "version": "0.1.0",
   "port": "cli-harness@1",
   "profile": "by-need",
-  "network": false,
+  "network": true,
   "capabilities": [
     "streaming",
-    "multi-adapter"
+    "multi-adapter",
+    "run-tools",
+    "steering"
   ],
   "requires": [
     "runner@1"
@@ -88,6 +90,36 @@
               "type": "object",
               "additionalProperties": true,
               "description": "Agent-specific _meta for session/new, set by the operator; the driver's own keys (instructions, model, runId, taskId, traceId) win. For Claude Code's adapter, {\"claudeCode\": {\"options\": {\"settingSources\": []}}} keeps the operator's own Claude Code settings, hooks and plugins out of the session."
+            },
+            "runToolsServer": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Where a run's platform tools are served to the agent: an MCP server over HTTP on a loopback port of this host, for that run only, behind a random bearer token. advertiseHost is the host name the agent uses to reach it (default listenHost); an agent inside a container needs a name that leads back to this host.",
+              "properties": {
+                "listenHost": {
+                  "type": "string",
+                  "minLength": 1,
+                  "default": "127.0.0.1"
+                },
+                "advertiseHost": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "serverName": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,32}$",
+                  "default": "neusym"
+                }
+              }
+            },
+            "modelSelection": {
+              "type": "string",
+              "enum": [
+                "config-option",
+                "meta"
+              ],
+              "default": "config-option",
+              "description": "How a run's model reaches the agent: \"config-option\" (default) sets the session's model config option (ACP session/set_config_option, how Claude Code's adapter chooses a model) and fails the run with CLI_MODEL_NOT_SELECTABLE when the agent offers none or refuses the id; \"meta\" only passes it as model in session/new _meta."
             },
             "sessionMode": {
               "type": "string",

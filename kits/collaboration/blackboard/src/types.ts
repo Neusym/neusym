@@ -35,6 +35,7 @@ export interface BlackboardKitConfig {
   maxLeaseTtlMs?: number;
   defaultLeaseTtlMs?: number;
   maxCasRetries?: number;
+  contractToolAuthor?: 'agent' | 'system';
 }
 
 export interface BlackboardRuntime {
@@ -42,5 +43,7 @@ export interface BlackboardRuntime {
   readonly maxLeaseTtlMs: number;
   readonly defaultLeaseTtlMs: number;
   readonly maxCasRetries: number;
+  /** Who a contract published through `blackboard.contract_publish` is recorded as. */
+  readonly contractToolAuthor: 'agent' | 'system';
   readonly tasks: TasksPort;
 }

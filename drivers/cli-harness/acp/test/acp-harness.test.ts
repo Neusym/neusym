@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   buildCliHarnessContractCases,
+  CODE_CLI_MODEL_NOT_SELECTABLE,
+  CODE_CLI_RUN_TOOLS_UNSUPPORTED,
   type CliHarnessEvent,
 } from '@neusym/contract-cli-harness';
 import type { RunnerDriver } from '@neusym/contract-runner';
@@ -243,6 +245,188 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         );
         assert.notEqual(refused.status, 'ok');
         assert.ok(!(refused.output ?? '').includes('perm='), 'the prompt was never sent');
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('offers steering into the running turn only when the agent supports it, and stops it when the turn ends', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-steer-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({ testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), allowedMountRoots: [tmpRoot] });
+      try {
+        const driver = createAcpCliHarness({ runner, adapters: { agent: { command: process.execPath, args: [MOCK_AGENT_PATH] } } });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-steer', claimEpoch: 1, baseDir });
+        const instructions = 'Steer.';
+        const run = (env: Record<string, string>, onSteerReady: (steer: (text: string) => Promise<boolean>) => void) =>
+          driver.run({
+            tenantId: 't1',
+            adapter: 'agent',
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+            prompt: 'steer',
+            instructions,
+            instructionsSha256: sha256Hex(instructions),
+            timeoutMs: 10_000,
+            env,
+            onSteerReady,
+          });
+
+        let steer: ((text: string) => Promise<boolean>) | undefined;
+        let injected: boolean | undefined;
+        const res = await run({ MOCK_ACP_STEERING: '1', MOCK_ACP_DELAY_MS: '400' }, (fn) => {
+          steer = fn;
+          void fn('peer note: orders allows 50 rps').then((ok) => (injected = ok));
+        });
+        assert.equal(res.status, 'ok', res.output ?? '');
+        assert.equal(injected, true);
+        assert.ok(res.output?.includes('steered=["peer note: orders allows 50 rps"]'), res.output ?? '');
+        // After the turn, nothing more goes in (and no new turn is started).
+        assert.equal(await steer!('too late'), false);
+
+        // An agent that does not say it takes steering is never offered it.
+        let offered = false;
+        const plain = await run({}, () => {
+          offered = true;
+        });
+        assert.equal(plain.status, 'ok');
+        assert.equal(offered, false);
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("serves the run's platform tools to the agent as an MCP server for that run only, behind its token", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-tools-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({ testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), allowedMountRoots: [tmpRoot] });
+      try {
+        const driver = createAcpCliHarness({
+          runner,
+          adapters: {
+            // read-only would refuse an "other" tool kind: the run's own tools are the gateway's call.
+            agent: { command: process.execPath, args: [MOCK_AGENT_PATH], permissionPolicy: 'read-only' },
+          },
+        });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-tools', claimEpoch: 1, baseDir });
+        const instructions = 'Tools.';
+        const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+        const runTools = {
+          tools: [
+            { name: 'blackboard.note_put', description: 'Put a note.', inputSchema: { type: 'object' } },
+            { name: 'working_state.read', description: 'Read the ledger.', inputSchema: { type: 'object' } },
+          ],
+          async call(name: string, args: Record<string, unknown>) {
+            calls.push({ name, args });
+            return { isError: false, content: { ok: true, echoed: args } };
+          },
+        };
+        const run = (env: Record<string, string>, withTools = true) =>
+          driver.run({
+            tenantId: 't1',
+            adapter: 'agent',
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+            prompt: 'tools',
+            instructions,
+            instructionsSha256: sha256Hex(instructions),
+            timeoutMs: 10_000,
+            env,
+            ...(withTools ? { runTools } : {}),
+          });
+
+        const res = await run({ MOCK_ACP_CALL_RUN_TOOL: 'blackboard_note_put {"key":"k1","data":{"n":1}}' });
+        assert.equal(res.status, 'ok', res.output ?? '');
+        const report = JSON.parse(/runTools=(\{.*\})$/.exec(res.output ?? '')![1]!) as Record<string, unknown>;
+        assert.equal(report.server, 'neusym');
+        assert.equal(report.unauth, 401, 'a request without the run token is refused');
+        assert.equal(report.origin, 403, 'a request from a web page is refused');
+        assert.equal(report.protocol, '2025-06-18');
+        // Dotted names are not valid MCP tool names: the agent sees them with underscores.
+        assert.deepEqual(report.tools, ['blackboard_note_put', 'working_state_read']);
+        assert.equal(report.perm, 'allow_once');
+        assert.deepEqual(report.call, {
+          content: [{ type: 'text', text: JSON.stringify({ ok: true, echoed: { key: 'k1', data: { n: 1 } } }) }],
+          isError: false,
+        });
+        assert.equal(report.unknownError, -32602);
+        // The call reached the run's own function under its neusym name.
+        assert.deepEqual(calls, [{ name: 'blackboard.note_put', args: { key: 'k1', data: { n: 1 } } }]);
+
+        // Without run tools the agent gets no MCP server; an agent that takes no HTTP MCP servers
+        // fails a run that has tools, rather than running without them.
+        assert.ok(!(await run({ MOCK_ACP_CALL_RUN_TOOL: 'x {}' }, false)).output?.includes('runTools='));
+        const unsupported = await run({ MOCK_ACP_NO_MCP_HTTP: '1' });
+        assert.equal(unsupported.status, 'failed');
+        assert.equal(unsupported.errorCode, CODE_CLI_RUN_TOOLS_UNSUPPORTED);
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("selects the run's model through the session's model config option, and fails a run whose model cannot be selected", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-model-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({ testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), allowedMountRoots: [tmpRoot] });
+      try {
+        const driver = createAcpCliHarness({
+          runner,
+          adapters: {
+            agent: { command: process.execPath, args: [MOCK_AGENT_PATH] },
+            metaOnly: { command: process.execPath, args: [MOCK_AGENT_PATH], modelSelection: 'meta' },
+          },
+        });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-model', claimEpoch: 1, baseDir });
+        const instructions = 'Models.';
+        const run = (adapter: string, model: string | undefined, env: Record<string, string> = {}) =>
+          driver.run({
+            tenantId: 't1',
+            adapter,
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+            prompt: 'model',
+            instructions,
+            instructionsSha256: sha256Hex(instructions),
+            ...(model !== undefined ? { model } : {}),
+            timeoutMs: 10_000,
+            env,
+          });
+
+        // No model asked: the agent keeps its own.
+        assert.ok((await run('agent', undefined)).output?.includes('model=mock-small'));
+        // A listed model is selected before the prompt is sent.
+        const large = await run('agent', 'mock-large');
+        assert.equal(large.status, 'ok', large.output ?? '');
+        assert.ok(large.output?.includes('model=mock-large'), large.output ?? '');
+        // An id the agent refuses fails the run before any prompt, rather than running on its own model.
+        const refused = await run('agent', 'mock-huge');
+        assert.equal(refused.status, 'failed');
+        assert.equal(refused.errorCode, CODE_CLI_MODEL_NOT_SELECTABLE);
+        assert.ok(!(refused.output ?? '').includes('perm='), 'the prompt was never sent');
+        // An agent with no model option cannot honour the model: the run fails too...
+        const noOption = await run('agent', 'mock-large', { MOCK_ACP_NO_CONFIG_OPTIONS: '1' });
+        assert.equal(noOption.errorCode, CODE_CLI_MODEL_NOT_SELECTABLE);
+        // ...unless the operator chose to pass the model in session/new _meta only.
+        const meta = await run('metaOnly', 'mock-large', { MOCK_ACP_NO_CONFIG_OPTIONS: '1' });
+        assert.equal(meta.status, 'ok', meta.output ?? '');
         await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
       } finally {
         await runner.close?.();

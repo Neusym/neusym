@@ -4,6 +4,8 @@ import {
   CODE_CLI_HARNESS_FAILED,
   CODE_CLI_HARNESS_TIMEOUT,
   CODE_CLI_INSTRUCTIONS_HASH_MISMATCH,
+  CODE_CLI_MODEL_NOT_SELECTABLE,
+  CODE_CLI_RUN_TOOLS_UNSUPPORTED,
   type CliHarnessAdapterDescriptor,
   type CliHarnessDriver,
   type CliHarnessEvent,
@@ -28,6 +30,7 @@ import {
   type AcpProtocolVersionPref,
 } from './acp-protocol.js';
 import { JsonRpcRemoteError, JsonRpcStdioClient } from './json-rpc-stdio.js';
+import { startRunToolsServer, type RunToolsServer } from './run-tools-server.js';
 
 export const ACP_CLI_HARNESS_MANIFEST: DriverManifest = driverJson as DriverManifest;
 
@@ -56,6 +59,26 @@ export interface AcpAdapterConfig {
    * settings, hooks and plugins out of the session.
    */
   readonly sessionMeta?: Readonly<Record<string, unknown>>;
+  /**
+   * How a run's `model` reaches the agent. `config-option` (default): through the session's `model`
+   * config option (`session/set_config_option`), which is how Claude Code's adapter chooses one; an
+   * agent without that option, or one that refuses the id, fails the run with
+   * `CLI_MODEL_NOT_SELECTABLE`. `meta`: only as `model` in `session/new` `_meta`, for an agent that
+   * reads it there.
+   */
+  readonly modelSelection?: 'config-option' | 'meta';
+  /**
+   * Where a run's platform tools (`runTools`) are served to the agent: an MCP server over HTTP on a
+   * loopback port of this host, for that run only, behind a random bearer token. `advertiseHost` is
+   * the host name the agent uses to reach it (default `listenHost`, 127.0.0.1): an agent inside a
+   * container needs a name that leads back to this host. `serverName` is the MCP server name the agent
+   * sees (default `neusym`; Claude Code names the tools `mcp__<serverName>__<tool>`).
+   */
+  readonly runToolsServer?: {
+    readonly listenHost?: string;
+    readonly advertiseHost?: string;
+    readonly serverName?: string;
+  };
 }
 
 export interface AcpCliHarnessOptions {
@@ -195,6 +218,9 @@ export class AcpCliHarness implements CliHarnessDriver {
     let activeAcpSessionId: string | undefined;
     let aborted = false;
     let timedOut = false;
+    // The run's platform tools, served to the agent while it runs (closed in `finally`).
+    let runToolsServer: RunToolsServer | undefined;
+    const runToolsServerName = (cfg.runToolsServer?.serverName ?? 'neusym').replace(/[^A-Za-z0-9_-]/g, '_');
 
     const mergedEnv: Record<string, string> = {
       ...(cfg.staticEnv ?? {}),
@@ -228,7 +254,7 @@ export class AcpCliHarness implements CliHarnessDriver {
       },
       onRequest: async (method, params) => {
         if (method === 'session/request_permission') {
-          const evalRes = evaluateAcpPermission(permissionPolicy, params, proc?.cwd);
+          const evalRes = evaluateAcpPermission(permissionPolicy, params, proc?.cwd, runToolsServer !== undefined ? `mcp__${runToolsServerName}__` : undefined);
           await emitEvent({
             kind: 'message',
             seq: nextSeq(),
@@ -368,17 +394,62 @@ export class AcpCliHarness implements CliHarnessDriver {
         ...(request.taskId !== undefined ? { taskId: request.taskId } : {}),
         ...(request.traceId !== undefined ? { traceId: request.traceId } : {}),
       };
+      if (request.runTools !== undefined && request.runTools.tools.length > 0) {
+        // The run's platform tools reach the agent as an MCP server over HTTP, which the agent must
+        // say it takes; otherwise the run fails rather than running without the tools it was given.
+        const caps = (initRes as { agentCapabilities?: { mcpCapabilities?: { http?: unknown } } }).agentCapabilities;
+        if (caps?.mcpCapabilities?.http !== true) {
+          throw Object.assign(
+            new Error('ACP agent does not take MCP servers over HTTP (agentCapabilities.mcpCapabilities.http), so the run tools cannot reach it.'),
+            { code: CODE_CLI_RUN_TOOLS_UNSUPPORTED }
+          );
+        }
+        runToolsServer = await startRunToolsServer({
+          runTools: request.runTools,
+          serverName: runToolsServerName,
+          ...(cfg.runToolsServer?.listenHost !== undefined ? { listenHost: cfg.runToolsServer.listenHost } : {}),
+          ...(cfg.runToolsServer?.advertiseHost !== undefined ? { advertiseHost: cfg.runToolsServer.advertiseHost } : {}),
+        });
+      }
       // ACP names the session's folder as an absolute path (agents refuse anything else): the one
       // the runner reports for the process. A runner that cannot know it leaves the old '.'.
       const sessionRes = (await rpcClient.sendRequest(
         'session/new',
-        { cwd: proc.cwd ?? '.', mcpServers: [], _meta: meta },
+        { cwd: proc.cwd ?? '.', mcpServers: runToolsServer !== undefined ? [runToolsServer.mcpServer] : [], _meta: meta },
         startupTimeoutMs
       )) as Record<string, unknown>;
       activeAcpSessionId = typeof sessionRes?.sessionId === 'string' ? sessionRes.sessionId : 'acp-session-1';
       if (cfg.sessionMode !== undefined) {
         // Refused or unknown: the request throws and the run fails, never runs in the agent's own mode.
         await rpcClient.sendRequest('session/set_mode', { sessionId: activeAcpSessionId, modeId: cfg.sessionMode }, startupTimeoutMs);
+      }
+      if (request.model !== undefined && cfg.modelSelection !== 'meta') {
+        // ACP chooses a model through the session's `model` config option (Claude Code's adapter
+        // never reads `_meta.model`). An agent without one, or one that refuses the id, fails the
+        // run: a role never runs on a model other than its own.
+        const modelOptionId = modelConfigOptionId(sessionRes?.configOptions);
+        if (modelOptionId === undefined) {
+          throw Object.assign(
+            new Error(
+              `ACP agent offers no model config option, so model "${request.model}" cannot be selected (set the adapter's modelSelection to "meta" to only pass it in session/new _meta).`
+            ),
+            { code: CODE_CLI_MODEL_NOT_SELECTABLE }
+          );
+        }
+        let setRes: Record<string, unknown> | undefined;
+        try {
+          setRes = (await rpcClient.sendRequest(
+            'session/set_config_option',
+            { sessionId: activeAcpSessionId, configId: modelOptionId, value: request.model },
+            startupTimeoutMs
+          )) as Record<string, unknown> | undefined;
+        } catch (err) {
+          if (!(err instanceof JsonRpcRemoteError)) throw err;
+          throw Object.assign(new Error(`ACP agent refused model "${request.model}": ${err.message}`), {
+            code: CODE_CLI_MODEL_NOT_SELECTABLE,
+          });
+        }
+        effectiveModel = configOptionValue(setRes?.configOptions, modelOptionId) ?? request.model;
       }
       const instructionsAccepted =
         negotiatedVersion >= 2 &&
@@ -390,15 +461,46 @@ export class AcpCliHarness implements CliHarnessDriver {
           ? request.prompt
           : `[INSTRUCTIONS]\n${request.instructions}\n[/INSTRUCTIONS]\n\n${request.prompt}`;
 
-      // 3. session/prompt
-      const promptRes = (await rpcClient.sendRequest(
+      // 3. session/prompt. While the turn runs, text can be sent into it when the agent says it
+      //    takes steering (Claude Code's adapter: `_meta.steering.supported` in `initialize`).
+      const promptPending = rpcClient.sendRequest(
         'session/prompt',
         {
           sessionId: activeAcpSessionId,
           prompt: [{ type: 'text', text: effectivePrompt }],
         },
         Math.max(100, request.timeoutMs)
-      )) as Record<string, unknown> | undefined;
+      );
+      let turnRunning = true;
+      const steeringSupported =
+        (initRes as { _meta?: { steering?: { supported?: unknown } } })._meta?.steering?.supported === true;
+      if (request.onSteerReady !== undefined && steeringSupported) {
+        const steerSessionId = activeAcpSessionId;
+        request.onSteerReady(async (text) => {
+          if (!turnRunning || cancelRequested || text.trim().length === 0) return false;
+          try {
+            // `promptRequired`: never start a new turn when the running one has just ended.
+            const res = (await rpcClient.sendRequest(
+              STEERING_METHOD,
+              {
+                sessionId: steerSessionId,
+                prompt: [{ type: 'text', text }],
+                _meta: { steering: { idleBehavior: 'promptRequired' } },
+              },
+              startupTimeoutMs
+            )) as { outcome?: unknown } | undefined;
+            return res?.outcome === 'injected';
+          } catch {
+            return false;
+          }
+        });
+      }
+      let promptRes: Record<string, unknown> | undefined;
+      try {
+        promptRes = (await promptPending) as Record<string, unknown> | undefined;
+      } finally {
+        turnRunning = false;
+      }
 
       await rpcClient.drainNotifications();
 
@@ -511,13 +613,16 @@ export class AcpCliHarness implements CliHarnessDriver {
         streamStatus: streamStatusOf(raw.truncated, execRes.stdoutTruncated),
         exitCode: execRes.exitCode ?? 1,
         output: outputChunks.length > 0 ? outputChunks.join('') : msg,
-        errorCode: CODE_CLI_HARNESS_FAILED,
+        errorCode: RUN_REFUSAL_CODES.has(String((err as { code?: unknown }).code))
+          ? String((err as { code?: unknown }).code)
+          : CODE_CLI_HARNESS_FAILED,
         ...(raw.text.length > 0 ? { rawStreamLog: raw.text } : {}),
         eventCount,
       };
     } finally {
       clearTimeout(runTimer);
       request.signal?.removeEventListener('abort', onAbort);
+      await runToolsServer?.close().catch(() => undefined);
       rpcClient.close('ACP run finished');
     }
   }
@@ -544,3 +649,24 @@ export const acpCliHarnessDriver: DriverDefinition<CliHarnessDriver> = {
 };
 
 export default acpCliHarnessDriver;
+
+/** The id of the session config option that selects the model (category `model`, or id `model`). */
+function modelConfigOptionId(raw: unknown): string | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const options = raw.filter((o): o is Record<string, unknown> => o !== null && typeof o === 'object' && typeof (o as { id?: unknown }).id === 'string');
+  const found = options.find((o) => o.category === 'model') ?? options.find((o) => o.id === 'model');
+  return found?.id as string | undefined;
+}
+
+/** The current value of config option `id` in a `configOptions` list, when it is a string. */
+function configOptionValue(raw: unknown, id: string): string | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const found = raw.find((o) => o !== null && typeof o === 'object' && (o as { id?: unknown }).id === id) as { currentValue?: unknown } | undefined;
+  return typeof found?.currentValue === 'string' ? found.currentValue : undefined;
+}
+
+/** Refusals a failed run reports by their own code rather than `CLI_HARNESS_FAILED`. */
+const RUN_REFUSAL_CODES: ReadonlySet<string> = new Set([CODE_CLI_MODEL_NOT_SELECTABLE, CODE_CLI_RUN_TOOLS_UNSUPPORTED]);
+
+/** Claude Code's adapter's extension method for sending text into a running turn. */
+const STEERING_METHOD = '_session/steering';

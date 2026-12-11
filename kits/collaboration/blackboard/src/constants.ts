@@ -3,6 +3,11 @@ export const LEASES_COLLECTION = 'blackboard_leases';
 export const CONTRACTS_COLLECTION = 'blackboard_contracts';
 export const NOTES_COLLECTION = 'blackboard_notes';
 export const WAIT_EDGES_COLLECTION = 'blackboard_wait_edges';
+/**
+ * Source of a live-sync item for a contract the system froze from clean context: one of
+ * `TRUSTED_CONTEXT_SOURCES`, so the context filters keep it trusted (every other item is untrusted).
+ */
+export const TRUSTED_CONTRACT_SOURCE = 'policy';
 export const WAIT_EDGE_TTL_MS = 60_000;
 /** Page size for reading one run's own lease or wait-edge rows. */
 export const RUN_ROWS_PAGE = 256;

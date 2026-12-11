@@ -70,6 +70,15 @@
     },
     {
       "path": "../../../kits/tasks/tasks"
+    },
+    {
+      "path": "../../../contracts/tools"
+    },
+    {
+      "path": "../../../kits/tools/tool-gateway"
+    },
+    {
+      "path": "../../../kits/safety/injection-guard"
     }
   ],
   "include": [

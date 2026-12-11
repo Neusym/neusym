@@ -150,6 +150,13 @@ export interface StepForEachSpec {
   readonly maxItems?: number;
   /** Variable key injected into each expanded shard's `procedureInput` (default `'item'`). */
   readonly itemVar?: string;
+  /**
+   * When true the element reaches each shard only as its untrusted `plan.step_context` item, never
+   * in `procedureInput`. The planner tools set it on every `forEach` a model writes while
+   * `allowModelProcedureInput` is off: otherwise a model would choose executor inputs (a path
+   * lease, a session source) through `itemVar`.
+   */
+  readonly contextOnly?: boolean;
 }
 
 /** The element a `forEach` shard handles (see `PlanStep.forEachItem`). */
@@ -158,6 +165,8 @@ export interface StepForEachItem {
   readonly path: string;
   readonly itemVar: string;
   readonly index: number;
+  /** The element itself, kept here only for a `contextOnly` fan-out (otherwise it is `procedureInput[itemVar]`). */
+  readonly value?: unknown;
 }
 
 /**

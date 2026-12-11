@@ -24,7 +24,8 @@
     "@neusym/contract-redactor": "^0.1.0",
     "@neusym/contract-tasks": "^0.1.0",
     "@neusym/lib-kit-helpers": "^0.1.0",
-    "@neusym/lib-workspace-merge": "^0.1.0"
+    "@neusym/lib-workspace-merge": "^0.1.0",
+    "@neusym/contract-tools": "^0.1.0"
   },
   "devDependencies": {
     "@neusym/testkit": "^0.1.0",
@@ -36,7 +37,9 @@
     "@neusym/kit-artifacts": "^0.1.0",
     "@neusym/kit-blackboard": "^0.1.0",
     "@neusym/kit-budget": "^0.1.0",
-    "@neusym/kit-tasks": "^0.1.0"
+    "@neusym/kit-tasks": "^0.1.0",
+    "@neusym/kit-tool-gateway": "^0.1.0",
+    "@neusym/kit-injection-guard": "^0.1.0"
   },
   "license": "Apache-2.0",
   "repository": {

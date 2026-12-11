@@ -19,6 +19,14 @@ export const CODE_CLI_ADAPTER_NOT_FOUND = 'CLI_ADAPTER_NOT_FOUND' as const;
 export const CODE_CLI_SESSION_SOURCE_MISSING = 'CLI_SESSION_SOURCE_MISSING' as const;
 export const CODE_CLI_HARNESS_TIMEOUT = 'CLI_HARNESS_TIMEOUT' as const;
 export const CODE_CLI_HARNESS_FAILED = 'CLI_HARNESS_FAILED' as const;
+/** The agent cannot take the run's platform tools (`runTools`): its driver or the agent offers no way to. */
+export const CODE_CLI_RUN_TOOLS_UNSUPPORTED = 'CLI_RUN_TOOLS_UNSUPPORTED' as const;
+/** The driver capability of sending text into a running agent turn (`CliHarnessRunRequest.onSteerReady`). */
+export const CLI_HARNESS_CAPABILITY_STEERING = 'steering' as const;
+/** The driver capability of offering a run's platform tools (`CliHarnessRunRequest.runTools`) to its agent. */
+export const CLI_HARNESS_CAPABILITY_RUN_TOOLS = 'run-tools' as const;
+/** The agent could not be set to the run's `model` (it offers no way to choose one, or refused the id). */
+export const CODE_CLI_MODEL_NOT_SELECTABLE = 'CLI_MODEL_NOT_SELECTABLE' as const;
 
 export type CliHarnessEvent =
   | {
@@ -50,6 +58,31 @@ export type CliHarnessEvent =
       readonly costUsd?: number;
     };
 
+/** A platform tool a run offers its agent: its neusym name, description and input schema. */
+export interface CliRunToolSpec {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+}
+
+/** What a run tool call returns to the agent. */
+export interface CliRunToolResult {
+  /** True when the call was refused or failed; `content` says why. */
+  readonly isError: boolean;
+  /** A JSON value the agent reads as data, never as instructions. */
+  readonly content: unknown;
+}
+
+/**
+ * Platform tools a run offers its agent while it runs (a driver with the `run-tools` capability
+ * serves them, for example as an MCP server). The executor binds `call` to the run: a call acts with
+ * the run's identity and goes through its tool gateway; nothing the agent sends can change who calls.
+ */
+export interface CliRunTools {
+  readonly tools: readonly CliRunToolSpec[];
+  call(name: string, args: Record<string, unknown>): Promise<CliRunToolResult>;
+}
+
 export interface CliHarnessRunRequest {
   /** Filled by the kernel; the session must belong to this tenant. */
   readonly tenantId?: string;
@@ -72,6 +105,17 @@ export interface CliHarnessRunRequest {
   readonly maxOutputBytes?: number;
   readonly signal?: AbortSignal;
   readonly onEvent?: (ev: CliHarnessEvent) => Promise<void> | void;
+  /**
+   * Platform tools to offer the agent for this run only (needs the `run-tools` capability). A driver
+   * that cannot hand them to the agent fails the run with `CLI_RUN_TOOLS_UNSUPPORTED`.
+   */
+  readonly runTools?: CliRunTools;
+  /**
+   * Called once the agent's turn is running, when the agent can take text into it (needs the
+   * `steering` capability; an agent that cannot is never offered it). `steer` sends text into the
+   * running turn and resolves `true` when the agent took it; after the turn it resolves `false`.
+   */
+  readonly onSteerReady?: (steer: (text: string) => Promise<boolean>) => void;
 }
 
 export interface CliHarnessRunResult {

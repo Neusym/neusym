@@ -91,6 +91,7 @@ export function toPublicContract(doc: BlackboardContractRecord | StoredContractD
     sha256: doc.sha256,
     authorKind: doc.authorKind,
     ...(doc.authorActorId !== undefined ? { authorActorId: doc.authorActorId } : {}),
+    ...(doc.tainted === true ? { tainted: true } : {}),
     ...(doc.invalidationReason !== undefined ? { invalidationReason: doc.invalidationReason } : {}),
     updatedAtMs: doc.updatedAtMs,
   };

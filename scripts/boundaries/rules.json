@@ -112,7 +112,9 @@
         "node:crypto",
         "node:sqlite",
         "node:child_process",
-        "node:os"
+        "node:os",
+        "node:http",
+        "node:net"
       ],
       "allowNetwork": "from-manifest",
       "allowNonDeterminism": true,

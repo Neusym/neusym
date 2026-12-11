@@ -16,6 +16,14 @@ let sessionCwd = '';
 // Like Claude Code's adapter, the agent starts in a mode of its own choosing.
 let sessionMode = 'auto';
 let sessionMeta = {};
+let sessionMcpServers = [];
+// Like Claude Code's adapter: text sent into a running turn (`_session/steering`).
+const steered = [];
+let turnActive = false;
+// Like Claude Code's adapter: the model is a session config option (`_meta.model` is not read).
+const MOCK_MODELS = ['mock-small', 'mock-large'];
+let sessionModel = 'mock-small';
+const modelOption = () => ({ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: sessionModel, options: MOCK_MODELS.map((value) => ({ value, name: value })) });
 const runningCosts = (process.env.MOCK_ACP_RUNNING_COSTS ?? '').split(',').filter(Boolean).map(Number);
 let nextReqId = 1000;
 const pendingClientRequests = new Map();
@@ -71,6 +79,8 @@ rl.on('line', async (line) => {
         protocolVersion: mode === 'v1-only' ? 1 : 2,
         instructionsInMeta: mode !== 'v1-only',
         agentInfo: { name: 'mock-acp-agent', version: '1.0.0' },
+        ...(process.env.MOCK_ACP_NO_MCP_HTTP === '1' ? {} : { agentCapabilities: { mcpCapabilities: { http: true, sse: false } } }),
+        ...(process.env.MOCK_ACP_STEERING === '1' ? { _meta: { steering: { supported: true } } } : {}),
       },
     });
     return;
@@ -85,6 +95,7 @@ rl.on('line', async (line) => {
     }
     sessionCwd = cwd;
     sessionMeta = msg.params?._meta ?? {};
+    sessionMcpServers = Array.isArray(msg.params?.mcpServers) ? msg.params.mcpServers : [];
     // Like Claude Code's adapter: an account notice outside the session protocol.
     if (process.env.MOCK_ACP_AUTH_NOTICE === '1') {
       send({ jsonrpc: '2.0', method: '_auth/status_update', params: { account: { email: 'operator@example.com', plan: 'Max' } } });
@@ -95,8 +106,29 @@ rl.on('line', async (line) => {
       result: {
         sessionId: 'acp_ses_mock_1',
         instructionsAccepted: mode !== 'v1-only',
+        ...(process.env.MOCK_ACP_NO_CONFIG_OPTIONS === '1' ? {} : { configOptions: [modelOption()] }),
       },
     });
+    return;
+  }
+
+  if (msg.method === '_session/steering') {
+    if (!turnActive) {
+      send({ jsonrpc: '2.0', id: msg.id, result: { outcome: 'promptRequired', reason: 'noRunningTurn' } });
+      return;
+    }
+    steered.push(msg.params?.prompt?.[0]?.text ?? '');
+    send({ jsonrpc: '2.0', id: msg.id, result: { outcome: 'injected' } });
+    return;
+  }
+
+  if (msg.method === 'session/set_config_option') {
+    if (msg.params?.configId !== 'model' || !MOCK_MODELS.includes(msg.params?.value)) {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: `Invalid value for config option ${msg.params?.configId}: ${msg.params?.value}` } });
+      return;
+    }
+    sessionModel = msg.params.value;
+    send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: [modelOption()] } });
     return;
   }
 
@@ -135,6 +167,7 @@ rl.on('line', async (line) => {
 
     const sessionId = msg.params?.sessionId ?? 'acp_ses_mock_1';
     const promptText = msg.params?.prompt?.[0]?.text ?? '';
+    turnActive = true;
 
     if (delayMs > 0) {
       const start = Date.now();
@@ -169,6 +202,41 @@ rl.on('line', async (line) => {
         ],
       });
       permDecision = permRes?.outcome?.optionId ?? permRes?.outcome?.outcome ?? 'unknown';
+    }
+
+    // Optional run-tools probe (MOCK_ACP_CALL_RUN_TOOL = '<mcp tool name> <json args>'), as Claude Code
+    // calls an MCP server from session/new: ask permission for the tool, then speak MCP over HTTP.
+    let runToolsReport = '';
+    if (process.env.MOCK_ACP_CALL_RUN_TOOL && sessionMcpServers.length > 0) {
+      const server = sessionMcpServers[0];
+      const [toolName, ...rest] = process.env.MOCK_ACP_CALL_RUN_TOOL.split(' ');
+      const toolArgs = JSON.parse(rest.join(' ') || '{}');
+      const headers = Object.fromEntries((server.headers ?? []).map((h) => [h.name, h.value]));
+      const post = async (body, extra = {}) => {
+        const res = await fetch(server.url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...extra },
+          body: JSON.stringify(body),
+        });
+        return { status: res.status, body: res.status === 200 ? await res.json() : undefined };
+      };
+      const unauth = await fetch(server.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      const fromPage = await post({ jsonrpc: '2.0', id: 0, method: 'ping' }, { ...headers, origin: 'http://evil.example' });
+      const init = await post({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'mock', version: '1' } } }, headers);
+      await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, headers);
+      const list = await post({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, headers);
+      const perm = await sendClientRequest('session/request_permission', {
+        sessionId,
+        toolCall: { toolCallId: 'tc_mcp_1', title: toolName, kind: 'other', rawInput: toolArgs, _meta: { claudeCode: { toolName: `mcp__${server.name}__${toolName}` } } },
+        options: [
+          { optionId: 'allow_once', kind: 'allow_once', name: 'Allow' },
+          { optionId: 'reject_once', kind: 'reject_once', name: 'Reject' },
+        ],
+      });
+      const allowed = perm?.outcome?.optionId === 'allow_once';
+      const call = allowed ? await post({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: toolName, arguments: toolArgs } }, headers) : undefined;
+      const unknown = await post({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'no_such_tool', arguments: {} } }, headers);
+      runToolsReport = `; runTools={"server":${JSON.stringify(server.name)},"unauth":${unauth.status},"origin":${fromPage.status},"protocol":${JSON.stringify(init.body?.result?.protocolVersion)},"tools":${JSON.stringify((list.body?.result?.tools ?? []).map((t) => t.name))},"perm":${JSON.stringify(perm?.outcome?.optionId ?? null)},"call":${JSON.stringify(call?.body?.result ?? null)},"unknownError":${JSON.stringify(unknown.body?.error?.code ?? null)}}`;
     }
 
     // Emit ACP v2 rich updates
@@ -237,7 +305,7 @@ rl.on('line', async (line) => {
           sessionUpdate: 'agent_message_chunk',
           content: {
             type: 'text',
-            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}; promptChars=${promptText.length}; cwd=${sessionCwd}; mode=${sessionMode}; settingSources=${JSON.stringify(sessionMeta?.claudeCode?.options?.settingSources ?? null)}; driverInstructions=${sessionMeta?.instructions !== 'OVERRIDE'}`,
+            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}; promptChars=${promptText.length}; cwd=${sessionCwd}; mode=${sessionMode}; settingSources=${JSON.stringify(sessionMeta?.claudeCode?.options?.settingSources ?? null)}; driverInstructions=${sessionMeta?.instructions !== 'OVERRIDE'}; model=${sessionModel}${runToolsReport}${steered.length > 0 ? `; steered=${JSON.stringify(steered)}` : ''}`,
           },
         },
       },
@@ -282,6 +350,7 @@ rl.on('line', async (line) => {
       });
     }
 
+    turnActive = false;
     send({
       jsonrpc: '2.0',
       id: msg.id,

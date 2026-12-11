@@ -1,4 +1,4 @@
-import { CODE_CLI_ADAPTER_NOT_FOUND, CODE_CLI_INSTRUCTIONS_HASH_MISMATCH } from '@neusym/contract-cli-harness';
+import { CODE_CLI_ADAPTER_NOT_FOUND, CODE_CLI_INSTRUCTIONS_HASH_MISMATCH, CODE_CLI_MODEL_NOT_SELECTABLE } from '@neusym/contract-cli-harness';
 import {
   CODE_RELAY_SOCKET_NOT_ALLOWED,
   CODE_RUNNER_IMAGE_NOT_ALLOWED,
@@ -66,4 +66,12 @@ export const DETERMINISTIC_SESSION_CODES: ReadonlySet<string> = new Set([
   CODE_UNKNOWN_RUNNER_WORKSPACE,
   CODE_CLI_ADAPTER_NOT_FOUND,
   CODE_CLI_INSTRUCTIONS_HASH_MISMATCH,
+  CODE_CLI_MODEL_NOT_SELECTABLE,
 ]);
+
+/** A run tool call named a tool this run does not offer. */
+export const CODE_RUN_TOOL_NOT_OFFERED = 'RUN_TOOL_NOT_OFFERED';
+/** A run tool call would wait on a signal, which a CLI session cannot do. */
+export const CODE_RUN_TOOL_WAIT_UNSUPPORTED = 'RUN_TOOL_WAIT_UNSUPPORTED';
+/** A run tool call arrived while the run was being stopped. */
+export const CODE_RUN_TOOLS_RUN_STOPPING = 'RUN_TOOLS_RUN_STOPPING';

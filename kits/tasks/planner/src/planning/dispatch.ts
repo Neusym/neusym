@@ -2,6 +2,7 @@ import { BLACKBOARD_PORT, type BlackboardPort } from '@neusym/contract-blackboar
 import { CONSTRAINTS_PORT, mergeRequiredChecks, type ConstraintsPort } from '@neusym/contract-constraints';
 import type { GoalRecord } from '@neusym/contract-goals';
 import {
+  CODE_PLAN_SPLIT_RULE_VIOLATION,
   CODE_STEP_REFERENCE_UNRESOLVED,
   PLAN_BUDGET_BLOCKED,
   PLAN_CONTRACT_CONTEXT_KIND,
@@ -20,6 +21,7 @@ import {
 import { hasBudgetCapacity, mutatePlan } from '../store.js';
 import type { ClaimedTaskSpec, PlannerRuntime } from '../types.js';
 import {
+  checkSplitRules,
   evaluateConditionalSkips,
   forEachItemContextItem,
   resolveStepContextItems,
@@ -140,9 +142,16 @@ export const spawnCheckOrStepTask = async (
       try {
         const resolvedInput =
           spec.procedureInput !== undefined
-            ? await resolveStepOutputRefs(rt, ctx, claimed, spec.stepId, spec.procedureInput)
+            ? await resolveStepOutputRefs(rt, ctx, claimed, spec.stepId, spec.procedureInput, spec.forEachItem)
             : undefined;
         const procedureInput = resolvedInput?.input;
+        // A shard's lease can come from its element, which createPlan never saw: hold it to the
+        // split rules now (a refusal fails this shard's step, like any create refusal).
+        if (spec.forEachItem !== undefined && procedureInput !== undefined) {
+          await checkSplitRules(rt, ctx, [
+            { id: spec.stepId, title: spec.stepId, prompt: spec.prompt, status: 'pending', procedureInput, ...(spec.workerRole !== undefined ? { workerRole: spec.workerRole } : {}) },
+          ]);
+        }
         const stepContextItems: ContextItem[] = [];
         if (resolvedInput !== undefined && resolvedInput.taintedFromSteps.length > 0) {
           stepContextItems.push(stepInputTaintItem(ctx, spec.stepId, resolvedInput.taintedFromSteps));
@@ -172,7 +181,8 @@ export const spawnCheckOrStepTask = async (
                   sha256: ctr.sha256,
                 }),
                 source: `blackboard:contract:${ctr.contractKey}`,
-                tainted: ctr.authorKind !== 'system',
+                // Published from tainted context, its text may be untrusted whoever its author.
+                tainted: ctr.authorKind !== 'system' || ctr.tainted === true,
               });
             }
           }
@@ -223,7 +233,9 @@ export const spawnCheckOrStepTask = async (
         // with the refusal code instead, and give back the other claims; the plan pauses once
         // nothing of it is running.
         const refused =
-          isTaskCreateRefusal(err) || (err as { code?: unknown }).code === CODE_STEP_REFERENCE_UNRESOLVED
+          isTaskCreateRefusal(err) ||
+          (err as { code?: unknown }).code === CODE_STEP_REFERENCE_UNRESOLVED ||
+          (err as { code?: unknown }).code === CODE_PLAN_SPLIT_RULE_VIOLATION
             ? spec.taskId
             : undefined;
         const uncreatedIds = new Set(claimedSpecs.slice(i).map((s) => s.taskId));

@@ -88,6 +88,18 @@ A finite plan can run a build → verify → retry loop by itself:
   (`itemVar` defaults to `item`). The element is an upstream task's output, so a shard's task gets it as an untrusted
   `plan.step_context` item (`plan-item:<stepId>`), never inside its prompt. Steps that depended on it wait for every shard. A missing or non-array value fails the
   step with `STEP_REFERENCE_UNRESOLVED`; an empty array completes it.
+  The element in `procedureInput` is copied whole: a `$fromStep` inside it is data, never a reference, and the shard's
+  task carries the input-taint marker of the step it came from when that step's run was tainted, as a `structuredField`
+  reference does. `itemVar: "lease"` gives each shard the path lease its element names (`{ resourceScope, paths, ... }`);
+  since `createPlan` never saw those paths, a shard whose lease breaks a `split_rule` fails its step with
+  `PLAN_SPLIT_RULE_VIOLATION` when dispatched. With `forEach.contextOnly: true` the element reaches the shard only as the
+  context item. The `planner.create_plan` / `planner.revise_plan` tools set it on every fan-out a model writes while
+  `allowModelProcedureInput` is off, since `itemVar` would otherwise let the model choose executor inputs (a lease, a
+  session source).
+- **Fan-in.** Once a `forEach` step is expanded, a `$fromStep` naming it (in `procedureInput` or `contextFromSteps`) gathers
+  its shards in element order: a `procedureInput` reference resolves to a list with one value per shard (for example
+  every shard's session archive id, for `sandbox.integrate_archives`), and a `contextFromSteps` entry adds one item per
+  shard. A fan-out over an empty array resolves to an empty list (and adds no context item).
 - **Budget and kill switch.** When the goal's budget scope is spent or the tenant kill switch is on and nothing of the
   plan is running, the plan pauses with `PLAN_BUDGET_BLOCKED` and publishes `plan.budget_exhausted` (with that
   `haltCode`) rather than waiting unseen. Turning the kill switch off resumes such plans whose budget allows;
