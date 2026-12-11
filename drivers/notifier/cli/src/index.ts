@@ -50,12 +50,13 @@ export function createCliNotifierDriver(options: CliNotifierOptions = {}): Notif
         summary: input.summary,
         ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
         ...(input.goalId !== undefined ? { goalId: input.goalId } : {}),
+        ...(input.urgency !== undefined ? { urgency: input.urgency } : {}),
         ...(input.metadata !== undefined ? { metadata: { ...input.metadata } } : {}),
         acknowledged: false,
         createdAt: nowIso(),
       };
       inboxOf(input.tenantId).set(id, record);
-      options.writeLine?.(`[${record.kind}] (${record.tenantId}) ${record.ref}: ${record.title} — ${record.summary}`);
+      options.writeLine?.(`[${record.kind}${record.urgency !== undefined ? `/${record.urgency}` : ''}] (${record.tenantId}) ${record.ref}: ${record.title} — ${record.summary}`);
       return record;
     },
 
