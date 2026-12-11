@@ -1,5 +1,5 @@
 import { INPUT_TAINT_CONTEXT_KINDS } from '@neusym/contract-executor';
-import type { OperationRecord } from '@neusym/contract-operations';
+import { operationParamsHash, type OperationRecord } from '@neusym/contract-operations';
 import type { RunCheckpoint } from '@neusym/contract-tasks';
 import { stableFraction, type ContextItem } from '@neusym/sdk';
 import { ACTION_OUTPUT_ENVELOPE_KEYS, STATE_FORMAT } from './constants.js';
@@ -92,3 +92,15 @@ export function extractConfirmedOutcome(op: OperationRecord): {
   return { data: { ...raw }, untrusted: true };
 }
 
+
+/**
+ * The journal's parameter hash of a call (`operationParamsHash`), or `undefined` when its arguments
+ * are not plain JSON, which no journal record can have been made from.
+ */
+export function paramsHashOf(toolName: string, args: Readonly<Record<string, unknown>>): string | undefined {
+  try {
+    return operationParamsHash(toolName, args);
+  } catch {
+    return undefined;
+  }
+}

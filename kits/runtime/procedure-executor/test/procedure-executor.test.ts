@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { ARTIFACT_METADATA_PRODUCED_BY_TOOL, ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
 import {
   buildExecutorContractCases,
@@ -12,7 +12,7 @@ import {
 } from '@neusym/contract-executor';
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
-import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
+import { operationParamsHash, OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
 import {
   TASKS_PORT,
   type CompleteTaskPayload,
@@ -22,7 +22,7 @@ import {
   type TaskRecord,
   type TasksPort,
 } from '@neusym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { businessOpKey, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import memoryBlobsDriver from '@neusym/driver-blobs-memory';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import cliNotifierDriver from '@neusym/driver-notifier-cli';
@@ -716,7 +716,8 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
         tenantId,
         toolName: 'ext.legacy',
         effect: 'execute',
-        paramsHash: 'h',
+        // The record of this very call (the executor refuses one made with other arguments).
+        paramsHash: operationParamsHash('ext.legacy', {}),
         status: 'CONFIRMED',
         result: { data: { verdict: 'pass' }, untrusted: false },
         reconciledBy: 'person-1',
@@ -963,6 +964,83 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
       const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
       const art = await h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT).getLatestByKey(ctx, `procedure/${run.id}`);
       assert.equal(art?.trusted, true);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('keys a tool with opKeyFields on its business fields: a second task of the same operation replays it, other arguments or a missing field never run', async () => {
+    const h = await createBaseplateHarness({
+      level: 'execute',
+      driverDefinitions: makeNoModelDrivers(),
+      kits: makeFullCommitKits('execute'),
+      grants: { systemStore: ['tenancy'] },
+      kitConfigs: {
+        'procedure-executor': { defaultTool: 'ext.publish' },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const grants = h.kernel.requirePort<GrantsPort>(GRANTS_PORT);
+      const operations = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+      let invocations = 0;
+      tools.registerTool({
+        name: 'ext.publish',
+        description: 'External write keyed on the record it publishes',
+        effect: 'execute',
+        opKeyFields: ['recordId'],
+        dataContract: { evidenceFields: ['recordId', 'status'] },
+        inputSchema: { type: 'object', properties: { recordId: { type: 'string' }, note: { type: 'string' } } },
+        async execute(args) {
+          invocations++;
+          return { data: { recordId: args.recordId, status: 'published', receipt: `rcpt-${invocations}` }, untrusted: false };
+        },
+      });
+      await grants.issueGrant(ctx, { actorId: 'u1', tools: ['ext.publish'], effects: ['execute'] });
+
+      // First task runs the tool, under the business key the gateway would derive.
+      const first = await tasks.runTask(ctx, (await tasks.createTask(ctx, { prompt: 'Publish', procedureInput: { recordId: 'r1', note: 'x' } })).id);
+      assert.equal(first.status, 'completed');
+      assert.equal(invocations, 1);
+      const key = businessOpKey(tools.getTool('ext.publish')!, { recordId: 'r1' });
+      assert.ok(key !== undefined && 'opKey' in key);
+      assert.equal((await operations.getByOpKey(ctx, key.opKey))?.status, 'CONFIRMED');
+
+      // Its evidence names the tool, and its observation carries the declared evidence fields.
+      const firstRun = (await tasks.getLatestRunForTask(ctx, first.id))!;
+      const evidence = await artifacts.getLatestByKey(ctx, `procedure/${firstRun.id}`);
+      assert.equal(evidence?.trusted, true);
+      assert.equal(evidence?.metadata?.[ARTIFACT_METADATA_PRODUCED_BY_TOOL], 'ext.publish');
+      const obs = firstRun.checkpoint.observations?.find((o) => o.toolName === 'ext.publish');
+      assert.equal(obs?.effect, 'execute');
+      assert.deepEqual(obs?.evidence, { recordId: 'r1', status: 'published' });
+
+      // A second task of the same operation (a plan retry) gets the journaled result; the tool does not run.
+      const second = await tasks.runTask(ctx, (await tasks.createTask(ctx, { prompt: 'Publish again', procedureInput: { recordId: 'r1', note: 'x' } })).id);
+      assert.equal(second.status, 'completed');
+      assert.deepEqual(second.structuredOutput, first.structuredOutput);
+      assert.equal(invocations, 1);
+
+      // The same business key with other arguments is another call: never replayed as this one, never run.
+      const other = await tasks.runTask(ctx, (await tasks.createTask(ctx, { prompt: 'Publish other', procedureInput: { recordId: 'r1', note: 'y' } })).id);
+      assert.equal(other.status, 'failed');
+      assert.equal(other.haltCode, 'OPERATION_PARAMS_MISMATCH');
+      assert.equal(invocations, 1);
+
+      // A task without the key field fails before anything runs.
+      const unkeyed = await tasks.runTask(ctx, (await tasks.createTask(ctx, { prompt: 'Publish unkeyed', procedureInput: { note: 'z' } })).id);
+      assert.equal(unkeyed.status, 'failed');
+      assert.equal(unkeyed.haltCode, 'OP_KEY_FIELD_MISSING');
+      assert.equal(invocations, 1);
+
+      // A different record is a different operation.
+      const next = await tasks.runTask(ctx, (await tasks.createTask(ctx, { prompt: 'Publish r2', procedureInput: { recordId: 'r2' } })).id);
+      assert.equal(next.status, 'completed');
+      assert.equal(invocations, 2);
     } finally {
       await h.stop();
     }
