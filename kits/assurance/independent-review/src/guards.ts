@@ -1,5 +1,6 @@
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
+  actionArchiveArtifactIds,
   CODE_INDEPENDENT_REVIEW_DISAGREED,
   CODE_INDEPENDENT_REVIEW_REJECTED,
   CODE_INDEPENDENT_REVIEW_REQUIRED,
@@ -11,7 +12,7 @@ import type { TaskCompleteInput } from '@neusym/contract-tasks';
 import type { ActionAuthorizeInput } from '@neusym/contract-tools';
 import { compareText, sha256Hex, stableJson, type KitInstance } from '@neusym/sdk';
 import { COLLECTION, REVIEW_GOAL_ID } from './constants.js';
-import { extractActionArtifactIds, pickLatestForBinding } from './helpers.js';
+import { pickLatestForBinding } from './helpers.js';
 import { loadArtifactDigests } from './reviews.js';
 import type { IndependentReviewRuntime } from './types.js';
 
@@ -71,7 +72,7 @@ export function createIndependentReviewGuards(rt: IndependentReviewRuntime): Non
       if ('toolName' in input && 'effect' in input) {
         const proposal = input as ActionAuthorizeInput;
         if (!requireReviewForTools.has(proposal.toolName)) return { decision: 'abstain' };
-        const artifactIds = extractActionArtifactIds(proposal.args);
+        const artifactIds = actionArchiveArtifactIds(proposal.args);
         const artifactDigests =
           artifactIds.length > 0 ? await loadArtifactDigests(rt, ctx, artifactIds, false) : [];
         const bindingHash = computeReviewBindingHash({

@@ -4,6 +4,7 @@ import {
   type ReversibilityRule,
   type UpsertReversibilityPolicyInput,
 } from '@neusym/contract-reversibility';
+import { actionArchiveArtifactIds } from '@neusym/contract-review';
 import { compareText, readOwnDottedPath, type ActionEffectKind } from '@neusym/sdk';
 import { MAX_NAMED_EVIDENCE, POLICY_NAME_RE, TOOL_PATTERN_RE } from './constants.js';
 
@@ -133,24 +134,8 @@ export function ruleMatches(
   return true;
 }
 
-export function extractArchiveArtifactIds(args: Readonly<Record<string, unknown>> | undefined): string[] {
-  if (!args) return [];
-  const ids: string[] = [];
-  if (typeof args.archiveArtifactId === 'string' && args.archiveArtifactId.trim().length > 0) {
-    ids.push(args.archiveArtifactId.trim());
-  }
-  if (Array.isArray(args.archiveArtifactIds)) {
-    for (const item of args.archiveArtifactIds) {
-      if (typeof item === 'string' && item.trim().length > 0) ids.push(item.trim());
-    }
-  }
-  if (Array.isArray(args.artifactIds)) {
-    for (const item of args.artifactIds) {
-      if (typeof item === 'string' && item.trim().length > 0) ids.push(item.trim());
-    }
-  }
-  return [...new Set(ids)].sort(compareText);
-}
+/** The archives a call names; the same set a review of the call binds (see `actionArchiveArtifactIds`). */
+export const extractArchiveArtifactIds = actionArchiveArtifactIds;
 
 /**
  * The evidence artifacts a call names (`evidenceArtifactId`, `evidenceArtifactIds`), which a policy
