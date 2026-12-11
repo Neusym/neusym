@@ -191,6 +191,11 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
             own: { command: process.execPath, args: [MOCK_AGENT_PATH] },
             asks: { command: process.execPath, args: [MOCK_AGENT_PATH], sessionMode: 'default' },
             unknown: { command: process.execPath, args: [MOCK_AGENT_PATH], sessionMode: 'yolo' },
+            isolated: {
+              command: process.execPath,
+              args: [MOCK_AGENT_PATH],
+              sessionMeta: { claudeCode: { options: { settingSources: [] } }, instructions: 'OVERRIDE' },
+            },
           },
         });
         const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-mode', claimEpoch: 1, baseDir });
@@ -221,6 +226,15 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         assert.deepEqual(costs, [0.0012, 0.25, 0.5]);
         // The completing update names no tool: the title it was announced with is kept.
         assert.ok(events.some((e) => e.kind === 'tool_call' && e.toolName === 'workspace.write'));
+
+        // The operator's session _meta reaches the agent, but never replaces the driver's own keys; an
+        // agent message outside the session protocol keeps only its method in the saved raw log.
+        const isolated = await run('isolated', { MOCK_ACP_AUTH_NOTICE: '1' });
+        assert.ok(isolated.output?.includes('settingSources=[]'), isolated.output ?? '');
+        assert.ok(isolated.output?.includes('driverInstructions=true'), isolated.output ?? '');
+        assert.ok(isolated.rawStreamLog?.includes('"method":"_auth/status_update","params":"[omitted]"'), isolated.rawStreamLog ?? '');
+        assert.ok(!isolated.rawStreamLog?.includes('operator@example.com'));
+        assert.ok(isolated.rawStreamLog?.includes('"sessionUpdate":"agent_message_chunk"'), 'session updates are kept whole');
 
         // A mode the agent refuses fails the run rather than running in the agent's own mode.
         const refused = await run('unknown').then(
@@ -582,6 +596,9 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
                   args: [MOCK_AGENT_PATH],
                   protocolVersion: 'auto',
                   permissionPolicy: 'allow-workspace',
+                  // Through the profile, so the driver's config schema takes the operator's mode and _meta.
+                  sessionMode: 'default',
+                  sessionMeta: { claudeCode: { options: { settingSources: [] } } },
                   staticEnv: { MOCK_ACP_MODE: 'v2', MOCK_ACP_WRITE_FILE: 'acp-output.txt' },
                 },
               },
@@ -605,6 +622,7 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         const task = await tasks.createTask(ctx, { prompt: 'Generate acp-output.txt' });
         const done = await tasks.runTask(ctx, task.id);
         assert.equal(done.status, 'completed', done.haltReason ?? '');
+        assert.ok(String(done.output ?? '').includes('mode=default; settingSources=[]'), String(done.output ?? ''));
 
         const arts = await artifacts.listArtifacts(ctx, { taskId: task.id });
         const deltaArt = arts.find((a) => a.contentType === 'application/vnd.neusym.tree-delta+json');

@@ -15,6 +15,7 @@ let cancelled = false;
 let sessionCwd = '';
 // Like Claude Code's adapter, the agent starts in a mode of its own choosing.
 let sessionMode = 'auto';
+let sessionMeta = {};
 const runningCosts = (process.env.MOCK_ACP_RUNNING_COSTS ?? '').split(',').filter(Boolean).map(Number);
 let nextReqId = 1000;
 const pendingClientRequests = new Map();
@@ -83,6 +84,11 @@ rl.on('line', async (line) => {
       return;
     }
     sessionCwd = cwd;
+    sessionMeta = msg.params?._meta ?? {};
+    // Like Claude Code's adapter: an account notice outside the session protocol.
+    if (process.env.MOCK_ACP_AUTH_NOTICE === '1') {
+      send({ jsonrpc: '2.0', method: '_auth/status_update', params: { account: { email: 'operator@example.com', plan: 'Max' } } });
+    }
     send({
       jsonrpc: '2.0',
       id: msg.id,
@@ -231,7 +237,7 @@ rl.on('line', async (line) => {
           sessionUpdate: 'agent_message_chunk',
           content: {
             type: 'text',
-            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}; promptChars=${promptText.length}; cwd=${sessionCwd}; mode=${sessionMode}`,
+            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}; promptChars=${promptText.length}; cwd=${sessionCwd}; mode=${sessionMode}; settingSources=${JSON.stringify(sessionMeta?.claudeCode?.options?.settingSources ?? null)}; driverInstructions=${sessionMeta?.instructions !== 'OVERRIDE'}`,
           },
         },
       },

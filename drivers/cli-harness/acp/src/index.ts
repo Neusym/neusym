@@ -49,6 +49,13 @@ export interface AcpAdapterConfig {
    * mode in which it asks before every change (Claude Code: `default`).
    */
   readonly sessionMode?: string;
+  /**
+   * Agent-specific `_meta` for `session/new`, set by the operator (never by a prompt); the driver's
+   * own keys win. Claude Code's adapter reads SDK options from `claudeCode.options`, so
+   * `{ "claudeCode": { "options": { "settingSources": [] } } }` keeps the operator's own Claude Code
+   * settings, hooks and plugins out of the session.
+   */
+  readonly sessionMeta?: Readonly<Record<string, unknown>>;
 }
 
 export interface AcpCliHarnessOptions {
@@ -353,6 +360,7 @@ export class AcpCliHarness implements CliHarnessDriver {
 
       // 2. session/new
       const meta: Record<string, unknown> = {
+        ...(cfg.sessionMeta ?? {}),
         instructions: request.instructions,
         instructionsSha256: request.instructionsSha256,
         ...(request.model !== undefined ? { model: request.model } : {}),
