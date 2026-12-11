@@ -1005,4 +1005,38 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
       await disabled.stop();
     }
   });
+
+  it('handles 50 concurrent workers reserving and settling on the same budget scope without CAS_CONFLICT', async () => {
+    const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
+    try {
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const base = h.kernel.createContext({ tenantId: 't1' });
+      await budget.setScopeBudget(base, 'hot-scope', { maxTokens: 1_000_000, maxCostUsd: 100 });
+      const results = await Promise.all(
+        Array.from({ length: 50 }, async (_, i) => {
+          const wctx = h.kernel.createContext({ tenantId: 't1', runId: `run-w${i}`, taskId: `task-w${i}` });
+          const attemptId = `att-${i}`;
+          const res = await budget.reserveAttempt!(wctx, {
+            scopeId: 'hot-scope',
+            attemptId,
+            maxTokens: 100,
+            maxCostUsd: 0.1,
+          });
+          assert.equal(res.ok, true);
+          await budget.settleAttempt!(wctx, 'hot-scope', attemptId, {
+            inputTokens: 10,
+            outputTokens: 5,
+            costUsd: 0.01,
+          });
+          return res.ok;
+        })
+      );
+      assert.equal(results.length, 50);
+      const ledger = (await budget.getScopeBudget(base, 'hot-scope'))!;
+      assert.equal(ledger.usedTokens, 50 * 15);
+      assert.ok(Math.abs(ledger.usedCostUsd - 0.5) < 1e-6);
+    } finally {
+      await h.stop();
+    }
+  });
 });

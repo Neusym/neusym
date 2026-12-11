@@ -21,7 +21,7 @@ import {
 } from '@neusym/contract-jobs';
 import type { JobLease, QueueJob } from '@neusym/contract-queue';
 import type { JobOutcome } from '@neusym/contract-workers';
-import { sha256Hex, stableHash, type RuntimeContext, type TenantStoreView, type WriteOp } from '@neusym/sdk';
+import { sha256Hex, stableFraction, type RuntimeContext, type TenantStoreView, type WriteOp } from '@neusym/sdk';
 import { newestDeathFirst, settledIn } from './abandoned.js';
 import {
   DEFER_BIND_GRACE_MS,
@@ -149,7 +149,7 @@ const contextForJob = (rt: WorkerPoolRuntime, tenantId: string, origin: JobOrigi
 export const jobRetryDelay = (rt: WorkerPoolRuntime, job: QueueJob): number => {
   const n = Math.max(1, job.attempts);
   const base = Math.min(rt.jobMaxRetryAfterMs, rt.jobRetryAfterMs * 2 ** Math.min(n - 1, MAX_BACKOFF_DOUBLINGS));
-  const jitter = parseInt(stableHash([job.id, n]).slice(0, 8), 16) / 0xffffffff;
+  const jitter = stableFraction([job.id, n]);
   return Math.round(base / 2 + jitter * (base / 2));
 };
 

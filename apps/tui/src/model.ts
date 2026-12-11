@@ -4,7 +4,11 @@ import type {
   ApprovalRow,
   LedgerView,
   OperationRow,
+  PromptNoteRow,
+  ProposalRow,
+  RefinementRow,
   ReleaseRow,
+  RunTraceView,
   SnapshotView,
   StreamEvent,
   TargetStateView,
@@ -12,7 +16,7 @@ import type {
   TaskTreeView,
 } from '@neusym/lib-server-protocol';
 
-export type ScreenId = 'home' | 'agents' | 'waiting' | 'releases' | 'envs' | 'events';
+export type ScreenId = 'home' | 'agents' | 'waiting' | 'releases' | 'envs' | 'events' | 'refinements';
 
 export const SCREENS: readonly { readonly id: ScreenId; readonly label: string }[] = [
   { id: 'home', label: 'Home' },
@@ -21,6 +25,7 @@ export const SCREENS: readonly { readonly id: ScreenId; readonly label: string }
   { id: 'releases', label: 'Releases' },
   { id: 'envs', label: 'Environments' },
   { id: 'events', label: 'Events' },
+  { id: 'refinements', label: 'Refinements' },
 ];
 
 /**
@@ -73,6 +78,7 @@ export type Effect =
   | { readonly t: 'reconcile'; readonly opKey: string; readonly status: 'CONFIRMED' | 'REJECTED' }
   | { readonly t: 'sweep' }
   | { readonly t: 'rollback'; readonly name: string }
+  | { readonly t: 'rollbackRefinement'; readonly refinement: RefinementRow }
   | { readonly t: 'killSwitch'; readonly enabled: boolean }
   | {
       readonly t: 'createTask';
@@ -91,6 +97,8 @@ export type Effect =
       readonly maxSteps?: number;
     }
   | { readonly t: 'loadTree'; readonly taskId: string }
+  | { readonly t: 'loadTrace'; readonly runId: string }
+  | { readonly t: 'loadProposal'; readonly proposalId: string }
   | { readonly t: 'saveEnvs'; readonly envs: readonly Environment[] }
   | { readonly t: 'quit' };
 
@@ -99,7 +107,9 @@ export type Modal =
   | { readonly kind: 'form'; readonly form: FormKind; readonly title: string; readonly fields: readonly FormField[]; readonly focus: number; readonly error?: string }
   | { readonly kind: 'palette'; readonly query: string; readonly index: number }
   | { readonly kind: 'help' }
-  | { readonly kind: 'task'; readonly taskId: string; readonly scroll: number };
+  | { readonly kind: 'task'; readonly taskId: string; readonly scroll: number }
+  | { readonly kind: 'trace'; readonly runId: string; readonly scroll: number }
+  | { readonly kind: 'refinement'; readonly refinementId: string; readonly scroll: number };
 
 export interface Toast {
   readonly text: string;
@@ -119,6 +129,8 @@ export interface Model {
   readonly approvals: readonly ApprovalRow[];
   readonly operations: readonly OperationRow[];
   readonly releases: readonly ReleaseRow[];
+  readonly refinements: readonly RefinementRow[];
+  readonly promptNotes: readonly PromptNoteRow[];
   readonly agentDefs: readonly AgentDefRow[];
   readonly killSwitch: boolean | undefined;
   readonly audit: { readonly ok: boolean; readonly count: number } | undefined;
@@ -138,6 +150,8 @@ export interface Model {
   /** Name of the environment the prompt launches in. */
   readonly envName: string | undefined;
   readonly trees: Readonly<Record<string, TaskTreeView>>;
+  readonly traces: Readonly<Record<string, RunTraceView>>;
+  readonly proposals: Readonly<Record<string, ProposalRow>>;
   readonly modal: Modal | undefined;
   readonly toast: Toast | undefined;
   /** Where the budget warning marker sits on the meter (0..1). */
@@ -155,6 +169,8 @@ export function initialModel(over: Partial<Model> = {}): Model {
     approvals: [],
     operations: [],
     releases: [],
+    refinements: [],
+    promptNotes: [],
     agentDefs: [],
     killSwitch: undefined,
     audit: undefined,
@@ -163,7 +179,7 @@ export function initialModel(over: Partial<Model> = {}): Model {
     loadedOnce: false,
     events: [],
     screen: 'home',
-    sel: { home: 0, agents: 0, waiting: 0, releases: 0, envs: 0, events: 0 },
+    sel: { home: 0, agents: 0, waiting: 0, releases: 0, envs: 0, events: 0, refinements: 0 },
     followEvents: true,
     eventScroll: 0,
     prompt: { text: '', cursor: 0, focused: false },
@@ -171,6 +187,8 @@ export function initialModel(over: Partial<Model> = {}): Model {
     envs: [],
     envName: undefined,
     trees: {},
+    traces: {},
+    proposals: {},
     modal: undefined,
     toast: undefined,
     budgetMarker: 0.8,
@@ -179,7 +197,10 @@ export function initialModel(over: Partial<Model> = {}): Model {
 }
 
 export type DataPatch = Partial<
-  Pick<Model, 'tasks' | 'approvals' | 'operations' | 'releases' | 'agentDefs' | 'killSwitch' | 'audit' | 'snapshot' | 'ledger'>
+  Pick<
+    Model,
+    'tasks' | 'approvals' | 'operations' | 'releases' | 'refinements' | 'promptNotes' | 'agentDefs' | 'killSwitch' | 'audit' | 'snapshot' | 'ledger'
+  >
 >;
 
 export type Msg =
@@ -191,6 +212,8 @@ export type Msg =
   | { readonly t: 'conn'; readonly state: Model['conn']; readonly error?: string }
   | { readonly t: 'toast'; readonly text: string; readonly kind: Toast['kind'] }
   | { readonly t: 'tree'; readonly taskId: string; readonly view: TaskTreeView | undefined }
+  | { readonly t: 'trace'; readonly runId: string; readonly view: RunTraceView | undefined }
+  | { readonly t: 'proposal'; readonly proposalId: string; readonly view: ProposalRow | undefined }
   | { readonly t: 'envs'; readonly envs: readonly Environment[] }
   | { readonly t: 'pickAgent'; readonly id: string; readonly name: string }
   | { readonly t: 'targetState'; readonly approval: ApprovalRow; readonly view: TargetStateView | undefined }

@@ -20,12 +20,15 @@ const drivers = (): Map<string, DriverDefinition> =>
     ['bus', inprocBusDriver],
   ]);
 
+/** A tools@1 with nothing registered: the gate registers its read tool on it when it starts. */
+const toolsStub = () => ({ getTool: () => undefined, registerTool: () => undefined });
+
 describe('@neusym/kit-reversibility-gate (contract suite + guard)', () => {
   const cases = buildReversibilityContractCases(async () => {
     const h = await bootKitInIsolation(reversibilityGateKit, {
       level: 'execute',
       driverDefinitions: drivers(),
-      stubPorts: { [TOOLS_PORT]: {}, [TASKS_PORT]: {} },
+      stubPorts: { [TOOLS_PORT]: toolsStub(), [TASKS_PORT]: {} },
     });
     return {
       reversibility: h.kernel.requirePort<ReversibilityPort>(REVERSIBILITY_PORT),
@@ -52,7 +55,7 @@ describe('@neusym/kit-reversibility-gate (contract suite + guard)', () => {
           },
         ],
       },
-      stubPorts: { [TOOLS_PORT]: {}, [TASKS_PORT]: {} },
+      stubPorts: { [TOOLS_PORT]: toolsStub(), [TASKS_PORT]: {} },
     });
     try {
       const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });

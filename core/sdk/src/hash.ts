@@ -34,6 +34,15 @@ export function stableHash(value: unknown): string {
 }
 
 /**
+ * A number in [0, 1) fixed by `value`: all 53 bits of its `stableHash`, for deterministic jitter and
+ * bucketing (a replay gets the same number). Do not slice the hex of `stableHash` for this: its first
+ * digit only carries one bit, so `parseInt(stableHash(v).slice(0, 8), 16) / 2 ** 32` stays below 0.125.
+ */
+export function stableFraction(value: unknown): number {
+  return parseInt(stableHash(value), 16) / 2 ** 53;
+}
+
+/**
  * Every string a JSON-like value carries: nested strings, object keys, and numbers, booleans and
  * bigints as text. Searching these, rather than a JSON rendering of the value, keeps a needle findable
  * when it contains characters JSON would escape (quotes, backslashes), so a content check cannot be

@@ -4,6 +4,8 @@ Provides `review@1`: runs 1–5 context-isolated reviewer tasks with zero produc
 
 The `review.request` tool is how the agent whose work is under review asks for one, so it cannot weaken it: its `reviewerCount` can only raise `defaultReviewerCount`, and its `instructions` reach the reviewers as an untrusted `review_requester_notes` context item (`requesterNotes` on the port) while the review prompt stays the kit's own. Operators calling `requestReview` (CLI, HTTP) still set `instructions`, counts and quorum directly.
 
+A review of an action is bound to the tool name, the digests of the archives its arguments name (`archiveArtifactId`, `archiveArtifactIds`, `artifactIds`, read by `actionArchiveArtifactIds` in `@neusym/contract-review`) and a hash of the exact arguments. This gate and `reversibility-gate` look reviews up the same way. A request that passes the call's `args` takes the archives from them when it lists none, and is refused (`INVALID_REVIEW_REQUEST`) when it lists others, because no call with those arguments could match it. Any change to the arguments, such as a new head revision, needs a new review.
+
 ## Manifest Overview
 
 | Field | Value |

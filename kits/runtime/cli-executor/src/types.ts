@@ -1,3 +1,4 @@
+import type { HarnessArtifactRef, RedactedCliToolCall } from '@neusym/contract-executor';
 import type { ArchiveConflictStrategy } from '@neusym/contract-runner';
 import type { RuntimeHandles } from '@neusym/sdk';
 import type { STATE_FORMAT } from './constants.js';
@@ -9,7 +10,11 @@ export interface SessionRefusal {
 
 export interface CliExecutorState {
   readonly format: typeof STATE_FORMAT;
+  readonly traceId?: string;
   readonly baseDigestSha256?: string;
+  readonly activeHarnessRefs?: readonly HarnessArtifactRef[];
+  readonly cliToolCalls?: readonly RedactedCliToolCall[];
+  readonly streamBlobSha256?: string;
   readonly tokenRequeues?: { readonly step: number; readonly count: number };
   readonly leaseRequeues?: { readonly step: number; readonly count: number };
 }

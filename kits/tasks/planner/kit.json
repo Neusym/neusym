@@ -88,6 +88,11 @@
         "minimum": 0,
         "default": 12
       },
+      "subtaskWindowMs": {
+        "description": "Optional rolling window in milliseconds (>= 1000) for continuous monitoring plans so maxSubtasksPerGoal acts as a rolling rate limit instead of a permanent lifetime cap.",
+        "type": "integer",
+        "minimum": 1000
+      },
       "defaultCheckIntervalMs": {
         "type": "integer",
         "minimum": 1000,

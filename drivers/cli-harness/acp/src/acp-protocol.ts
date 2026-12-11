@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import type { CliHarnessEvent } from '@neusym/contract-cli-harness';
 import { assertSafeRelativePath } from '@neusym/contract-runner';
 
@@ -45,8 +46,18 @@ function collectCandidatePaths(params: Record<string, unknown>): string[] {
   return found;
 }
 
-function isWorkspaceSafePath(rawPath: string): boolean {
-  const trimmed = rawPath.trim();
+function isWorkspaceSafePath(rawPath: string, workspaceRoot: string | undefined): boolean {
+  let trimmed = rawPath.trim();
+  // Agents name files by absolute path (Claude Code always does): one inside the session folder is
+  // judged by its path below that folder, and one anywhere else escapes it.
+  if (trimmed.startsWith('/')) {
+    const root = workspaceRoot === undefined ? undefined : posix.normalize(workspaceRoot).replace(/\/+$/, '');
+    if (root === undefined || root.length === 0 || !root.startsWith('/')) return false;
+    const normalized = posix.normalize(trimmed);
+    if (normalized === root || normalized === `${root}/`) return true;
+    if (!normalized.startsWith(`${root}/`)) return false;
+    trimmed = normalized.slice(root.length + 1);
+  }
   if (trimmed === '.' || trimmed === './') return true;
   const normalized = trimmed.startsWith('./') ? trimmed.slice(2) : trimmed;
   try {
@@ -65,10 +76,13 @@ export interface PermissionEvaluationOutcome {
 
 /**
  * Evaluates an incoming ACP `session/request_permission` without blocking for human stdin.
+ * `workspaceRoot` is the session folder's absolute path as the agent sees it (the `cwd` the
+ * session was opened with); without it every absolute path is refused.
  */
 export function evaluateAcpPermission(
   policy: AcpPermissionPolicy,
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  workspaceRoot?: string
 ): PermissionEvaluationOutcome {
   const options: AcpPermissionOption[] = Array.isArray(params.options)
     ? (params.options as unknown[])
@@ -110,7 +124,7 @@ export function evaluateAcpPermission(
 
   const paths = collectCandidatePaths(params);
   for (const p of paths) {
-    if (!isWorkspaceSafePath(p)) {
+    if (!isWorkspaceSafePath(p, workspaceRoot)) {
       return rejectResponse(`Permission denied: path "${p}" escapes workspace boundary.`);
     }
   }
@@ -129,6 +143,20 @@ export function evaluateAcpPermission(
   return allowResponse(`Allowed by policy "${policy}".`);
 }
 
+/** What a run's translation remembers across updates. */
+export interface AcpTranslationState {
+  /** The latest title (and kind) each tool call announced: a completing update often carries none. */
+  readonly toolTitles: Map<string, string>;
+  /** The session's running cost in USD as last reported (`usage_update.cost`, a total, not a step). */
+  lastCostUsd: number;
+}
+
+export function createAcpTranslationState(): AcpTranslationState {
+  return { toolTitles: new Map(), lastCostUsd: 0 };
+}
+
+const MAX_REMEMBERED_TOOL_CALLS = 4096;
+
 export interface TranslatedUpdate {
   readonly events: readonly CliHarnessEvent[];
   readonly assistantTextDelta?: string;
@@ -139,7 +167,8 @@ export interface TranslatedUpdate {
  */
 export function translateAcpSessionUpdate(
   params: Record<string, unknown>,
-  nextSeq: () => number
+  nextSeq: () => number,
+  state: AcpTranslationState = createAcpTranslationState()
 ): TranslatedUpdate {
   const update =
     params.update && typeof params.update === 'object' && !Array.isArray(params.update)
@@ -169,15 +198,24 @@ export function translateAcpSessionUpdate(
     }
   } else if (kind === 'tool_call' || kind === 'tool_call_update') {
     const status = typeof update.status === 'string' ? update.status.toLowerCase() : '';
+    const callId = typeof update.toolCallId === 'string' ? update.toolCallId : undefined;
+    const title =
+      typeof update.title === 'string' && update.title.length > 0
+        ? update.title
+        : typeof update.toolName === 'string' && update.toolName.length > 0
+          ? update.toolName
+          : undefined;
+    // A call is announced with a title and later completed by an update that often has none.
+    if (callId !== undefined && title !== undefined) {
+      if (!state.toolTitles.has(callId) && state.toolTitles.size >= MAX_REMEMBERED_TOOL_CALLS) {
+        const oldest = state.toolTitles.keys().next();
+        if (!oldest.done) state.toolTitles.delete(oldest.value);
+      }
+      state.toolTitles.set(callId, title);
+    }
     if (status === 'completed' || status === 'failed' || status === 'error') {
-      const toolName =
-        typeof update.title === 'string' && update.title.length > 0
-          ? update.title
-          : typeof update.toolName === 'string' && update.toolName.length > 0
-            ? update.toolName
-            : typeof update.toolCallId === 'string'
-              ? update.toolCallId
-              : 'acp.tool';
+      const toolName = title ?? (callId !== undefined ? state.toolTitles.get(callId) : undefined) ?? callId ?? 'acp.tool';
+      if (callId !== undefined) state.toolTitles.delete(callId);
       const exitCode =
         typeof update.exitCode === 'number'
           ? update.exitCode
@@ -212,14 +250,33 @@ export function translateAcpSessionUpdate(
       update.usage && typeof update.usage === 'object' && !Array.isArray(update.usage)
         ? (update.usage as Record<string, unknown>)
         : update;
-    events.push({
-      kind: 'usage_observation',
-      seq: nextSeq(),
+    // ACP v1 reports the session's running cost (`cost: { amount, currency }`); usage events are
+    // charged one by one, so only the rise since the last report is passed on.
+    const cost =
+      update.cost && typeof update.cost === 'object' && !Array.isArray(update.cost)
+        ? (update.cost as { amount?: unknown; currency?: unknown })
+        : undefined;
+    let costRiseUsd: number | undefined;
+    if (
+      cost !== undefined &&
+      typeof cost.amount === 'number' &&
+      Number.isFinite(cost.amount) &&
+      typeof cost.currency === 'string' &&
+      cost.currency.toUpperCase() === 'USD'
+    ) {
+      if (cost.amount > state.lastCostUsd) costRiseUsd = cost.amount - state.lastCostUsd;
+      state.lastCostUsd = Math.max(state.lastCostUsd, cost.amount);
+    }
+    const observed = {
       ...(typeof usage.modelId === 'string' ? { modelId: usage.modelId } : {}),
       ...(typeof usage.inputTokens === 'number' ? { inputTokens: usage.inputTokens } : {}),
       ...(typeof usage.outputTokens === 'number' ? { outputTokens: usage.outputTokens } : {}),
-      ...(typeof usage.costUsd === 'number' ? { costUsd: usage.costUsd } : {}),
-    });
+      ...(typeof usage.costUsd === 'number' ? { costUsd: usage.costUsd } : costRiseUsd !== undefined ? { costUsd: costRiseUsd } : {}),
+    };
+    // A report of context size alone (`used`, `size`) is not a model call: nothing to charge.
+    if (Object.keys(observed).length > 0) {
+      events.push({ kind: 'usage_observation', seq: nextSeq(), ...observed });
+    }
   }
 
   return {

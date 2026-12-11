@@ -283,6 +283,42 @@ describe('@neusym/driver-runner-process (streamed output)', () => {
   });
 });
 
+describe('@neusym/driver-runner-process (spawned session process)', () => {
+  it('reports the absolute folder the process runs in, the one the process itself sees', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-proc-cwd-'));
+    const runner = createProcessRunnerDriver({ testOnly: true, allowedMountRoots: [root], sessionRootDir: join(root, 'sessions') });
+    try {
+      const baseDir = join(root, 'base');
+      mkdirSync(join(baseDir, 'sub'), { recursive: true });
+      writeFileSync(join(baseDir, 'sub', 'keep.txt'), 'x');
+      const h = await runner.openSession!({ tenantId: 't1', sessionKey: 'cwd', claimEpoch: 1, baseDir });
+      for (const cwd of [undefined, 'sub']) {
+        let seen = '';
+        const proc = await runner.spawnInSession!({
+          tenantId: 't1',
+          sessionId: h.sessionId,
+          claimEpoch: 1,
+          command: process.execPath,
+          args: ['-e', 'process.stdout.write(process.cwd())'],
+          ...(cwd !== undefined ? { cwd } : {}),
+          onStdout: (c) => {
+            seen += c;
+          },
+        });
+        const res = await proc.done;
+        assert.equal(res.exitCode, 0, res.stderr);
+        const reported = proc.cwd ?? '';
+        assert.ok(reported.startsWith('/'), reported);
+        assert.equal(reported, seen);
+        assert.ok(reported.includes(h.sessionId) && (cwd === undefined || reported.endsWith('/sub')), reported);
+      }
+    } finally {
+      await runner.close?.();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('@neusym/driver-runner-process (session takeover)', () => {
   it('a stale close racing a takeover neither deletes the new holder\'s folder nor breaks its adopt', async () => {
     const root = mkdtempSync(join(tmpdir(), 'neusym-proc-race-'));

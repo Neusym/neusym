@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import type { Key } from '@neusym/lib-tui-primitives';
 import { EVENT_RING, type Effect, type Model, type Msg } from '../src/model.js';
 import { agentChoices, editText, filterCommands, onKey, update, type Update } from '../src/update.js';
-import { APPROVALS, ENVS, NOW, OPERATIONS, loaded } from './fixtures.js';
+import { APPROVALS, ENVS, NOW, OPERATIONS, REFINEMENTS, loaded } from './fixtures.js';
 
 const ch = (text: string): Key => ({ name: 'text', text });
 const k = (name: string, extra: Partial<Key> = {}): Key => ({ name, ...extra });
@@ -25,9 +25,10 @@ describe('navigation', () => {
   it('switches screens by number and by tab', () => {
     assert.equal(press(loaded(), ch('3')).model.screen, 'waiting');
     assert.equal(press(loaded(), ch('6')).model.screen, 'events');
+    assert.equal(press(loaded(), ch('7')).model.screen, 'refinements');
     assert.equal(press(loaded(), k('tab')).model.screen, 'agents');
-    assert.equal(press(loaded(), k('tab', { shift: true })).model.screen, 'events');
-    assert.equal(press(loaded({ screen: 'events' }), k('tab')).model.screen, 'home');
+    assert.equal(press(loaded(), k('tab', { shift: true })).model.screen, 'refinements');
+    assert.equal(press(loaded({ screen: 'refinements' }), k('tab')).model.screen, 'home');
   });
 
   it('moves the selection within the list and clamps it', () => {
@@ -36,7 +37,7 @@ describe('navigation', () => {
     assert.equal(press(loaded(), k('up')).model.sel.home, 0);
     assert.equal(press(loaded(), k('end')).model.sel.home, 5);
     assert.equal(press(loaded(), k('pagedown'), k('pagedown')).model.sel.home, 5);
-    assert.equal(press(loaded({ sel: { home: 4, agents: 0, waiting: 0, releases: 0, envs: 0, events: 0 } }), ch('g')).model.sel.home, 0);
+    assert.equal(press(loaded({ sel: { home: 4, agents: 0, waiting: 0, releases: 0, envs: 0, events: 0, refinements: 0 } }), ch('g')).model.sel.home, 0);
   });
 
   it('quits on q and on ctrl+c, even inside a dialog', () => {
@@ -70,9 +71,23 @@ describe('the kill switch and cancel', () => {
     const cancel = press(loaded(), ch('c'), k('enter'));
     // Tasks are listed newest first: task_4 (queued, 10s old) leads.
     assert.deepEqual(cancel.effects, [{ t: 'cancelTask', id: 'task_4' }]);
-    const finished = press(loaded({ sel: { home: 5, agents: 0, waiting: 0, releases: 0, envs: 0, events: 0 } }), ch('c'));
+    const finished = press(loaded({ sel: { home: 5, agents: 0, waiting: 0, releases: 0, envs: 0, events: 0, refinements: 0 } }), ch('c'));
     assert.equal(finished.model.modal, undefined);
     assert.match(finished.model.toast?.text ?? '', /already finished/);
+  });
+
+  it('opens the trace modal on t for a task with an activeRunId and toasts when none exists', () => {
+    // task_4 (sel 0, queued) has no activeRunId yet; task_2 (sel 1) has activeRunId run_2.
+    const noRun = press(loaded({ screen: 'agents' }), ch('t'));
+    assert.equal(noRun.model.modal, undefined);
+    assert.match(noRun.model.toast?.text ?? '', /no recorded run/);
+
+    const withRun = press(loaded({ screen: 'agents', sel: { home: 0, agents: 1, waiting: 0, releases: 0, envs: 0, events: 0, refinements: 0 } }), ch('t'));
+    assert.deepEqual(withRun.model.modal, { kind: 'trace', runId: 'run_2', scroll: 0 });
+    assert.deepEqual(withRun.effects, [{ t: 'loadTrace', runId: 'run_2' }]);
+    const scrolled = press(withRun.model, k('down')).model.modal;
+    assert.ok(scrolled?.kind === 'trace' && scrolled.scroll === 1);
+    assert.equal(press(withRun.model, k('escape')).model.modal, undefined);
   });
 });
 
@@ -147,6 +162,32 @@ describe('releases and environments', () => {
   it('deletes an environment after confirming and saves the rest', () => {
     const r = press(loaded({ screen: 'envs' }), ch('d'), k('enter'));
     assert.deepEqual(r.effects, [{ t: 'saveEnvs', envs: [ENVS[1]] }]);
+  });
+
+  it('rolls back an applied refinement after confirming, and refuses one already reverted', () => {
+    const r = loaded({ screen: 'refinements' });
+    const asked = press(r, ch('b'));
+    assert.equal(asked.model.modal?.kind, 'confirm');
+    assert.equal(asked.model.modal?.kind === 'confirm' && asked.model.modal.danger, true);
+    assert.deepEqual(asked.effects, []);
+    assert.deepEqual(press(asked.model, k('enter')).effects, [{ t: 'rollbackRefinement', refinement: REFINEMENTS[0] }]);
+    const reverted = press(r, k('down'), ch('b')).model;
+    assert.equal(reverted.modal, undefined);
+    assert.match(reverted.toast?.text ?? '', /already reverted/);
+  });
+
+  it('opens refinement detail modal on enter, loads uncached proposal diffs, and supports rollback from modal', () => {
+    const r = loaded({ screen: 'refinements', proposals: {} });
+    const openedNote = press(r, k('enter'));
+    assert.deepEqual(openedNote.model.modal, { kind: 'refinement', refinementId: 'href_1', scroll: 0 });
+    assert.deepEqual(openedNote.effects, []);
+    const rbFromModal = press(openedNote.model, ch('b'));
+    assert.equal(rbFromModal.model.modal?.kind, 'confirm');
+    assert.deepEqual(press(rbFromModal.model, k('enter')).effects, [{ t: 'rollbackRefinement', refinement: REFINEMENTS[0] }]);
+
+    const openedGlobal = press(r, k('down'), k('enter'));
+    assert.deepEqual(openedGlobal.model.modal, { kind: 'refinement', refinementId: 'href_2', scroll: 0 });
+    assert.deepEqual(openedGlobal.effects, [{ t: 'loadProposal', proposalId: 'prop_7' }]);
   });
 });
 
@@ -294,7 +335,8 @@ describe('messages', () => {
     const a = run(m, { t: 'event', event: { seq: 1, type: 'task.changed', taskId: 't', payload: { status: 'running' }, ...base } });
     assert.deepEqual(a.effects, [{ t: 'refresh' }]);
     assert.equal(a.model.events[0]?.text, 'status=running');
-    assert.deepEqual(run(m, { t: 'event', event: { seq: 2, type: 'model.called', ...base } }).effects, []);
+    assert.deepEqual(run(m, { t: 'event', event: { seq: 2, type: 'harness.refined', ...base } }).effects, [{ t: 'refresh' }]);
+    assert.deepEqual(run(m, { t: 'event', event: { seq: 3, type: 'model.called', ...base } }).effects, []);
     for (let i = 0; i < EVENT_RING + 20; i++) m = run(m, { t: 'event', event: { seq: i, type: 'model.called', ...base } }).model;
     assert.equal(m.events.length, EVENT_RING);
     assert.equal(m.events.at(-1)?.seq, EVENT_RING + 19);
@@ -314,9 +356,9 @@ describe('messages', () => {
   });
 
   it('clamps selections when data shrinks and drops an agent that is gone', () => {
-    const m = loaded({ sel: { home: 5, agents: 5, waiting: 2, releases: 2, envs: 1, events: 0 }, agentDefId: 'agt_3' });
-    const r = run(m, { t: 'data', patch: { tasks: [], approvals: [], operations: [], releases: [], agentDefs: [] } }).model;
-    assert.deepEqual(r.sel, { home: 0, agents: 0, waiting: 0, releases: 0, envs: 1, events: 0 });
+    const m = loaded({ sel: { home: 5, agents: 5, waiting: 2, releases: 2, envs: 1, events: 0, refinements: 1 }, agentDefId: 'agt_3' });
+    const r = run(m, { t: 'data', patch: { tasks: [], approvals: [], operations: [], releases: [], agentDefs: [], refinements: [] } }).model;
+    assert.deepEqual(r.sel, { home: 0, agents: 0, waiting: 0, releases: 0, envs: 1, events: 0, refinements: 0 });
     assert.equal(r.agentDefId, undefined);
   });
 

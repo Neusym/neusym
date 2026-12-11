@@ -1,0 +1,210 @@
+{
+  "id": "harness-refinement",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [
+    "harness-refinement@1"
+  ],
+  "requires": [
+    "tasks@1",
+    "diagnostics@1",
+    "executor@1",
+    "jobs@1"
+  ],
+  "optional": [
+    "evals@1",
+    "skills@1",
+    "memory@1",
+    "constraints@1",
+    "rules@1",
+    "model-router@1",
+    "proposals@1",
+    "releases@1",
+    "working-state@1",
+    "telemetry@1",
+    "redactor@1",
+    "budget@1",
+    "model@1",
+    "tools@1"
+  ],
+  "owns": [
+    "harness_refinement.list",
+    "harness_refinement.get",
+    "harness_refinement.refine_status",
+    "harness_refinement.propose_note",
+    "harness_refinement.refine",
+    "harness_refinement.rollback_session"
+  ],
+  "collections": [
+    {
+      "name": "harness_prompt_notes",
+      "indexes": [
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
+        },
+        {
+          "name": "by_session",
+          "fields": [
+            "sessionId"
+          ]
+        },
+        {
+          "name": "by_session_key",
+          "fields": [
+            "sessionId",
+            "key"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "harness_refinements",
+      "indexes": [
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
+        },
+        {
+          "name": "by_session",
+          "fields": [
+            "sessionId"
+          ]
+        },
+        {
+          "name": "by_status",
+          "fields": [
+            "status"
+          ]
+        },
+        {
+          "name": "by_target",
+          "fields": [
+            "layer",
+            "targetKey"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "context.build",
+      "kind": "collect",
+      "stage": "refinement-prompt-notes",
+      "phase": "skills",
+      "optional": true
+    },
+    {
+      "point": "context.delta",
+      "kind": "collect",
+      "stage": "refinement-prompt-delta",
+      "phase": "notes",
+      "optional": true
+    }
+  ],
+  "events": {
+    "publishes": [
+      "harness.refined",
+      "harness.reverted",
+      "model.called"
+    ],
+    "listens": [
+      "defect.recorded",
+      "convergence.stalled",
+      "run.recovered",
+      "review.completed",
+      "release.changed"
+    ],
+    "delivery": {
+      "startAt": "latest",
+      "onFailure": "dead-letter"
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "enableSessionOverlays": {
+        "type": "boolean",
+        "default": true,
+        "description": "When true (default), session-local prompt notes are emitted to context.build and context.delta for harness post-filter gating."
+      },
+      "defaultNoteTtlMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "default": 3600000,
+        "description": "Default TTL (ms) for session-local prompt notes."
+      },
+      "maxNotesPerSession": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 50,
+        "default": 8,
+        "description": "Maximum active session prompt notes retained per session."
+      },
+      "maxNoteChars": {
+        "type": "integer",
+        "minimum": 64,
+        "maximum": 8000,
+        "default": 1500,
+        "description": "Maximum character length of a single session prompt note body."
+      },
+      "autoRefineOnDefects": {
+        "type": "boolean",
+        "default": false,
+        "description": "When true, defect.recorded events defer a background session refinement job when sessionId is present."
+      },
+      "autoRefineOnStalls": {
+        "type": "boolean",
+        "default": false,
+        "description": "When true, convergence.stalled events defer a background session refinement job."
+      },
+      "autoRefineOnRecovered": {
+        "type": "boolean",
+        "default": false,
+        "description": "When true, run.recovered events defer a background session refinement job."
+      },
+      "autoRefineOnReviewRejected": {
+        "type": "boolean",
+        "default": false,
+        "description": "When true, rejected review.completed events defer a background session refinement job."
+      },
+      "refineBudgetScope": {
+        "type": "string",
+        "minLength": 1,
+        "default": "harness-refine-budget",
+        "description": "Budget scope id charged for background refinement model synthesis calls."
+      },
+      "allowUnmeteredRefine": {
+        "type": "boolean",
+        "default": false,
+        "description": "When false (default), background refinement fails closed with BUDGET_SCOPE_NOT_FOUND if refineBudgetScope has no ledger and budget has no defaultLimits."
+      },
+      "refineModel": {
+        "type": "string",
+        "default": "",
+        "description": "Optional model id override for refinement synthesis calls."
+      },
+      "maxRefineTokens": {
+        "type": "integer",
+        "minimum": 64,
+        "maximum": 8192,
+        "default": 768,
+        "description": "Maximum output tokens reserved for one refinement synthesis call."
+      },
+      "defaultGlobalPromptTarget": {
+        "type": "string",
+        "default": "",
+        "description": "Optional default Tier 2 global prompt remediation target (e.g. 'skill:<name>' or 'constraint_set:<name>')."
+      }
+    }
+  }
+}

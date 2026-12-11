@@ -16,8 +16,17 @@ import type {
   LedgerView,
   OperationListResponse,
   OperationRow,
+  PromptNoteRow,
+  PromptNotesResponse,
+  ProposalResponse,
+  ProposalRow,
+  RefinementResponse,
+  RefinementRow,
+  RefinementsListResponse,
   ReleaseListResponse,
   ReleaseRow,
+  RunTraceResponse,
+  RunTraceView,
   SnapshotView,
   StreamEvent,
   TargetStateResponse,
@@ -159,6 +168,15 @@ export class NeusymClient {
     }
   }
 
+  async runTrace(runId: string): Promise<RunTraceView | undefined> {
+    try {
+      return (await this.request<Partial<RunTraceResponse>>('GET', `/diagnostics/runs/${encodeURIComponent(runId)}/trace`)).trace;
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 503)) return undefined;
+      throw err;
+    }
+  }
+
   async approvals(): Promise<readonly ApprovalRow[]> {
     return (await this.request<Partial<ApprovalListResponse>>('GET', '/approvals?status=pending')).approvals ?? [];
   }
@@ -208,6 +226,42 @@ export class NeusymClient {
 
   async rollback(name: string, reason: string): Promise<void> {
     await this.request('POST', '/releases/rollback', { name, reason });
+  }
+
+  async refinements(limit = 50): Promise<readonly RefinementRow[]> {
+    try {
+      return (await this.request<Partial<RefinementsListResponse>>('GET', `/refinements?limit=${limit}`)).refinements ?? [];
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 503)) return [];
+      throw err;
+    }
+  }
+
+  async rollbackRefinement(id: string, reason: string): Promise<RefinementRow> {
+    return (await this.request<RefinementResponse>('POST', `/refinements/${encodeURIComponent(id)}/rollback`, { reason })).refinement;
+  }
+
+  async promptNotes(limit = 100): Promise<readonly PromptNoteRow[]> {
+    try {
+      return (
+        await this.request<Partial<PromptNotesResponse>>(
+          'GET',
+          `/refinements/notes?activeOnly=false&includeExpired=true&limit=${limit}`
+        )
+      ).notes ?? [];
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 503)) return [];
+      throw err;
+    }
+  }
+
+  async proposal(id: string): Promise<ProposalRow | undefined> {
+    try {
+      return (await this.request<Partial<ProposalResponse>>('GET', `/proposals/${encodeURIComponent(id)}`)).proposal;
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 404 || err.status === 503)) return undefined;
+      throw err;
+    }
   }
 
   async killSwitch(): Promise<boolean> {

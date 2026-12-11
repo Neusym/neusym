@@ -2,10 +2,43 @@ import {
   REVIEW_REQUEST_TOOL,
   REVIEW_SIGNAL_KIND,
   type ReviewPort,
+  type ReviewRequestRecord,
   type ReviewSubjectKind,
 } from '@neusym/contract-review';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import type { IndependentReviewRuntime } from './types.js';
+
+function formatReviewToolResult(review: ReviewRequestRecord) {
+  if (review.status === 'pending') {
+    return {
+      untrusted: false,
+      data: {
+        reviewId: review.id,
+        status: review.status,
+        bindingHash: review.bindingHash,
+        reviewerTaskIds: review.reviewerTaskIds,
+      },
+      wait: { kind: REVIEW_SIGNAL_KIND, ref: review.id },
+    };
+  }
+  // Closed-vocabulary summary only (zero free-form reviewer text) so resuming a clean writer run
+  // after review never taints it or launders untrusted reviewer prose.
+  return {
+    untrusted: false,
+    data: {
+      reviewId: review.id,
+      status: review.status,
+      bindingHash: review.bindingHash,
+      reviewerTaskIds: review.reviewerTaskIds,
+      verdicts: review.reviewerVerdicts.map((v) => ({
+        reviewerIndex: v.reviewerIndex,
+        verdict: v.verdict,
+        findingSeverities: v.findings.map((f) => f.severity),
+      })),
+      ...(review.settledAt !== undefined ? { settledAt: review.settledAt } : {}),
+    },
+  };
+}
 
 export function registerIndependentReviewTools(rt: IndependentReviewRuntime, reviewPort: ReviewPort): void {
   const { handles } = rt;
@@ -34,9 +67,23 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
       if ((env.ctx.mode ?? 'live') !== 'live') {
         return { untrusted: false, data: { status: 'skipped' } };
       }
+      const subjectId = typeof args.subjectId === 'string' ? args.subjectId.trim() : '';
+      // Harness resumes a parked tool call by re-invoking it with the same (runId, callId):
+      // return the existing review (still waiting, or settled) instead of spawning a duplicate.
+      if (env.callId !== undefined && env.ctx.runId !== undefined) {
+        const existing = (await reviewPort.listReviews(env.ctx, { subjectId })).find(
+          (r) =>
+            r.callId === env.callId &&
+            r.parentRunId === env.ctx.runId &&
+            (env.ctx.taskId === undefined || r.parentTaskId === env.ctx.taskId)
+        );
+        if (existing) {
+          return formatReviewToolResult(existing);
+        }
+      }
       const review = await reviewPort.requestReview(env.ctx, {
         subjectKind: args.subjectKind as ReviewSubjectKind,
-        subjectId: args.subjectId as string,
+        subjectId,
         ...(Array.isArray(args.artifactIds) ? { artifactIds: args.artifactIds as string[] } : {}),
         ...(Array.isArray(args.evidenceArtifactIds)
           ? { evidenceArtifactIds: args.evidenceArtifactIds as string[] }
@@ -52,19 +99,10 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
           typeof args.reviewerCount === 'number' ? args.reviewerCount : rt.defaultReviewerCount
         ),
         ...(env.ctx.taskId !== undefined ? { parentTaskId: env.ctx.taskId } : {}),
+        ...(env.ctx.runId !== undefined ? { parentRunId: env.ctx.runId } : {}),
+        ...(env.callId !== undefined ? { callId: env.callId } : {}),
       });
-      return {
-        untrusted: false,
-        data: {
-          reviewId: review.id,
-          status: review.status,
-          bindingHash: review.bindingHash,
-          reviewerTaskIds: review.reviewerTaskIds,
-        },
-        ...(review.status === 'pending'
-          ? { wait: { kind: REVIEW_SIGNAL_KIND, ref: review.id } }
-          : {}),
-      };
+      return formatReviewToolResult(review);
     },
   });
 }

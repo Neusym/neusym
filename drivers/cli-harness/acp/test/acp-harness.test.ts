@@ -178,6 +178,66 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
     }
   });
 
+  it('sets the operator-chosen session mode, fails a run whose mode the agent refuses, and charges only the rise of a running cost', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-mode-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({ testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), allowedMountRoots: [tmpRoot] });
+      try {
+        const driver = createAcpCliHarness({
+          runner,
+          adapters: {
+            own: { command: process.execPath, args: [MOCK_AGENT_PATH] },
+            asks: { command: process.execPath, args: [MOCK_AGENT_PATH], sessionMode: 'default' },
+            unknown: { command: process.execPath, args: [MOCK_AGENT_PATH], sessionMode: 'yolo' },
+          },
+        });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-mode', claimEpoch: 1, baseDir });
+        const instructions = 'Modes.';
+        const run = (adapter: string, env: Record<string, string> = {}, onEvent?: (ev: CliHarnessEvent) => void) =>
+          driver.run({
+            tenantId: 't1',
+            adapter,
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+            prompt: 'mode',
+            instructions,
+            instructionsSha256: sha256Hex(instructions),
+            timeoutMs: 10_000,
+            env,
+            ...(onEvent ? { onEvent } : {}),
+          });
+
+        // Without a configured mode the agent keeps its own; with one, the driver sets it.
+        assert.ok((await run('own')).output?.includes('mode=auto'));
+        const events: CliHarnessEvent[] = [];
+        const asked = await run('asks', { MOCK_ACP_RUNNING_COSTS: '0.25,0.25,0.75', MOCK_ACP_WRITE_FILE: 'out.txt' }, (ev) => events.push(ev));
+        assert.equal(asked.status, 'ok', asked.output ?? '');
+        assert.ok(asked.output?.includes('mode=default'), asked.output ?? '');
+        // The mock's per-step report (0.0012) is charged as it is; a running total of 0.25, 0.25, 0.75
+        // is charged as 0.25 and 0.5, and a report of context size alone is not a charge.
+        const costs = events.flatMap((e) => (e.kind === 'usage_observation' && e.costUsd !== undefined ? [e.costUsd] : []));
+        assert.deepEqual(costs, [0.0012, 0.25, 0.5]);
+        // The completing update names no tool: the title it was announced with is kept.
+        assert.ok(events.some((e) => e.kind === 'tool_call' && e.toolName === 'workspace.write'));
+
+        // A mode the agent refuses fails the run rather than running in the agent's own mode.
+        const refused = await run('unknown').then(
+          (res) => res,
+          (err: unknown) => ({ status: 'threw', output: String(err) })
+        );
+        assert.notEqual(refused.status, 'ok');
+        assert.ok(!(refused.output ?? '').includes('perm='), 'the prompt was never sent');
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   it('sends a prompt far past the stdin pipe high-water mark (backpressure is not a failed write)', async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-big-'));
     try {
@@ -318,6 +378,7 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
                 proc.kill();
               },
               done: proc.done,
+              ...(proc.cwd !== undefined ? { cwd: proc.cwd } : {}),
             };
           },
         };
@@ -418,6 +479,31 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         });
         assert.equal(okRes.status, 'ok');
         assert.ok(okRes.output?.includes('perm=allow_once'), okRes.output ?? '');
+
+        // The session opened on the absolute folder the runner reports (agents refuse anything else),
+        // and absolute paths are judged against it: inside is allowed, a sibling or a climb out is not.
+        const sessionCwd = /cwd=(\S+)/.exec(okRes.output ?? '')?.[1] ?? '';
+        assert.ok(sessionCwd.startsWith('/') && sessionCwd.includes(ses.sessionId), okRes.output ?? '');
+        for (const [path, decision] of [
+          ['{cwd}/src/app.js', 'perm=allow_once'],
+          ['{cwd}', 'perm=allow_once'],
+          ['{cwd}-other/src/app.js', 'perm=reject_once'],
+          ['{cwd}/../outside.txt', 'perm=reject_once'],
+          ['/etc/passwd', 'perm=reject_once'],
+        ] as const) {
+          const res = await driver.run({
+            tenantId: 't1',
+            adapter: 'ws',
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+            prompt: 'absolute',
+            instructions,
+            instructionsSha256: sha256Hex(instructions),
+            timeoutMs: 10_000,
+            env: { MOCK_ACP_PERM_PATH: path, MOCK_ACP_PERM_KIND: 'edit' },
+          });
+          assert.ok(res.output?.includes(decision), `${path}: ${res.output ?? ''}`);
+        }
 
         // Write rejected under read-only
         const roDeny = await driver.run({

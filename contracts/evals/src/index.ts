@@ -281,6 +281,13 @@ export interface CreateTrialCaseInput {
 }
 
 export interface StartTrialRunOptions {
+  /**
+   * Optional caller-chosen deterministic run id for idempotent, crash-resumable trial starts.
+   * When a run with this id already exists for the same suite and target, a terminal run is
+   * returned unchanged and a still-running run re-runs its idempotent timer + slot task creation
+   * loop so any tasks missing after a crash between run commit and task creation are created.
+   */
+  readonly evalRunId?: string;
   /** Attempts per case (k in pass^k); default 1, capped by kit `maxRepeats`. */
   readonly repeats?: number;
   /** Candidate agent definition id pinned on trial tasks. */

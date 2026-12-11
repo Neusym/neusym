@@ -24,6 +24,7 @@ export interface ServerRoutePolicy {
     | 'tasks.get'
     | 'tasks.run'
     | 'tasks.cancel'
+    | 'signals.resolve'
     | 'workers.run_pending'
     | 'workers.drain'
     | 'workers.queues'
@@ -76,14 +77,23 @@ export interface ServerRoutePolicy {
     | 'evals.trial_runs.cancel'
     | 'diagnostics.runs.list'
     | 'diagnostics.runs.get'
+    | 'diagnostics.runs.trace.get'
     | 'diagnostics.reports.get'
     | 'diagnostics.feedback.create'
     | 'diagnostics.sessions.list'
     | 'diagnostics.sessions.get'
+    | 'diagnostics.sessions.trace.get'
     | 'diagnostics.defect_definitions.list'
     | 'diagnostics.defect_definitions.register'
     | 'diagnostics.defects.list'
     | 'diagnostics.defects.tag'
+    | 'refinements.list'
+    | 'refinements.request'
+    | 'refinements.components.list'
+    | 'refinements.notes.list'
+    | 'refinements.sessions.purge'
+    | 'refinements.get'
+    | 'refinements.rollback'
     | 'blackboard.leases.list'
     | 'blackboard.contracts.list'
     | 'blackboard.notes.list'
@@ -228,6 +238,17 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     method: 'POST',
     segments: ['tasks', ':id', 'cancel'],
     auth: 'bearer',
+    access: 'write',
+    port: 'tasks@1',
+  },
+  {
+    // Wakes tasks parked on an `external.*` signal (a check that finished outside the workspace).
+    // The signal carries no data: the woken step reads the real state itself.
+    id: 'signals.resolve',
+    method: 'POST',
+    segments: ['signals', 'resolve'],
+    auth: 'bearer',
+    roles: ['operator'],
     access: 'write',
     port: 'tasks@1',
   },
@@ -753,6 +774,15 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     port: 'diagnostics@1',
   },
   {
+    id: 'diagnostics.runs.trace.get',
+    method: 'GET',
+    segments: ['diagnostics', 'runs', ':id', 'trace'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'diagnostics@1',
+  },
+  {
     id: 'diagnostics.reports.get',
     method: 'GET',
     segments: ['diagnostics', 'reports'],
@@ -782,6 +812,15 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     id: 'diagnostics.sessions.get',
     method: 'GET',
     segments: ['diagnostics', 'sessions', ':id'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'diagnostics@1',
+  },
+  {
+    id: 'diagnostics.sessions.trace.get',
+    method: 'GET',
+    segments: ['diagnostics', 'sessions', ':id', 'trace'],
     auth: 'bearer',
     roles: ['operator', 'approver'],
     access: 'read',
@@ -1368,6 +1407,70 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     roles: ['operator'],
     access: 'write',
     port: 'a2a@1',
+  },
+  // harness-refinement@1
+  {
+    id: 'refinements.list',
+    method: 'GET',
+    segments: ['refinements'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'harness-refinement@1',
+  },
+  {
+    id: 'refinements.request',
+    method: 'POST',
+    segments: ['refinements'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'harness-refinement@1',
+  },
+  {
+    id: 'refinements.components.list',
+    method: 'GET',
+    segments: ['refinements', 'components'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'harness-refinement@1',
+  },
+  {
+    id: 'refinements.notes.list',
+    method: 'GET',
+    segments: ['refinements', 'notes'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'harness-refinement@1',
+  },
+  {
+    id: 'refinements.sessions.purge',
+    method: 'POST',
+    segments: ['refinements', 'sessions', ':id', 'purge'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'harness-refinement@1',
+  },
+  {
+    id: 'refinements.get',
+    method: 'GET',
+    segments: ['refinements', ':id'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'harness-refinement@1',
+  },
+  {
+    id: 'refinements.rollback',
+    method: 'POST',
+    segments: ['refinements', ':id', 'rollback'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'harness-refinement@1',
   },
   // retention (per-tenant archival pruning across tasks, feedback, evals, and events)
   {

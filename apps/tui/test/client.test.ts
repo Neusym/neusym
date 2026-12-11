@@ -116,6 +116,55 @@ describe('NeusymClient', () => {
     const client = new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl });
     assert.equal(await client.budgetScope('s'), undefined);
     assert.equal(await client.taskTree('t'), undefined);
+    assert.deepEqual(await client.refinements(10), []);
+  });
+
+  it('lists and rolls back harness-refinement refinements, and treats 503 port-unavailable as empty', async () => {
+    const sample = {
+      id: 'href/1',
+      scope: 'session',
+      sessionId: 'sess-1',
+      layer: 'prompt_note',
+      targetKey: 'k1',
+      status: 'applied',
+      triggerKind: 'manual',
+      triggerEvidence: { runIds: [], defectIds: [], reason: 'fix' },
+      createdAt: '2026-11-30T12:00:00Z',
+      updatedAt: '2026-11-30T12:00:00Z',
+    };
+    const { fetchImpl, calls } = fakeFetch((c) =>
+      c.method === 'GET' ? json(200, { refinements: [sample] }) : json(200, { refinement: { ...sample, status: 'reverted' } })
+    );
+    const client = new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl });
+    const rows = await client.refinements(25);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.id, 'href/1');
+    const reverted = await client.rollbackRefinement('href/1', 'bad note');
+    assert.equal(reverted.status, 'reverted');
+    assert.deepEqual(
+      calls.map((c) => `${c.method} ${c.url.replace('http://h', '')}`),
+      ['GET /refinements?limit=25', 'POST /refinements/href%2F1/rollback']
+    );
+    assert.deepEqual(calls[1]?.body, { reason: 'bad note' });
+
+    const unavailable = fakeFetch(() => json(503, { error: 'PORT_UNAVAILABLE', message: 'not loaded' }));
+    const uClient = new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl: unavailable.fetchImpl });
+    assert.deepEqual(await uClient.refinements(), []);
+    assert.deepEqual(await uClient.promptNotes(), []);
+    assert.equal(await uClient.proposal('prop_1'), undefined);
+
+    const detailFetch = fakeFetch((c) =>
+      c.url.includes('/refinements/notes')
+        ? json(200, { notes: [{ id: 'pnote_1', sessionId: 's1', key: 'k1', title: 'T', content: 'Body', version: 1, active: true, expiresAtMs: 1, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }] })
+        : json(200, { proposal: { id: 'prop/7', state: 'evaluated', diff: { before: 'a', after: 'b', lines: [{ op: 'added', text: 'b' }] } } })
+    );
+    const dClient = new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl: detailFetch.fetchImpl });
+    assert.equal((await dClient.promptNotes(50))[0]?.content, 'Body');
+    assert.equal((await dClient.proposal('prop/7'))?.diff?.after, 'b');
+    assert.deepEqual(
+      detailFetch.calls.map((c) => `${c.method} ${c.url.replace('http://h', '')}`),
+      ['GET /refinements/notes?activeOnly=false&includeExpired=true&limit=50', 'GET /proposals/prop%2F7']
+    );
   });
 
   it('streams events, resuming from a cursor, skipping comments and bad frames', async () => {

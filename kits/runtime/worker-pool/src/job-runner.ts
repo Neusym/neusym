@@ -8,7 +8,7 @@ import {
   type TaskOrigin,
   type WorkOutcome,
 } from '@neusym/contract-workers';
-import { stableHash, type RuntimeContext } from '@neusym/sdk';
+import { stableFraction, type RuntimeContext } from '@neusym/sdk';
 import {
   MAX_BACKOFF_DOUBLINGS,
   REQUEUE_MARKER,
@@ -61,7 +61,7 @@ export const requeueDelay = (rt: WorkerPoolRuntime, task: TaskRecord): number =>
   if (task.haltCode === undefined) return 0;
   const n = Math.max(1, task.requeues ?? 1);
   const base = Math.min(maxRetryAfterMs, retryAfterMs * 2 ** Math.min(n - 1, MAX_BACKOFF_DOUBLINGS));
-  const jitter = parseInt(stableHash([task.id, n]).slice(0, 8), 16) / 0xffffffff;
+  const jitter = stableFraction([task.id, n]);
   return Math.round(base / 2 + jitter * (base / 2));
 };
 

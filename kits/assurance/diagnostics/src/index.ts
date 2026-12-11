@@ -1,3 +1,4 @@
+import { BUDGET_EVENTS } from '@neusym/contract-budget';
 import { CONVERGENCE_EVENTS, HALT_SAME_SAW_REPEATED } from '@neusym/contract-convergence';
 import {
   DIAGNOSTICS_CONTRACT,
@@ -8,6 +9,7 @@ import {
 import { PLATFORM_EVENTS } from '@neusym/contract-events';
 import { EXECUTOR_EVENTS, HALT_LOOP_DETECTED } from '@neusym/contract-executor';
 import { INTAKE_EVENTS } from '@neusym/contract-intake';
+import { PLANNER_EVENTS } from '@neusym/contract-planner';
 import { REVIEW_EVENTS } from '@neusym/contract-review';
 import { SAGA_EVENTS } from '@neusym/contract-saga';
 import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
@@ -48,7 +50,9 @@ export const diagnosticsKit: KitDefinition = {
       ...INTAKE_EVENTS,
       ...PLATFORM_EVENTS,
       ...DIAGNOSTICS_EVENTS,
+      ...BUDGET_EVENTS,
       ...CONVERGENCE_EVENTS,
+      ...PLANNER_EVENTS,
       ...REVIEW_EVENTS,
       ...SAGA_EVENTS,
     ],
@@ -63,8 +67,14 @@ export const diagnosticsKit: KitDefinition = {
         rawAutoRules?.haltCodes ?? [HALT_SAME_SAW_REPEATED, HALT_LOOP_DETECTED]
       ),
       guardRefusalThreshold: Math.max(1, rawAutoRules?.guardRefusalThreshold ?? 3),
+      toolFailureThreshold: Math.max(1, rawAutoRules?.toolFailureThreshold ?? 2),
+      modelErrorThreshold: Math.max(1, rawAutoRules?.modelErrorThreshold ?? 2),
+      onMcpSchemaDrift: rawAutoRules?.onMcpSchemaDrift !== false,
+      onPlanStepFailed: rawAutoRules?.onPlanStepFailed !== false,
+      onBudgetExceeded: rawAutoRules?.onBudgetExceeded !== false,
       onReviewRejected: rawAutoRules?.onReviewRejected !== false,
       onSagaCompensationFailed: rawAutoRules?.onSagaCompensationFailed !== false,
+      emitRecoveredRuns: rawAutoRules?.emitRecoveredRuns === true,
     };
 
     const rt: DiagnosticsRuntime = {

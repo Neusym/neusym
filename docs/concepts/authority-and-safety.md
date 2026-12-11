@@ -111,7 +111,13 @@ A tool can also check its own outcome (`probeOperation`). A sweep of `UNKNOWN` o
 - `cleanup`: undoing takes work. The policy can require successful runs of named check tools in this task (`requiredTraceToolsForCleanup`, `UNDO_TIER_TRACE_REQUIRED`). When `independent-review` is loaded, the call also needs an approved review of this exact call (`UNDO_TIER_REVIEW_REQUIRED`).
 - `no_undo`: the call waits for a person to approve it (`UNDO_TIER_NO_UNDO`), even an `execute` call. Without the `approvals` kit nobody can, so the call does not run. The default for `commit`.
 
-At any tier a policy can also require a trusted evidence artifact with `"passed": true` (`requireTrustedEvidenceTiers`). Rules match on tool name, effect, an argument value (`argEquals`), a minimum number (`argNumericMin`) or a changed path (`mutatedPathPrefixes`), and only ever raise the tier. Policies live in `workspace.yaml`, a pack, the kit's `staticPolicies` setting, or `neusym reversibility upsert ./my-env --file policy.yaml`. With this one, a refund of 250,000 cents waits for a person (`UNDO_TIER_NO_UNDO`), while a refund of 1,500 cents still goes through on its grant:
+At any tier a policy can also require a trusted evidence artifact with `"passed": true` (`requireTrustedEvidenceTiers`).
+
+By default the gate reads evidence and check runs from the task making the call. When one task checks a change and another task applies it, as in a pipeline split across workspaces, set `evidenceScope: archive`. The call then names the evidence in its arguments (`evidenceArtifactId` or `evidenceArtifactIds`), next to the archives it applies. Named evidence counts only if it is trusted, says which archives it checked, and was saved for one of the tools in `evidenceTools`. For a `requiredTraceToolsForCleanup` check it must come from that tool. Checking one archive never unlocks another.
+
+A policy applies to every tool unless it lists the ones it covers in `appliesToTools` (exact names, or `prefix.*`). A policy that lists `[deploy.apply]` needs evidence before an apply, while the calls around it, such as a status check or a revert, are not gated by it.
+
+Rules match on tool name, effect, an argument value (`argEquals`), a minimum number (`argNumericMin`) or a changed path (`mutatedPathPrefixes`), and only ever raise the tier. Policies live in `workspace.yaml`, a pack, the kit's `staticPolicies` setting, or `neusym reversibility upsert ./my-env --file policy.yaml`. With this one, a refund of 250,000 cents waits for a person (`UNDO_TIER_NO_UNDO`), while a refund of 1,500 cents still goes through on its grant:
 
 ```yaml
 domain:

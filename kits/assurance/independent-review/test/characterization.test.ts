@@ -229,6 +229,39 @@ describe('@neusym/kit-independent-review characterization: guards and tool', () 
     }
   });
 
+  it('action.authorize: a review requested with the call args takes its archives from them, so it unlocks that call', async () => {
+    const { h, ctx, review, settle, artifacts } = await boot({ requireReviewForTools: ['ship.it'] });
+    try {
+      const save = async (key: string) =>
+        (await artifacts.saveArtifact(ctx, { key, kind: 'data', content: `{"k":"${key}"}`, contentType: 'application/json' })).artifact.id;
+      const archive = await save('archive');
+      const other = await save('other');
+      const args = { target: 'acme/app', revision: 'rev-1', archiveArtifactId: archive, evidenceArtifactId: 'ev-1' };
+      const proposal = { toolName: 'ship.it', effect: 'draft' as const, args };
+
+      // A list that differs from the archives the args name could never match a call: refused.
+      for (const artifactIds of [[], [other], [archive, other]]) {
+        await assert.rejects(
+          () => review.requestReview(ctx, { subjectKind: 'action', subjectId: 'ship.it', args, artifactIds }),
+          (e: { code?: string }) => e.code === 'INVALID_REVIEW_REQUEST',
+          JSON.stringify(artifactIds)
+        );
+      }
+      // The same list, or none, binds the archive's digest (the evidence id is not an archive).
+      const listed = await review.requestReview(ctx, { subjectKind: 'action', subjectId: 'ship.it', args, artifactIds: [` ${archive} `] });
+      const derived = await review.requestReview(ctx, { subjectKind: 'action', subjectId: 'ship.it', args });
+      assert.equal(derived.bindingHash, listed.bindingHash);
+      assert.deepEqual(derived.artifactDigests.map((d) => d.artifactId), [archive]);
+      await settle(derived.reviewerTaskIds, [approve]);
+      assert.notEqual((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, proposal)).decision, 'deny');
+      // A call with other args (a new revision) needs its own review.
+      const moved = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, { ...proposal, args: { ...args, revision: 'rev-2' } });
+      assert.equal(moved.code, CODE_INDEPENDENT_REVIEW_REQUIRED);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('task.complete: enforced only when configured, never on reviewer tasks', async () => {
     const lax = await boot();
     try {

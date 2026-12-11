@@ -35,7 +35,7 @@
   "events": [
     {
       "type": "signal.resolved",
-      "description": "Emitted when an external wait signal (approval, timer, child task) resolves."
+      "description": "Emitted when an external wait signal (approval, timer, child task, or an external.* signal the host resolves) resolves."
     },
     {
       "type": "task.changed",

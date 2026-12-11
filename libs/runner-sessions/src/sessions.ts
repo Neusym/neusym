@@ -1318,6 +1318,7 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
         endStdin: () => proc.endStdin(),
         kill: () => proc.kill(),
         done: wrappedDone,
+        ...(proc.cwd !== undefined ? { cwd: proc.cwd } : {}),
       };
     } catch (err) {
       busy.release();

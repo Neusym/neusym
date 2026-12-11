@@ -21,6 +21,8 @@ import { MEMORY_PORT, type MemoryClaimKind, type MemoryClaimStatus, type MemoryP
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { WORKING_STATE_PORT, type WorkingStatePort } from '@neusym/contract-working-state';
+import type { RunTraceResponse } from '@neusym/lib-server-protocol';
+import { assembleRunTrace, assembleSessionTrace } from '@neusym/operator';
 import { HttpError, parseBoundedIntParam, parseJsonBody, readRawBody, sendBytes, sendJson } from '../http.js';
 import type { RouteHandlers, RouteScope } from './scope.js';
 
@@ -216,6 +218,23 @@ export function createKnowledgeRoutes(scope: RouteScope) {
       return;
     },
 
+    'diagnostics.runs.trace.get': async ({ principal, req, res, params, parsedUrl }) => {
+      const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+      if (!diagnostics) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DIAGNOSTICS_PORT}" is not loaded.`);
+      const ctx = makeContext(principal, req);
+      const includeTrajectory = parsedUrl.searchParams.get('includeTrajectory') !== 'false';
+      const eventLimit = parseBoundedIntParam(parsedUrl.searchParams.get('eventLimit'), 'eventLimit', 1, 2000);
+      const spanLimit = parseBoundedIntParam(parsedUrl.searchParams.get('spanLimit'), 'spanLimit', 1, 5000);
+      const trace = await assembleRunTrace(kernel, ctx, params.id!, {
+        includeTrajectory,
+        ...(eventLimit !== undefined ? { eventLimit } : {}),
+        ...(spanLimit !== undefined ? { spanLimit } : {}),
+      });
+      if (!trace) throw new HttpError(404, 'RUN_NOT_FOUND', `Run "${params.id}" was not found.`);
+      sendJson(res, 200, { trace } satisfies RunTraceResponse);
+      return;
+    },
+
     'diagnostics.reports.get': async ({ principal, req, res, parsedUrl }) => {
       const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
       if (!diagnostics) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DIAGNOSTICS_PORT}" is not loaded.`);
@@ -319,6 +338,23 @@ export function createKnowledgeRoutes(scope: RouteScope) {
       const session = await diagnostics.getSession(makeContext(principal, req), params.id!);
       if (!session) throw new HttpError(404, 'SESSION_NOT_FOUND', `Session "${params.id}" was not found.`);
       sendJson(res, 200, { session });
+      return;
+    },
+
+    'diagnostics.sessions.trace.get': async ({ principal, req, res, params, parsedUrl }) => {
+      const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+      if (!diagnostics) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DIAGNOSTICS_PORT}" is not loaded.`);
+      const ctx = makeContext(principal, req);
+      const includeTrajectory = parsedUrl.searchParams.get('includeTrajectory') !== 'false';
+      const eventLimit = parseBoundedIntParam(parsedUrl.searchParams.get('eventLimit'), 'eventLimit', 1, 2000);
+      const spanLimit = parseBoundedIntParam(parsedUrl.searchParams.get('spanLimit'), 'spanLimit', 1, 5000);
+      const trace = await assembleSessionTrace(kernel, ctx, params.id!, {
+        includeTrajectory,
+        ...(eventLimit !== undefined ? { eventLimit } : {}),
+        ...(spanLimit !== undefined ? { spanLimit } : {}),
+      });
+      if (!trace) throw new HttpError(404, 'SESSION_NOT_FOUND', `Session "${params.id}" was not found.`);
+      sendJson(res, 200, { trace });
       return;
     },
 

@@ -7,7 +7,7 @@ import { RELEASES_PORT, type ReleasesPort } from '@neusym/contract-releases';
 import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import { getRunManifest, pinAgentDefForRun } from '@neusym/lib-kit-helpers';
+import { getRunManifest, mergeHarnessArtifactRefs, pinAgentDefForRun } from '@neusym/lib-kit-helpers';
 import { isEffectAllowedAtLevel, type RuntimeContext } from '@neusym/sdk';
 import { STATE_FORMAT, STEP_SPAN } from './constants.js';
 import { buildInitialContext, deliverSignal } from './run-context.js';
@@ -80,9 +80,18 @@ export const executeTask = async (
     pinnedReleaseId,
     effectiveMaxSteps,
     allowedToolSet,
+    traceId: resumed.traceId ?? ctx.traceId,
     step: run.checkpoint.step,
     messages: [...resumed.messages],
     toolCallSignatures: [...resumed.toolCallSignatures],
+    activeHarnessRefs: mergeHarnessArtifactRefs(
+      resumed.activeHarnessRefs ?? [],
+      pinnedAgentDef !== undefined
+        ? [{ kind: 'agent_def', id: pinnedAgentDef.id, version: pinnedAgentDef.version, step: run.checkpoint.step, untrusted: false }]
+        : []
+    ),
+    stepTraceBlobs: [...(resumed.stepTraceBlobs ?? [])],
+    seenDeltaIds: [...(resumed.seenDeltaIds ?? [])],
     appliedSignalKey: resumed.appliedSignalKey,
     tokenRequeues: resumed.tokenRequeues,
     completionRetries:

@@ -4,7 +4,7 @@
 import type { WorkspaceSession } from './session.js';
 import { type CommandResult, type ParsedArgs, parseArgs } from './commands/common.js';
 import { blackboardCommand, sagasCommand, a2aCommand, convergenceCommand } from './commands/coordination.js';
-import { listEvents, showSession, listSessions } from './commands/events.js';
+import { listEvents, showSession, listSessions, showTrace } from './commands/events.js';
 import {
   showWaiting,
   decideApproval,
@@ -27,6 +27,8 @@ import {
   defectsCommand,
 } from './commands/inspect.js';
 import { proposalsCommand, releasesCommand, constraintsCommand } from './commands/releases.js';
+import { refineCommand } from './commands/refine.js';
+import { replayTrajectory } from './commands/replay.js';
 import { runTask, goalsCommand, plansCommand, cancelTask, listTasksCommand } from './commands/tasks.js';
 import { work, showStatus } from './commands/work.js';
 
@@ -190,6 +192,19 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   simulate: { values: ['file', 'get', 'id', 'goal', 'goal-revision', 'as'], switches: ['json'] },
   session: { values: ['limit'], switches: ['full', 'json'] },
   sessions: { values: ['limit'], switches: ['json'] },
+  trace: { values: ['run', 'session', 'limit', 'export'], switches: ['spans', 'trajectory', 'no-trajectory', 'full', 'json'] },
+  replay: { values: ['agent-def'], switches: ['recorded-turns', 'live', 'json'] },
+  'refine:request': {
+    values: ['scope', 'session', 'layer', 'target-key', 'agent-def', 'run', 'defect', 'reason', 'as', 'note-key', 'note-title', 'note-content'],
+    switches: ['json'],
+  },
+  'refine:history': { values: ['scope', 'session', 'status', 'layer', 'limit'], switches: ['json'] },
+  'refine:list': { values: ['scope', 'session', 'status', 'layer', 'limit'], switches: ['json'] },
+  'refine:get': { values: [], switches: ['json'] },
+  'refine:rollback': { values: ['as', 'reason'], switches: ['json'] },
+  'refine:components': { values: ['layer', 'session', 'limit'], switches: ['active-only', 'json'] },
+  'refine:notes': { values: ['session', 'key', 'limit'], switches: ['active-only', 'include-expired', 'json'] },
+  'refine:purge': { values: ['as', 'reason'], switches: ['json'] },
 };
 
 function assertAllowedFlags(commandKey: string, args: ParsedArgs): void {
@@ -230,6 +245,7 @@ export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
   'constraints',
   'convergence',
   'reversibility',
+  'refine',
 ]);
 
 /** Commands that open a workspace session. */
@@ -269,6 +285,9 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'simulate',
   'session',
   'sessions',
+  'trace',
+  'replay',
+  'refine',
 ]);
 
 /**
@@ -355,6 +374,12 @@ export async function executeCommand(
       return showSession(session, args);
     case 'sessions':
       return listSessions(session, args);
+    case 'trace':
+      return showTrace(session, args);
+    case 'replay':
+      return replayTrajectory(session, args);
+    case 'refine':
+      return refineCommand(session, sub, args);
     default:
       throw new Error(`Unknown command "${command}".`);
   }

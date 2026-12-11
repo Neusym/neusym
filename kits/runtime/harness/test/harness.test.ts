@@ -284,8 +284,15 @@ describe('@neusym/kit-harness (standalone)', () => {
         },
       }),
     };
+    const stubRedactor: RedactorPort = {
+      async warmTenant() {},
+      redactText: (_c, t) => t,
+      redactValue: (_c, v) => v,
+      containsSecret: () => false,
+    };
     const { h, ctx } = await bootHarness(stubs, Array.from({ length: 20 }, () => answer), {
       extraKits: [refusingGuard],
+      stubPorts: { [REDACTOR_PORT]: stubRedactor },
     });
     let runs = 0;
     return {
@@ -1704,5 +1711,39 @@ describe('@neusym/kit-harness tools offered to the model', () => {
     }
     assert.deepEqual(offered.review, ['ping']);
     assert.deepEqual(offered.draft, ['ping', 'save_note']);
+  });
+
+  it('refuses trajectory export fail-closed with REDACTOR_UNAVAILABLE when redactor@1 is not bound', async () => {
+    const stubs = createStubs();
+    const h = await bootKitInIsolation(harnessKit, {
+      level: 'review',
+      driverDefinitions: drivers(),
+      stubPorts: { [TASKS_PORT]: stubs.tasksPort, [TOOLS_PORT]: stubs.toolsPort },
+      runtimeOverrides: {
+        model: {
+          turns: [
+            { modelId: 'scripted-v1', text: 'Contains sk-live-secret', toolCalls: [], usage: { inputTokens: 10, outputTokens: 5, costUsd: 0 }, finishReason: 'stop' },
+          ],
+        },
+      },
+    });
+    try {
+      stubs.bind(h);
+      const ctx = h.kernel.createContext({ tenantId: 't1', capture: 'content' });
+      const task = await stubs.tasksPort.createTask(ctx, { prompt: 'Run without redactor' });
+      await stubs.tasksPort.runTask(ctx, task.id);
+      const run = (await stubs.tasksPort.getLatestRunForTask(ctx, task.id))!;
+      const exec = h.kernel.requirePort<ExecutorPort>(EXECUTOR_PORT);
+      await assert.rejects(
+        () => exec.exportRunTrajectory!(ctx, run.id),
+        (err: unknown) => (err as { code?: string })?.code === 'REDACTOR_UNAVAILABLE'
+      );
+      await assert.rejects(
+        () => exec.exportEvalRunTrajectory!(ctx, run.id),
+        (err: unknown) => (err as { code?: string })?.code === 'REDACTOR_UNAVAILABLE'
+      );
+    } finally {
+      await h.stop();
+    }
   });
 });

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  chmodSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -10,6 +11,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -538,6 +540,38 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
       assert.ok(seenPaths.includes('service.js'));
       assert.ok(seenPaths.includes('billing.json'));
       assert.ok(readFileSync(join(targetExt, 'service.js'), 'utf8').startsWith('// custom-external\n'));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('base digest across hosts', () => {
+  it('is the same for the same tree in another folder with other file times, and changes with a permission bit', () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-base-digest-'));
+    try {
+      // Two checkouts of one revision, as two hosts would make them: other folders, other times.
+      const write = (dir: string, when: number) => {
+        mkdirSync(join(dir, 'src'), { recursive: true });
+        mkdirSync(join(dir, 'bin'), { recursive: true });
+        writeFileSync(join(dir, 'src', 'a.ts'), 'export const a = 1;\n');
+        writeFileSync(join(dir, 'bin', 'run.sh'), '#!/bin/sh\necho ok\n');
+        chmodSync(join(dir, 'src', 'a.ts'), 0o644);
+        chmodSync(join(dir, 'bin', 'run.sh'), 0o755);
+        symlinkSync('../src/a.ts', join(dir, 'bin', 'a-link.ts'));
+        for (const f of ['src/a.ts', 'bin/run.sh']) utimesSync(join(dir, f), when, when);
+      };
+      const hostA = join(root, 'host-a', 'checkout');
+      const hostB = join(root, 'host-b', 'elsewhere', 'checkout');
+      write(hostA, 1_700_000_000);
+      write(hostB, 1_800_000_000);
+      const digestOf = (dir: string) => computeTreeDigest(scanTree(dir));
+      assert.equal(digestOf(hostA), digestOf(hostB));
+
+      // A checkout made under another umask differs by a permission bit: its digest differs, so an
+      // archive made on one host is refused on the other (SESSION_BASE_CHANGED) instead of misapplied.
+      chmodSync(join(hostB, 'src', 'a.ts'), 0o664);
+      assert.notEqual(digestOf(hostA), digestOf(hostB));
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

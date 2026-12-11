@@ -1,4 +1,9 @@
-import { HALT_LEASE_LOST, HALT_LOOP_DETECTED, POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import {
+  HALT_LEASE_LOST,
+  HALT_LOOP_DETECTED,
+  POINT_CONTEXT_BUILD,
+  STEP_TRACE_MEDIA_TYPE,
+} from '@neusym/contract-executor';
 import {
   stripJsonCodeFence,
   type ModelMessage,
@@ -14,10 +19,12 @@ import {
   type RunCheckpoint,
   type TaskRecord,
 } from '@neusym/contract-tasks';
-import { stableJson, validateJsonValue, type ActiveSpan } from '@neusym/sdk';
+import { extractHarnessArtifactRefs, mergeHarnessArtifactRefs } from '@neusym/lib-kit-helpers';
+import { captureAllows, captureOf, stableJson, validateJsonValue, type ActiveSpan } from '@neusym/sdk';
 import { hydrateMessagesForModel } from './attachments.js';
 import { resolveInputTokenEstimate } from './estimate.js';
 import { callModel } from './model-call.js';
+import { collectContextDeltas, gateTaintedOnlyOverlays } from './run-context.js';
 import { snapshot, type RunLoop } from './run-loop.js';
 import { countTrailing, extractBlobAttachment, posesAsPrompt } from './state.js';
 import { checkStep, failStep, persistUsageCheckpointBestEffort } from './step-guard.js';
@@ -47,6 +54,9 @@ export const runStep = async (
   const stepCtx = span.ctx;
   const fail = (haltCode: string, haltReason: string): Promise<TaskRecord> => failStep(loop, span, haltCode, haltReason);
 
+  // 0. Optional mid-run incremental session overlays (`context.delta`, KV-cache-safe append)
+  await collectContextDeltas(loop, stepCtx);
+
   // 1. Run `harness.step` guards, telling them what the step's model call will read (§7 #13)
   const maxContextTokens = await resolveContextTokenBudget(loop, stepCtx);
   let compacted = compactMessagesForBudget(loop.messages, {
@@ -65,12 +75,13 @@ export const runStep = async (
         m.content.startsWith('[compacted conversation summary:')
     );
     if (summaryIdx > 0) {
-      const refreshed = await handles.runContextPipeline(
+      const refreshedRaw = await handles.runContextPipeline(
         POINT_CONTEXT_BUILD,
         stepCtx,
         { taskId: task.id, goalId: task.goalId, query: task.prompt },
         []
       );
+      const { kept: refreshed } = gateTaintedOnlyOverlays(loop, refreshedRaw, false);
       const refreshedMsgs: ModelMessage[] = [];
       const refreshedKinds = new Set<string>();
       let refreshedTainted = false;
@@ -95,6 +106,13 @@ export const runStep = async (
         );
       }
       if (refreshedMsgs.length > 0) {
+        const refreshedRefs = extractHarnessArtifactRefs(
+          refreshed.filter((item) => !posesAsPrompt(item) && !extractBlobAttachment(item)),
+          loop.step
+        );
+        if (refreshedRefs.length > 0) {
+          loop.activeHarnessRefs = mergeHarnessArtifactRefs(loop.activeHarnessRefs, refreshedRefs);
+        }
         const oldPrefix = compacted.slice(0, summaryIdx).filter((m) => {
           if (typeof m.content !== 'string') return true;
           for (const kind of refreshedKinds) {
@@ -135,20 +153,26 @@ export const runStep = async (
   });
   // A route whose candidates all miss the call's needs is not an unconfigured route: never fall back.
   if (stepRoute?.unmetRequirements?.length) return fail(CODE_MODEL_ROUTE_REQUIREMENTS_UNMET, unmetReason(stepRoute));
+  if (stepRoute?.routeId) {
+    loop.activeHarnessRefs = mergeHarnessArtifactRefs(loop.activeHarnessRefs, [
+      { kind: 'model_route', id: stepRoute.routeId, step: loop.step, untrusted: false },
+    ]);
+  }
+  const activeIds = [...new Set(loop.activeHarnessRefs.map((r) => `${r.kind}:${r.id}`))];
+  span.setAttributes({
+    harnessRefCount: activeIds.length,
+    ...(activeIds.length > 0 ? { harnessRefIds: activeIds.slice(0, 32).join(',') } : {}),
+  });
   const stepPrices = await pricingForStep(loop, stepCtx, stepRoute);
   const refused = await checkStep(loop, span, estimatedInputTokens, stepPrices);
   if (refused) return refused;
 
   // 2. Ask the proposal-only model driver for the next proposal (recorded in `callModel`)
   const maxTokens = await remainingTokenAllowance(loop, stepCtx);
+  const stepRequest: ModelRequest = { ...request, ...(maxTokens !== undefined ? { maxTokens } : {}) };
   let response: ModelResponse;
   try {
-    response = await callModel(
-      loop,
-      stepCtx,
-      { ...request, ...(maxTokens !== undefined ? { maxTokens } : {}) },
-      stepRoute
-    );
+    response = await callModel(loop, stepCtx, stepRequest, stepRoute);
   } catch (err) {
     const wKind = (err as { watchdogKind?: unknown } | null)?.watchdogKind;
     if (wKind === 'lease_lost') {
@@ -169,6 +193,26 @@ export const runStep = async (
     throw err;
   }
   calibrateInputEstimate(loop, rawEstimate, response);
+  if (loop.rt.recordStepBlobs && captureAllows(captureOf(stepCtx), 'content') && loop.blobs) {
+    try {
+      await loop.secrets?.warmTenant(stepCtx);
+      const traceBody = {
+        step: loop.step,
+        runId: run.id,
+        taskId: task.id,
+        request: stepRequest,
+        response,
+      };
+      const safeTrace = loop.secrets ? loop.secrets.redactValue(stepCtx, traceBody) : traceBody;
+      const blob = await loop.blobs.put(stepCtx, stepCtx.tenantId, JSON.stringify(safeTrace), {
+        contentType: STEP_TRACE_MEDIA_TYPE,
+      });
+      loop.stepTraceBlobs.push({ step: loop.step, blobSha256: blob.sha256 });
+      span.setAttributes({ stepTraceBlobSha256: blob.sha256 });
+    } catch {
+      // Optional trace blob persistence must never fail the live step.
+    }
+  }
 
   // 3. A turn cut off by the token limit is incomplete: neither its tool calls nor its text are used.
   if (response.finishReason === 'length') {

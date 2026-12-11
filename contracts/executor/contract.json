@@ -6,7 +6,8 @@
   "description": "The loop that runs or resumes one task run (model proposals, tool calls, checkpoints, completion).",
   "capabilities": [],
   "hostMembers": [
-    "subscribeStream"
+    "subscribeStream",
+    "exportEvalRunTrajectory"
   ],
   "points": [
     {
@@ -26,6 +27,16 @@
       },
       "requiresAuthority": false,
       "description": "Collects and filters context items before model input."
+    },
+    {
+      "point": "context.delta",
+      "phases": {
+        "collect": [
+          "notes"
+        ]
+      },
+      "requiresAuthority": false,
+      "description": "Collects incremental session overlay notes between turns (filtered through context.build filters before entering model context)."
     },
     {
       "point": "harness.step",

@@ -3,7 +3,7 @@
 Every built extension point and event is owned by its contract package.
 
 <!-- BEGIN:AUTO:CONTRACTS_CATALOG -->
-> **Inventory:** **67** contract packages (all `Apache-2.0`): **15** driver port contracts, **49** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`.
+> **Inventory:** **68** contract packages (all `Apache-2.0`): **15** driver port contracts, **50** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`.
 
 | Contract | Port | Kind | Rules | Owned Points | Owned Events | Suite |
 |---|---|---|---|---|---|---|
@@ -21,16 +21,17 @@ Every built extension point and event is owned by its contract package.
 | [`constraints`](./constraints/README.md) | `constraints@1` | `kit` | — | — | `constraints.changed` | Yes |
 | [`convergence`](./convergence/README.md) | `convergence@1` | `kit` | — | — | `convergence.stalled` | Yes |
 | [`delegation`](./delegation/README.md) | `delegation@1` | `kit` | — | `delegation.spawn` | `delegation.dispute_opened`, `delegation.barrier_timed_out` | Yes |
-| [`diagnostics`](./diagnostics/README.md) | `diagnostics@1` | `kit` | — | — | `feedback.recorded`, `defect.tagged`, `defect.recorded` | Yes |
+| [`diagnostics`](./diagnostics/README.md) | `diagnostics@1` | `kit` | — | — | `feedback.recorded`, `defect.tagged`, `defect.recorded`, `run.recovered` | Yes |
 | [`digital-twin`](./digital-twin/README.md) | `digital-twin@1` | `kit` | — | — | — | Yes |
 | [`dlp`](./dlp/README.md) | `dlp@1` | `kit` | — | — | — | Yes |
 | [`embedding`](./embedding/README.md) | `embedding@1` | `driver` | — | — | — | Yes |
 | [`evals`](./evals/README.md) | `evals@1` | `kit` | — | — | `eval.completed` | Yes |
 | [`event-router`](./event-router/README.md) | `event-router@1` | `kit` | — | — | `route.decided`, `route.ignored`, `route.escalated` | Yes |
 | [`events`](./events/README.md) | — | `events` | — | — | `guard.refused`, `bus.dead_lettered`, `resilience.breaker_opened`, `resilience.breaker_closed` | No |
-| [`executor`](./executor/README.md) | `executor@1` | `kit` | — | `context.build`, `harness.step` | `model.called`, `agent.tool_called` | Yes |
+| [`executor`](./executor/README.md) | `executor@1` | `kit` | — | `context.build`, `context.delta`, `harness.step` | `model.called`, `agent.tool_called` | Yes |
 | [`goals`](./goals/README.md) | `goals@1` | `kit` | — | — | `goal.revised`, `goal.status_changed` | Yes |
 | [`grants`](./grants/README.md) | `grants@1` | `kit` | — | — | `grant.issued`, `grant.revoked`, `standing_seal.changed` | Yes |
+| [`harness-refinement`](./harness-refinement/README.md) | `harness-refinement@1` | `kit` | `Z15` | — | `harness.refined`, `harness.reverted` | Yes |
 | [`identity`](./identity/README.md) | `identity@1` | `driver` | — | — | — | Yes |
 | [`ingestion`](./ingestion/README.md) | `ingestion@1` | `kit` | — | — | `source.changed` | Yes |
 | [`intake`](./intake/README.md) | `intake@1` | `kit` | — | `trigger.admit` | `intake.accepted`, `intake.rejected`, `external.event.received` | Yes |

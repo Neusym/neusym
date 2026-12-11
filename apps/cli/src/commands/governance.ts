@@ -14,6 +14,7 @@ import { BUDGET_PORT, type BudgetLimits, type BudgetPort } from '@neusym/contrac
 import {
   REVERSIBILITY_PORT,
   type ReversibilityPort,
+  type ReversibilityEvidenceScope,
   type ReversibilityRule,
   type UndoTier,
 } from '@neusym/contract-reversibility';
@@ -736,6 +737,9 @@ export async function reversibilityCommand(
       ...(Array.isArray(raw.requiredTraceToolsForCleanup)
         ? { requiredTraceToolsForCleanup: raw.requiredTraceToolsForCleanup as readonly string[] }
         : {}),
+      ...(typeof raw.evidenceScope === 'string' ? { evidenceScope: raw.evidenceScope as ReversibilityEvidenceScope } : {}),
+      ...(Array.isArray(raw.evidenceTools) ? { evidenceTools: raw.evidenceTools as readonly string[] } : {}),
+      ...(Array.isArray(raw.appliesToTools) ? { appliesToTools: raw.appliesToTools as readonly string[] } : {}),
     });
     await session.flushEvents();
     if (args.switches.has('json')) return json(policy);

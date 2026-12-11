@@ -116,11 +116,12 @@ function drawPrompt(s: Screen, m: Model): { x: number; y: number } | undefined {
 
 const HINTS: Readonly<Record<ScreenId, string>> = {
   home: 'enter open · c cancel · a approvals · n new agent · e new env · k kill switch · ctrl+p commands · ? keys',
-  agents: 'enter open · c cancel · n new agent · [ ] pick agent · i ask · ctrl+p commands · ? keys',
+  agents: 'enter open · t trace · c cancel · n new agent · [ ] pick agent · i ask · ctrl+p commands · ? keys',
   waiting: 'a approve · x reject · s sweep UNKNOWN · tab next screen · ctrl+p commands · ? keys',
   releases: 'b roll back · tab next screen · ctrl+p commands · ? keys',
   envs: 'enter use for prompt · e new · d delete · tab next screen · ctrl+p commands · ? keys',
   events: 'f follow on/off · ↑↓ scroll · home/end · tab next screen · ctrl+p commands · ? keys',
+  refinements: 'b roll back · ↑↓ select · tab next screen · ctrl+p commands · ? keys',
 };
 
 function drawFooter(s: Screen, m: Model): void {
@@ -456,6 +457,110 @@ function drawEvents(s: Screen, m: Model, body: Rect): void {
   }
 }
 
+function drawRefinementDetail(s: Screen, m: Model, r: Rect): void {
+  const ref = m.refinements[m.sel.refinements];
+  if (ref === undefined) {
+    const c = panel(s, r, { title: 'Detail', icon: '◇' });
+    s.put(c.x, c.y, 'Select a refinement.', STYLES.muted);
+    return;
+  }
+  const c = panel(s, r, { title: ref.id, sub: `${ref.scope} · ${ref.status}`, icon: '◇' });
+  if (c.w < 8) return;
+  let y = c.y;
+  const bottom = c.y + c.h;
+  const rows: [string, string][] = [
+    ['Layer', `${ref.layer}:${ref.targetKey}`],
+    ['Scope', ref.sessionId !== undefined ? `${ref.scope} (${ref.sessionId})` : ref.scope],
+    ['Trigger', ref.triggerKind],
+    ['Updated', `${clock(ref.updatedAt)} (${ago(m.nowMs, ref.updatedAt)} ago)`],
+    ...(ref.noteId !== undefined ? [['Note', ref.noteId] as [string, string]] : []),
+    ...(ref.proposalId !== undefined ? [['Proposal', ref.proposalId] as [string, string]] : []),
+    ...(ref.releaseId !== undefined ? [['Release', ref.releaseId] as [string, string]] : []),
+    ...(ref.errorCode !== undefined ? [['Error', `${ref.errorCode}${ref.errorMessage ? `: ${ref.errorMessage}` : ''}`] as [string, string]] : []),
+    ...(ref.revertReason !== undefined ? [['Reverted', `${ref.revertReason}${ref.revertedBy ? ` (${ref.revertedBy})` : ''}`] as [string, string]] : []),
+    ...(ref.operatorAction !== undefined ? [['Action', ref.operatorAction] as [string, string]] : []),
+  ];
+  for (const [k, v] of rows) {
+    if (y >= bottom) return;
+    kv(s, c.x, y++, c.w, k, v);
+  }
+  const matchedNote = ref.noteId !== undefined ? m.promptNotes.find((n) => n.id === ref.noteId) : undefined;
+  if (matchedNote !== undefined && y + 2 < bottom) {
+    y = section(s, c.x, y, c.w, `Note Content (${matchedNote.active ? 'active' : 'inactive'})`);
+    if (y < bottom) kv(s, c.x, y++, c.w, 'Title', matchedNote.title);
+    const maxNoteLines = Math.max(1, Math.min(4, bottom - y - 3));
+    for (const line of wrap(matchedNote.content, c.w, maxNoteLines)) {
+      if (y >= bottom) break;
+      s.put(c.x, y++, line, STYLES.text);
+    }
+  }
+  const matchedProposal = ref.proposalId !== undefined ? m.proposals[ref.proposalId] : undefined;
+  if (matchedProposal?.diff !== undefined && y + 2 < bottom) {
+    y = section(s, c.x, y, c.w, 'Proposal Diff');
+    const changed = matchedProposal.diff.lines.filter((l) => l.op !== 'same');
+    const preview = changed.length > 0 ? changed : matchedProposal.diff.lines;
+    const maxDiffLines = Math.max(1, Math.min(5, bottom - y - 2));
+    for (const d of preview.slice(0, maxDiffLines)) {
+      if (y >= bottom) break;
+      const prefix = d.op === 'added' ? '+ ' : d.op === 'removed' ? '- ' : '  ';
+      const style = d.op === 'added' ? STYLES.ok : d.op === 'removed' ? STYLES.danger : STYLES.muted;
+      s.put(c.x, y++, truncate(`${prefix}${d.text}`, c.w), style);
+    }
+  } else if (ref.proposalId !== undefined && y + 1 < bottom) {
+    s.put(c.x, y++, truncate('Press enter to load and inspect proposal diff.', c.w), STYLES.dim);
+  }
+  if (y + 2 < bottom) {
+    y = section(s, c.x, y, c.w, 'Evidence');
+    if (ref.triggerEvidence.runIds.length > 0 && y < bottom) {
+      kv(s, c.x, y++, c.w, 'Runs', ref.triggerEvidence.runIds.join(', '));
+    }
+    if (ref.triggerEvidence.defectIds.length > 0 && y < bottom) {
+      kv(s, c.x, y++, c.w, 'Defects', ref.triggerEvidence.defectIds.join(', '));
+    }
+    for (const line of wrap(ref.triggerEvidence.reason, c.w, Math.max(1, bottom - y))) {
+      if (y >= bottom) break;
+      s.put(c.x, y++, line, STYLES.text);
+    }
+  }
+}
+
+function drawRefinements(s: Screen, m: Model, body: Rect): void {
+  const wide = body.w >= 90;
+  const listRect: Rect = wide ? { x: body.x, y: body.y, w: Math.floor(body.w * 0.52), h: body.h } : body;
+  const c = panel(s, listRect, {
+    title: 'Refinements',
+    sub: 'enter inspect · b rollback',
+    right: String(m.refinements.length),
+    icon: '✦',
+    focused: true,
+  });
+  if (m.refinements.length === 0) {
+    s.put(c.x, c.y, truncate(m.loadedOnce ? 'No harness-refinement refinements recorded.' : 'Loading…', c.w), STYLES.muted);
+    if (wide) drawRefinementDetail(s, m, { x: body.x + listRect.w + 1, y: body.y, w: body.w - listRect.w - 1, h: body.h });
+    return;
+  }
+  const start = windowStart(m.sel.refinements, m.refinements.length, c.h);
+  for (let i = 0; i < c.h; i++) {
+    const ref = m.refinements[start + i];
+    if (ref === undefined) break;
+    const statusStyle: Style =
+      ref.status === 'applied' || ref.status === 'proposed'
+        ? STYLES.ok
+        : ref.status === 'queued'
+          ? STYLES.warn
+          : ref.status === 'failed' || ref.status === 'reverted'
+            ? STYLES.danger
+            : STYLES.muted;
+    listRow(s, c.x, c.y + i, c.w, start + i === m.sel.refinements, [
+      { text: ref.id, width: 14 },
+      { text: ref.status, width: 9, style: statusStyle },
+      { text: `${ref.scope}:${ref.layer}:${ref.targetKey}`, width: 0, style: STYLES.muted },
+      { text: ago(m.nowMs, ref.updatedAt), width: 7, align: 'right', style: STYLES.muted },
+    ]);
+  }
+  if (wide) drawRefinementDetail(s, m, { x: body.x + listRect.w + 1, y: body.y, w: body.w - listRect.w - 1, h: body.h });
+}
+
 // ---------------------------------------------------------------------------------------------
 // Modals
 // ---------------------------------------------------------------------------------------------
@@ -505,7 +610,162 @@ function drawTaskModal(s: Screen, m: Model, taskId: string, scroll: number): voi
   const at = Math.min(scroll, maxScroll);
   lines.slice(at, at + h).forEach((l, i) => s.put(pad.x, pad.y + i, l.text, l.style));
   const open = ['queued', 'running', 'waiting', 'reconciling'].includes(t.status);
-  const hint = `esc close · ↑↓ scroll${open ? ' · c cancel task' : ''}${maxScroll > 0 ? `  (${at + 1}-${Math.min(lines.length, at + h)} of ${lines.length})` : ''}`;
+  const hint = `esc close · ↑↓ scroll${t.activeRunId !== undefined ? ' · t trace' : ''}${open ? ' · c cancel task' : ''}${maxScroll > 0 ? `  (${at + 1}-${Math.min(lines.length, at + h)} of ${lines.length})` : ''}`;
+  s.put(pad.x, inner.y + inner.h - 1, truncate(hint, pad.w), STYLES.muted);
+}
+
+function drawTraceModal(s: Screen, m: Model, runId: string, scroll: number): void {
+  const trace = m.traces[runId];
+  const r: Rect = { x: 3, y: 2, w: Math.max(20, s.cols - 6), h: Math.max(8, s.rows - 5) };
+  s.fill(r, { bg: COLORS.panelBg });
+  const inner = box(s, r, true);
+  const pad = inset(inner, 1, 0);
+  if (trace === undefined) {
+    s.put(pad.x, pad.y, truncate(`Loading trace for ${runId}…`, pad.w), STYLES.muted);
+    s.put(pad.x, inner.y + inner.h - 1, truncate('esc close', pad.w), STYLES.muted);
+    return;
+  }
+  const lines: { text: string; style: Style }[] = [];
+  const push = (text: string, style: Style = STYLES.text) => {
+    for (const l of wrap(text, pad.w)) lines.push({ text: l, style });
+  };
+  const status = trace.summary?.status ?? trace.trajectory?.status ?? 'unknown';
+  const haltCode = trace.summary?.haltCode ?? trace.trajectory?.haltCode;
+  const look = statusLook(status);
+  push(`${look.glyph} Trace · ${trace.runId}${haltCode !== undefined ? ` (${haltCode})` : ''}`, look.style);
+  const ids = [
+    trace.taskId !== undefined ? `task ${trace.taskId}` : '',
+    trace.traceId !== undefined ? `trace ${trace.traceId}` : '',
+    trace.sessionId !== undefined ? `session ${trace.sessionId}` : '',
+  ].filter((x) => x.length > 0);
+  if (ids.length > 0) push(ids.join(' · '), STYLES.muted);
+
+  if (trace.summary !== undefined) {
+    const tokens = (trace.summary.inputTokens ?? 0) + (trace.summary.outputTokens ?? 0);
+    const cost = trace.summary.costUsd !== undefined ? `$${trace.summary.costUsd.toFixed(4)}` : '-';
+    push(`steps ${trace.summary.steps ?? 0} · tokens ${tokens} · cost ${cost} · refusals ${trace.summary.refusals ?? 0}`, STYLES.muted);
+  }
+  if (trace.audit !== undefined) {
+    push(
+      `Audit chain: ${trace.audit.valid ? 'verified' : 'BROKEN'} (${trace.audit.entriesCount} task entries, ${trace.audit.count} total)`,
+      trace.audit.valid ? STYLES.ok : STYLES.dangerBold
+    );
+  }
+
+  const refs = trace.trajectory?.activeHarnessRefs ?? [];
+  if (refs.length > 0) {
+    lines.push({ text: '', style: STYLES.text });
+    push(`ACTIVE HARNESS REFS (${refs.length})`, STYLES.label);
+    for (const ref of refs) {
+      push(`  ${ref.kind}:${ref.id}${ref.version !== undefined ? `@v${ref.version}` : ''}`, STYLES.text);
+    }
+  } else if (trace.trajectoryOmittedReason !== undefined) {
+    lines.push({ text: '', style: STYLES.text });
+    push(`TRAJECTORY OMITTED (${trace.trajectoryOmittedReason})`, STYLES.warn);
+  }
+
+  if (trace.defects.length > 0) {
+    lines.push({ text: '', style: STYLES.text });
+    push(`DEFECTS (${trace.defects.length})`, STYLES.label);
+    for (const d of trace.defects) {
+      push(`  [${d.source}] ${d.defectId}${d.summary ? `: ${d.summary}` : ''}`, STYLES.warn);
+    }
+  }
+
+  if (trace.spanTree.length > 0) {
+    lines.push({ text: '', style: STYLES.text });
+    push(`SPANS (${trace.spans.length})`, STYLES.label);
+    const walk = (nodes: typeof trace.spanTree, depth: number) => {
+      for (const node of nodes) {
+        const prefix = '  '.repeat(Math.min(6, depth));
+        const mark = node.span.status === 'error' ? '✕' : '·';
+        const err = node.span.errorMessage !== undefined ? ` — ${node.span.errorMessage}` : '';
+        push(`${prefix}${mark} ${node.span.name} (${node.span.durationMs}ms)${err}`, node.span.status === 'error' ? STYLES.danger : STYLES.text);
+        walk(node.children, depth + 1);
+      }
+    };
+    walk(trace.spanTree, 0);
+  }
+
+  if (trace.events.length > 0) {
+    lines.push({ text: '', style: STYLES.text });
+    push(`EVENTS (${trace.events.length})`, STYLES.label);
+    for (const ev of trace.events.slice(0, 60)) {
+      push(`  #${ev.seq} ${clock(ev.occurredAt)} ${ev.type} (${ev.source})`, STYLES.muted);
+    }
+    if (trace.events.length > 60) push(`  … ${trace.events.length - 60} more event(s)`, STYLES.dim);
+  }
+
+  const h = pad.h - 1;
+  const maxScroll = Math.max(0, lines.length - h);
+  const at = Math.min(scroll, maxScroll);
+  lines.slice(at, at + h).forEach((l, i) => s.put(pad.x, pad.y + i, l.text, l.style));
+  const hint = `esc close · ↑↓ scroll${maxScroll > 0 ? `  (${at + 1}-${Math.min(lines.length, at + h)} of ${lines.length})` : ''}`;
+  s.put(pad.x, inner.y + inner.h - 1, truncate(hint, pad.w), STYLES.muted);
+}
+
+function drawRefinementModal(s: Screen, m: Model, refinementId: string, scroll: number): void {
+  const ref = m.refinements.find((r) => r.id === refinementId);
+  const r: Rect = { x: 3, y: 2, w: Math.max(20, s.cols - 6), h: Math.max(8, s.rows - 5) };
+  s.fill(r, { bg: COLORS.panelBg });
+  const inner = box(s, r, true);
+  const pad = inset(inner, 1, 0);
+  if (ref === undefined) {
+    s.put(pad.x, pad.y, 'This refinement is gone.', STYLES.muted);
+    s.put(pad.x, inner.y + inner.h - 1, truncate('esc close', pad.w), STYLES.muted);
+    return;
+  }
+  const lines: { text: string; style: Style }[] = [];
+  const push = (text: string, style: Style = STYLES.text) => {
+    for (const l of wrap(text, pad.w)) lines.push({ text: l, style });
+  };
+  push(`✦ Refinement · ${ref.id} (${ref.status})`, ref.status === 'failed' || ref.status === 'reverted' ? STYLES.danger : STYLES.ok);
+  push(
+    `scope ${ref.scope}${ref.sessionId !== undefined ? ` (${ref.sessionId})` : ''} · layer ${ref.layer}:${ref.targetKey} · trigger ${ref.triggerKind}`,
+    STYLES.muted
+  );
+  if (ref.noteId !== undefined) push(`note ${ref.noteId}`, STYLES.muted);
+  if (ref.proposalId !== undefined) push(`proposal ${ref.proposalId}`, STYLES.muted);
+  if (ref.releaseId !== undefined) push(`release ${ref.releaseId}`, STYLES.muted);
+  if (ref.errorCode !== undefined) push(`error ${ref.errorCode}${ref.errorMessage ? `: ${ref.errorMessage}` : ''}`, STYLES.danger);
+  if (ref.revertReason !== undefined) push(`reverted: ${ref.revertReason}${ref.revertedBy ? ` (${ref.revertedBy})` : ''}`, STYLES.warn);
+
+  const note = ref.noteId !== undefined ? m.promptNotes.find((n) => n.id === ref.noteId) : undefined;
+  if (note !== undefined) {
+    lines.push({ text: '', style: STYLES.text });
+    push(`PROMPT NOTE · ${note.title} (${note.active ? 'active' : 'inactive'}, v${note.version})`, STYLES.label);
+    push(note.content);
+  }
+
+  if (ref.proposalId !== undefined) {
+    const prop = m.proposals[ref.proposalId];
+    lines.push({ text: '', style: STYLES.text });
+    if (prop === undefined) {
+      push(`PROPOSAL DIFF (${ref.proposalId}) — loading…`, STYLES.muted);
+    } else if (prop.diff !== undefined) {
+      push(`PROPOSAL DIFF · ${prop.id} (${prop.state})`, STYLES.label);
+      for (const d of prop.diff.lines) {
+        const prefix = d.op === 'added' ? '+ ' : d.op === 'removed' ? '- ' : '  ';
+        const style = d.op === 'added' ? STYLES.ok : d.op === 'removed' ? STYLES.danger : STYLES.muted;
+        push(`${prefix}${d.text}`, style);
+      }
+    } else {
+      push(`PROPOSAL ${prop.id} (${prop.state}) — no diff recorded.`, STYLES.muted);
+    }
+  }
+
+  lines.push({ text: '', style: STYLES.text });
+  push('EVIDENCE', STYLES.label);
+  if (ref.triggerEvidence.runIds.length > 0) push(`runs: ${ref.triggerEvidence.runIds.join(', ')}`, STYLES.muted);
+  if (ref.triggerEvidence.defectIds.length > 0) push(`defects: ${ref.triggerEvidence.defectIds.join(', ')}`, STYLES.muted);
+  push(ref.triggerEvidence.reason);
+
+  const h = pad.h - 1;
+  const maxScroll = Math.max(0, lines.length - h);
+  const at = Math.min(scroll, maxScroll);
+  lines.slice(at, at + h).forEach((l, i) => s.put(pad.x, pad.y + i, l.text, l.style));
+  const rollbackable = ref.status === 'applied' || ref.status === 'proposed' || ref.status === 'queued';
+  const hint = `esc close · ↑↓ scroll${rollbackable ? ' · b rollback' : ''}${maxScroll > 0 ? `  (${at + 1}-${Math.min(lines.length, at + h)} of ${lines.length})` : ''}`;
   s.put(pad.x, inner.y + inner.h - 1, truncate(hint, pad.w), STYLES.muted);
 }
 
@@ -570,15 +830,16 @@ function drawPalette(s: Screen, modal: Extract<NonNullable<Model['modal']>, { ki
 }
 
 const HELP_LINES: readonly string[] = [
-  '1-6 / tab         switch screen',
+  '1-7 / tab         switch screen',
   'ctrl+p            command palette',
   'i or /            ask an agent (enter sends, esc stops typing)',
   '[ ]               pick the agent definition the prompt runs',
   'up/down  pgup/pgdn  move in a list     enter  open / use',
   'c                 cancel the selected task',
+  't                 inspect the selected task run trace',
   'a / x             approve / reject (Waiting); on Home, a opens Waiting',
   's                 sweep UNKNOWN operations',
-  'b                 roll back the selected release',
+  'b                 roll back the selected release or refinement',
   'n / e             new agent definition / new environment',
   'd                 delete the selected environment',
   'k                 kill switch on or off',
@@ -618,6 +879,9 @@ export function view(m: Model): Frame {
     case 'events':
       drawEvents(s, m, body);
       break;
+    case 'refinements':
+      drawRefinements(s, m, body);
+      break;
   }
   const promptCursor = drawPrompt(s, m);
   drawFooter(s, m);
@@ -634,6 +898,12 @@ export function view(m: Model): Frame {
         break;
       case 'task':
         drawTaskModal(s, m, modal.taskId, modal.scroll);
+        break;
+      case 'trace':
+        drawTraceModal(s, m, modal.runId, modal.scroll);
+        break;
+      case 'refinement':
+        drawRefinementModal(s, m, modal.refinementId, modal.scroll);
         break;
       case 'form':
         cursor = drawForm(s, modal);

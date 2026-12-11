@@ -1,0 +1,25 @@
+{
+  "port": "harness-refinement@1",
+  "kind": "kit",
+  "rules": [
+    "Z15"
+  ],
+  "hasContractSuite": true,
+  "description": "Governed harness refinement (harness-refinement@1): uniform inspection across harness layers, tainted-only session prompt notes, async refinement jobs, evidence ledger, rollback by ID, and Z15 guard isolation.",
+  "capabilities": [],
+  "hostMembers": [
+    "rollbackGlobal",
+    "purgeSessionOverlays"
+  ],
+  "points": [],
+  "events": [
+    {
+      "type": "harness.refined",
+      "description": "Emitted when a governed harness-refinement session overlay or global refinement is recorded."
+    },
+    {
+      "type": "harness.reverted",
+      "description": "Emitted when a harness-refinement session overlay or global refinement is rolled back or purged."
+    }
+  ]
+}

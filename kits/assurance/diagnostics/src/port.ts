@@ -2,6 +2,7 @@ import {
   CODE_DEFECT_NOT_DEFINED,
   DEFECT_OWNER_LAYERS,
   DEFECT_SEVERITIES,
+  DEFECT_SIGNAL_TIERS,
   EVENT_DEFECT_RECORDED,
   EVENT_DEFECT_TAGGED,
   EVENT_FEEDBACK_RECORDED,
@@ -9,6 +10,7 @@ import {
   RUN_DEFECT_SOURCES,
   type DefectDefinition,
   type DefectRecordedPayload,
+  type DefectSignalTier,
   type DefectTaggedPayload,
   type DiagnosticsPort,
   type FeedbackRecord,
@@ -320,7 +322,7 @@ export function createDiagnosticsPort(rt: DiagnosticsRuntime): DiagnosticsPort {
     },
 
     async tagRunDefect(ctx, input: TagRunDefectInput): Promise<RunDefectRecord> {
-      return tagRunDefectWithOptions(rt, ctx, input, false);
+      return tagRunDefectWithOptions(rt, ctx, input, false, input.signalTier ?? 'verified');
     },
 
     async listRunDefects(ctx, filter: ListRunDefectsFilter = {}): Promise<readonly RunDefectRecord[]> {
@@ -403,12 +405,19 @@ export async function tagRunDefectWithOptions(
   rt: DiagnosticsRuntime,
   ctx: Parameters<NonNullable<DiagnosticsPort['tagRunDefect']>>[0],
   input: TagRunDefectInput,
-  synthesized: boolean
+  synthesized: boolean,
+  signalTier?: DefectSignalTier
 ): Promise<RunDefectRecord> {
   const { handles } = rt;
   if (!RUN_DEFECT_SOURCES.includes(input.source)) {
     throw new Error(
       `Run defect source must be one of ${RUN_DEFECT_SOURCES.join(', ')}, got "${String(input.source)}".`
+    );
+  }
+  const effectiveSignalTier: DefectSignalTier = signalTier ?? input.signalTier ?? (synthesized ? 'heuristic' : 'verified');
+  if (!DEFECT_SIGNAL_TIERS.includes(effectiveSignalTier)) {
+    throw new Error(
+      `Run defect signalTier must be one of ${DEFECT_SIGNAL_TIERS.join(', ')}, got "${String(effectiveSignalTier)}".`
     );
   }
   const store = handles.storeFor(ctx);
@@ -461,6 +470,7 @@ export async function tagRunDefectWithOptions(
     defectId: defDoc.data.id,
     source: input.source,
     ...(synthesized ? { synthesized: true } : {}),
+    signalTier: effectiveSignalTier,
     ...(summary !== undefined ? { summary } : {}),
     ...(input.evidenceArtifactId !== undefined ? { evidenceArtifactId: input.evidenceArtifactId } : {}),
     ...(run.manifestId !== undefined ? { manifestId: run.manifestId } : {}),
@@ -482,6 +492,7 @@ export async function tagRunDefectWithOptions(
   const defectRecordedPayload: DefectRecordedPayload = {
     ...defectTaggedPayload,
     ...(synthesized ? { synthesized: true } : {}),
+    signalTier: effectiveSignalTier,
   };
 
   try {

@@ -191,6 +191,8 @@ export class App {
       c.approvals().then((v) => { patch.approvals = v; ok++; }, (e: unknown) => note('Approvals', e)),
       c.operations().then((v) => { patch.operations = v; ok++; }, (e: unknown) => note('Operations', e)),
       c.releases().then((v) => { patch.releases = v; ok++; }, (e: unknown) => note('Releases', e)),
+      c.refinements(50).then((v) => { patch.refinements = v; ok++; }, (e: unknown) => note('Refinements', e)),
+      c.promptNotes(100).then((v) => { patch.promptNotes = v; ok++; }, (e: unknown) => note('Notes', e)),
       c.killSwitch().then((v) => { patch.killSwitch = v; ok++; }, (e: unknown) => note('Kill switch', e)),
       c.snapshot().then((v) => { patch.snapshot = v; ok++; }, (e: unknown) => note('Workspace', e)),
       c.agentDefs().then((v) => { patch.agentDefs = v.defs; ok++; }, (e: unknown) => note('Agents', e)),
@@ -284,6 +286,10 @@ export class App {
           await c.rollback(effect.name, 'rolled back in neusym-tui');
           this.ok(`Rolled back ${effect.name}.`);
           return;
+        case 'rollbackRefinement':
+          await c.rollbackRefinement(effect.refinement.id, 'rolled back in neusym-tui');
+          this.ok(`Reverted refinement ${effect.refinement.id}.`);
+          return;
         case 'killSwitch':
           await c.setKillSwitch(effect.enabled, effect.enabled ? 'turned on in neusym-tui' : 'turned off in neusym-tui');
           this.ok(effect.enabled ? 'Kill switch ON: writes are halted.' : 'Kill switch off.');
@@ -323,6 +329,16 @@ export class App {
         case 'loadTree': {
           const view = await c.taskTree(effect.taskId);
           this.dispatch({ t: 'tree', taskId: effect.taskId, view });
+          return;
+        }
+        case 'loadTrace': {
+          const view = await c.runTrace(effect.runId);
+          this.dispatch({ t: 'trace', runId: effect.runId, view });
+          return;
+        }
+        case 'loadProposal': {
+          const view = await c.proposal(effect.proposalId);
+          this.dispatch({ t: 'proposal', proposalId: effect.proposalId, view });
           return;
         }
         case 'saveEnvs':

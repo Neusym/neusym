@@ -365,6 +365,12 @@ export function planWorkspacePacks(options: PlanWorkspacePacksOptions): PlannedW
 
 export interface LoadWorkspacePackConnectorsOptions extends PlanWorkspacePacksOptions {
   connectorRuntimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /**
+   * The port views for a connector, by port, from the ports its manifest declares (`requires` and
+   * `optional`): the session passes the kernel's `readOnlyPortView` under `connector:<id>`. A
+   * connector that declares ports gets them as `runtime.ports`; a port with no view is left out.
+   */
+  connectorPortViews?: (connectorId: string, ports: readonly string[]) => Readonly<Record<string, unknown>>;
   /** Optional pre-import verifier (e.g. wired to `supply-chain@1.checkInstall`). */
   verifyPackage?: VerifyPackageFn;
 }
@@ -390,8 +396,12 @@ export async function loadWorkspacePackConnectors<TItem = unknown>(
         `Connector manifest id mismatch for "${conn.spec}": expected "${conn.manifest.id}", got "${def.manifest.id}".`
       );
     }
+    const declared = [...new Set([...(conn.manifest.requires ?? []), ...(conn.manifest.optional ?? [])])];
     const runtime: Record<string, unknown> = {
       workspaceDir: wsDir,
+      ...(declared.length > 0 && options.connectorPortViews
+        ? { ports: options.connectorPortViews(conn.manifest.id, declared) }
+        : {}),
       ...(options.connectorRuntimeOverrides?.[conn.manifest.id] ?? {}),
     };
     const created = await def.create(conn.config, runtime);

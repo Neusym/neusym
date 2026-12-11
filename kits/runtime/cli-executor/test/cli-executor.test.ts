@@ -28,6 +28,7 @@ import {
   type ExecutorPort,
   type ModelCalledPayload,
 } from '@neusym/contract-executor';
+import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
   applyArchiveToTree,
   CODE_SESSION_ARCHIVE_CONFLICT,
@@ -251,6 +252,32 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       },
     };
 
+    const stubRedactorPort: RedactorPort = {
+      async warmTenant() {},
+      redactText: (_c, t) => t,
+      redactValue: (_c, v) => v,
+      containsSecret: () => false,
+    };
+    const stubRedactorKit: KitDefinition = {
+      manifest: {
+        id: 'stub-redactor-contract',
+        version: '0.1.0',
+        needs: { minLevel: 'draft' },
+        provides: [REDACTOR_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create() {
+        return { ports: { [REDACTOR_PORT]: stubRedactorPort } };
+      },
+    };
+
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
@@ -268,7 +295,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
           },
         },
       },
-      kits: [stubTasksKit, artifactsKit, cliExecutorKit, stepGuardKit],
+      kits: [stubTasksKit, stubRedactorKit, artifactsKit, cliExecutorKit, stepGuardKit],
       kitConfigs: {
         'cli-executor': { defaultSession: { workspace: 'repo' } },
       },
