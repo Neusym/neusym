@@ -135,7 +135,8 @@ export const resolveStepOutputRefs = async (
   ctx: RuntimeContext,
   plan: PlanRecord,
   stepId: string,
-  input: Readonly<Record<string, unknown>>
+  input: Readonly<Record<string, unknown>>,
+  forEachItem?: StepForEachItem
 ): Promise<ResolvedStepInput> => {
   const { handles, tasks } = rt;
   const taintedFrom = new Set<string>();
@@ -190,7 +191,18 @@ export const resolveStepOutputRefs = async (
     for (const [k, v] of Object.entries(obj)) out[k] = await walk(v);
     return out;
   };
-  const resolved = (await walk(input)) as Readonly<Record<string, unknown>>;
+  // A fan-out shard's element (and its index) is an upstream task's output, copied in whole: it is
+  // never read for references (a `$fromStep` inside it is data), and it carries its source's taint.
+  const opaque = forEachItem !== undefined && forEachItem.value === undefined
+    ? new Set([forEachItem.itemVar, `${forEachItem.itemVar}Index`])
+    : new Set<string>();
+  const resolved: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(input)) resolved[k] = opaque.has(k) ? v : await walk(v);
+  if (opaque.size > 0) {
+    const source = plan.steps.find((s) => s.id === forEachItem!.fromStep);
+    if (source?.taskId !== undefined) await noteTaint(source.id, source.taskId);
+    else taintedFrom.add(forEachItem!.fromStep);
+  }
   return { input: resolved, taintedFromSteps: [...taintedFrom].sort(compareText) };
 };
 
@@ -360,8 +372,9 @@ export const forEachItemContextItem = (
   ctx: RuntimeContext,
   stepId: string,
   item: StepForEachItem,
-  value: unknown
+  inputValue: unknown
 ): ContextItem => {
+  const value = item.value !== undefined ? item.value : inputValue;
   const secrets = rt.handles.getPort<RedactorPort>(REDACTOR_PORT);
   const raw = typeof value === 'string' ? value : JSON.stringify(value ?? null);
   const contentType = typeof value === 'string' ? 'text/plain' : 'application/json';

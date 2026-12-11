@@ -174,7 +174,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
         throw codedError(CODE_INVALID_STEP_FOREACH, `Plan step "${id}" forEach must be an object.`);
       }
       for (const k of Object.keys(fe)) {
-        if (!['$fromStep', 'path', 'maxItems', 'itemVar'].includes(k)) {
+        if (!['$fromStep', 'path', 'maxItems', 'itemVar', 'contextOnly'].includes(k)) {
           throw codedError(CODE_INVALID_STEP_FOREACH, `Plan step "${id}" forEach has unknown field "${k}".`);
         }
       }
@@ -207,11 +207,15 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
         }
         itemVar = fe.itemVar;
       }
+      if (fe.contextOnly !== undefined && typeof fe.contextOnly !== 'boolean') {
+        throw codedError(CODE_INVALID_STEP_FOREACH, `Plan step "${id}" forEach.contextOnly must be a boolean.`);
+      }
       forEach = {
         $fromStep: fe.$fromStep.trim(),
         path: fe.path,
         ...(maxItems !== undefined ? { maxItems } : {}),
         ...(itemVar !== undefined ? { itemVar } : {}),
+        ...(fe.contextOnly === true ? { contextOnly: true } : {}),
       };
     }
 
@@ -527,6 +531,14 @@ export function parseStepsFromToolArg(raw: unknown, allowModelProcedureInput: bo
         );
       }
     }
+    // A fan-out puts each element into the shard's procedureInput: a model could set executor
+    // inputs that way. Its elements go to the shards as context only.
+    return raw.map((item) => {
+      if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;
+      const fe = (item as Record<string, unknown>).forEach;
+      if (fe === null || typeof fe !== 'object' || Array.isArray(fe)) return item;
+      return { ...(item as Record<string, unknown>), forEach: { ...(fe as Record<string, unknown>), contextOnly: true } };
+    }) as PlanStepInput[];
   }
   return raw as PlanStepInput[];
 }

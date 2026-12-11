@@ -106,20 +106,25 @@ export async function expandReadyForEachSteps(
       const shards: PlanStep[] = items.map((rawItem, shardIdx) => {
         const shardId = `${target.id}__item_${shardIdx}`;
         const clonedItem = JSON.parse(JSON.stringify(rawItem ?? null)) as unknown;
-        const mergedInput: Record<string, unknown> = {
-          ...(baseStep.procedureInput ?? {}),
-          [itemVar]: clonedItem,
-          [`${itemVar}Index`]: shardIdx,
-        };
+        const { procedureInput: baseInput, ...rest } = baseStep;
+        const shardInput: Record<string, unknown> | undefined = spec.contextOnly
+          ? baseInput
+          : { ...(baseInput ?? {}), [itemVar]: clonedItem, [`${itemVar}Index`]: shardIdx };
         return {
-          ...baseStep,
+          ...rest,
           id: shardId,
           title: `${baseStep.title} [${shardIdx + 1}/${items.length}]`,
           // The element is an upstream task's output: it travels as untrusted context, not in the prompt.
           prompt: `${baseStep.prompt}\n\n[${itemVar} #${shardIdx}] is in the attached plan.step_context item.`,
-          procedureInput: mergedInput,
+          ...(shardInput !== undefined ? { procedureInput: shardInput } : {}),
           expandedFromStepId: target.id,
-          forEachItem: { fromStep: spec.$fromStep, path: spec.path, itemVar, index: shardIdx },
+          forEachItem: {
+            fromStep: spec.$fromStep,
+            path: spec.path,
+            itemVar,
+            index: shardIdx,
+            ...(spec.contextOnly ? { value: clonedItem } : {}),
+          },
           status: 'pending',
         };
       });

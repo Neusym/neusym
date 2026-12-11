@@ -267,4 +267,73 @@ describe('@neusym/kit-constraints (contract suite + completion-gate & planner en
       await h.stop();
     }
   });
+
+  it('holds a forEach shard to split_rule when its lease comes from its element, which createPlan never saw', async () => {
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      kits: [tasksKit, goalsKit, budgetKit, schedulerKit, plannerKit, completionGateKit, toolGatewayKit, constraintsKit],
+      kitConfigs: { 'completion-gate': { requireEvidenceArtifacts: false }, planner: { maxParallelSteps: 2 } },
+      grants: { contextIssuer: ['scheduler'] },
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['queue', memoryQueueDriver],
+      ]),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const constraints = h.kernel.requirePort<ConstraintsPort>(CONSTRAINTS_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const cs = await constraints.registerConstraintSet(ctx, {
+        name: 'split-only',
+        entries: [
+          {
+            id: 'split-ui-db',
+            kind: 'split_rule',
+            rule: 'Never combine ui/ and db/ edits in a single plan step.',
+            splitSpec: { strategy: 'by_path_prefix', disjointPathPrefixes: ['ui/', 'db/'] },
+          },
+        ],
+      });
+      await constraints.setActiveConstraintSet(ctx, { constraintSetVersionId: cs.id });
+      tasks.registerExecutor(async (runCtx, task) =>
+        task.prompt === 'split'
+          ? (
+              await tasks.completeTask(runCtx, task.id, {
+                output: 'split',
+                structuredOutput: {
+                  parts: [
+                    { resourceScope: 'repo', paths: ['ui/button.ts'] },
+                    { resourceScope: 'repo', paths: ['ui/form.ts', 'db/schema.sql'] },
+                  ],
+                },
+              })
+            ).task
+          : task
+      );
+
+      const goal = await goals.createGoal(ctx, { title: 'Fan out', kind: 'finite', requireEvidence: false });
+      const plan = await planner.createPlan(ctx, {
+        goalId: goal.id,
+        steps: [
+          { id: 'split', title: 'Split', prompt: 'split', dependsOn: [] },
+          { id: 'edit', title: 'Edit', prompt: 'edit', dependsOn: ['split'], forEach: { $fromStep: 'split', path: 'parts', itemVar: 'lease' } },
+        ],
+      });
+      await tasks.runTask(ctx, `${plan.id}-s-split-a1`);
+      await h.kernel.drainEvents('t1');
+
+      const after = (await planner.getPlan(ctx, plan.id))!;
+      const byId = new Map(after.steps.map((s) => [s.id, s]));
+      assert.equal(byId.get('edit__item_0')!.status, 'running');
+      assert.equal(byId.get('edit__item_1')!.status, 'failed');
+      assert.equal(byId.get('edit__item_1')!.failureCode, CODE_PLAN_SPLIT_RULE_VIOLATION);
+      assert.equal(await tasks.getTask(ctx, `${plan.id}-s-edit__item_1-a1`), undefined, 'no task for the refused shard');
+    } finally {
+      await h.stop();
+    }
+  });
 });
