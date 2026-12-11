@@ -56,6 +56,8 @@ export const reversibilityGateKit: KitDefinition = {
         ...(validated.requiredTraceToolsForCleanup !== undefined
           ? { requiredTraceToolsForCleanup: validated.requiredTraceToolsForCleanup }
           : {}),
+        ...(validated.evidenceScope !== undefined ? { evidenceScope: validated.evidenceScope } : {}),
+        ...(validated.evidenceTools !== undefined ? { evidenceTools: validated.evidenceTools } : {}),
         createdAt: '1970-01-01T00:00:00.000Z',
         updatedAt: '1970-01-01T00:00:00.000Z',
       };

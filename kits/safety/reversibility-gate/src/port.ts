@@ -36,6 +36,8 @@ export function createReversibilityPort(rt: ReversibilityGateRuntime): Reversibi
           ...(input.requiredTraceToolsForCleanup !== undefined
             ? { requiredTraceToolsForCleanup: input.requiredTraceToolsForCleanup }
             : {}),
+          ...(input.evidenceScope !== undefined ? { evidenceScope: input.evidenceScope } : {}),
+          ...(input.evidenceTools !== undefined ? { evidenceTools: input.evidenceTools } : {}),
           createdAt: existing?.data.createdAt ?? now,
           updatedAt: now,
         };
