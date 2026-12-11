@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -292,6 +292,8 @@ export function createProcessRunnerDriver(options: ProcessRunnerOptions = {}): R
           });
 
           return {
+            // The real path: a process that resolves links (macOS /var -> /private/var) names the same folder.
+            cwd: realpathSync(execCwd),
             writeStdin: (chunk: string) => {
               if (child.killed || child.stdin.destroyed || !child.stdin.writable) return false;
               try {

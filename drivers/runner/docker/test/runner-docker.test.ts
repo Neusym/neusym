@@ -407,6 +407,8 @@ describe('@neusym/driver-runner-docker (hardened offline container flags & patch
       const h = await runner.openSession!({ tenantId: 't1', sessionKey: 'k', claimEpoch: 1, baseDir });
       const call = { tenantId: 't1', sessionId: h.sessionId, claimEpoch: 1 };
       const proc = await runner.spawnInSession!({ ...call, command: 'node' });
+      // The work tree is mounted at /workspace: the folder as the containerized process sees it.
+      assert.equal(proc.cwd, '/workspace');
       proc.kill();
       const res = await proc.done;
       assert.equal(res.exitCode, null);
