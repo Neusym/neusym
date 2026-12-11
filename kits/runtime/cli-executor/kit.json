@@ -22,7 +22,8 @@
     "blackboard@1",
     "budget@1",
     "releases@1",
-    "redactor@1"
+    "redactor@1",
+    "tools@1"
   ],
   "owns": [
     "agent_def",
@@ -182,6 +183,15 @@
         "type": "integer",
         "minimum": 1000,
         "default": 300000
+      },
+      "runTools": {
+        "description": "tools@1 tools offered to the CLI agent while it runs (for example blackboard.note_put, blackboard.note_list, blackboard.contract_list, working_state.read): only those registered with a read or draft effect, and in the pinned agent definition's toolAllowlist when it has one. Each call acts as the run and as tainted, through the tool gateway's guards; a call that would wait is refused. Needs tools@1 and a cli-harness@1 driver with the run-tools capability.",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default": []
       }
     }
   }

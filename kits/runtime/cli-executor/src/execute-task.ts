@@ -73,6 +73,7 @@ import {
 } from './parsing.js';
 import { buildCliPrompt } from './prompt.js';
 import { pinRunManifest } from './run-manifest.js';
+import { buildRunTools } from './run-tools.js';
 import { checkStep } from './step-guard.js';
 import { createWatchdog } from './watchdog.js';
 import type { CliExecutorRuntime, SessionRefusal, SessionSourceSpec } from './types.js';
@@ -365,6 +366,8 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     const watchdogTimer = setInterval(() => {
       void watchdog.check();
     }, watchdogIntervalMs);
+    // Platform tools for the agent while it runs, bound to this run (stopped with the watchdog's signal).
+    const runTools = buildRunTools(cliRun, watchdog.signal);
 
     let runResult: CliHarnessRunResult;
     try {
@@ -388,6 +391,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
             ...(maxRawStreamBytes > 0 ? { maxOutputBytes: maxRawStreamBytes } : {}),
             signal: watchdog.signal,
             onEvent: handleEvent,
+            ...(runTools !== undefined ? { runTools } : {}),
           });
           span.setAttributes({
             adapter: res.adapter,

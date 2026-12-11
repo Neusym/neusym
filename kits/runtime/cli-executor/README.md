@@ -14,7 +14,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | **Minimum Level** | `draft` |
 | **Provides Ports** | `executor@1` |
 | **Requires Ports** | `cli-harness@1`, `runner@1`, `tasks@1`, `artifacts@1` |
-| **Optional Ports** | `blackboard@1`, `budget@1`, `redactor@1` |
+| **Optional Ports** | `blackboard@1`, `budget@1`, `releases@1`, `redactor@1`, `tools@1` |
 | **Required Capabilities** | `runner@1`: `sessions` |
 
 ## Extension Points
@@ -53,11 +53,18 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | `enforceLeasePaths` | `boolean` | `true` | No | Verify every mutated entry in the exported RunnerSessionArchive is covered by the held lease paths. |
 | `leaseConflictBehavior` | `"requeue"` \| `"fail"` | `"requeue"` | No | Action when blackboard.acquireLease returns RESOURCE_LOCK_CONFLICT. |
 | `maxLeaseRequeues` | `integer` | `10` | No | Consecutive RESOURCE_LOCK_CONFLICT requeues allowed before halting with REQUEUE_LIMIT_EXCEEDED. *(min: 0)* |
+| `runTools` | `string[]` | `[]` | No | `tools@1` tools offered to the CLI agent while it runs; see Run tools below. |
 | `leaseTtlMs` | `integer` | `300000` | No | Default blackboard path lease TTL in milliseconds when procedureInput.lease.ttlMs is omitted; must be at least twice watchdogIntervalMs (the watchdog renews below half the TTL). *(min: 1000)* |
 
 ### Path leases (`procedureInput.lease`)
 
 A task may carry `procedureInput.lease: { resourceScope, paths, mode?, ttlMs? }` (`mode` is `exclusive`, the default, or `symbol-write`). The lease is acquired before the prompt is built and the session opens, so `blackboard@1`'s `blackboard-live-sync` collector can add the frozen contracts and other runs' notes on the leased scope to the prompt (the agent gets no other context during the run). It is renewed by the watchdog once less than half its TTL is left, checked again before the run's outcome is recorded (a lapsed or lost lease halts the run with `RESOURCE_LOCK_CONFLICT`), and released in `finally` only while this worker still holds the run's claim epoch. A coded blackboard refusal (for example a TTL above its maximum) fails the task with `CLI_LEASE_INVALID`.
+
+### Run tools (`runTools`)
+
+A CLI agent works with its own tools (files, shell); it gets the platform's context once, in its prompt. `runTools` lists `tools@1` tools it may also call while it runs, such as `blackboard.note_put`, `blackboard.note_list`, `blackboard.contract_list` or `working_state.read`. A run offers those that are registered with a `read` or `draft` effect and are in the pinned agent definition's `toolAllowlist` when it has one; an `execute` or `commit` tool is never offered. The `cli-harness@1` driver hands them to the agent for that run only (the ACP driver as an MCP server; see its README).
+
+Every call acts as the run: `cli-executor` invokes `tools@1` with the run's own context (tenant, actor, task and run ids), never with anything the agent sends, and as tainted, since a CLI run reads files from its start. The gateway's guards decide each call as for a harness agent: with `injection-guard` (required at `review` and above), a `draft` tool runs only when its `taintedDraftAllowlist` names it. A call that would wait on a signal (an approval, another task) is refused with `RUN_TOOL_WAIT_UNSUPPORTED`, since a CLI session cannot be parked; the agent finishes its turn and says what it needs instead. A name the run does not offer gets `RUN_TOOL_NOT_OFFERED`. With `runTools` set, the kit refuses to start without `tools@1` or with a `cli-harness@1` driver that lacks the `run-tools` capability.
 
 ## Workspace Wiring
 

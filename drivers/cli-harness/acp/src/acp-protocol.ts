@@ -82,7 +82,8 @@ export interface PermissionEvaluationOutcome {
 export function evaluateAcpPermission(
   policy: AcpPermissionPolicy,
   params: Record<string, unknown>,
-  workspaceRoot?: string
+  workspaceRoot?: string,
+  runToolsPrefix?: string
 ): PermissionEvaluationOutcome {
   const options: AcpPermissionOption[] = Array.isArray(params.options)
     ? (params.options as unknown[])
@@ -120,6 +121,20 @@ export function evaluateAcpPermission(
 
   if (policy === 'deny-all') {
     return rejectResponse('Permission policy is deny-all.');
+  }
+
+  // A call to this run's own platform tools (the MCP server the driver serves, which Claude Code's
+  // adapter names in `_meta.claudeCode.toolName`): the tool gateway governs it, not the file policy.
+  if (runToolsPrefix !== undefined) {
+    const toolCall =
+      params.toolCall && typeof params.toolCall === 'object' && !Array.isArray(params.toolCall)
+        ? (params.toolCall as Record<string, unknown>)
+        : params;
+    const meta = toolCall._meta as { claudeCode?: { toolName?: unknown } } | undefined;
+    const toolName = meta?.claudeCode?.toolName;
+    if (typeof toolName === 'string' && toolName.startsWith(runToolsPrefix)) {
+      return allowResponse(`Run tool "${toolName}": governed by the tool gateway.`);
+    }
   }
 
   const paths = collectCandidatePaths(params);
