@@ -254,6 +254,58 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
     }
   });
 
+  it('offers steering into the running turn only when the agent supports it, and stops it when the turn ends', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-steer-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({ testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), allowedMountRoots: [tmpRoot] });
+      try {
+        const driver = createAcpCliHarness({ runner, adapters: { agent: { command: process.execPath, args: [MOCK_AGENT_PATH] } } });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-steer', claimEpoch: 1, baseDir });
+        const instructions = 'Steer.';
+        const run = (env: Record<string, string>, onSteerReady: (steer: (text: string) => Promise<boolean>) => void) =>
+          driver.run({
+            tenantId: 't1',
+            adapter: 'agent',
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+            prompt: 'steer',
+            instructions,
+            instructionsSha256: sha256Hex(instructions),
+            timeoutMs: 10_000,
+            env,
+            onSteerReady,
+          });
+
+        let steer: ((text: string) => Promise<boolean>) | undefined;
+        let injected: boolean | undefined;
+        const res = await run({ MOCK_ACP_STEERING: '1', MOCK_ACP_DELAY_MS: '400' }, (fn) => {
+          steer = fn;
+          void fn('peer note: orders allows 50 rps').then((ok) => (injected = ok));
+        });
+        assert.equal(res.status, 'ok', res.output ?? '');
+        assert.equal(injected, true);
+        assert.ok(res.output?.includes('steered=["peer note: orders allows 50 rps"]'), res.output ?? '');
+        // After the turn, nothing more goes in (and no new turn is started).
+        assert.equal(await steer!('too late'), false);
+
+        // An agent that does not say it takes steering is never offered it.
+        let offered = false;
+        const plain = await run({}, () => {
+          offered = true;
+        });
+        assert.equal(plain.status, 'ok');
+        assert.equal(offered, false);
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
   it("serves the run's platform tools to the agent as an MCP server for that run only, behind its token", async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-tools-'));
     try {

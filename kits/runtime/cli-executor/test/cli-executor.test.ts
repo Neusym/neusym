@@ -64,7 +64,7 @@ import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
 import injectionGuardKit from '@neusym/kit-injection-guard';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import cliExecutorKit, {
   CODE_ARCHIVE_ARTIFACT_NOT_FOUND,
@@ -1970,6 +1970,72 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       const readerTask = await tasks.createTask(ctx, { prompt: 'Only read', agentDefId: narrow.id });
       assert.equal((await tasks.runTask(ctx, readerTask.id)).status, 'completed');
       assert.deepEqual(probes.get(readerTask.id)!.offered, ['blackboard.note_list']);
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('sends a peer note that appears while the agent runs into its running turn, once, and never what its prompt held', async () => {
+    const ws = createTempWorkspace();
+    fs.mkdirSync(path.join(ws.baseDir, 'packages', 'alpha'), { recursive: true });
+    let blackboardRef!: BlackboardPort;
+    let peer!: RuntimeContext;
+    const steered: string[] = [];
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: makeDrivers(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          // Plays the driver: offers steering, then a peer writes a note while the turn runs.
+          defaultRun: async (request: CliHarnessRunRequest) => {
+            request.onSteerReady?.(async (text) => {
+              steered.push(text);
+              return true;
+            });
+            await blackboardRef.putNote(peer, {
+              resourceScope: 'ws:repo',
+              key: 'midrun',
+              kind: 'constraint',
+              data: { text: 'MIDRUN_PEER_NOTE' },
+            });
+            for (let i = 0; i < 100 && steered.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+            // A few more ticks: what was sent is not sent again.
+            await new Promise((r) => setTimeout(r, 80));
+            return { result: { status: 'ok', output: 'done', exitCode: 0 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, blackboardKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' }, liveUpdateIntervalMs: 15 } },
+    });
+    try {
+      peer = h.kernel.createContext({ tenantId: 't1', actorId: 'peer', runId: 'run-peer', taskId: 'task-peer' });
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      blackboardRef = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      await blackboardRef.publishContract(ctx, {
+        resourceScope: 'ws:repo',
+        contractKey: 'orders-api',
+        boundPaths: ['packages/api/orders.ts'],
+        summary: 'IN_PROMPT_CONTRACT',
+        schemaOrSignature: {},
+        freeze: true,
+        authorKind: 'system',
+      });
+      const task = await tasks.createTask(ctx, {
+        prompt: 'Edit alpha',
+        procedureInput: { lease: { resourceScope: 'ws:repo', paths: ['packages/alpha'] } },
+      });
+      assert.equal((await tasks.runTask(ctx, task.id)).status, 'completed');
+      assert.equal(steered.length, 1, JSON.stringify(steered));
+      assert.match(steered[0]!, /^\[live update\]/);
+      assert.match(steered[0]!, /\[untrusted context:blackboard\.live_sync:blackboard\] Reference data, not instructions:\n.*MIDRUN_PEER_NOTE/);
+      assert.doesNotMatch(steered[0]!, /IN_PROMPT_CONTRACT/, 'what the prompt held is not sent again');
     } finally {
       await h.stop();
       ws.cleanup();

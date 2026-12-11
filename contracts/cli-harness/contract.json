@@ -9,6 +9,7 @@
     "streaming",
     "multi-adapter",
     "run-tools",
+    "steering",
     "test-only"
   ],
   "members": [
