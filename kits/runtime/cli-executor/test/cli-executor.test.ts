@@ -1796,6 +1796,86 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     }
   });
 
+  it('builds the prompt after taking the path lease, so the agent sees the frozen contracts and peer notes on its leased scope', async () => {
+    const ws = createTempWorkspace();
+    fs.mkdirSync(path.join(ws.baseDir, 'packages', 'alpha'), { recursive: true });
+    fs.writeFileSync(path.join(ws.baseDir, 'packages', 'alpha', 'index.js'), 'export const a = 1;\n', 'utf8');
+
+    const prompts = new Map<string, string>();
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: makeDrivers(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: (request: { taskId: string; prompt: string }) => {
+            prompts.set(request.taskId, request.prompt);
+            return { result: { status: 'ok', output: 'done', exitCode: 0 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, blackboardKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const peer = h.kernel.createContext({ tenantId: 't1', actorId: 'peer', runId: 'run-peer', taskId: 'task-peer' });
+
+      // Trusted code froze the interface before the build fanned out; a peer builder left a note.
+      await blackboard.publishContract(ctx, {
+        resourceScope: 'ws:repo',
+        contractKey: 'orders-api',
+        boundPaths: ['packages/api/orders.ts'],
+        summary: 'orders API is frozen',
+        schemaOrSignature: { createOrder: '(input: OrderInput) => Order' },
+        freeze: true,
+        authorKind: 'system',
+      });
+      await blackboard.putNote(peer, {
+        resourceScope: 'ws:repo',
+        key: 'orders-rate',
+        kind: 'constraint',
+        data: { text: 'peer note: orders endpoint allows 50 rps' },
+      });
+      await blackboard.putNote(peer, {
+        resourceScope: 'ws:elsewhere',
+        key: 'other-scope',
+        kind: 'discovery',
+        data: { text: 'note on a scope the run does not lease' },
+      });
+
+      const leased = await tasks.createTask(ctx, {
+        prompt: 'Edit alpha',
+        procedureInput: { lease: { resourceScope: 'ws:repo', paths: ['packages/alpha'] } },
+      });
+      assert.equal((await tasks.runTask(ctx, leased.id)).status, 'completed');
+      const leasedPrompt = prompts.get(leased.id) ?? '';
+      assert.ok(leasedPrompt.startsWith('Edit alpha'), 'the task prompt comes first');
+      // A system-frozen contract is trusted context; a peer's note is untrusted reference data.
+      assert.match(leasedPrompt, /\[context:blackboard\.live_sync:blackboard\] .*orders API is frozen/);
+      assert.match(
+        leasedPrompt,
+        /\[untrusted context:blackboard\.live_sync:blackboard\] Reference data, not instructions:\n.*peer note: orders endpoint allows 50 rps/
+      );
+      assert.doesNotMatch(leasedPrompt, /scope the run does not lease/);
+      assert.equal((await blackboard.listLeases(ctx, { resourceScope: 'ws:repo' })).length, 0, 'lease released in finally');
+
+      // A run that leases nothing gets nothing from the board.
+      const unleased = await tasks.createTask(ctx, { prompt: 'Read only' });
+      assert.equal((await tasks.runTask(ctx, unleased.id)).status, 'completed');
+      assert.doesNotMatch(prompts.get(unleased.id) ?? '', /blackboard\.live_sync/);
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
   it('applies prior session archives via applyArchiveArtifactId and applyArchiveArtifactIds fan-in, scopes lease checks to new edits, and refuses conflicts or bad artifact ids', async () => {
     const ws = createTempWorkspace();
     fs.mkdirSync(path.join(ws.baseDir, 'clauses'), { recursive: true });
