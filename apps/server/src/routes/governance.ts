@@ -15,6 +15,7 @@ import { GRANTS_PORT, type GrantsPort, type GrantStatus } from '@neusym/contract
 import {
   REVERSIBILITY_PORT,
   type ReversibilityPort,
+  type ReversibilityEvidenceScope,
   type ReversibilityRule,
   type UndoTier,
 } from '@neusym/contract-reversibility';
@@ -709,6 +710,8 @@ export function createGovernanceRoutes(scope: RouteScope) {
         ...(Array.isArray(body.requiredTraceToolsForCleanup)
           ? { requiredTraceToolsForCleanup: body.requiredTraceToolsForCleanup as readonly string[] }
           : {}),
+        ...(typeof body.evidenceScope === 'string' ? { evidenceScope: body.evidenceScope as ReversibilityEvidenceScope } : {}),
+        ...(Array.isArray(body.evidenceTools) ? { evidenceTools: body.evidenceTools as readonly string[] } : {}),
       });
       await kernel.settleEvents();
       sendJson(res, 201, { policy });
