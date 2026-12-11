@@ -1045,4 +1045,54 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
       await h.stop();
     }
   });
+
+  it('a step parked on an external signal calls its tool again when the host resolves it, and reads the new state', async () => {
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      driverDefinitions: makeNoModelDrivers(),
+      kits: makeFullCommitKits('draft'),
+      grants: { systemStore: ['tenancy'] },
+      kitConfigs: { 'procedure-executor': { defaultTool: 'checks.await' } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+
+      // The outside state the tool reads: still running at first, then finished.
+      let state: 'running' | 'passed' = 'running';
+      let reads = 0;
+      tools.registerTool({
+        name: 'checks.await',
+        description: 'Reads the state of a check that runs elsewhere; waits while it runs',
+        effect: 'draft',
+        inputSchema: { type: 'object', properties: { ref: { type: 'string' } } },
+        async execute(args) {
+          reads++;
+          if (state === 'running') return { data: {}, untrusted: false, wait: { kind: 'external.checks', ref: String(args.ref) } };
+          return { data: { checks: state }, untrusted: false };
+        },
+      });
+
+      const task = await tasks.createTask(ctx, { prompt: 'Await checks', procedureInput: { ref: 'repo@sha-1' } });
+      const parked = await tasks.runTask(ctx, task.id);
+      assert.equal(parked.status, 'waiting');
+      assert.deepEqual(parked.waitingFor, { kind: 'external.checks', ref: 'repo@sha-1' });
+      assert.equal(reads, 1);
+
+      // The outside world changes; the host wakes the task. The signal says nothing about the state.
+      state = 'passed';
+      const operator = h.kernel.createContext({ tenantId: 't1', actorId: 'operator-1' });
+      await tasks.resolveExternalSignal!(operator, { kind: 'external.checks', ref: 'repo@sha-1', resolutionId: 'delivery-1' });
+      await h.kernel.drainEvents('t1');
+      assert.equal((await tasks.getTask(ctx, task.id))?.status, 'queued');
+
+      const done = await tasks.runTask(ctx, task.id);
+      assert.equal(done.status, 'completed');
+      assert.deepEqual(done.structuredOutput, { checks: 'passed' });
+      assert.equal(reads, 2, 'the woken step called its tool again');
+    } finally {
+      await h.stop();
+    }
+  });
 });

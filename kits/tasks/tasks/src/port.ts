@@ -44,6 +44,7 @@ import {
 } from './constants.js';
 import { isCasConflict, resolvePruneCutoff, retryOnCasConflict } from './helpers.js';
 import { executeRun } from './runner.js';
+import { resolveExternalSignal } from './signals.js';
 import { applyTransition, claimFence } from './transitions.js';
 import type { TaskPatch, TasksRuntime } from './types.js';
 import { checkedCreateInput } from './validation.js';
@@ -436,6 +437,11 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
         }
       }
       return { before, removedTasks, removedRuns, keptTasks };
+    },
+
+    resolveExternalSignal(ctx, input) {
+      // Read before anything is awaited, while the kernel's frame for this call is current.
+      return resolveExternalSignal(runtime, ctx, input, handles.callerKitId());
     },
 
     async haltTrialTasks(ctx, evalRunId, halt): Promise<readonly string[]> {

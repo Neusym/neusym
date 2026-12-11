@@ -16,7 +16,8 @@
   "owns": [
     "task",
     "run",
-    "signal_wait"
+    "signal_wait",
+    "signal_resolution"
   ],
   "collections": [
     {
@@ -62,6 +63,10 @@
     {
       "name": "signal_waits",
       "indexes": []
+    },
+    {
+      "name": "signal_resolutions",
+      "indexes": []
     }
   ],
   "runs": [
@@ -71,6 +76,7 @@
   "contributes": [],
   "events": {
     "publishes": [
+      "signal.resolved",
       "task.changed"
     ],
     "listens": [
