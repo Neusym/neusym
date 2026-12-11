@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   buildCliHarnessContractCases,
+  CODE_CLI_MODEL_NOT_SELECTABLE,
   type CliHarnessEvent,
 } from '@neusym/contract-cli-harness';
 import type { RunnerDriver } from '@neusym/contract-runner';
@@ -243,6 +244,62 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         );
         assert.notEqual(refused.status, 'ok');
         assert.ok(!(refused.output ?? '').includes('perm='), 'the prompt was never sent');
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("selects the run's model through the session's model config option, and fails a run whose model cannot be selected", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-model-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({ testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), allowedMountRoots: [tmpRoot] });
+      try {
+        const driver = createAcpCliHarness({
+          runner,
+          adapters: {
+            agent: { command: process.execPath, args: [MOCK_AGENT_PATH] },
+            metaOnly: { command: process.execPath, args: [MOCK_AGENT_PATH], modelSelection: 'meta' },
+          },
+        });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-model', claimEpoch: 1, baseDir });
+        const instructions = 'Models.';
+        const run = (adapter: string, model: string | undefined, env: Record<string, string> = {}) =>
+          driver.run({
+            tenantId: 't1',
+            adapter,
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+            prompt: 'model',
+            instructions,
+            instructionsSha256: sha256Hex(instructions),
+            ...(model !== undefined ? { model } : {}),
+            timeoutMs: 10_000,
+            env,
+          });
+
+        // No model asked: the agent keeps its own.
+        assert.ok((await run('agent', undefined)).output?.includes('model=mock-small'));
+        // A listed model is selected before the prompt is sent.
+        const large = await run('agent', 'mock-large');
+        assert.equal(large.status, 'ok', large.output ?? '');
+        assert.ok(large.output?.includes('model=mock-large'), large.output ?? '');
+        // An id the agent refuses fails the run before any prompt, rather than running on its own model.
+        const refused = await run('agent', 'mock-huge');
+        assert.equal(refused.status, 'failed');
+        assert.equal(refused.errorCode, CODE_CLI_MODEL_NOT_SELECTABLE);
+        assert.ok(!(refused.output ?? '').includes('perm='), 'the prompt was never sent');
+        // An agent with no model option cannot honour the model: the run fails too...
+        const noOption = await run('agent', 'mock-large', { MOCK_ACP_NO_CONFIG_OPTIONS: '1' });
+        assert.equal(noOption.errorCode, CODE_CLI_MODEL_NOT_SELECTABLE);
+        // ...unless the operator chose to pass the model in session/new _meta only.
+        const meta = await run('metaOnly', 'mock-large', { MOCK_ACP_NO_CONFIG_OPTIONS: '1' });
+        assert.equal(meta.status, 'ok', meta.output ?? '');
         await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
       } finally {
         await runner.close?.();

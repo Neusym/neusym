@@ -89,6 +89,15 @@
               "additionalProperties": true,
               "description": "Agent-specific _meta for session/new, set by the operator; the driver's own keys (instructions, model, runId, taskId, traceId) win. For Claude Code's adapter, {\"claudeCode\": {\"options\": {\"settingSources\": []}}} keeps the operator's own Claude Code settings, hooks and plugins out of the session."
             },
+            "modelSelection": {
+              "type": "string",
+              "enum": [
+                "config-option",
+                "meta"
+              ],
+              "default": "config-option",
+              "description": "How a run's model reaches the agent: \"config-option\" (default) sets the session's model config option (ACP session/set_config_option, how Claude Code's adapter chooses a model) and fails the run with CLI_MODEL_NOT_SELECTABLE when the agent offers none or refuses the id; \"meta\" only passes it as model in session/new _meta."
+            },
             "sessionMode": {
               "type": "string",
               "pattern": "^[A-Za-z0-9._-]{1,64}$",
