@@ -84,6 +84,11 @@
               "minLength": 1,
               "default": "acp-2.0-preview"
             },
+            "sessionMeta": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "Agent-specific _meta for session/new, set by the operator; the driver's own keys (instructions, model, runId, taskId, traceId) win. For Claude Code's adapter, {\"claudeCode\": {\"options\": {\"settingSources\": []}}} keeps the operator's own Claude Code settings, hooks and plugins out of the session."
+            },
             "sessionMode": {
               "type": "string",
               "pattern": "^[A-Za-z0-9._-]{1,64}$",

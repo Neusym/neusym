@@ -41,6 +41,26 @@ interface PendingCall {
 const DEFAULT_MAX_RAW_LOG_BYTES = 1_048_576;
 const DEFAULT_MAX_LINE_BYTES = 8 * 1_048_576;
 
+/**
+ * What the raw stream log keeps of one line from the agent. A run's own protocol (responses, and
+ * `session/*` messages) is kept whole; any other message the agent sends (its auth status, an
+ * extension notice) keeps only its method: such messages can carry the operator's account details,
+ * and the log is saved with the run.
+ */
+export function rawLogLine(line: string): string {
+  let msg: unknown;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    return line;
+  }
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return line;
+  const method = (msg as { method?: unknown }).method;
+  if (typeof method !== 'string' || method.startsWith('session/')) return line;
+  const id = (msg as { id?: unknown }).id;
+  return JSON.stringify({ jsonrpc: '2.0', ...(id !== undefined ? { id } : {}), method, params: '[omitted]' });
+}
+
 export class JsonRpcStdioClient {
   private readonly writeLine: (line: string) => boolean;
   private readonly onNotification?: (method: string, params: Record<string, unknown>) => Promise<void> | void;
@@ -91,7 +111,7 @@ export class JsonRpcStdioClient {
       const rawLine = this.lineBuffer.slice(0, nlIdx).replace(/\r$/, '');
       this.lineBuffer = this.lineBuffer.slice(nlIdx + 1);
       if (rawLine.trim().length > 0) {
-        this.recordRawLine(rawLine);
+        this.recordRawLine(rawLogLine(rawLine));
         this.handleLine(rawLine);
       }
       nlIdx = this.lineBuffer.indexOf('\n');
