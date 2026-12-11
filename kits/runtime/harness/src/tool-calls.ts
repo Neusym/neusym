@@ -6,10 +6,9 @@ import {
   type ContextBuildInput,
 } from '@neusym/contract-executor';
 import type { TaskRecord } from '@neusym/contract-tasks';
-import { CODE_INVALID_TOOL_ARGS, type ToolInvocationResult } from '@neusym/contract-tools';
+import { CODE_INVALID_TOOL_ARGS, selectEvidenceFields, type ToolInvocationResult } from '@neusym/contract-tools';
 import { stableJson, type ActiveSpan, type ContextItem, type RuntimeContext } from '@neusym/sdk';
 import { snapshot, type RunLoop } from './run-loop.js';
-import { selectEvidence } from './state.js';
 import type { TurnCall } from './types.js';
 
 /**
@@ -45,7 +44,7 @@ export const answerCall = async (
   const toolDesc = tools.getTool(tc.toolName);
   const evidenceFields = toolDesc?.dataContract?.evidenceFields;
   const sourceEvidence = result.status === 'ok' && result.untrusted === false
-    ? selectEvidence(evidenceFields, result.data)
+    ? selectEvidenceFields(evidenceFields, result.data)
     : undefined;
   const filteredToolItems = await handles.runContextFilters(
     POINT_CONTEXT_BUILD,
@@ -69,7 +68,7 @@ export const answerCall = async (
   const visible = survived?.content as Partial<ToolInvocationResult> | undefined;
   const visibleEvidence = sourceEvidence && visible?.status === 'ok' && visible.untrusted === false &&
     survived?.tenantId === stepCtx.tenantId && !survived.tainted
-    ? selectEvidence(evidenceFields, visible.data)
+    ? selectEvidenceFields(evidenceFields, visible.data)
     : undefined;
   const matchesSource = visibleEvidence !== undefined && stableJson(visibleEvidence) === stableJson(sourceEvidence);
   loop.observations.push({
