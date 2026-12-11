@@ -22,6 +22,7 @@ import { sha256Hex, type DriverDefinition, type DriverManifest } from '@neusym/s
 import driverJson from '../driver.json' with { type: 'json' };
 import {
   evaluateAcpPermission,
+  createAcpTranslationState,
   translateAcpSessionUpdate,
   type AcpPermissionPolicy,
   type AcpProtocolVersionPref,
@@ -41,6 +42,13 @@ export interface AcpAdapterConfig {
   readonly adapterVersion?: string;
   /** The longest JSON-RPC line taken from the agent, in bytes (default 8 MiB); a longer one fails the run. */
   readonly maxLineBytes?: number;
+  /**
+   * The agent's session mode, set with `session/set_mode` right after `session/new`; the run fails if
+   * the agent refuses it. Agents pick their own starting mode (Claude Code's adapter starts in `auto`,
+   * where it never asks), so `permissionPolicy` governs only the requests the agent sends: set the
+   * mode in which it asks before every change (Claude Code: `default`).
+   */
+  readonly sessionMode?: string;
 }
 
 export interface AcpCliHarnessOptions {
@@ -175,6 +183,7 @@ export class AcpCliHarness implements CliHarnessDriver {
       await request.onEvent?.(ev);
     };
     const nextSeq = (): number => ++seq;
+    const translation = createAcpTranslationState();
 
     let activeAcpSessionId: string | undefined;
     let aborted = false;
@@ -202,7 +211,7 @@ export class AcpCliHarness implements CliHarnessDriver {
       ...(cfg.maxLineBytes !== undefined ? { maxLineBytes: cfg.maxLineBytes } : {}),
       onNotification: async (method, params) => {
         if (method !== 'session/update') return;
-        const translated = translateAcpSessionUpdate(params, nextSeq);
+        const translated = translateAcpSessionUpdate(params, nextSeq, translation);
         if (translated.assistantTextDelta !== undefined) {
           appendOutput(translated.assistantTextDelta);
         }
@@ -359,6 +368,10 @@ export class AcpCliHarness implements CliHarnessDriver {
         startupTimeoutMs
       )) as Record<string, unknown>;
       activeAcpSessionId = typeof sessionRes?.sessionId === 'string' ? sessionRes.sessionId : 'acp-session-1';
+      if (cfg.sessionMode !== undefined) {
+        // Refused or unknown: the request throws and the run fails, never runs in the agent's own mode.
+        await rpcClient.sendRequest('session/set_mode', { sessionId: activeAcpSessionId, modeId: cfg.sessionMode }, startupTimeoutMs);
+      }
       const instructionsAccepted =
         negotiatedVersion >= 2 &&
         (sessionRes?.instructionsAccepted === true ||
