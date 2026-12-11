@@ -198,6 +198,11 @@ export function writeDockerEnvFile(env: Readonly<Record<string, string>> | undef
   return { path, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
+/** Where a session command runs inside its container: the work tree is mounted at `/workspace`. */
+function containerCwdFor(cwd: string | undefined): string {
+  return cwd ? `/workspace/${cwd}` : '/workspace';
+}
+
 export function buildDockerRunArgs(params: {
   workDir: string;
   network: string;
@@ -281,8 +286,7 @@ export function buildDockerRunArgs(params: {
     }
     out.push('--label', `${k}=${v}`);
   }
-  const containerCwd = params.cwd ? `/workspace/${params.cwd}` : '/workspace';
-  out.push('-v', `${params.workDir}:/workspace:rw`, '-w', containerCwd);
+  out.push('-v', `${params.workDir}:/workspace:rw`, '-w', containerCwdFor(params.cwd));
 
   if (params.relaySocketPath !== undefined) {
     assertValidHostMountPath(params.relaySocketPath);
@@ -782,6 +786,7 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
         void trackCommand(forceStopContainer, done);
 
         return {
+          cwd: containerCwdFor(request.cwd),
           writeStdin: (chunk: string) => {
             if (child.killed || child.stdin.destroyed || !child.stdin.writable) return false;
             try {
