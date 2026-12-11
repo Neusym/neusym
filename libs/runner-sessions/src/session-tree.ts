@@ -770,6 +770,40 @@ function pathsCollide(a: string, b: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
+/** One conflicting path of a parallel archive batch (the merge hunks when a 3-way merge found them). */
+interface ArchiveConflictFile {
+  readonly path: string;
+  readonly message: string;
+  readonly hunks?: readonly unknown[];
+}
+
+/** How many conflicting files one error describes in full; `conflictPaths` still lists every path. */
+const MAX_CONFLICT_FILES = 64;
+
+/**
+ * The error for a batch with conflicts: `conflictPath` and `conflicts` (its hunks) describe the
+ * first one, as before; `conflictPaths` lists every conflicting path and `conflictFiles` each one's
+ * reason and hunks.
+ */
+function batchConflictError(files: readonly ArchiveConflictFile[], strategy: string): Error & { code: string } {
+  const first = files[0]!;
+  const message =
+    files.length === 1
+      ? first.message
+      : `${first.message} ${files.length - 1} more conflicting path(s): ${files
+          .slice(1, 11)
+          .map((f) => `"${f.path}"`)
+          .join(', ')}${files.length > 11 ? ', ...' : ''}.`;
+  return Object.assign(new Error(message), {
+    code: CODE_SESSION_ARCHIVE_CONFLICT,
+    conflictPath: first.path,
+    conflictPaths: files.map((f) => f.path),
+    conflictFiles: files.slice(0, MAX_CONFLICT_FILES),
+    strategy,
+    conflicts: first.hunks ?? [],
+  });
+}
+
 function archiveConflictError(message: string, conflictPath?: string): Error & { code: string } {
   return Object.assign(new Error(message), {
     code: CODE_SESSION_ARCHIVE_CONFLICT,
@@ -864,113 +898,131 @@ function planArchivesWithMerge(
     const mergedEntries = new Map<string, RunnerArchiveEntry>();
     const mergedBuffers = new Map<string, Buffer>();
     const touchedPaths: string[] = [];
+    // Conflicts are collected over the whole batch, so the error names every conflicting path (a
+    // fixer is told all of them at once), not only the first. A base that changed still stops at once.
+    const conflictFiles: ArchiveConflictFile[] = [];
+    const conflictedPaths = new Set<string>();
 
     for (const archive of batch) {
       for (const entry of archive.entries) {
-        const clash = touchedPaths.find((prev) => pathsCollide(prev, entry.path));
-        if (clash === undefined) {
-          mergedEntries.set(entry.path, entry);
-          touchedPaths.push(entry.path);
-          if (entry.kind === 'file' && entry.contentBase64 !== undefined) {
-            mergedBuffers.set(entry.path, decodeArchiveFileBytes(entry));
-          }
-          continue;
-        }
-        if (clash !== entry.path) {
-          throw archiveConflictError(
-            `Parallel archive conflict at "${entry.path}" (collides with "${clash}" from an earlier archive).`,
-            entry.path
-          );
-        }
-
-        const baseTreeEntry = batchBaseMap.get(entry.path);
-        const prevEntry = mergedEntries.get(entry.path);
-        if (
-          baseTreeEntry === undefined ||
-          baseTreeEntry.kind !== 'file' ||
-          prevEntry === undefined ||
-          prevEntry.kind !== 'file' ||
-          entry.kind !== 'file'
-        ) {
-          throw archiveConflictError(
-            `Parallel archive conflict at "${entry.path}": 3-way text merge requires compatible regular file edits on an existing file.`,
-            entry.path
-          );
-        }
-        const prevMode = (prevEntry.mode ?? 0o644) & 0o777;
-        const nextMode = (entry.mode ?? 0o644) & 0o777;
-        if (prevMode !== nextMode) {
-          throw archiveConflictError(
-            `Parallel archive conflict at "${entry.path}": incompatible file modes (${prevMode.toString(8)} vs ${nextMode.toString(8)}).`,
-            entry.path
-          );
-        }
-
-        const baseBuf =
-          virtualFileBytes.get(entry.path) ?? readSessionFileNoFollow(join(dir, entry.path), MAX_MERGE_FILE_BYTES);
-        if (sha256Buffer(baseBuf) !== baseTreeEntry.sha256) {
-          throw Object.assign(
-            new Error(
-              `Base file "${entry.path}" changed on disk before 3-way merge (expected sha256 "${baseTreeEntry.sha256}").`
-            ),
-            { code: CODE_SESSION_BASE_CHANGED }
-          );
-        }
-        const oursBuf = prevEntry.contentBase64 !== undefined ? mergedBuffers.get(entry.path)! : baseBuf;
-        const theirsBuf = entry.contentBase64 !== undefined ? decodeArchiveFileBytes(entry) : baseBuf;
-
-        const baseText = decodeStrictUtf8Text(baseBuf, entry.path, 'base');
-        const oursText = decodeStrictUtf8Text(oursBuf, entry.path, 'ours');
-        const theirsText = decodeStrictUtf8Text(theirsBuf, entry.path, 'theirs');
-
-        const merged =
-          strategy === 'ast-merge-3way'
-            ? (externalMerger?.({
-                path: entry.path,
-                base: baseText,
-                ours: oursText,
-                theirs: theirsText,
-              }) ?? mergeStructured3Way(entry.path, baseText, oursText, theirsText))
-            : mergeText3Way(baseText, oursText, theirsText);
-        if (!merged.ok) {
-          const ranges = merged.conflicts
-            .map((c) => (c.baseEndLine >= c.baseStartLine ? `L${c.baseStartLine}-L${c.baseEndLine}` : `L${c.baseStartLine}`))
-            .join(', ');
-          throw Object.assign(
-            new Error(`Parallel archive ${strategy} conflict at "${entry.path}" (${ranges}).`),
-            {
-              code: CODE_SESSION_ARCHIVE_CONFLICT,
-              conflictPath: entry.path,
-              strategy,
-              conflicts: merged.conflicts,
+        if (conflictedPaths.has(entry.path)) continue;
+        try {
+          const clash = touchedPaths.find((prev) => pathsCollide(prev, entry.path));
+          if (clash === undefined) {
+            mergedEntries.set(entry.path, entry);
+            touchedPaths.push(entry.path);
+            if (entry.kind === 'file' && entry.contentBase64 !== undefined) {
+              mergedBuffers.set(entry.path, decodeArchiveFileBytes(entry));
             }
-          );
-        }
+            continue;
+          }
+          if (clash !== entry.path) {
+            throw archiveConflictError(
+              `Parallel archive conflict at "${entry.path}" (collides with "${clash}" from an earlier archive).`,
+              entry.path
+            );
+          }
 
-        const mergedBuf = Buffer.from(merged.merged, 'utf8');
-        const mergedSha = sha256Buffer(mergedBuf);
-        mergedBuffers.set(entry.path, mergedBuf);
-        const baseMode = (baseTreeEntry.mode ?? 0o644) & 0o777;
-        if (mergedSha === baseTreeEntry.sha256 && nextMode === baseMode) {
-          mergedEntries.delete(entry.path);
-        } else if (mergedSha === baseTreeEntry.sha256) {
-          mergedEntries.set(entry.path, {
-            path: entry.path,
-            kind: 'file',
-            mode: nextMode,
-            sha256: mergedSha,
-          });
-        } else {
-          mergedEntries.set(entry.path, {
-            path: entry.path,
-            kind: 'file',
-            mode: nextMode,
-            sha256: mergedSha,
-            contentBase64: mergedBuf.toString('base64'),
+          const baseTreeEntry = batchBaseMap.get(entry.path);
+          const prevEntry = mergedEntries.get(entry.path);
+          if (
+            baseTreeEntry === undefined ||
+            baseTreeEntry.kind !== 'file' ||
+            prevEntry === undefined ||
+            prevEntry.kind !== 'file' ||
+            entry.kind !== 'file'
+          ) {
+            throw archiveConflictError(
+              `Parallel archive conflict at "${entry.path}": 3-way text merge requires compatible regular file edits on an existing file.`,
+              entry.path
+            );
+          }
+          const prevMode = (prevEntry.mode ?? 0o644) & 0o777;
+          const nextMode = (entry.mode ?? 0o644) & 0o777;
+          if (prevMode !== nextMode) {
+            throw archiveConflictError(
+              `Parallel archive conflict at "${entry.path}": incompatible file modes (${prevMode.toString(8)} vs ${nextMode.toString(8)}).`,
+              entry.path
+            );
+          }
+
+          const baseBuf =
+            virtualFileBytes.get(entry.path) ?? readSessionFileNoFollow(join(dir, entry.path), MAX_MERGE_FILE_BYTES);
+          if (sha256Buffer(baseBuf) !== baseTreeEntry.sha256) {
+            throw Object.assign(
+              new Error(
+                `Base file "${entry.path}" changed on disk before 3-way merge (expected sha256 "${baseTreeEntry.sha256}").`
+              ),
+              { code: CODE_SESSION_BASE_CHANGED }
+            );
+          }
+          const oursBuf = prevEntry.contentBase64 !== undefined ? mergedBuffers.get(entry.path)! : baseBuf;
+          const theirsBuf = entry.contentBase64 !== undefined ? decodeArchiveFileBytes(entry) : baseBuf;
+
+          const baseText = decodeStrictUtf8Text(baseBuf, entry.path, 'base');
+          const oursText = decodeStrictUtf8Text(oursBuf, entry.path, 'ours');
+          const theirsText = decodeStrictUtf8Text(theirsBuf, entry.path, 'theirs');
+
+          const merged =
+            strategy === 'ast-merge-3way'
+              ? (externalMerger?.({
+                  path: entry.path,
+                  base: baseText,
+                  ours: oursText,
+                  theirs: theirsText,
+                }) ?? mergeStructured3Way(entry.path, baseText, oursText, theirsText))
+              : mergeText3Way(baseText, oursText, theirsText);
+          if (!merged.ok) {
+            const ranges = merged.conflicts
+              .map((c) => (c.baseEndLine >= c.baseStartLine ? `L${c.baseStartLine}-L${c.baseEndLine}` : `L${c.baseStartLine}`))
+              .join(', ');
+            throw Object.assign(
+              new Error(`Parallel archive ${strategy} conflict at "${entry.path}" (${ranges}).`),
+              {
+                code: CODE_SESSION_ARCHIVE_CONFLICT,
+                conflictPath: entry.path,
+                strategy,
+                conflicts: merged.conflicts,
+              }
+            );
+          }
+
+          const mergedBuf = Buffer.from(merged.merged, 'utf8');
+          const mergedSha = sha256Buffer(mergedBuf);
+          mergedBuffers.set(entry.path, mergedBuf);
+          const baseMode = (baseTreeEntry.mode ?? 0o644) & 0o777;
+          if (mergedSha === baseTreeEntry.sha256 && nextMode === baseMode) {
+            mergedEntries.delete(entry.path);
+          } else if (mergedSha === baseTreeEntry.sha256) {
+            mergedEntries.set(entry.path, {
+              path: entry.path,
+              kind: 'file',
+              mode: nextMode,
+              sha256: mergedSha,
+            });
+          } else {
+            mergedEntries.set(entry.path, {
+              path: entry.path,
+              kind: 'file',
+              mode: nextMode,
+              sha256: mergedSha,
+              contentBase64: mergedBuf.toString('base64'),
+            });
+          }
+        } catch (err) {
+          const conflict = err as { code?: unknown; message?: string; conflictPath?: unknown; conflicts?: unknown };
+          if (conflict.code !== CODE_SESSION_ARCHIVE_CONFLICT) throw err;
+          const path = typeof conflict.conflictPath === 'string' ? conflict.conflictPath : entry.path;
+          conflictedPaths.add(path);
+          conflictFiles.push({
+            path,
+            message: String(conflict.message ?? 'conflict'),
+            ...(Array.isArray(conflict.conflicts) ? { hunks: conflict.conflicts } : {}),
           });
         }
       }
     }
+    if (conflictFiles.length > 0) throw batchConflictError(conflictFiles, strategy);
 
     const nextMap = new Map<string, RunnerTreeEntry>(batchBaseEntries.map((e) => [e.path, e]));
     const sortedMergedEntries = [...mergedEntries.values()].sort((a, b) =>
