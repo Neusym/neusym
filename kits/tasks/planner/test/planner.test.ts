@@ -25,6 +25,7 @@ import {
   buildPlannerContractCases,
   type PlanBudgetExhaustedPayload,
   type PlanRecord,
+  type PlanStepInput,
   type PlannerPort,
 } from '@neusym/contract-planner';
 import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
@@ -812,6 +813,136 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     }
   });
 
+  it('a forEach shard takes its lease from its element, which carries its source step taint and is never read for references', async () => {
+    const h = await bootWithArtifacts();
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const shards = [
+        { resourceScope: 'repo', paths: ['src/a'] },
+        // A model wrote this element: a `$fromStep` inside it is data, not a reference.
+        { resourceScope: 'repo', paths: ['src/b'], note: { $fromStep: 'split', select: 'taskId' } },
+      ];
+      tasks.registerExecutor(async (runCtx, task, run) => {
+        if (task.prompt === 'split the work') {
+          await tasks.saveCheckpoint(runCtx, run.id, { step: 1, tainted: true, observations: [] });
+          return (await tasks.completeTask(runCtx, task.id, { output: 'split', structuredOutput: { shards } })).task;
+        }
+        return task;
+      });
+
+      const g = await goals.createGoal(ctx, { title: 'Fan out builders', kind: 'finite', requireEvidence: false });
+      const p = await planner.createPlan(ctx, {
+        goalId: g.id,
+        steps: [
+          { id: 'split', title: 'Split', prompt: 'split the work', dependsOn: [] },
+          {
+            id: 'build',
+            title: 'Build',
+            prompt: 'build your part',
+            dependsOn: ['split'],
+            procedureInput: { session: { workspace: 'repo' } },
+            forEach: { $fromStep: 'split', path: 'shards', itemVar: 'lease' },
+          },
+        ],
+      });
+      await tasks.runTask(ctx, `${p.id}-s-split-a1`);
+      await h.kernel.drainEvents('t1');
+
+      for (const [i, element] of shards.entries()) {
+        const shard = (await tasks.getTask(ctx, `${p.id}-s-build__item_${i}-a1`))!;
+        assert.deepEqual(shard.procedureInput, { session: { workspace: 'repo' }, lease: element, leaseIndex: i });
+        const marker = shard.contextItems.find((c) => c.kind === CONTEXT_KIND_INPUT_TAINT);
+        assert.deepEqual(marker?.content, { fromSteps: ['split'] }, 'the element carries the taint of the step it came from');
+      }
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a reference to a forEach step gathers its shards in element order (fan-in), and an empty fan-out gives an empty list', async () => {
+    const h = await bootWithArtifacts();
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      let parts: string[] = ['alpha', 'beta', 'gamma'];
+      const archiveOf: Record<string, string> = {};
+      tasks.registerExecutor(async (runCtx, task) => {
+        if (task.prompt === 'split') {
+          return (await tasks.completeTask(runCtx, task.id, { output: 'split', structuredOutput: { parts } })).task;
+        }
+        if (task.prompt.startsWith('build one')) {
+          const part = String(task.procedureInput?.part);
+          const saved = await artifacts.saveArtifact(runCtx, {
+            key: `session/${task.id}`,
+            kind: 'evidence',
+            content: `archive of ${part}`,
+            contentType: 'text/plain',
+            taskId: task.id,
+          });
+          archiveOf[part] = saved.artifact.id;
+          return (await tasks.completeTask(runCtx, task.id, { output: 'built', structuredOutput: { built: part } })).task;
+        }
+        return task;
+      });
+      const steps: PlanStepInput[] = [
+        { id: 'split', title: 'Split', prompt: 'split', dependsOn: [] },
+        {
+          id: 'build',
+          title: 'Build',
+          prompt: 'build one',
+          dependsOn: ['split'],
+          forEach: { $fromStep: 'split', path: 'parts', itemVar: 'part' },
+        },
+        {
+          id: 'integrate',
+          title: 'Integrate',
+          prompt: 'integrate',
+          dependsOn: ['build'],
+          procedureInput: {
+            archiveArtifactIds: { $fromStep: 'build', select: 'artifactId', kind: 'evidence' },
+            built: { $fromStep: 'build', select: 'structuredField', path: 'built' },
+          },
+          contextFromSteps: [{ $fromStep: 'build', select: 'structuredField', path: 'built' }],
+        },
+      ];
+
+      const g = await goals.createGoal(ctx, { title: 'Fan out and in', kind: 'finite', requireEvidence: false });
+      const p = await planner.createPlan(ctx, { goalId: g.id, steps });
+      await tasks.runTask(ctx, `${p.id}-s-split-a1`);
+      await h.kernel.drainEvents('t1');
+      for (let i = 0; i < parts.length; i++) {
+        await tasks.runTask(ctx, `${p.id}-s-build__item_${i}-a1`);
+        await h.kernel.drainEvents('t1');
+      }
+      const integrate = (await tasks.getTask(ctx, `${p.id}-s-integrate-a1`))!;
+      assert.deepEqual(integrate.procedureInput, {
+        archiveArtifactIds: parts.map((part) => archiveOf[part]),
+        built: parts,
+      });
+      const gathered = integrate.contextItems.filter((c) => c.id.startsWith('plan-ctx:integrate:'));
+      assert.deepEqual(
+        gathered.map((c) => (c.content as { fromStep: string }).fromStep),
+        parts.map((_, i) => `build__item_${i}`)
+      );
+
+      parts = [];
+      const g2 = await goals.createGoal(ctx, { title: 'Nothing to fan out', kind: 'finite', requireEvidence: false });
+      const p2 = await planner.createPlan(ctx, { goalId: g2.id, steps });
+      await tasks.runTask(ctx, `${p2.id}-s-split-a1`);
+      await h.kernel.drainEvents('t1');
+      const integrateEmpty = (await tasks.getTask(ctx, `${p2.id}-s-integrate-a1`))!;
+      assert.deepEqual(integrateEmpty.procedureInput, { archiveArtifactIds: [], built: [] });
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('continueOnStepFailure: a failed step blocks only its dependents, independent branches finish; without it they stop', async () => {
     for (const continueOnStepFailure of [true, false]) {
       const h = await bootWithArtifacts();
@@ -1219,6 +1350,42 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
         );
       }
       assert.equal(await planner.getPlanForGoal(ctx, badGoal.id), undefined);
+
+      // A model's fan-out could set executor inputs through itemVar ("lease", "session"): under the
+      // gate its elements reach the shards as context only, whatever contextOnly it asked for.
+      const tasks = hDefault.kernel.requirePort<TasksPort>(TASKS_PORT);
+      tasks.registerExecutor(async (runCtx, task) =>
+        task.prompt === 'list modules'
+          ? (await tasks.completeTask(runCtx, task.id, { output: 'listed', structuredOutput: { modules: [{ workspace: 'other' }] } })).task
+          : task
+      );
+      const fanGoal = await goals.createGoal(ctx, { title: 'Model fan-out', kind: 'finite', requireEvidence: false });
+      const fanOut = await tools.invoke(ctx, {
+        toolName: PLANNER_CREATE_PLAN_TOOL,
+        args: {
+          goalId: fanGoal.id,
+          steps: [
+            { id: 'list', title: 'List', prompt: 'list modules' },
+            {
+              id: 'each',
+              title: 'Each',
+              prompt: 'work on one',
+              dependsOn: ['list'],
+              forEach: { $fromStep: 'list', path: 'modules', itemVar: 'session', contextOnly: false },
+            },
+          ],
+        },
+      });
+      assert.equal(fanOut.status, 'ok', JSON.stringify(fanOut));
+      const fanPlan = (await planner.getPlanForGoal(ctx, fanGoal.id))!;
+      assert.equal(fanPlan.steps[1]!.forEach?.contextOnly, true);
+      await tasks.runTask(ctx, `${fanPlan.id}-s-list-a1`);
+      await hDefault.kernel.drainEvents('t1');
+      const shard = (await tasks.getTask(ctx, `${fanPlan.id}-s-each__item_0-a1`))!;
+      assert.equal(shard.procedureInput, undefined, 'the element never becomes a procedureInput');
+      const itemContext = shard.contextItems.find((c) => c.id === `plan-item:each__item_0`);
+      assert.equal(itemContext?.tainted, true);
+      assert.match(JSON.stringify(itemContext?.content), /other/, 'the shard still sees its element as untrusted context');
     } finally {
       await hDefault.stop();
     }

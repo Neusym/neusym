@@ -19,7 +19,7 @@ import {
   type BlackboardContractChangedPayload,
   type BlackboardPort,
 } from '@neusym/contract-blackboard';
-import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { POINT_CONTEXT_BUILD, POINT_CONTEXT_DELTA } from '@neusym/contract-executor';
 import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
@@ -518,6 +518,79 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
     }
   });
 
+  it('records the contract tool author the workspace sets (contractToolAuthor) and the caller taint on each version', async () => {
+    const publish = (contractKey: string, tainted: boolean, extra: Record<string, unknown> = {}) => ({
+      toolName: 'blackboard.contract_publish',
+      args: {
+        resourceScope: 'scope:auth',
+        contractKey,
+        boundPaths: [`src/${contractKey}.ts`],
+        summary: `${contractKey} interface`,
+        schemaOrSignature: { key: contractKey },
+        freeze: true,
+        ...extra,
+      },
+      tainted,
+    });
+
+    // Default: whoever calls the tool publishes an agent contract, which any run may revise.
+    const agentWs = await bootKitInIsolation(blackboardKit, {
+      level: 'draft',
+      driverDefinitions: drivers(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+    });
+    try {
+      const blackboard = agentWs.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const tools = agentWs.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const runCtx = agentWs.kernel.createContext({ tenantId: 't1', actorId: 'worker-1', runId: 'run-1' });
+      assert.equal((await tools.invoke(runCtx, publish('plain', false))).status, 'ok');
+      const [plain] = await blackboard.listContracts(runCtx, { contractKey: 'plain' });
+      assert.equal(plain!.authorKind, 'agent');
+      assert.equal(plain!.tainted, undefined);
+      const otherRun = agentWs.kernel.createContext({ tenantId: 't1', actorId: 'worker-2', runId: 'run-2' });
+      assert.equal((await tools.invoke(otherRun, publish('plain', false, { allowRevision: true }))).status, 'ok');
+      assert.equal((await blackboard.listContracts(runCtx, { contractKey: 'plain' }))[0]!.version, 2);
+    } finally {
+      await agentWs.stop();
+    }
+
+    // A procedure-only workspace records the system as author: no agent can revise the contract,
+    // and a version published from tainted context stays tainted.
+    const procedureWs = await bootKitInIsolation(blackboardKit, {
+      level: 'draft',
+      driverDefinitions: drivers(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+      kitConfig: { contractToolAuthor: 'system' },
+    });
+    try {
+      const blackboard = procedureWs.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const tools = procedureWs.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const runCtx = procedureWs.kernel.createContext({ tenantId: 't1', actorId: 'plan-check', runId: 'run-proc' });
+      assert.equal((await tools.invoke(runCtx, publish('clean', false))).status, 'ok');
+      assert.equal((await tools.invoke(runCtx, publish('from-plan', true))).status, 'ok');
+      const byKey = new Map((await blackboard.listContracts(runCtx, { resourceScope: 'scope:auth' })).map((c) => [c.contractKey, c]));
+      assert.equal(byKey.get('clean')!.authorKind, 'system');
+      assert.equal(byKey.get('clean')!.tainted, undefined);
+      assert.equal(byKey.get('from-plan')!.authorKind, 'system');
+      assert.equal(byKey.get('from-plan')!.tainted, true);
+      await assert.rejects(
+        () =>
+          blackboard.publishContract(runCtx, {
+            resourceScope: 'scope:auth',
+            contractKey: 'clean',
+            boundPaths: ['src/clean.ts'],
+            summary: 'an agent revision',
+            schemaOrSignature: {},
+            allowRevision: true,
+            authorKind: 'agent',
+          }),
+        (err: unknown) => (err as { code?: string }).code === CODE_CONTRACT_FROZEN
+      );
+    } finally {
+      await procedureWs.stop();
+    }
+  });
+
   it('a freeze never leaves another run holding a write lease on the frozen paths', async () => {
     const h = await bootKitInIsolation(blackboardKit, {
       level: 'review',
@@ -804,6 +877,16 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
       assert.equal(byKey.get('frozen_contract:peer-frozen')!.tainted, true, 'an agent-written contract is untrusted');
       assert.equal(byKey.get('frozen_contract:system-frozen')!.tainted, false);
       assert.equal(byKey.get('peer_note:peer-note')!.tainted, true);
+
+      // Between harness steps (`context.delta`) the same items come back, less those the run has seen.
+      const seenNoteId = byKey.get('peer_note:peer-note')!.id;
+      const deltaItems = (
+        await h.kernel.runContextPipeline(POINT_CONTEXT_DELTA, ctxA, { taskId: 'task-a', step: 1, seenDeltaIds: [seenNoteId] })
+      ).filter((i) => i.kind === BLACKBOARD_LIVE_SYNC_CONTEXT_KIND);
+      assert.deepEqual(deltaItems.map((i) => i.id).sort(), [
+        byKey.get('frozen_contract:peer-frozen')!.id,
+        byKey.get('frozen_contract:system-frozen')!.id,
+      ].sort());
 
       // A run that leases nothing gets nothing.
       const idle = h.kernel.createContext({ tenantId: 't1', actorId: 'worker-c', runId: 'run-c', taskId: 'task-c' });

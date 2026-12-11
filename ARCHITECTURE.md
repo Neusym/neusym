@@ -139,7 +139,7 @@ Workspaces declare `level`; the kernel checks cumulative level sockets (`Z5–Z8
 | `a2a-transport@1` | `a2a-transport-scripted` (test) | none | — | — |
 | `blobs@1` | `blobs-fs` (local)<br>`blobs-memory` (test) | none | — | — |
 | `bus@1` | `bus-inproc` (local) | none | `bus-inproc` → `store@1` | — |
-| `cli-harness@1` | `cli-harness-acp` (by-need)<br>`cli-harness-scripted` (test) | none | `cli-harness-acp` → `runner@1` [sessions, interactive-sessions]<br>`cli-harness-scripted` → `runner@1` [sessions] | — |
+| `cli-harness@1` | `cli-harness-acp` (by-need)<br>`cli-harness-scripted` (test) | `cli-harness-acp` | `cli-harness-acp` → `runner@1` [sessions, interactive-sessions]<br>`cli-harness-scripted` → `runner@1` [sessions] | — |
 | `embedding@1` | `embedding-openai-compat` (by-need) | `embedding-openai-compat` | — | — |
 | `identity@1` | `identity-local-token` (local) | none | — | — |
 | `mcp-transport@1` | `mcp-transport-http` (by-need)<br>`mcp-transport-scripted` (test)<br>`mcp-transport-stdio` (by-need) | `mcp-transport-http` | — | — |

@@ -119,6 +119,23 @@ export interface ResolvedStepInput {
 }
 
 /**
+ * The shards a `forEach` step was expanded into, in element order, when `fromId` names such a
+ * step (the plan no longer holds it); undefined for any other id. A reference to the template
+ * gathers its shards (fan-in): one value per shard, in order.
+ */
+export const forEachShardsOf = (plan: PlanRecord, fromId: string): readonly PlanStep[] | undefined => {
+  if (plan.steps.some((s) => s.id === fromId)) return undefined;
+  const shards = plan.steps
+    .filter((s) => s.expandedFromStepId === fromId)
+    .sort((a, b) => (a.forEachItem?.index ?? 0) - (b.forEachItem?.index ?? 0));
+  return shards.length > 0 ? shards : undefined;
+};
+
+/** A `forEach` step whose array was empty: completed with no task and no shards. */
+const isEmptyFanOut = (step: PlanStep): boolean =>
+  step.status === 'completed' && step.taskId === undefined && step.expandedFromStepId === undefined;
+
+/**
  * The step's procedureInput with every `StepOutputRef` replaced by the referenced step's output.
  * Refuses (`CODE_STEP_REFERENCE_UNRESOLVED`) when a reference finds nothing.
  *
@@ -135,7 +152,8 @@ export const resolveStepOutputRefs = async (
   ctx: RuntimeContext,
   plan: PlanRecord,
   stepId: string,
-  input: Readonly<Record<string, unknown>>
+  input: Readonly<Record<string, unknown>>,
+  forEachItem?: StepForEachItem
 ): Promise<ResolvedStepInput> => {
   const { handles, tasks } = rt;
   const taintedFrom = new Set<string>();
@@ -149,7 +167,18 @@ export const resolveStepOutputRefs = async (
   };
   const resolveOne = async (ref: Record<string, unknown>): Promise<unknown> => {
     const fromId = ref[STEP_OUTPUT_REF_KEY] as string;
+    // Fan-in: a reference to an expanded forEach step gathers one value per shard, in order.
+    const shards = forEachShardsOf(plan, fromId);
+    if (shards !== undefined) {
+      const values: unknown[] = [];
+      for (const shard of shards) values.push(await resolveFrom(shard.id, shard, ref));
+      return values;
+    }
     const from = plan.steps.find((s) => s.id === fromId);
+    if (from !== undefined && isEmptyFanOut(from)) return [];
+    return resolveFrom(fromId, from, ref);
+  };
+  const resolveFrom = async (fromId: string, from: PlanStep | undefined, ref: Record<string, unknown>): Promise<unknown> => {
     if (!from || from.status !== 'completed' || from.taskId === undefined) {
       return unresolved(`step "${fromId}" has no completed task to take output from.`);
     }
@@ -190,7 +219,18 @@ export const resolveStepOutputRefs = async (
     for (const [k, v] of Object.entries(obj)) out[k] = await walk(v);
     return out;
   };
-  const resolved = (await walk(input)) as Readonly<Record<string, unknown>>;
+  // A fan-out shard's element (and its index) is an upstream task's output, copied in whole: it is
+  // never read for references (a `$fromStep` inside it is data), and it carries its source's taint.
+  const opaque = forEachItem !== undefined && forEachItem.value === undefined
+    ? new Set([forEachItem.itemVar, `${forEachItem.itemVar}Index`])
+    : new Set<string>();
+  const resolved: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(input)) resolved[k] = opaque.has(k) ? v : await walk(v);
+  if (opaque.size > 0) {
+    const source = plan.steps.find((s) => s.id === forEachItem!.fromStep);
+    if (source?.taskId !== undefined) await noteTaint(source.id, source.taskId);
+    else taintedFrom.add(forEachItem!.fromStep);
+  }
   return { input: resolved, taintedFromSteps: [...taintedFrom].sort(compareText) };
 };
 
@@ -222,9 +262,7 @@ export const resolveStepContextItems = async (
   const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
   const redact = (text: string): string => (secrets ? secrets.redactText(ctx, text) : text);
   const items: ContextItem[] = [];
-  for (let idx = 0; idx < refs.length; idx++) {
-    const ref = refs[idx]!;
-    const from = plan.steps.find((s) => s.id === ref.$fromStep);
+  const contextItemFrom = async (from: PlanStep | undefined, ref: StepContextRef, idx: number): Promise<ContextItem> => {
     if (!from || from.status !== 'completed' || !from.taskId) {
       throw codedError(
         CODE_STEP_REFERENCE_UNRESOLVED,
@@ -276,20 +314,30 @@ export const resolveStepContextItems = async (
       rawText = matches[0].id;
     }
     const bounded = boundRetryPayload(redact(rawText), contentType, MAX_RETRY_DETAIL_CHARS);
-    items.push({
-      id: `plan-ctx:${stepId}:${ref.$fromStep}:${idx}`,
+    const fromStep = from.id;
+    return {
+      id: `plan-ctx:${stepId}:${fromStep}:${idx}`,
       source: PLANNER_KIT.id,
       tenantId: ctx.tenantId,
       kind: PLAN_STEP_CONTEXT_KIND,
       tainted: true,
       content: {
-        fromStep: ref.$fromStep,
+        fromStep,
         select: ref.select,
         ...(ref.label !== undefined ? { label: ref.label } : {}),
         ...(ref.path !== undefined ? { path: ref.path } : {}),
         value: bounded,
       },
-    });
+    };
+  };
+  for (let idx = 0; idx < refs.length; idx++) {
+    const ref = refs[idx]!;
+    const template = plan.steps.find((s) => s.id === ref.$fromStep);
+    if (template !== undefined && isEmptyFanOut(template)) continue;
+    // Fan-in: a reference to an expanded forEach step brings one item per shard.
+    for (const from of forEachShardsOf(plan, ref.$fromStep) ?? [template]) {
+      items.push(await contextItemFrom(from, ref, idx));
+    }
   }
   return items;
 };
@@ -360,8 +408,9 @@ export const forEachItemContextItem = (
   ctx: RuntimeContext,
   stepId: string,
   item: StepForEachItem,
-  value: unknown
+  inputValue: unknown
 ): ContextItem => {
+  const value = item.value !== undefined ? item.value : inputValue;
   const secrets = rt.handles.getPort<RedactorPort>(REDACTOR_PORT);
   const raw = typeof value === 'string' ? value : JSON.stringify(value ?? null);
   const contentType = typeof value === 'string' ? 'text/plain' : 'application/json';

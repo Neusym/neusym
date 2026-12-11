@@ -7,6 +7,8 @@
   "capabilities": [
     "streaming",
     "multi-adapter",
+    "run-tools",
+    "steering",
     "test-only"
   ],
   "requires": [
