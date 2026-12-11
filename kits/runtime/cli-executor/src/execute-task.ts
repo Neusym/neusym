@@ -193,6 +193,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
         : []
     ),
     cliToolCalls: [...(resumed.cliToolCalls ?? [])],
+    liveUpdates: [...(resumed.liveUpdates ?? [])],
     streamBlobSha256: resumed.streamBlobSha256,
     tokenRequeues: resumed.tokenRequeues,
     leaseRequeues: resumed.leaseRequeues,
@@ -371,7 +372,9 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     const runTools = buildRunTools(cliRun, watchdog.signal);
     // New context (a peer's contract or note) sent into the running turn, when configured.
     const liveUpdates =
-      rt.liveUpdateIntervalMs > 0 ? createLiveUpdates(cliRun, builtPrompt.contextItemIds, rt.liveUpdateIntervalMs) : undefined;
+      rt.liveUpdateIntervalMs > 0
+        ? createLiveUpdates(cliRun, builtPrompt.contextItemIds, rt.liveUpdateIntervalMs, { allowContent, redact })
+        : undefined;
 
     let runResult: CliHarnessRunResult;
     try {

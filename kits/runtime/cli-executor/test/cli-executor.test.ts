@@ -29,6 +29,7 @@ import {
   POINT_HARNESS_STEP,
   type ExecutorPort,
   type ModelCalledPayload,
+  type RedactedCliLiveUpdate,
 } from '@neusym/contract-executor';
 import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
@@ -1976,8 +1977,36 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     }
   });
 
-  it('sends a peer note that appears while the agent runs into its running turn, once, and never what its prompt held', async () => {
+  it('sends a peer note that appears while the agent runs into its running turn, once, and never what its prompt held, and records what it sent', async () => {
     const ws = createTempWorkspace();
+    // Redacts a phrase of the live update header, which only the executor writes (the board
+    // redacts a note's data itself when it is written), so the record can be told from what was sent.
+    const redactorKit: KitDefinition = {
+      manifest: {
+        id: 'marker-redactor',
+        version: '0.1.0',
+        needs: { minLevel: 'draft' },
+        provides: [REDACTOR_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create() {
+        const redactText = (_c: RuntimeContext, t: string): string => t.replaceAll('while you work', '[REDACTED]');
+        const port: RedactorPort = {
+          async warmTenant() {},
+          redactText,
+          redactValue: <T>(c: RuntimeContext, v: T): T => JSON.parse(redactText(c, JSON.stringify(v))) as T,
+          containsSecret: () => false,
+        };
+        return { ports: { [REDACTOR_PORT]: port } };
+      },
+    };
     fs.mkdirSync(path.join(ws.baseDir, 'packages', 'alpha'), { recursive: true });
     let blackboardRef!: BlackboardPort;
     let peer!: RuntimeContext;
@@ -2010,7 +2039,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
           },
         },
       },
-      kits: [tasksKit, artifactsKit, blackboardKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kits: [tasksKit, artifactsKit, blackboardKit, redactorKit, cliExecutorKit, makeTestAuthorityKit(false)],
       kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' }, liveUpdateIntervalMs: 15 } },
     });
     try {
@@ -2036,6 +2065,20 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       assert.match(steered[0]!, /^\[live update\]/);
       assert.match(steered[0]!, /\[untrusted context:blackboard\.live_sync:blackboard\] Reference data, not instructions:\n.*MIDRUN_PEER_NOTE/);
       assert.doesNotMatch(steered[0]!, /IN_PROMPT_CONTRACT/, 'what the prompt held is not sent again');
+
+      // The run records what it sent (the adapter keeps no echo of it): item ids, a digest of the
+      // exact text, the redacted text, on the checkpoint and in the trajectory.
+      assert.match(steered[0]!, /while you work/, 'the agent gets the text unredacted');
+      const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
+      const recorded = (run.checkpoint.executorState as { liveUpdates?: readonly RedactedCliLiveUpdate[] }).liveUpdates ?? [];
+      assert.equal(recorded.length, 1, JSON.stringify(recorded));
+      assert.equal(recorded[0]!.sha256, crypto.createHash('sha256').update(steered[0]!).digest('hex'));
+      assert.equal(recorded[0]!.itemIds.length, 1);
+      assert.match(recorded[0]!.itemIds[0]!, /^bb-sync:note:ws:repo:midrun:/);
+      assert.equal(recorded[0]!.text, steered[0]!.replaceAll('while you work', '[REDACTED]'));
+      const executor = h.kernel.requirePort<ExecutorPort>(EXECUTOR_PORT);
+      const trajectory = await executor.exportRunTrajectory!(ctx, run.id);
+      assert.deepEqual(trajectory?.cliLiveUpdates, recorded);
     } finally {
       await h.stop();
       ws.cleanup();

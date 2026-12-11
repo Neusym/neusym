@@ -71,6 +71,8 @@ Every call acts as the run: `cli-executor` invokes `tools@1` with the run's own 
 
 With `liveUpdateIntervalMs` above 0, context that appears while the agent runs is sent into its running turn. Every interval the executor runs the `context.delta` collectors (as the harness does between steps; `blackboard@1` adds a peer's new frozen contract or note on the run's leased scopes), passes the items it has not sent through the `context.build` filters, and steers the kept ones into the turn under a `[live update]` header, rendered as the prompt renders context (untrusted items as reference data). What the prompt held is never sent, and an item sent or dropped by the filters is not looked at again. It stops when the turn ends. It needs a `cli-harness@1` driver with the `steering` capability (the kit refuses to start otherwise) and an agent that takes steering; Claude Code's ACP adapter does, and 0.113.0 stops its current generation to take the text, so keep the interval long.
 
+The adapter does not echo steered text into the agent's stream, so the run records each update the agent took: the item ids and a sha256 of the exact text (plus the redacted text, up to 16 KiB, when the capture level keeps content) on its checkpoint (`executorState.liveUpdates`, at most 64) and in its trajectory (`cliLiveUpdates`), the items' harness artifact refs in `activeHarnessRefs`, and a `cli.live_update` span.
+
 ## Workspace Wiring
 
 ```yaml

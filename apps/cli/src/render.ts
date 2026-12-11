@@ -497,6 +497,12 @@ export function renderRunTrace(
           out.push(`    - ${c.toolName} (${c.status}${c.durationMs !== undefined ? `, ${c.durationMs}ms` : ''})`);
         }
       }
+      if (t.cliLiveUpdates && t.cliLiveUpdates.length > 0) {
+        out.push(`  live updates sent into the turn: ${t.cliLiveUpdates.length}`);
+        for (const u of t.cliLiveUpdates) {
+          out.push(`    - ${u.itemIds.length} item(s), sha256 ${u.sha256.slice(0, 12)}${u.text === undefined ? ' (no content kept)' : ''}`);
+        }
+      }
     } else {
       out.push('', `trajectory: ${t.format} · ${t.messages.length} message(s) (pass --trajectory to inspect turns)`);
     }
