@@ -1,7 +1,12 @@
 import { ARTIFACTS_CONTRACT } from '@neusym/contract-artifacts';
 import { BLACKBOARD_CONTRACT, BLACKBOARD_PORT, type BlackboardPort } from '@neusym/contract-blackboard';
 import { BUDGET_CONTRACT } from '@neusym/contract-budget';
-import { CLI_HARNESS_CAPABILITY_RUN_TOOLS, CLI_HARNESS_CONTRACT, CLI_HARNESS_PORT } from '@neusym/contract-cli-harness';
+import {
+  CLI_HARNESS_CAPABILITY_RUN_TOOLS,
+  CLI_HARNESS_CAPABILITY_STEERING,
+  CLI_HARNESS_CONTRACT,
+  CLI_HARNESS_PORT,
+} from '@neusym/contract-cli-harness';
 import { EXECUTOR_CONTRACT, EXECUTOR_EVENTS, EXECUTOR_POINTS, EXECUTOR_PORT } from '@neusym/contract-executor';
 import { RELEASES_CONTRACT } from '@neusym/contract-releases';
 import { RUNNER_CONTRACT } from '@neusym/contract-runner';
@@ -64,6 +69,7 @@ export const cliExecutorKit: KitDefinition = {
     const maxLeaseRequeues = (config.maxLeaseRequeues as number | undefined) ?? 10;
     const leaseTtlMs = (config.leaseTtlMs as number | undefined) ?? 300_000;
     const runTools = [...new Set((config.runTools as readonly string[] | undefined) ?? [])];
+    const liveUpdateIntervalMs = (config.liveUpdateIntervalMs as number | undefined) ?? 0;
     // The watchdog renews a held lease once less than half its TTL is left, so a TTL shorter than two
     // watchdog intervals could lapse between ticks.
     if (leaseTtlMs < 2 * watchdogIntervalMs) {
@@ -91,6 +97,7 @@ export const cliExecutorKit: KitDefinition = {
       maxLeaseRequeues,
       leaseTtlMs,
       runTools,
+      liveUpdateIntervalMs,
     };
     const executorPort = createExecutorPort(rt);
 
@@ -99,6 +106,12 @@ export const cliExecutorKit: KitDefinition = {
       start() {
         if (requireBlackboardLease && !handles.getPort<BlackboardPort>(BLACKBOARD_PORT)) {
           throw new Error('cli-executor with requireBlackboardLease: true requires blackboard@1 to be bound.');
+        }
+        if (liveUpdateIntervalMs > 0) {
+          const harness = handles.deployment.drivers.find((d) => d.port === CLI_HARNESS_PORT);
+          if (harness !== undefined && !(harness.capabilities ?? []).includes(CLI_HARNESS_CAPABILITY_STEERING)) {
+            throw new Error(`cli-executor with liveUpdateIntervalMs requires a cli-harness@1 driver with the "${CLI_HARNESS_CAPABILITY_STEERING}" capability.`);
+          }
         }
         if (runTools.length > 0) {
           // Fail at boot, not on every run: tools configured for agents that could never get them.

@@ -19,7 +19,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 
 ## Extension Points
 
-- **Runs:** `context.build`, `harness.step`
+- **Runs:** `context.build`, `context.delta`, `harness.step`
 
 ## Events
 
@@ -53,6 +53,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | `enforceLeasePaths` | `boolean` | `true` | No | Verify every mutated entry in the exported RunnerSessionArchive is covered by the held lease paths. |
 | `leaseConflictBehavior` | `"requeue"` \| `"fail"` | `"requeue"` | No | Action when blackboard.acquireLease returns RESOURCE_LOCK_CONFLICT. |
 | `maxLeaseRequeues` | `integer` | `10` | No | Consecutive RESOURCE_LOCK_CONFLICT requeues allowed before halting with REQUEUE_LIMIT_EXCEEDED. *(min: 0)* |
+| `liveUpdateIntervalMs` | `integer` | `0` | No | How often new context is sent into the running turn (0: never); see Live updates below. *(min: 0)* |
 | `runTools` | `string[]` | `[]` | No | `tools@1` tools offered to the CLI agent while it runs; see Run tools below. |
 | `leaseTtlMs` | `integer` | `300000` | No | Default blackboard path lease TTL in milliseconds when procedureInput.lease.ttlMs is omitted; must be at least twice watchdogIntervalMs (the watchdog renews below half the TTL). *(min: 1000)* |
 
@@ -65,6 +66,10 @@ A task may carry `procedureInput.lease: { resourceScope, paths, mode?, ttlMs? }`
 A CLI agent works with its own tools (files, shell); it gets the platform's context once, in its prompt. `runTools` lists `tools@1` tools it may also call while it runs, such as `blackboard.note_put`, `blackboard.note_list`, `blackboard.contract_list` or `working_state.read`. A run offers those that are registered with a `read` or `draft` effect and are in the pinned agent definition's `toolAllowlist` when it has one; an `execute` or `commit` tool is never offered. The `cli-harness@1` driver hands them to the agent for that run only (the ACP driver as an MCP server; see its README).
 
 Every call acts as the run: `cli-executor` invokes `tools@1` with the run's own context (tenant, actor, task and run ids), never with anything the agent sends, and as tainted, since a CLI run reads files from its start. The gateway's guards decide each call as for a harness agent: with `injection-guard` (required at `review` and above), a `draft` tool runs only when its `taintedDraftAllowlist` names it. A call that would wait on a signal (an approval, another task) is refused with `RUN_TOOL_WAIT_UNSUPPORTED`, since a CLI session cannot be parked; the agent finishes its turn and says what it needs instead. A name the run does not offer gets `RUN_TOOL_NOT_OFFERED`. With `runTools` set, the kit refuses to start without `tools@1` or with a `cli-harness@1` driver that lacks the `run-tools` capability.
+
+### Live updates (`liveUpdateIntervalMs`)
+
+With `liveUpdateIntervalMs` above 0, context that appears while the agent runs is sent into its running turn. Every interval the executor runs the `context.delta` collectors (as the harness does between steps; `blackboard@1` adds a peer's new frozen contract or note on the run's leased scopes), passes the items it has not sent through the `context.build` filters, and steers the kept ones into the turn under a `[live update]` header, rendered as the prompt renders context (untrusted items as reference data). What the prompt held is never sent, and an item sent or dropped by the filters is not looked at again. It stops when the turn ends. It needs a `cli-harness@1` driver with the `steering` capability (the kit refuses to start otherwise) and an agent that takes steering; Claude Code's ACP adapter does, and 0.113.0 stops its current generation to take the text, so keep the interval long.
 
 ## Workspace Wiring
 

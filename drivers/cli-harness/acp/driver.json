@@ -7,7 +7,8 @@
   "capabilities": [
     "streaming",
     "multi-adapter",
-    "run-tools"
+    "run-tools",
+    "steering"
   ],
   "requires": [
     "runner@1"

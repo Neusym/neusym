@@ -74,6 +74,7 @@ import {
 import { buildCliPrompt } from './prompt.js';
 import { pinRunManifest } from './run-manifest.js';
 import { buildRunTools } from './run-tools.js';
+import { createLiveUpdates } from './live-updates.js';
 import { checkStep } from './step-guard.js';
 import { createWatchdog } from './watchdog.js';
 import type { CliExecutorRuntime, SessionRefusal, SessionSourceSpec } from './types.js';
@@ -368,6 +369,9 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     }, watchdogIntervalMs);
     // Platform tools for the agent while it runs, bound to this run (stopped with the watchdog's signal).
     const runTools = buildRunTools(cliRun, watchdog.signal);
+    // New context (a peer's contract or note) sent into the running turn, when configured.
+    const liveUpdates =
+      rt.liveUpdateIntervalMs > 0 ? createLiveUpdates(cliRun, builtPrompt.contextItemIds, rt.liveUpdateIntervalMs) : undefined;
 
     let runResult: CliHarnessRunResult;
     try {
@@ -392,6 +396,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
             signal: watchdog.signal,
             onEvent: handleEvent,
             ...(runTools !== undefined ? { runTools } : {}),
+            ...(liveUpdates !== undefined ? { onSteerReady: liveUpdates.onSteerReady } : {}),
           });
           span.setAttributes({
             adapter: res.adapter,
@@ -413,6 +418,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       if (refusal) return failForRefusal(refusal, 'The CLI harness refused the run');
       throw err;
     } finally {
+      liveUpdates?.stop();
       watchdog.stop();
       clearInterval(watchdogTimer);
     }

@@ -17,6 +17,9 @@ let sessionCwd = '';
 let sessionMode = 'auto';
 let sessionMeta = {};
 let sessionMcpServers = [];
+// Like Claude Code's adapter: text sent into a running turn (`_session/steering`).
+const steered = [];
+let turnActive = false;
 // Like Claude Code's adapter: the model is a session config option (`_meta.model` is not read).
 const MOCK_MODELS = ['mock-small', 'mock-large'];
 let sessionModel = 'mock-small';
@@ -77,6 +80,7 @@ rl.on('line', async (line) => {
         instructionsInMeta: mode !== 'v1-only',
         agentInfo: { name: 'mock-acp-agent', version: '1.0.0' },
         ...(process.env.MOCK_ACP_NO_MCP_HTTP === '1' ? {} : { agentCapabilities: { mcpCapabilities: { http: true, sse: false } } }),
+        ...(process.env.MOCK_ACP_STEERING === '1' ? { _meta: { steering: { supported: true } } } : {}),
       },
     });
     return;
@@ -105,6 +109,16 @@ rl.on('line', async (line) => {
         ...(process.env.MOCK_ACP_NO_CONFIG_OPTIONS === '1' ? {} : { configOptions: [modelOption()] }),
       },
     });
+    return;
+  }
+
+  if (msg.method === '_session/steering') {
+    if (!turnActive) {
+      send({ jsonrpc: '2.0', id: msg.id, result: { outcome: 'promptRequired', reason: 'noRunningTurn' } });
+      return;
+    }
+    steered.push(msg.params?.prompt?.[0]?.text ?? '');
+    send({ jsonrpc: '2.0', id: msg.id, result: { outcome: 'injected' } });
     return;
   }
 
@@ -153,6 +167,7 @@ rl.on('line', async (line) => {
 
     const sessionId = msg.params?.sessionId ?? 'acp_ses_mock_1';
     const promptText = msg.params?.prompt?.[0]?.text ?? '';
+    turnActive = true;
 
     if (delayMs > 0) {
       const start = Date.now();
@@ -290,7 +305,7 @@ rl.on('line', async (line) => {
           sessionUpdate: 'agent_message_chunk',
           content: {
             type: 'text',
-            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}; promptChars=${promptText.length}; cwd=${sessionCwd}; mode=${sessionMode}; settingSources=${JSON.stringify(sessionMeta?.claudeCode?.options?.settingSources ?? null)}; driverInstructions=${sessionMeta?.instructions !== 'OVERRIDE'}; model=${sessionModel}${runToolsReport}`,
+            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}; promptChars=${promptText.length}; cwd=${sessionCwd}; mode=${sessionMode}; settingSources=${JSON.stringify(sessionMeta?.claudeCode?.options?.settingSources ?? null)}; driverInstructions=${sessionMeta?.instructions !== 'OVERRIDE'}; model=${sessionModel}${runToolsReport}${steered.length > 0 ? `; steered=${JSON.stringify(steered)}` : ''}`,
           },
         },
       },
@@ -335,6 +350,7 @@ rl.on('line', async (line) => {
       });
     }
 
+    turnActive = false;
     send({
       jsonrpc: '2.0',
       id: msg.id,

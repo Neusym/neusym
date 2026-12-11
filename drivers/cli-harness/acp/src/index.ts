@@ -461,15 +461,46 @@ export class AcpCliHarness implements CliHarnessDriver {
           ? request.prompt
           : `[INSTRUCTIONS]\n${request.instructions}\n[/INSTRUCTIONS]\n\n${request.prompt}`;
 
-      // 3. session/prompt
-      const promptRes = (await rpcClient.sendRequest(
+      // 3. session/prompt. While the turn runs, text can be sent into it when the agent says it
+      //    takes steering (Claude Code's adapter: `_meta.steering.supported` in `initialize`).
+      const promptPending = rpcClient.sendRequest(
         'session/prompt',
         {
           sessionId: activeAcpSessionId,
           prompt: [{ type: 'text', text: effectivePrompt }],
         },
         Math.max(100, request.timeoutMs)
-      )) as Record<string, unknown> | undefined;
+      );
+      let turnRunning = true;
+      const steeringSupported =
+        (initRes as { _meta?: { steering?: { supported?: unknown } } })._meta?.steering?.supported === true;
+      if (request.onSteerReady !== undefined && steeringSupported) {
+        const steerSessionId = activeAcpSessionId;
+        request.onSteerReady(async (text) => {
+          if (!turnRunning || cancelRequested || text.trim().length === 0) return false;
+          try {
+            // `promptRequired`: never start a new turn when the running one has just ended.
+            const res = (await rpcClient.sendRequest(
+              STEERING_METHOD,
+              {
+                sessionId: steerSessionId,
+                prompt: [{ type: 'text', text }],
+                _meta: { steering: { idleBehavior: 'promptRequired' } },
+              },
+              startupTimeoutMs
+            )) as { outcome?: unknown } | undefined;
+            return res?.outcome === 'injected';
+          } catch {
+            return false;
+          }
+        });
+      }
+      let promptRes: Record<string, unknown> | undefined;
+      try {
+        promptRes = (await promptPending) as Record<string, unknown> | undefined;
+      } finally {
+        turnRunning = false;
+      }
 
       await rpcClient.drainNotifications();
 
@@ -636,3 +667,6 @@ function configOptionValue(raw: unknown, id: string): string | undefined {
 
 /** Refusals a failed run reports by their own code rather than `CLI_HARNESS_FAILED`. */
 const RUN_REFUSAL_CODES: ReadonlySet<string> = new Set([CODE_CLI_MODEL_NOT_SELECTABLE, CODE_CLI_RUN_TOOLS_UNSUPPORTED]);
+
+/** Claude Code's adapter's extension method for sending text into a running turn. */
+const STEERING_METHOD = '_session/steering';

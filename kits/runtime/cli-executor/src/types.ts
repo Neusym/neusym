@@ -64,4 +64,6 @@ export interface CliExecutorRuntime {
   readonly leaseTtlMs: number;
   /** `tools@1` tools offered to the CLI agent during a run (`runTools` config); empty: none. */
   readonly runTools: readonly string[];
+  /** How often new context is sent into the running turn (`liveUpdateIntervalMs`); 0: never. */
+  readonly liveUpdateIntervalMs: number;
 }

@@ -21,6 +21,8 @@ export const CODE_CLI_HARNESS_TIMEOUT = 'CLI_HARNESS_TIMEOUT' as const;
 export const CODE_CLI_HARNESS_FAILED = 'CLI_HARNESS_FAILED' as const;
 /** The agent cannot take the run's platform tools (`runTools`): its driver or the agent offers no way to. */
 export const CODE_CLI_RUN_TOOLS_UNSUPPORTED = 'CLI_RUN_TOOLS_UNSUPPORTED' as const;
+/** The driver capability of sending text into a running agent turn (`CliHarnessRunRequest.onSteerReady`). */
+export const CLI_HARNESS_CAPABILITY_STEERING = 'steering' as const;
 /** The driver capability of offering a run's platform tools (`CliHarnessRunRequest.runTools`) to its agent. */
 export const CLI_HARNESS_CAPABILITY_RUN_TOOLS = 'run-tools' as const;
 /** The agent could not be set to the run's `model` (it offers no way to choose one, or refused the id). */
@@ -108,6 +110,12 @@ export interface CliHarnessRunRequest {
    * that cannot hand them to the agent fails the run with `CLI_RUN_TOOLS_UNSUPPORTED`.
    */
   readonly runTools?: CliRunTools;
+  /**
+   * Called once the agent's turn is running, when the agent can take text into it (needs the
+   * `steering` capability; an agent that cannot is never offered it). `steer` sends text into the
+   * running turn and resolves `true` when the agent took it; after the turn it resolves `false`.
+   */
+  readonly onSteerReady?: (steer: (text: string) => Promise<boolean>) => void;
 }
 
 export interface CliHarnessRunResult {
