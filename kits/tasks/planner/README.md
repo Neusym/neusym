@@ -96,6 +96,10 @@ A finite plan can run a build → verify → retry loop by itself:
   context item. The `planner.create_plan` / `planner.revise_plan` tools set it on every fan-out a model writes while
   `allowModelProcedureInput` is off, since `itemVar` would otherwise let the model choose executor inputs (a lease, a
   session source).
+- **Fan-in.** Once a `forEach` step is expanded, a `$fromStep` naming it (in `procedureInput` or `contextFromSteps`) gathers
+  its shards in element order: a `procedureInput` reference resolves to a list with one value per shard (for example
+  every shard's session archive id, for `sandbox.integrate_archives`), and a `contextFromSteps` entry adds one item per
+  shard. A fan-out over an empty array resolves to an empty list (and adds no context item).
 - **Budget and kill switch.** When the goal's budget scope is spent or the tenant kill switch is on and nothing of the
   plan is running, the plan pauses with `PLAN_BUDGET_BLOCKED` and publishes `plan.budget_exhausted` (with that
   `haltCode`) rather than waiting unseen. Turning the kill switch off resumes such plans whose budget allows;

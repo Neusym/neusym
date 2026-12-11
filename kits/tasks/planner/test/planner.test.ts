@@ -25,6 +25,7 @@ import {
   buildPlannerContractCases,
   type PlanBudgetExhaustedPayload,
   type PlanRecord,
+  type PlanStepInput,
   type PlannerPort,
 } from '@neusym/contract-planner';
 import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
@@ -856,6 +857,87 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
         const marker = shard.contextItems.find((c) => c.kind === CONTEXT_KIND_INPUT_TAINT);
         assert.deepEqual(marker?.content, { fromSteps: ['split'] }, 'the element carries the taint of the step it came from');
       }
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a reference to a forEach step gathers its shards in element order (fan-in), and an empty fan-out gives an empty list', async () => {
+    const h = await bootWithArtifacts();
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      let parts: string[] = ['alpha', 'beta', 'gamma'];
+      const archiveOf: Record<string, string> = {};
+      tasks.registerExecutor(async (runCtx, task) => {
+        if (task.prompt === 'split') {
+          return (await tasks.completeTask(runCtx, task.id, { output: 'split', structuredOutput: { parts } })).task;
+        }
+        if (task.prompt.startsWith('build one')) {
+          const part = String(task.procedureInput?.part);
+          const saved = await artifacts.saveArtifact(runCtx, {
+            key: `session/${task.id}`,
+            kind: 'evidence',
+            content: `archive of ${part}`,
+            contentType: 'text/plain',
+            taskId: task.id,
+          });
+          archiveOf[part] = saved.artifact.id;
+          return (await tasks.completeTask(runCtx, task.id, { output: 'built', structuredOutput: { built: part } })).task;
+        }
+        return task;
+      });
+      const steps: PlanStepInput[] = [
+        { id: 'split', title: 'Split', prompt: 'split', dependsOn: [] },
+        {
+          id: 'build',
+          title: 'Build',
+          prompt: 'build one',
+          dependsOn: ['split'],
+          forEach: { $fromStep: 'split', path: 'parts', itemVar: 'part' },
+        },
+        {
+          id: 'integrate',
+          title: 'Integrate',
+          prompt: 'integrate',
+          dependsOn: ['build'],
+          procedureInput: {
+            archiveArtifactIds: { $fromStep: 'build', select: 'artifactId', kind: 'evidence' },
+            built: { $fromStep: 'build', select: 'structuredField', path: 'built' },
+          },
+          contextFromSteps: [{ $fromStep: 'build', select: 'structuredField', path: 'built' }],
+        },
+      ];
+
+      const g = await goals.createGoal(ctx, { title: 'Fan out and in', kind: 'finite', requireEvidence: false });
+      const p = await planner.createPlan(ctx, { goalId: g.id, steps });
+      await tasks.runTask(ctx, `${p.id}-s-split-a1`);
+      await h.kernel.drainEvents('t1');
+      for (let i = 0; i < parts.length; i++) {
+        await tasks.runTask(ctx, `${p.id}-s-build__item_${i}-a1`);
+        await h.kernel.drainEvents('t1');
+      }
+      const integrate = (await tasks.getTask(ctx, `${p.id}-s-integrate-a1`))!;
+      assert.deepEqual(integrate.procedureInput, {
+        archiveArtifactIds: parts.map((part) => archiveOf[part]),
+        built: parts,
+      });
+      const gathered = integrate.contextItems.filter((c) => c.id.startsWith('plan-ctx:integrate:'));
+      assert.deepEqual(
+        gathered.map((c) => (c.content as { fromStep: string }).fromStep),
+        parts.map((_, i) => `build__item_${i}`)
+      );
+
+      parts = [];
+      const g2 = await goals.createGoal(ctx, { title: 'Nothing to fan out', kind: 'finite', requireEvidence: false });
+      const p2 = await planner.createPlan(ctx, { goalId: g2.id, steps });
+      await tasks.runTask(ctx, `${p2.id}-s-split-a1`);
+      await h.kernel.drainEvents('t1');
+      const integrateEmpty = (await tasks.getTask(ctx, `${p2.id}-s-integrate-a1`))!;
+      assert.deepEqual(integrateEmpty.procedureInput, { archiveArtifactIds: [], built: [] });
     } finally {
       await h.stop();
     }
