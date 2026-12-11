@@ -1,4 +1,4 @@
-import type { HarnessArtifactRef, RedactedCliToolCall } from '@neusym/contract-executor';
+import type { HarnessArtifactRef, RedactedCliLiveUpdate, RedactedCliToolCall } from '@neusym/contract-executor';
 import type { ArchiveConflictStrategy } from '@neusym/contract-runner';
 import type { RuntimeHandles } from '@neusym/sdk';
 import type { STATE_FORMAT } from './constants.js';
@@ -14,6 +14,8 @@ export interface CliExecutorState {
   readonly baseDigestSha256?: string;
   readonly activeHarnessRefs?: readonly HarnessArtifactRef[];
   readonly cliToolCalls?: readonly RedactedCliToolCall[];
+  /** What live updates sent into the agent's running turn (`liveUpdateIntervalMs`). */
+  readonly liveUpdates?: readonly RedactedCliLiveUpdate[];
   readonly streamBlobSha256?: string;
   readonly tokenRequeues?: { readonly step: number; readonly count: number };
   readonly leaseRequeues?: { readonly step: number; readonly count: number };

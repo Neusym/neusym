@@ -333,6 +333,22 @@ export interface RedactedCliToolCall {
   readonly step: number;
 }
 
+/**
+ * Context the platform sent into a CLI agent's running turn (cli-executor live updates). The agent
+ * read it as it reads its prompt, so the run's record keeps what was sent.
+ */
+export interface RedactedCliLiveUpdate {
+  readonly step: number;
+  /** Ids of the context items sent. */
+  readonly itemIds: readonly string[];
+  /** sha256 of the exact text sent. */
+  readonly sha256: string;
+  /** The text sent, redacted and cut to a bound; absent when the run's capture level keeps no content. */
+  readonly text?: string;
+  /** True when `text` was cut. */
+  readonly truncated?: boolean;
+}
+
 export interface StepTraceBlobRef {
   readonly step: number;
   readonly blobSha256: string;
@@ -358,6 +374,8 @@ export interface RunTrajectoryRecord {
   readonly messages: readonly ModelMessage[];
   readonly observations: readonly ToolObservation[];
   readonly cliToolCalls?: readonly RedactedCliToolCall[];
+  /** What a CLI run's live updates sent into the agent's running turn, in order. */
+  readonly cliLiveUpdates?: readonly RedactedCliLiveUpdate[];
   readonly streamBlobSha256?: string;
   readonly stepTraceBlobs?: readonly StepTraceBlobRef[];
   readonly usage: {
