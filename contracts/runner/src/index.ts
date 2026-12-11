@@ -513,6 +513,8 @@ export function applyArchivesToTree(
   let current: readonly RunnerTreeEntry[] = [...base];
   let currentDigest = initialBaseDigest;
   let fanInBatchPaths: string[] | undefined;
+  // Every path that collides, across the whole batch: a fixer needs the full list, not the first.
+  const clashes: string[] = [];
 
   for (let i = 0; i < archives.length; i++) {
     const archive = archives[i]!;
@@ -529,16 +531,14 @@ export function applyArchivesToTree(
     if (archive.baseDigestSha256 === initialBaseDigest && fanInBatchPaths !== undefined) {
       // Verify the archive's own integrity against the initial base before merging.
       applyArchiveToTree(base, archive);
-      for (const entry of archive.entries) {
-        const clash = fanInBatchPaths.find((prev) => pathsCollide(prev, entry.path));
-        if (clash !== undefined) {
-          throw Object.assign(
-            new Error(
-              `Parallel archive conflict at "${entry.path}" (collides with "${clash}" from an earlier archive).`
-            ),
-            { code: CODE_SESSION_ARCHIVE_CONFLICT }
-          );
-        }
+      const batchPaths = fanInBatchPaths;
+      const archiveClashes = archive.entries
+        .map((entry) => entry.path)
+        .filter((path) => batchPaths.some((prev) => pathsCollide(prev, path)));
+      if (archiveClashes.length > 0) {
+        for (const path of archiveClashes) if (!clashes.includes(path)) clashes.push(path);
+        fanInBatchPaths.push(...archive.entries.map((e) => e.path));
+        continue;
       }
       const map = new Map<string, RunnerTreeEntry>(current.map((e) => [e.path, e]));
       for (const entry of archive.entries) {
@@ -583,6 +583,14 @@ export function applyArchivesToTree(
         `Archive base digest mismatch at index ${i}: expected "${currentDigest}"${fanInBatchPaths !== undefined ? ` or "${initialBaseDigest}"` : ''}, got "${archive.baseDigestSha256}".`
       ),
       { code: CODE_SESSION_BASE_CHANGED }
+    );
+  }
+  if (clashes.length > 0) {
+    throw Object.assign(
+      new Error(
+        `Parallel archive conflict at "${clashes[0]}"${clashes.length > 1 ? ` and ${clashes.length - 1} more path(s)` : ''} (each edited by more than one archive).`
+      ),
+      { code: CODE_SESSION_ARCHIVE_CONFLICT, conflictPath: clashes[0], conflictPaths: [...clashes] }
     );
   }
 

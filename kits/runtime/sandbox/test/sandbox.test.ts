@@ -1008,6 +1008,53 @@ console.log('ext mounted check passed');
         assert.equal(parsedBundle.conflictPath, 'src/service.mjs');
         assert.ok(parsedBundle.conflicts.length >= 1);
 
+        // 3b. Three archives with two conflicting files: every conflicting path is reported (not only
+        //     the first), under a 3-way merge and under "fail" alike.
+        const triA = await produceArchive(
+          'tri-a',
+          [
+            'const fs = require("fs");',
+            'fs.writeFileSync("src/service.mjs", "export function baseOp(x) {\\n  return x + 10;\\n}\\n", "utf8");',
+            'fs.writeFileSync("config.json", JSON.stringify({ currencies: ["EUR"], rates: { US: 0.08 } }, null, 2) + "\\n", "utf8");',
+          ].join(' ')
+        );
+        const triB = await produceArchive(
+          'tri-b',
+          'require("fs").writeFileSync("src/service.mjs", "export function baseOp(x) {\\n  return x + 20;\\n}\\n", "utf8");'
+        );
+        const triC = await produceArchive(
+          'tri-c',
+          'require("fs").writeFileSync("config.json", JSON.stringify({ currencies: ["GBP"], rates: { US: 0.08 } }, null, 2) + "\\n", "utf8");'
+        );
+        for (const conflictStrategy of ['text-merge-3way', 'fail'] as const) {
+          const resTri = await tools.invoke(ctx, {
+            toolName: SANDBOX_INTEGRATE_ARCHIVES_TOOL,
+            args: {
+              archiveArtifactIds: [triA, triB, triC],
+              conflictStrategy,
+              command: process.execPath,
+              args: ['verify.mjs'],
+            },
+          });
+          assert.equal(resTri.status, 'ok', resTri.reason ?? '');
+          assert.equal(resTri.data?.status, 'conflict', conflictStrategy);
+          assert.equal(resTri.data?.conflictPath, 'src/service.mjs', conflictStrategy);
+          assert.deepEqual(
+            [...(resTri.data?.conflictPaths as string[])].sort(),
+            ['config.json', 'src/service.mjs'],
+            conflictStrategy
+          );
+          assert.equal(resTri.data?.conflictPathCount, 2);
+          const triBundle = await artifacts.getArtifactContent(ctx, resTri.data?.conflictArtifactId as string);
+          const parsedTri = JSON.parse(triBundle!.text!) as { conflictPaths: string[]; conflictFiles?: Array<{ path: string; hunks?: unknown[] }> };
+          assert.deepEqual([...parsedTri.conflictPaths].sort(), ['config.json', 'src/service.mjs']);
+          if (conflictStrategy === 'text-merge-3way') {
+            // Each conflicting file keeps its own hunks for a fixer.
+            assert.deepEqual(parsedTri.conflictFiles?.map((f) => f.path).sort(), ['config.json', 'src/service.mjs']);
+            assert.ok(parsedTri.conflictFiles?.every((f) => (f.hunks?.length ?? 0) >= 1));
+          }
+        }
+
         // 4. Disjoint semantic drift -> symbolDriftDetected: true, status: 'verify_failed', returns logArtifactId & findings
         const driftProducer = await produceArchive(
           'drift-producer',

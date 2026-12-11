@@ -24,6 +24,9 @@ import { assertZeroSecretSandboxInputs } from '../env-hygiene.js';
 import { boundVerifyLogUtf8, consumerReferencesSymbol, decodeBase64Utf8, sameInvocation } from '../helpers.js';
 import type { SandboxRuntime, SymbolDriftCheck, SymbolDriftFinding, VerifyInvocation } from '../types.js';
 
+/** How many conflicting paths a result lists (the conflict artifact keeps every one). */
+const MAX_REPORTED_CONFLICT_PATHS = 50;
+
 export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPort, artifacts: ArtifactsPort | undefined): void {
   const { handles, runner, blobs, maxTimeoutMs, defaultTimeoutMs, allowedImages, allowedWorkspaces, defaultWorkspace, enableArchiveVerify, allowBaseDir, maxVerifyLogBytes, verifyMounts, allowedVerifications } = rt;
   if (
@@ -340,14 +343,25 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
           const errObj = err as {
             code?: unknown;
             conflictPath?: unknown;
+            conflictPaths?: unknown;
+            conflictFiles?: unknown;
             conflicts?: unknown;
             strategy?: unknown;
             message?: unknown;
           } | null;
           if (errObj?.code === CODE_SESSION_ARCHIVE_CONFLICT) {
             const conflictPath = typeof errObj.conflictPath === 'string' ? errObj.conflictPath : undefined;
+            // Every conflicting path, so a fixer is told all of them at once (a runner that reports
+            // only one gives a one-item list).
+            const conflictPaths = Array.isArray(errObj.conflictPaths)
+              ? errObj.conflictPaths.filter((p): p is string => typeof p === 'string')
+              : conflictPath !== undefined
+                ? [conflictPath]
+                : [];
             const bundlePayload = {
               conflictPath,
+              conflictPaths,
+              ...(Array.isArray(errObj.conflictFiles) ? { conflictFiles: errObj.conflictFiles } : {}),
               strategy: typeof errObj.strategy === 'string' ? errObj.strategy : conflictStrategy,
               message: typeof errObj.message === 'string' ? errObj.message : String(err),
               conflicts: Array.isArray(errObj.conflicts) ? errObj.conflicts : [],
@@ -366,18 +380,25 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
               metadata: {
                 conflictStrategy,
                 ...(conflictPath !== undefined ? { conflictPath } : {}),
+                ...(conflictPaths.length > 0 ? { conflictPaths: conflictPaths.slice(0, MAX_REPORTED_CONFLICT_PATHS) } : {}),
                 archiveArtifactIds: archiveIds,
               },
             });
             return {
               // The conflict path and drift findings name files, symbols and signatures from
               // agent-written code: only a result without them is trusted.
-              untrusted: conflictPath !== undefined || symbolDriftFindings.length > 0,
+              untrusted: conflictPaths.length > 0 || symbolDriftFindings.length > 0,
               data: {
                 passed: false,
                 status: 'conflict',
                 conflictStrategy,
                 ...(conflictPath !== undefined ? { conflictPath } : {}),
+                ...(conflictPaths.length > 0
+                  ? {
+                      conflictPaths: conflictPaths.slice(0, MAX_REPORTED_CONFLICT_PATHS),
+                      conflictPathCount: conflictPaths.length,
+                    }
+                  : {}),
                 conflictArtifactId: savedConflict.artifact.id,
                 symbolDriftDetected,
                 symbolDriftCheck,
