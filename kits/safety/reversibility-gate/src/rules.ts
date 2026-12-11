@@ -1,6 +1,11 @@
-import { isUndoTier, type ReversibilityRule, type UpsertReversibilityPolicyInput } from '@neusym/contract-reversibility';
+import {
+  isUndoTier,
+  REVERSIBILITY_EVIDENCE_SCOPES,
+  type ReversibilityRule,
+  type UpsertReversibilityPolicyInput,
+} from '@neusym/contract-reversibility';
 import { compareText, readOwnDottedPath, type ActionEffectKind } from '@neusym/sdk';
-import { POLICY_NAME_RE } from './constants.js';
+import { MAX_NAMED_EVIDENCE, POLICY_NAME_RE } from './constants.js';
 
 export function validatePolicyInput(input: UpsertReversibilityPolicyInput): UpsertReversibilityPolicyInput {
   const name = typeof input.name === 'string' ? input.name.trim() : '';
@@ -49,10 +54,30 @@ export function validatePolicyInput(input: UpsertReversibilityPolicyInput): Upse
       }
     }
   }
+  if (input.evidenceScope !== undefined && !REVERSIBILITY_EVIDENCE_SCOPES.includes(input.evidenceScope)) {
+    throw new Error(`Reversibility policy "${name}" has invalid evidenceScope "${String(input.evidenceScope)}".`);
+  }
+  if (input.evidenceTools !== undefined) {
+    if (!Array.isArray(input.evidenceTools) || input.evidenceTools.some((t) => typeof t !== 'string' || t.trim().length === 0)) {
+      throw new Error(`Reversibility policy "${name}" evidenceTools must be an array of non-empty tool names.`);
+    }
+  }
+  // Evidence from another task counts only when a named tool produced it: without the list, any
+  // trusted result that says `passed: true` about an archive would do.
+  if (
+    input.evidenceScope === 'archive' &&
+    (input.requireTrustedEvidenceTiers?.length ?? 0) > 0 &&
+    (input.evidenceTools?.length ?? 0) === 0
+  ) {
+    throw new Error(
+      `Reversibility policy "${name}" requires evidence with evidenceScope "archive", so it must name the evidenceTools whose evidence counts.`
+    );
+  }
   return {
     ...structuredClone(input),
     name,
     rules,
+    ...(input.evidenceTools !== undefined ? { evidenceTools: [...new Set(input.evidenceTools.map((t) => t.trim()))] } : {}),
   };
 }
 
@@ -107,6 +132,24 @@ export function extractArchiveArtifactIds(args: Readonly<Record<string, unknown>
     }
   }
   return [...new Set(ids)].sort(compareText);
+}
+
+/**
+ * The evidence artifacts a call names (`evidenceArtifactId`, `evidenceArtifactIds`), which a policy
+ * with `evidenceScope: 'archive'` reads, at most `MAX_NAMED_EVIDENCE` of them (sorted).
+ */
+export function extractEvidenceArtifactIds(args: Readonly<Record<string, unknown>> | undefined): string[] {
+  if (!args) return [];
+  const ids: string[] = [];
+  if (typeof args.evidenceArtifactId === 'string' && args.evidenceArtifactId.trim().length > 0) {
+    ids.push(args.evidenceArtifactId.trim());
+  }
+  if (Array.isArray(args.evidenceArtifactIds)) {
+    for (const item of args.evidenceArtifactIds) {
+      if (typeof item === 'string' && item.trim().length > 0) ids.push(item.trim());
+    }
+  }
+  return [...new Set(ids)].sort(compareText).slice(0, MAX_NAMED_EVIDENCE);
 }
 
 export function extractChangeLabels(

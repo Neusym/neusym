@@ -1,5 +1,5 @@
 import { approvalParamsHash, APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { ARTIFACT_METADATA_PRODUCED_BY_TOOL, ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   maxUndoTier,
   type EvaluateReversibilityInput,
@@ -200,6 +200,72 @@ export const hasPassingTrustedEvidence = async (
   }
   return false;
 };
+
+/** A trusted JSON evidence artifact a call named, as an `archive`-scoped policy reads it. */
+export interface NamedEvidence {
+  readonly id: string;
+  /** The tool whose result it holds, as the trusted code that saved it stamped it. */
+  readonly producedByTool?: string;
+  readonly passed: boolean;
+  /** The archives it says it checked (`verifiedArchiveIds`). */
+  readonly archiveIds: ReadonlySet<string>;
+}
+
+/**
+ * Reads the evidence artifacts a call named, keeping only the ones the gate can rely on: of kind
+ * `evidence`, trusted, JSON within `MAX_EVIDENCE_JSON_BYTES`, and parsing to an object. The
+ * artifacts port reads within the caller's tenant (and hides evaluation-internal artifacts from live
+ * work), so a named id of another tenant, or one that does not exist, is simply not found.
+ */
+export const loadNamedEvidence = async (
+  rt: ReversibilityGateRuntime,
+  ctx: RuntimeContext,
+  ids: readonly string[]
+): Promise<NamedEvidence[]> => {
+  const artifacts = rt.handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+  if (!artifacts || ids.length === 0) return [];
+  const out: NamedEvidence[] = [];
+  for (const id of ids) {
+    const art = await artifacts.getArtifact(ctx, id);
+    if (
+      !art ||
+      art.kind !== 'evidence' ||
+      art.trusted !== true ||
+      !isJsonContentType(art.contentType) ||
+      art.sizeBytes > MAX_EVIDENCE_JSON_BYTES
+    ) {
+      continue;
+    }
+    const loaded = await artifacts.getArtifactContent(ctx, id);
+    if (!loaded) continue;
+    const text = loaded.text !== undefined ? loaded.text : new TextDecoder('utf-8', { fatal: false }).decode(loaded.content);
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const stamp = art.metadata?.[ARTIFACT_METADATA_PRODUCED_BY_TOOL];
+      out.push({
+        id,
+        ...(typeof stamp === 'string' && stamp.length > 0 ? { producedByTool: stamp } : {}),
+        passed: (parsed as Record<string, unknown>).passed === true,
+        archiveIds: verifiedArchiveIds(parsed),
+      });
+    } catch {
+      // Malformed JSON never counts as trusted evidence.
+    }
+  }
+  return out;
+};
+
+/**
+ * Whether named evidence covers every archive in `archiveIds`: each is named by some piece that
+ * `accepts`. No archive means nothing to tie the evidence to, so it never covers.
+ */
+export const namedEvidenceCovers = (
+  evidence: readonly NamedEvidence[],
+  archiveIds: readonly string[],
+  accepts: (e: NamedEvidence) => boolean
+): boolean =>
+  archiveIds.length > 0 && archiveIds.every((id) => evidence.some((e) => accepts(e) && e.archiveIds.has(id)));
 
 export const isApprovedAction = async (rt: ReversibilityGateRuntime, ctx: RuntimeContext, proposal: ActionAuthorizeInput): Promise<boolean> => {
   const { handles } = rt;

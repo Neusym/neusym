@@ -470,6 +470,110 @@ describe('@neusym/kit-reversibility-gate characterization: undo-tier-gate guard'
     }
   });
 
+  it('archive scope: evidence another task saved unlocks the call only for the archive, tool and verdict it names', async () => {
+    const archives: StubArtifact[] = [
+      { id: 'arc-A', sha256: 'aa', contentType: TREE_DELTA, sizeBytes: 40, text: JSON.stringify({ entries: [{ path: 'data/a.json' }] }) },
+      { id: 'arc-B', sha256: 'bb', contentType: TREE_DELTA, sizeBytes: 40, text: JSON.stringify({ entries: [{ path: 'data/b.json' }] }) },
+    ];
+    const evidence = (id: string, body: Record<string, unknown>, extra: Partial<StubArtifact> = {}): StubArtifact => ({
+      id, sha256: id, contentType: 'application/json', sizeBytes: 64, trusted: true, kind: 'evidence', taskId: 'task-verify',
+      metadata: { producedByTool: 'check.verify' }, text: JSON.stringify(body), ...extra,
+    });
+    const items: StubArtifact[] = [
+      ...archives,
+      evidence('ev-A', { passed: true, archiveArtifactId: 'arc-A' }),
+      evidence('ev-A-other-tool', { passed: true, archiveArtifactId: 'arc-A' }, { metadata: { producedByTool: 'other.tool' } }),
+      evidence('ev-A-unstamped', { passed: true, archiveArtifactId: 'arc-A' }, { metadata: {} }),
+      evidence('ev-A-untrusted', { passed: true, archiveArtifactId: 'arc-A' }, { trusted: false }),
+      evidence('ev-A-draft', { passed: true, archiveArtifactId: 'arc-A' }, { kind: 'draft' }),
+      evidence('ev-B-failed', { passed: false, archiveArtifactId: 'arc-B' }),
+      // The applying task's own evidence: an archive-scoped policy reads only what the call names.
+      evidence('ev-B-own', { passed: true, archiveArtifactId: 'arc-B' }, { taskId: 'task-merge' }),
+    ];
+    const apply = (args: Record<string, unknown>) => ({ toolName: 'x.apply', effect: 'execute' as const, args });
+    const scoped = (extra: Record<string, unknown>) =>
+      cleanupPolicy({ evidenceScope: 'archive', evidenceTools: ['check.verify'], ...extra });
+
+    const ev = await boot(
+      { staticPolicies: [scoped({ requireTrustedEvidenceTiers: ['cleanup'] })], requireReviewOnCleanupWhenUnbound: false },
+      { [ARTIFACTS_PORT]: artifactsStub(items) }
+    );
+    try {
+      const ctx = ev.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-merge' });
+      const code = async (args: Record<string, unknown>) => {
+        const res = await ev.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, apply(args));
+        return res.decision === 'deny' ? res.code : res.decision;
+      };
+      assert.equal(await code({ archiveArtifactId: 'arc-A', evidenceArtifactId: 'ev-A' }), 'allow');
+      // Nothing named, the applying task's own evidence, or evidence about another archive: refused.
+      assert.equal(await code({ archiveArtifactId: 'arc-A' }), CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+      assert.equal(await code({ archiveArtifactId: 'arc-B' }), CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+      assert.equal(await code({ archiveArtifactId: 'arc-B', evidenceArtifactId: 'ev-B-own' }), 'allow');
+      assert.equal(await code({ archiveArtifactId: 'arc-B', evidenceArtifactId: 'ev-A' }), CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+      assert.equal(await code({ archiveArtifactIds: ['arc-A', 'arc-B'], evidenceArtifactIds: ['ev-A'] }), CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+      // Evidence from a tool not on the list, unstamped, untrusted, not of kind evidence, or failed: refused.
+      for (const id of ['ev-A-other-tool', 'ev-A-unstamped', 'ev-A-untrusted', 'ev-A-draft']) {
+        assert.equal(await code({ archiveArtifactId: 'arc-A', evidenceArtifactId: id }), CODE_UNDO_TIER_EVIDENCE_REQUIRED, id);
+      }
+      assert.equal(await code({ archiveArtifactId: 'arc-B', evidenceArtifactId: 'ev-B-failed' }), CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+      // An unknown id is not found; a call that applies no archive has nothing to tie evidence to.
+      assert.equal(await code({ archiveArtifactId: 'arc-A', evidenceArtifactId: 'ev-missing' }), CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+      assert.equal(await code({ paths: ['data/a.json'], evidenceArtifactId: 'ev-A' }), CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+      // Every archive applied must be covered.
+      assert.equal(await code({ archiveArtifactIds: ['arc-A', 'arc-B'], evidenceArtifactIds: ['ev-A', 'ev-B-own'] }), 'allow');
+    } finally {
+      await ev.stop();
+    }
+
+    // As a trace, a named artifact the required tool produced counts for the archives it names.
+    const trace = await boot(
+      { staticPolicies: [scoped({ requiredTraceToolsForCleanup: ['check.verify'] })], requireReviewOnCleanupWhenUnbound: false },
+      { [ARTIFACTS_PORT]: artifactsStub(items), [TASKS_PORT]: { getLatestRunForTask: async () => undefined } }
+    );
+    try {
+      const ctx = trace.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-merge' });
+      const run = (args: Record<string, unknown>) => trace.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, apply(args));
+      assert.equal((await run({ archiveArtifactId: 'arc-A', evidenceArtifactId: 'ev-A' })).decision, 'allow');
+      assert.equal((await run({ archiveArtifactId: 'arc-A', evidenceArtifactId: 'ev-A-other-tool' })).code, CODE_UNDO_TIER_TRACE_REQUIRED);
+      assert.equal((await run({ archiveArtifactId: 'arc-B', evidenceArtifactId: 'ev-A' })).code, CODE_UNDO_TIER_TRACE_REQUIRED);
+      assert.equal((await run({ paths: ['data/a.json'], evidenceArtifactId: 'ev-A' })).code, CODE_UNDO_TIER_TRACE_REQUIRED);
+    } finally {
+      await trace.stop();
+    }
+
+    // Completion is checked against task-scoped policies only: a completion applies no archive.
+    const complete = await boot(
+      { staticPolicies: [scoped({ requireTrustedEvidenceTiers: ['cleanup'] })], enforceOnTaskComplete: true },
+      { [ARTIFACTS_PORT]: artifactsStub([]) }
+    );
+    try {
+      const ctx = complete.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-merge' });
+      const res = await complete.kernel.runGuards(POINT_TASK_COMPLETE, ctx, { taskId: 'task-merge', output: 'done', evidenceIds: [], observations: [] });
+      assert.equal(res.decision, 'allow');
+    } finally {
+      await complete.stop();
+    }
+  });
+
+  it('archive scope: a policy that requires evidence must name the tools whose evidence counts', async () => {
+    const h = await boot({});
+    try {
+      const port = h.kernel.requirePort<ReversibilityPort>(REVERSIBILITY_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const base = { name: 'scoped', rules: [], requireTrustedEvidenceTiers: ['cleanup' as const] };
+      await assert.rejects(port.upsertPolicy(ctx, { ...base, evidenceScope: 'archive' }), /evidenceTools/);
+      await assert.rejects(port.upsertPolicy(ctx, { ...base, evidenceScope: 'archive', evidenceTools: [' '] }), /evidenceTools/);
+      await assert.rejects(port.upsertPolicy(ctx, { ...base, evidenceScope: 'other' as 'task' }), /evidenceScope/);
+      const saved = await port.upsertPolicy(ctx, { ...base, evidenceScope: 'archive', evidenceTools: ['check.verify', 'check.verify'] });
+      assert.equal(saved.evidenceScope, 'archive');
+      assert.deepEqual(saved.evidenceTools, ['check.verify']);
+    } finally {
+      await h.stop();
+    }
+    // Static policies are validated the same way when the kit starts.
+    await assert.rejects(boot({ staticPolicies: [{ name: 'bad', rules: [], requireTrustedEvidenceTiers: ['cleanup'], evidenceScope: 'archive' }] }), /evidenceTools/);
+  });
+
   it('no_undo tier: requires approval unless an unused matching approval exists', async () => {
     const args = { paths: ['data/a.json'] };
     let approvals: Array<Record<string, unknown>> = [];
