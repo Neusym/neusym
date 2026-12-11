@@ -76,6 +76,10 @@ A lock left by a crashed process is taken over at once when that process ran on 
 (same pid namespace), and otherwise once its file has not been touched for 60 s (10 s for a claim
 lock); a held busy lock is touched every 5 s.
 
+## Workers on several hosts
+
+Each host snapshots its own base folder, so two hosts agree only when their folders hold the same tree. Nothing can go wrong silently when they do not: a session's base digest covers each path, its content, its permission bits and each symlink's target (never file times or the folder's location), an archive records the digest of the base it was made from, and applying it to a session whose base has another digest is refused (`SESSION_BASE_CHANGED`), as is opening a session whose base does not match `expectedBaseDigestSha256`. To share work across hosts, give every host the same tree for each base, for example a checkout of the same revision made under the same `umask` (permission bits count), and pass the digest along.
+
 ## Relay socket
 
 A session's containers have no network. The relay socket is their one way out: a Unix socket on
