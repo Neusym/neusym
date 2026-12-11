@@ -206,13 +206,6 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
 
   await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
 
-  // 3. Context build
-  const builtPrompt = await buildCliPrompt(handles, ctx, task, step);
-  const fullPrompt = builtPrompt.prompt;
-  if (builtPrompt.activeHarnessRefs.length > 0) {
-    cliRun.activeHarnessRefs = mergeHarnessArtifactRefs(cliRun.activeHarnessRefs, builtPrompt.activeHarnessRefs);
-  }
-
   // 4. Guards (`harness.step`). Unless an external proxy bills the run's model calls (and reserves
   //    each one itself), the guard reserves what the scope has left for this run, as for a harness
   //    step's model call; the run's first usage report settles it, and the `finally` below frees it.
@@ -245,6 +238,15 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     const effectiveLeaseTtlMs = leaseSpec !== undefined ? (leaseSpec.ttlMs ?? leaseTtlMs) : undefined;
     const leaseRefused = await acquireRunLease(cliRun, leaseSpec, effectiveLeaseTtlMs);
     if (leaseRefused) return leaseRefused;
+
+    // 4.6. Context build, after the lease: `blackboard-live-sync` adds peers' frozen contracts and
+    //      notes only on scopes the run already leases, so a prompt built before it would carry none.
+    //      The CLI agent gets no other context during the run.
+    const builtPrompt = await buildCliPrompt(handles, ctx, task, step);
+    const fullPrompt = builtPrompt.prompt;
+    if (builtPrompt.activeHarnessRefs.length > 0) {
+      cliRun.activeHarnessRefs = mergeHarnessArtifactRefs(cliRun.activeHarnessRefs, builtPrompt.activeHarnessRefs);
+    }
 
     const openReq: RunnerOpenSessionRequest = {
       sessionKey: run.id,

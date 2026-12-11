@@ -57,7 +57,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 
 ### Path leases (`procedureInput.lease`)
 
-A task may carry `procedureInput.lease: { resourceScope, paths, mode?, ttlMs? }` (`mode` is `exclusive`, the default, or `symbol-write`). The lease is acquired before the session opens, renewed by the watchdog once less than half its TTL is left, checked again before the run's outcome is recorded (a lapsed or lost lease halts the run with `RESOURCE_LOCK_CONFLICT`), and released in `finally` only while this worker still holds the run's claim epoch. A coded blackboard refusal (for example a TTL above its maximum) fails the task with `CLI_LEASE_INVALID`.
+A task may carry `procedureInput.lease: { resourceScope, paths, mode?, ttlMs? }` (`mode` is `exclusive`, the default, or `symbol-write`). The lease is acquired before the prompt is built and the session opens, so `blackboard@1`'s `blackboard-live-sync` collector can add the frozen contracts and other runs' notes on the leased scope to the prompt (the agent gets no other context during the run). It is renewed by the watchdog once less than half its TTL is left, checked again before the run's outcome is recorded (a lapsed or lost lease halts the run with `RESOURCE_LOCK_CONFLICT`), and released in `finally` only while this worker still holds the run's claim epoch. A coded blackboard refusal (for example a TTL above its maximum) fails the task with `CLI_LEASE_INVALID`.
 
 ## Workspace Wiring
 
