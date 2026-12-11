@@ -29,6 +29,14 @@ export const ARTIFACTS_CONTRACT: PortContract = {
 
 export type ArtifactKind = 'draft' | 'evidence' | 'report' | 'data';
 
+/**
+ * `ArtifactRecord.metadata` key naming the tool whose result an evidence artifact holds, set by the
+ * trusted code that ran the tool and saved the result (procedure-executor stamps every evidence
+ * artifact it saves). A gate that accepts evidence saved by another task checks it against the tools
+ * its policy names, so the trusted result of one tool never stands in for another's.
+ */
+export const ARTIFACT_METADATA_PRODUCED_BY_TOOL = 'producedByTool' as const;
+
 export interface ArtifactRecord {
   readonly id: string;
   /** Logical key within the tenant (e.g. `drafts/summary.md`). */
