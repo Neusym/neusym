@@ -143,6 +143,20 @@ export function evaluateAcpPermission(
   return allowResponse(`Allowed by policy "${policy}".`);
 }
 
+/** What a run's translation remembers across updates. */
+export interface AcpTranslationState {
+  /** The latest title (and kind) each tool call announced: a completing update often carries none. */
+  readonly toolTitles: Map<string, string>;
+  /** The session's running cost in USD as last reported (`usage_update.cost`, a total, not a step). */
+  lastCostUsd: number;
+}
+
+export function createAcpTranslationState(): AcpTranslationState {
+  return { toolTitles: new Map(), lastCostUsd: 0 };
+}
+
+const MAX_REMEMBERED_TOOL_CALLS = 4096;
+
 export interface TranslatedUpdate {
   readonly events: readonly CliHarnessEvent[];
   readonly assistantTextDelta?: string;
@@ -153,7 +167,8 @@ export interface TranslatedUpdate {
  */
 export function translateAcpSessionUpdate(
   params: Record<string, unknown>,
-  nextSeq: () => number
+  nextSeq: () => number,
+  state: AcpTranslationState = createAcpTranslationState()
 ): TranslatedUpdate {
   const update =
     params.update && typeof params.update === 'object' && !Array.isArray(params.update)
@@ -183,15 +198,24 @@ export function translateAcpSessionUpdate(
     }
   } else if (kind === 'tool_call' || kind === 'tool_call_update') {
     const status = typeof update.status === 'string' ? update.status.toLowerCase() : '';
+    const callId = typeof update.toolCallId === 'string' ? update.toolCallId : undefined;
+    const title =
+      typeof update.title === 'string' && update.title.length > 0
+        ? update.title
+        : typeof update.toolName === 'string' && update.toolName.length > 0
+          ? update.toolName
+          : undefined;
+    // A call is announced with a title and later completed by an update that often has none.
+    if (callId !== undefined && title !== undefined) {
+      if (!state.toolTitles.has(callId) && state.toolTitles.size >= MAX_REMEMBERED_TOOL_CALLS) {
+        const oldest = state.toolTitles.keys().next();
+        if (!oldest.done) state.toolTitles.delete(oldest.value);
+      }
+      state.toolTitles.set(callId, title);
+    }
     if (status === 'completed' || status === 'failed' || status === 'error') {
-      const toolName =
-        typeof update.title === 'string' && update.title.length > 0
-          ? update.title
-          : typeof update.toolName === 'string' && update.toolName.length > 0
-            ? update.toolName
-            : typeof update.toolCallId === 'string'
-              ? update.toolCallId
-              : 'acp.tool';
+      const toolName = title ?? (callId !== undefined ? state.toolTitles.get(callId) : undefined) ?? callId ?? 'acp.tool';
+      if (callId !== undefined) state.toolTitles.delete(callId);
       const exitCode =
         typeof update.exitCode === 'number'
           ? update.exitCode
@@ -226,14 +250,33 @@ export function translateAcpSessionUpdate(
       update.usage && typeof update.usage === 'object' && !Array.isArray(update.usage)
         ? (update.usage as Record<string, unknown>)
         : update;
-    events.push({
-      kind: 'usage_observation',
-      seq: nextSeq(),
+    // ACP v1 reports the session's running cost (`cost: { amount, currency }`); usage events are
+    // charged one by one, so only the rise since the last report is passed on.
+    const cost =
+      update.cost && typeof update.cost === 'object' && !Array.isArray(update.cost)
+        ? (update.cost as { amount?: unknown; currency?: unknown })
+        : undefined;
+    let costRiseUsd: number | undefined;
+    if (
+      cost !== undefined &&
+      typeof cost.amount === 'number' &&
+      Number.isFinite(cost.amount) &&
+      typeof cost.currency === 'string' &&
+      cost.currency.toUpperCase() === 'USD'
+    ) {
+      if (cost.amount > state.lastCostUsd) costRiseUsd = cost.amount - state.lastCostUsd;
+      state.lastCostUsd = Math.max(state.lastCostUsd, cost.amount);
+    }
+    const observed = {
       ...(typeof usage.modelId === 'string' ? { modelId: usage.modelId } : {}),
       ...(typeof usage.inputTokens === 'number' ? { inputTokens: usage.inputTokens } : {}),
       ...(typeof usage.outputTokens === 'number' ? { outputTokens: usage.outputTokens } : {}),
-      ...(typeof usage.costUsd === 'number' ? { costUsd: usage.costUsd } : {}),
-    });
+      ...(typeof usage.costUsd === 'number' ? { costUsd: usage.costUsd } : costRiseUsd !== undefined ? { costUsd: costRiseUsd } : {}),
+    };
+    // A report of context size alone (`used`, `size`) is not a model call: nothing to charge.
+    if (Object.keys(observed).length > 0) {
+      events.push({ kind: 'usage_observation', seq: nextSeq(), ...observed });
+    }
   }
 
   return {

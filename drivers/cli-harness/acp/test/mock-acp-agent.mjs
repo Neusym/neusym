@@ -13,6 +13,9 @@ const garbageLineBytes = Number.parseInt(process.env.MOCK_ACP_GARBAGE_LINE_BYTES
 
 let cancelled = false;
 let sessionCwd = '';
+// Like Claude Code's adapter, the agent starts in a mode of its own choosing.
+let sessionMode = 'auto';
+const runningCosts = (process.env.MOCK_ACP_RUNNING_COSTS ?? '').split(',').filter(Boolean).map(Number);
 let nextReqId = 1000;
 const pendingClientRequests = new Map();
 
@@ -88,6 +91,16 @@ rl.on('line', async (line) => {
         instructionsAccepted: mode !== 'v1-only',
       },
     });
+    return;
+  }
+
+  if (msg.method === 'session/set_mode') {
+    if (!['default', 'acceptEdits', 'plan'].includes(msg.params?.modeId)) {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: `Unknown mode ${msg.params?.modeId}` } });
+      return;
+    }
+    sessionMode = msg.params.modeId;
+    send({ jsonrpc: '2.0', id: msg.id, result: {} });
     return;
   }
 
@@ -181,6 +194,16 @@ rl.on('line', async (line) => {
     }
 
     if (writeTarget) {
+      // Like Claude Code's adapter: the call is announced with its title, and completed by an
+      // update that carries none.
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'tool_call', toolCallId: 'tc_write_1', title: 'workspace.write', kind: 'edit', status: 'pending' },
+        },
+      });
       writeFileSync(writeTarget, `written-by-acp:${promptText.slice(0, 40)}\n`, 'utf8');
       send({
         jsonrpc: '2.0',
@@ -190,7 +213,6 @@ rl.on('line', async (line) => {
           update: {
             sessionUpdate: 'tool_call_update',
             toolCallId: 'tc_write_1',
-            title: 'workspace.write',
             status: 'completed',
             exitCode: 0,
             durationMs: 4,
@@ -209,7 +231,7 @@ rl.on('line', async (line) => {
           sessionUpdate: 'agent_message_chunk',
           content: {
             type: 'text',
-            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}; promptChars=${promptText.length}; cwd=${sessionCwd}`,
+            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}; promptChars=${promptText.length}; cwd=${sessionCwd}; mode=${sessionMode}`,
           },
         },
       },
@@ -244,6 +266,15 @@ rl.on('line', async (line) => {
         },
       },
     });
+
+    // ACP v1: context size, and the session's running cost (a total, not a step).
+    for (const amount of runningCosts) {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: { sessionId, update: { sessionUpdate: 'usage_update', used: 1000, size: 200000, cost: { amount, currency: 'USD' } } },
+      });
+    }
 
     send({
       jsonrpc: '2.0',

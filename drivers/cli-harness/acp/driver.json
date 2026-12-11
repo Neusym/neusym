@@ -84,6 +84,11 @@
               "minLength": 1,
               "default": "acp-2.0-preview"
             },
+            "sessionMode": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,64}$",
+              "description": "The agent's session mode to set right after session/new (ACP session/set_mode); the run fails if the agent refuses it. Set it to the mode in which the agent asks before every change (Claude Code: \"default\"), or permissionPolicy only applies to the requests the agent chooses to send."
+            },
             "maxLineBytes": {
               "type": "integer",
               "minimum": 65536,
