@@ -31,6 +31,7 @@ export const blackboardKit: KitDefinition = {
     const maxLeaseTtlMs = config.maxLeaseTtlMs ?? DEFAULT_MAX_LEASE_TTL_MS;
     const defaultLeaseTtlMs = Math.min(config.defaultLeaseTtlMs ?? DEFAULT_LEASE_TTL_MS, maxLeaseTtlMs);
     const maxCasRetries = config.maxCasRetries ?? DEFAULT_MAX_CAS_RETRIES;
+    const contractToolAuthor = config.contractToolAuthor ?? 'agent';
     if (!Number.isInteger(maxLeaseTtlMs) || maxLeaseTtlMs < MIN_LEASE_TTL_MS) {
       throw new Error(`blackboard.maxLeaseTtlMs must be an integer >= ${MIN_LEASE_TTL_MS}.`);
     }
@@ -48,6 +49,7 @@ export const blackboardKit: KitDefinition = {
       maxLeaseTtlMs,
       defaultLeaseTtlMs,
       maxCasRetries,
+      contractToolAuthor,
       tasks,
     };
     const blackboardPort = createBlackboardPort(rt);

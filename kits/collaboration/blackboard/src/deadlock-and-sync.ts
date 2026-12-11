@@ -14,6 +14,7 @@ import {
   MAX_CYCLE_SEARCH_RUNS,
   NOTES_COLLECTION,
   RUN_ROWS_PAGE,
+  TRUSTED_CONTRACT_SOURCE,
   WAIT_EDGES_COLLECTION,
   WAIT_EDGE_TTL_MS,
 } from './constants.js';
@@ -286,12 +287,15 @@ export function createBlackboardCollectors(rt: BlackboardRuntime): NonNullable<K
       for (const cd of contractDocs) {
         const ctr = toPublicContract(cd.data);
         if (ctr.status !== 'active' || !ctr.frozen) continue;
+        // Trusted only when the system froze it from clean context: an agent's contract, or one
+        // published from tainted data (a plan a model wrote), stays reference data.
+        const trusted = ctr.authorKind === 'system' && ctr.tainted !== true;
         items.push({
           id: `bb-sync:ctr:${scope}:${ctr.contractKey}:v${ctr.version}`,
           tenantId: ctx.tenantId,
-          source: kitManifestJson.id,
+          source: trusted ? TRUSTED_CONTRACT_SOURCE : kitManifestJson.id,
           kind: BLACKBOARD_LIVE_SYNC_CONTEXT_KIND,
-          tainted: ctr.authorKind !== 'system',
+          tainted: !trusted,
           content: {
             syncKind: 'frozen_contract',
             resourceScope: ctr.resourceScope,

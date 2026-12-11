@@ -117,6 +117,12 @@ export interface BlackboardContractRecord {
   readonly sha256: string;
   readonly authorKind: 'system' | 'agent';
   readonly authorActorId?: string;
+  /**
+   * True when the version was published from tainted context (`PublishContractInput.tainted`): its
+   * text may come from untrusted data, so it is never handed to an agent as trusted, whoever its
+   * author. Absent on records written before the field existed and on clean publishes.
+   */
+  readonly tainted?: boolean;
   readonly invalidationReason?: string;
   readonly updatedAtMs: number;
 }
@@ -130,6 +136,8 @@ export interface PublishContractInput {
   readonly freeze?: boolean;
   readonly allowRevision?: boolean;
   readonly authorKind?: 'system' | 'agent';
+  /** The publisher's context is tainted (a tool call's `ToolInvokeEnv.tainted`); stored on the record. */
+  readonly tainted?: boolean;
 }
 
 export interface ListContractsFilter {

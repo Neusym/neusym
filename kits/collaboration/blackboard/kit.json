@@ -163,6 +163,15 @@
         "type": "integer",
         "minimum": 1,
         "default": 32
+      },
+      "contractToolAuthor": {
+        "type": "string",
+        "enum": [
+          "agent",
+          "system"
+        ],
+        "default": "agent",
+        "description": "Who a contract published through blackboard.contract_publish is recorded as. \"system\" makes it a system contract no agent can revise or invalidate: set it only in a workspace where no model calls tools (one run by procedure-executor). A contract published from tainted context is stored as tainted either way and never reaches an agent as trusted."
       }
     }
   }

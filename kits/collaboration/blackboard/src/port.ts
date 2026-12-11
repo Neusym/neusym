@@ -470,6 +470,7 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
           sha256,
           authorKind,
           ...(ctx.actorId !== undefined ? { authorActorId: ctx.actorId } : {}),
+          ...(input.tainted === true ? { tainted: true } : {}),
           updatedAtMs: ctx.nowMs(),
         };
         const writes: WriteOp[] = [

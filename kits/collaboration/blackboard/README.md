@@ -47,6 +47,11 @@ Concurrent normalized path-prefix lease coordinator (`blackboard@1`) preventing 
 | `maxLeaseTtlMs` | `integer` | `1800000` | No | *(min: 1000)* |
 | `defaultLeaseTtlMs` | `integer` | `300000` | No | *(min: 1000)* |
 | `maxCasRetries` | `integer` | `32` | No | *(min: 1)* |
+| `contractToolAuthor` | `"agent"` \| `"system"` | `"agent"` | No | Who a contract published through blackboard.contract_publish is recorded as. "system" makes it a system contract no agent can revise or invalidate: set it only in a workspace where no model calls tools (one run by procedure-executor). A contract published from tainted context is stored as tainted either way and never reaches an agent as trusted. |
+
+### Contract authors and trust
+
+A contract's `authorKind` decides who may change it: an agent (a call made inside a run) can neither revise nor invalidate a `system` contract, while an `agent` contract can be revised by any run that passes `allowRevision: true`. Port callers set `authorKind` themselves (default: `agent` inside a run, else `system`); the `blackboard.contract_publish` tool records `contractToolAuthor`. A version published from tainted context (`PublishContractInput.tainted`, which the tool takes from `ToolInvokeEnv.tainted`) is stored with `tainted: true`. The live-sync collectors hand a contract to agents as trusted only when the system froze it from clean context: such an item carries the `policy` source, one of the sources the context filters (`injection-guard`) trust. Every other contract, and every note, is untrusted reference data.
 
 ## Workspace Wiring
 
