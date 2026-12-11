@@ -212,7 +212,7 @@ export class AcpCliHarness implements CliHarnessDriver {
       },
       onRequest: async (method, params) => {
         if (method === 'session/request_permission') {
-          const evalRes = evaluateAcpPermission(permissionPolicy, params);
+          const evalRes = evaluateAcpPermission(permissionPolicy, params, proc?.cwd);
           await emitEvent({
             kind: 'message',
             seq: nextSeq(),
@@ -228,7 +228,7 @@ export class AcpCliHarness implements CliHarnessDriver {
       },
     });
 
-    let proc: RunnerSessionProcess;
+    let proc: RunnerSessionProcess | undefined;
     try {
       proc = await this.runner.spawnInSession({
         ...(request.tenantId !== undefined ? { tenantId: request.tenantId } : {}),
@@ -351,9 +351,11 @@ export class AcpCliHarness implements CliHarnessDriver {
         ...(request.taskId !== undefined ? { taskId: request.taskId } : {}),
         ...(request.traceId !== undefined ? { traceId: request.traceId } : {}),
       };
+      // ACP names the session's folder as an absolute path (agents refuse anything else): the one
+      // the runner reports for the process. A runner that cannot know it leaves the old '.'.
       const sessionRes = (await rpcClient.sendRequest(
         'session/new',
-        { cwd: '.', mcpServers: [], _meta: meta },
+        { cwd: proc.cwd ?? '.', mcpServers: [], _meta: meta },
         startupTimeoutMs
       )) as Record<string, unknown>;
       activeAcpSessionId = typeof sessionRes?.sessionId === 'string' ? sessionRes.sessionId : 'acp-session-1';

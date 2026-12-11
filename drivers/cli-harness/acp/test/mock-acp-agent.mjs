@@ -1,4 +1,5 @@
 import { writeFileSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const mode = process.env.MOCK_ACP_MODE ?? 'v2';
@@ -11,6 +12,7 @@ const bigTextChars = Number.parseInt(process.env.MOCK_ACP_BIG_TEXT_CHARS ?? '0',
 const garbageLineBytes = Number.parseInt(process.env.MOCK_ACP_GARBAGE_LINE_BYTES ?? '0', 10) || 0;
 
 let cancelled = false;
+let sessionCwd = '';
 let nextReqId = 1000;
 const pendingClientRequests = new Map();
 
@@ -71,6 +73,13 @@ rl.on('line', async (line) => {
   }
 
   if (msg.method === 'session/new') {
+    // Like real agents (Claude Code's adapter), refuse a session folder that is not an absolute path.
+    const cwd = msg.params?.cwd;
+    if (typeof cwd !== 'string' || !isAbsolute(cwd)) {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: `cwd must be an absolute path, not ${cwd}` } });
+      return;
+    }
+    sessionCwd = cwd;
     send({
       jsonrpc: '2.0',
       id: msg.id,
@@ -132,7 +141,8 @@ rl.on('line', async (line) => {
           toolCallId: 'tc_perm_1',
           title: 'file_op',
           kind: requestPermKind,
-          locations: [{ path: requestPermPath }],
+          // `{cwd}` stands for the session folder, as agents name files by absolute path.
+          locations: [{ path: requestPermPath.replace('{cwd}', sessionCwd) }],
         },
         options: [
           { optionId: 'allow_once', kind: 'allow_once', name: 'Allow' },
@@ -199,7 +209,7 @@ rl.on('line', async (line) => {
           sessionUpdate: 'agent_message_chunk',
           content: {
             type: 'text',
-            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}; promptChars=${promptText.length}`,
+            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}; promptChars=${promptText.length}; cwd=${sessionCwd}`,
           },
         },
       },
