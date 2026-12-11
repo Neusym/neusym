@@ -1,6 +1,7 @@
 import {
   ACTION_OUTCOME_NOT_STARTED,
   AUTO_OP_KEY_PREFIX,
+  businessOpKey,
   type ToolDefinition,
   type ToolDescriptor,
   type ToolInvocationRequest,
@@ -114,12 +115,8 @@ export function resolveOpKey(
 ): { readonly opKey: string | undefined } | { readonly missing: readonly string[] } {
   if (request.opKey !== undefined) return { opKey: request.opKey };
   if (tool.effect !== 'execute' && tool.effect !== 'commit') return { opKey: undefined };
-  if (tool.opKeyFields !== undefined) {
-    const missing = tool.opKeyFields.filter((f) => !Object.hasOwn(args, f) || args[f] === undefined || args[f] === null);
-    if (missing.length > 0) return { missing };
-    const selected = Object.fromEntries(tool.opKeyFields.map((f) => [f, args[f]]));
-    return { opKey: `${tool.opKeyPrefix ?? tool.name}:${sha256Hex(stableJson(selected))}` };
-  }
+  const business = businessOpKey(tool, args);
+  if (business !== undefined) return business;
   const scope = ctx.taskId === undefined && ctx.runId === undefined ? ['trace', ctx.traceId] : [ctx.taskId ?? '', ctx.runId ?? ''];
   return {
     opKey: `${AUTO_OP_KEY_PREFIX}${sha256Hex(stableJson([...scope, request.callId ?? '', tool.name, args])).slice(0, 24)}`,

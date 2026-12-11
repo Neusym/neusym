@@ -10,6 +10,8 @@ import {
   type JsonSchema,
   type PortContract,
   type RuntimeContext,
+  sha256Hex,
+  stableJson,
 } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
@@ -118,6 +120,53 @@ export const CODE_OP_KEY_FIELD_MISSING = 'OP_KEY_FIELD_MISSING' as const;
 export const CODE_TOOL_ALREADY_REGISTERED = 'TOOL_ALREADY_REGISTERED' as const;
 /** Prefix of the operation keys the gateway makes up for a write that has neither an `opKey` nor `opKeyFields`. */
 export const AUTO_OP_KEY_PREFIX = 'auto:' as const;
+
+/**
+ * The business operation key of an `execute` or `commit` call (see `ToolDefinition.opKeyFields`):
+ * `<opKeyPrefix ?? tool name>:<sha256 of the opKeyFields>`. `undefined` when the tool declares no
+ * `opKeyFields` or is not a write; `missing` names the key fields the call lacks (absent or null).
+ * The gateway and any executor that keys a call itself use this one derivation, so the same
+ * operation gets the same key whichever task, run or caller makes it.
+ */
+export function businessOpKey(
+  tool: Pick<ToolDescriptor, 'name' | 'effect' | 'opKeyFields' | 'opKeyPrefix'>,
+  args: Readonly<Record<string, unknown>>
+): { readonly opKey: string } | { readonly missing: readonly string[] } | undefined {
+  if (tool.effect !== 'execute' && tool.effect !== 'commit') return undefined;
+  if (tool.opKeyFields === undefined) return undefined;
+  const missing = tool.opKeyFields.filter((f) => !Object.hasOwn(args, f) || args[f] === undefined || args[f] === null);
+  if (missing.length > 0) return { missing };
+  const selected = Object.fromEntries(tool.opKeyFields.map((f) => [f, args[f]]));
+  return { opKey: `${tool.opKeyPrefix ?? tool.name}:${sha256Hex(stableJson(selected))}` };
+}
+
+/**
+ * The fields of a tool result a verifier may read (`ToolDataContract.evidenceFields`), as an
+ * observation's `evidence`. The caller decides whether the result is trusted enough to carry
+ * evidence at all; every executor that records observations uses this one selection.
+ *
+ * Retain only explicitly declared scalar facts. A declared field the result leaves out is simply not
+ * recorded: tools omit fields that do not apply to a given result (sandbox.verify_archive has no
+ * `archiveTaskId` for a multi-archive run, no `logArtifactId` when there was no output), and dropping
+ * the whole record then hid the facts that were there, such as which archive was verified. A
+ * declared field holding a non-scalar value still leaves the observation unverified, since the
+ * result is not the shape the tool promised. No declared field present means no evidence.
+ */
+export function selectEvidenceFields(
+  fields: readonly string[] | undefined,
+  data: unknown
+): Readonly<Record<string, string | number | boolean | null>> | undefined {
+  if (!fields?.length || !data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+  const entries: [string, string | number | boolean | null][] = [];
+  for (const field of fields) {
+    if (!Object.hasOwn(data, field)) continue;
+    const value = (data as Record<string, unknown>)[field];
+    if (value !== null && typeof value !== 'string' && typeof value !== 'boolean' &&
+        !(typeof value === 'number' && Number.isFinite(value))) return undefined;
+    entries.push([field, value]);
+  }
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+}
 
 /** Hard upper bound on `maxLength` for any declassified string field (characters). */
 export const MAX_DECLASSIFY_STRING_LENGTH = 256 as const;
