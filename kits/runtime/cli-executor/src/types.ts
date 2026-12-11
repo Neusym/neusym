@@ -62,4 +62,6 @@ export interface CliExecutorRuntime {
   readonly leaseConflictBehavior: "fail" | "requeue";
   readonly maxLeaseRequeues: number;
   readonly leaseTtlMs: number;
+  /** `tools@1` tools offered to the CLI agent during a run (`runTools` config); empty: none. */
+  readonly runTools: readonly string[];
 }

@@ -1,12 +1,13 @@
 import { ARTIFACTS_CONTRACT } from '@neusym/contract-artifacts';
 import { BLACKBOARD_CONTRACT, BLACKBOARD_PORT, type BlackboardPort } from '@neusym/contract-blackboard';
 import { BUDGET_CONTRACT } from '@neusym/contract-budget';
-import { CLI_HARNESS_CONTRACT } from '@neusym/contract-cli-harness';
+import { CLI_HARNESS_CAPABILITY_RUN_TOOLS, CLI_HARNESS_CONTRACT, CLI_HARNESS_PORT } from '@neusym/contract-cli-harness';
 import { EXECUTOR_CONTRACT, EXECUTOR_EVENTS, EXECUTOR_POINTS, EXECUTOR_PORT } from '@neusym/contract-executor';
 import { RELEASES_CONTRACT } from '@neusym/contract-releases';
 import { RUNNER_CONTRACT } from '@neusym/contract-runner';
 import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { TASKS_CONTRACT } from '@neusym/contract-tasks';
+import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import type { KitDefinition } from '@neusym/sdk';
 import { CLI_EXECUTOR_KIT } from './constants.js';
 import { parseSessionSource } from './parsing.js';
@@ -21,6 +22,9 @@ export {
   CODE_CLI_LEASE_SCOPE_VIOLATION,
   CODE_CLI_SESSION_IMAGE_NOT_ALLOWED,
   CODE_INVALID_ARCHIVE_ARTIFACT,
+  CODE_RUN_TOOL_NOT_OFFERED,
+  CODE_RUN_TOOL_WAIT_UNSUPPORTED,
+  CODE_RUN_TOOLS_RUN_STOPPING,
 } from './constants.js';
 export { isPathCoveredByLeases } from './parsing.js';
 
@@ -36,6 +40,7 @@ export const cliExecutorKit: KitDefinition = {
       BUDGET_CONTRACT,
       REDACTOR_CONTRACT,
       RELEASES_CONTRACT,
+      TOOLS_CONTRACT,
       EXECUTOR_CONTRACT,
     ],
     points: EXECUTOR_POINTS,
@@ -58,6 +63,7 @@ export const cliExecutorKit: KitDefinition = {
     const leaseConflictBehavior = (config.leaseConflictBehavior as 'requeue' | 'fail' | undefined) ?? 'requeue';
     const maxLeaseRequeues = (config.maxLeaseRequeues as number | undefined) ?? 10;
     const leaseTtlMs = (config.leaseTtlMs as number | undefined) ?? 300_000;
+    const runTools = [...new Set((config.runTools as readonly string[] | undefined) ?? [])];
     // The watchdog renews a held lease once less than half its TTL is left, so a TTL shorter than two
     // watchdog intervals could lapse between ticks.
     if (leaseTtlMs < 2 * watchdogIntervalMs) {
@@ -84,6 +90,7 @@ export const cliExecutorKit: KitDefinition = {
       leaseConflictBehavior,
       maxLeaseRequeues,
       leaseTtlMs,
+      runTools,
     };
     const executorPort = createExecutorPort(rt);
 
@@ -92,6 +99,16 @@ export const cliExecutorKit: KitDefinition = {
       start() {
         if (requireBlackboardLease && !handles.getPort<BlackboardPort>(BLACKBOARD_PORT)) {
           throw new Error('cli-executor with requireBlackboardLease: true requires blackboard@1 to be bound.');
+        }
+        if (runTools.length > 0) {
+          // Fail at boot, not on every run: tools configured for agents that could never get them.
+          if (!handles.getPort<ToolsPort>(TOOLS_PORT)) {
+            throw new Error('cli-executor with runTools requires tools@1 to be bound.');
+          }
+          const harness = handles.deployment.drivers.find((d) => d.port === CLI_HARNESS_PORT);
+          if (harness !== undefined && !(harness.capabilities ?? []).includes(CLI_HARNESS_CAPABILITY_RUN_TOOLS)) {
+            throw new Error(`cli-executor with runTools requires a cli-harness@1 driver with the "${CLI_HARNESS_CAPABILITY_RUN_TOOLS}" capability.`);
+          }
         }
       },
     };

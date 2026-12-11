@@ -9,6 +9,7 @@ import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   buildCliHarnessContractCases,
   CODE_CLI_MODEL_NOT_SELECTABLE,
+  CODE_CLI_RUN_TOOLS_UNSUPPORTED,
   type CliHarnessEvent,
 } from '@neusym/contract-cli-harness';
 import type { RunnerDriver } from '@neusym/contract-runner';
@@ -244,6 +245,80 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         );
         assert.notEqual(refused.status, 'ok');
         assert.ok(!(refused.output ?? '').includes('perm='), 'the prompt was never sent');
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("serves the run's platform tools to the agent as an MCP server for that run only, behind its token", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-tools-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({ testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), allowedMountRoots: [tmpRoot] });
+      try {
+        const driver = createAcpCliHarness({
+          runner,
+          adapters: {
+            // read-only would refuse an "other" tool kind: the run's own tools are the gateway's call.
+            agent: { command: process.execPath, args: [MOCK_AGENT_PATH], permissionPolicy: 'read-only' },
+          },
+        });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-tools', claimEpoch: 1, baseDir });
+        const instructions = 'Tools.';
+        const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+        const runTools = {
+          tools: [
+            { name: 'blackboard.note_put', description: 'Put a note.', inputSchema: { type: 'object' } },
+            { name: 'working_state.read', description: 'Read the ledger.', inputSchema: { type: 'object' } },
+          ],
+          async call(name: string, args: Record<string, unknown>) {
+            calls.push({ name, args });
+            return { isError: false, content: { ok: true, echoed: args } };
+          },
+        };
+        const run = (env: Record<string, string>, withTools = true) =>
+          driver.run({
+            tenantId: 't1',
+            adapter: 'agent',
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+            prompt: 'tools',
+            instructions,
+            instructionsSha256: sha256Hex(instructions),
+            timeoutMs: 10_000,
+            env,
+            ...(withTools ? { runTools } : {}),
+          });
+
+        const res = await run({ MOCK_ACP_CALL_RUN_TOOL: 'blackboard_note_put {"key":"k1","data":{"n":1}}' });
+        assert.equal(res.status, 'ok', res.output ?? '');
+        const report = JSON.parse(/runTools=(\{.*\})$/.exec(res.output ?? '')![1]!) as Record<string, unknown>;
+        assert.equal(report.server, 'neusym');
+        assert.equal(report.unauth, 401, 'a request without the run token is refused');
+        assert.equal(report.origin, 403, 'a request from a web page is refused');
+        assert.equal(report.protocol, '2025-06-18');
+        // Dotted names are not valid MCP tool names: the agent sees them with underscores.
+        assert.deepEqual(report.tools, ['blackboard_note_put', 'working_state_read']);
+        assert.equal(report.perm, 'allow_once');
+        assert.deepEqual(report.call, {
+          content: [{ type: 'text', text: JSON.stringify({ ok: true, echoed: { key: 'k1', data: { n: 1 } } }) }],
+          isError: false,
+        });
+        assert.equal(report.unknownError, -32602);
+        // The call reached the run's own function under its neusym name.
+        assert.deepEqual(calls, [{ name: 'blackboard.note_put', args: { key: 'k1', data: { n: 1 } } }]);
+
+        // Without run tools the agent gets no MCP server; an agent that takes no HTTP MCP servers
+        // fails a run that has tools, rather than running without them.
+        assert.ok(!(await run({ MOCK_ACP_CALL_RUN_TOOL: 'x {}' }, false)).output?.includes('runTools='));
+        const unsupported = await run({ MOCK_ACP_NO_MCP_HTTP: '1' });
+        assert.equal(unsupported.status, 'failed');
+        assert.equal(unsupported.errorCode, CODE_CLI_RUN_TOOLS_UNSUPPORTED);
         await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
       } finally {
         await runner.close?.();

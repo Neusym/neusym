@@ -18,6 +18,8 @@ import {
   CODE_CLI_SESSION_SOURCE_MISSING,
   type CliHarnessDriver,
   type CliHarnessEvent,
+  type CliHarnessRunRequest,
+  type CliRunToolResult,
 } from '@neusym/contract-cli-harness';
 import {
   buildExecutorContractCases,
@@ -59,6 +61,9 @@ import artifactsKit from '@neusym/kit-artifacts';
 import blackboardKit from '@neusym/kit-blackboard';
 import budgetKit from '@neusym/kit-budget';
 import tasksKit from '@neusym/kit-tasks';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import injectionGuardKit from '@neusym/kit-injection-guard';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import cliExecutorKit, {
@@ -68,6 +73,7 @@ import cliExecutorKit, {
   CODE_CLI_LEASE_SCOPE_VIOLATION,
   CODE_CLI_SESSION_IMAGE_NOT_ALLOWED,
   CODE_INVALID_ARCHIVE_ARTIFACT,
+  CODE_RUN_TOOL_NOT_OFFERED,
 } from '../src/index.js';
 
 function createTempWorkspace() {
@@ -1873,6 +1879,121 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       assert.doesNotMatch(prompts.get(unleased.id) ?? '', /blackboard\.live_sync/);
     } finally {
       await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it("offers the configured read/draft platform tools to the CLI agent, acting as the run and through the tool gateway's guards", async () => {
+    const ws = createTempWorkspace();
+    type Probe = { offered: string[]; results: Record<string, CliRunToolResult> };
+    const probes = new Map<string, Probe>();
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: makeDrivers(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: async (request: CliHarnessRunRequest) => {
+            const probe: Probe = { offered: (request.runTools?.tools ?? []).map((t) => t.name), results: {} };
+            const call = async (name: string, args: Record<string, unknown>) => {
+              probe.results[name] = await request.runTools!.call(name, args);
+            };
+            if (request.runTools !== undefined) {
+              await call('blackboard.note_put', { resourceScope: 'repo', key: 'found', kind: 'discovery', data: { rps: 50 } });
+              await call('blackboard.note_list', { resourceScope: 'repo' });
+              await call('blackboard.contract_publish', {
+                resourceScope: 'repo',
+                contractKey: 'orders',
+                boundPaths: ['src/orders.ts'],
+                summary: 'orders API',
+                schemaOrSignature: {},
+              });
+              await call('test.deploy', {});
+            }
+            probes.set(request.taskId!, probe);
+            return { result: { status: 'ok', output: 'done', exitCode: 0 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, blackboardKit, toolGatewayKit, injectionGuardKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: {
+        'cli-executor': {
+          defaultSession: { workspace: 'repo' },
+          runTools: ['blackboard.note_put', 'blackboard.note_list', 'blackboard.contract_publish', 'test.deploy', 'no.such_tool'],
+        },
+        // A CLI run is tainted from its start: only the draft tools the operator lists may write.
+        'injection-guard': { taintedDraftAllowlist: ['blackboard.note_put'] },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const executor = h.kernel.requirePort<ExecutorPort>(EXECUTOR_PORT);
+      tools.registerTool({
+        name: 'test.deploy',
+        description: 'Deploys (an execute effect is never offered to a CLI agent).',
+        effect: 'execute',
+        inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+        async execute() {
+          return { untrusted: false, data: { deployed: true } };
+        },
+      });
+
+      const task = await tasks.createTask(ctx, { prompt: 'Work with the board' });
+      const done = await tasks.runTask(ctx, task.id);
+      assert.equal(done.status, 'completed', done.haltReason ?? '');
+      const probe = probes.get(task.id)!;
+      // Only registered read/draft tools are offered: not the execute tool, not an unknown name.
+      assert.deepEqual(probe.offered, ['blackboard.note_put', 'blackboard.note_list', 'blackboard.contract_publish']);
+      assert.equal(probe.results['blackboard.note_put']!.isError, false, JSON.stringify(probe.results['blackboard.note_put']));
+      const listed = probe.results['blackboard.note_list']!;
+      assert.equal(listed.isError, false);
+      assert.equal((listed.content as { untrusted?: boolean }).untrusted, true, 'note text is reference data');
+      // The gateway's taint guard decides: a draft tool the operator did not allowlist is refused.
+      assert.equal(probe.results['blackboard.contract_publish']!.isError, true);
+      assert.equal((probe.results['blackboard.contract_publish']!.content as { status?: string }).status, 'denied');
+      assert.equal(probe.results['test.deploy']!.isError, true);
+      assert.equal((probe.results['test.deploy']!.content as { code?: string }).code, CODE_RUN_TOOL_NOT_OFFERED);
+      // The note was written as the run: its author is the run, not anything the agent said.
+      const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
+      const [note] = await blackboard.listNotes(ctx, { resourceScope: 'repo' });
+      assert.equal(note!.authorRunId, run.id);
+      assert.equal(note!.authorTaskId, task.id);
+
+      // An agent definition's toolAllowlist narrows what its runs are offered.
+      const narrow = await executor.registerAgentDef!(ctx, { name: 'reader', instructions: 'Read only.', toolAllowlist: ['blackboard.note_list'] });
+      const readerTask = await tasks.createTask(ctx, { prompt: 'Only read', agentDefId: narrow.id });
+      assert.equal((await tasks.runTask(ctx, readerTask.id)).status, 'completed');
+      assert.deepEqual(probes.get(readerTask.id)!.offered, ['blackboard.note_list']);
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('refuses at boot runTools it could never offer (no tools@1, or a cli-harness driver without run-tools)', async () => {
+    const ws = createTempWorkspace();
+    try {
+      await assert.rejects(
+        () =>
+          createBaseplateHarness({
+            level: 'draft',
+            levelRules: [],
+            driverDefinitions: makeDrivers(),
+            bindingOverrides: {
+              runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+            },
+            kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+            kitConfigs: { 'cli-executor': { runTools: ['blackboard.note_list'] } },
+          }),
+        /requires tools@1/
+      );
+    } finally {
       ws.cleanup();
     }
   });
