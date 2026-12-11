@@ -1,6 +1,6 @@
 import type { BlackboardPort, PathLease } from '@neusym/contract-blackboard';
 import { countableModelUsage, type BudgetPort } from '@neusym/contract-budget';
-import type { AgentDefRecord, HarnessArtifactRef, RedactedCliToolCall } from '@neusym/contract-executor';
+import type { AgentDefRecord, HarnessArtifactRef, RedactedCliLiveUpdate, RedactedCliToolCall } from '@neusym/contract-executor';
 import type {
   RunCheckpoint,
   RunRecord,
@@ -37,6 +37,8 @@ export interface CliRun {
   baseDigestSha256: string | undefined;
   activeHarnessRefs: HarnessArtifactRef[];
   readonly cliToolCalls: RedactedCliToolCall[];
+  /** What live updates sent into the agent's running turn, kept on the checkpoint and in the trajectory. */
+  readonly liveUpdates: RedactedCliLiveUpdate[];
   streamBlobSha256: string | undefined;
   tokenRequeues: CliExecutorState['tokenRequeues'];
   leaseRequeues: CliExecutorState['leaseRequeues'];
@@ -78,6 +80,7 @@ export const snapshot = (cliRun: CliRun, nextStep = cliRun.step, extraObs?: read
     baseDigestSha256,
     activeHarnessRefs,
     cliToolCalls,
+    liveUpdates,
     streamBlobSha256,
     tokenRequeues,
     leaseRequeues,
@@ -98,6 +101,7 @@ export const snapshot = (cliRun: CliRun, nextStep = cliRun.step, extraObs?: read
     ...(baseDigestSha256 !== undefined ? { baseDigestSha256 } : {}),
     ...(activeHarnessRefs.length > 0 ? { activeHarnessRefs: [...activeHarnessRefs] } : {}),
     ...(cliToolCalls.length > 0 ? { cliToolCalls: [...cliToolCalls] } : {}),
+    ...(liveUpdates.length > 0 ? { liveUpdates: [...liveUpdates] } : {}),
     ...(streamBlobSha256 !== undefined ? { streamBlobSha256 } : {}),
     ...(tokenRequeues !== undefined ? { tokenRequeues } : {}),
     ...(leaseRequeues !== undefined ? { leaseRequeues } : {}),
