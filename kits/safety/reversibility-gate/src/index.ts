@@ -16,6 +16,7 @@ import { REVERSIBILITY_GATE_KIT } from './constants.js';
 import { createReversibilityGuards } from './guards.js';
 import { createReversibilityPort } from './port.js';
 import { validatePolicyInput } from './rules.js';
+import { registerReversibilityTools } from './tools.js';
 import type { ReversibilityGateRuntime } from './types.js';
 
 export { REVERSIBILITY_GATE_KIT } from './constants.js';
@@ -77,6 +78,9 @@ export const reversibilityGateKit: KitDefinition = {
         [REVERSIBILITY_PORT]: reversibilityPort,
       },
       guards: createReversibilityGuards(rt),
+      start() {
+        registerReversibilityTools(rt, reversibilityPort);
+      },
     };
   },
 };
