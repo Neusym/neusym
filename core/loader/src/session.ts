@@ -243,6 +243,15 @@ export async function openWorkspaceSession<TConnectorItem = unknown>(
       fallbackDirs,
       ...(Object.keys(connectorRuntimes).length > 0 ? { connectorRuntimeOverrides: connectorRuntimes } : {}),
       ...(connectorVerifier ? { verifyPackage: connectorVerifier } : {}),
+      // Each connector gets read-only, context-checked views of the kit ports it declares, made in
+      // its own name, instead of the host's raw ports (which would take any context it built).
+      connectorPortViews: (connectorId, ports) =>
+        Object.fromEntries(
+          ports.flatMap((port) => {
+            const view = kernel.readOnlyPortView(port, `connector:${connectorId}`);
+            return view === undefined ? [] : [[port, view]];
+          })
+        ),
     });
     const session: WorkspaceSession<TConnectorItem> = {
       workspaceDir: wsDir,

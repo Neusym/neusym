@@ -214,6 +214,13 @@ export interface DriverDefinition<TInstance = unknown> {
  */
 export interface ConnectorDefinition<TItem = unknown> {
   readonly manifest: ConnectorManifest;
+  /**
+   * Creates the connector's items. `runtime` holds `workspaceDir`, and, when the manifest declares
+   * ports, `ports`: a read-only view of each declared port a kit provides and whose contract lists
+   * `readMembers`, keyed by port (`artifacts@1`). A view's methods take the context the connector was
+   * handed (a tool's `env.ctx`) and refuse any other; driver ports are never in it. A host may add
+   * more values (`connectorRuntimeOverrides`).
+   */
   create(
     config: Record<string, unknown>,
     runtime?: Readonly<Record<string, unknown>>

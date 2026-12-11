@@ -236,6 +236,8 @@ export class PortRegistry {
   private readonly kitFacades = new Map<string, unknown>();
   /** The kit that provides each kit-provided port. */
   private readonly providers = new Map<string, string>();
+  /** The read-only views made for consumers that are not kits, one per port and consumer. */
+  private readonly readOnlyViews = new Map<string, object>();
 
   constructor(
     private readonly plan: CompositionPlan,
@@ -252,6 +254,30 @@ export class PortRegistry {
   provide(port: string, value: unknown, providerKitId: string): void {
     this.ports.set(port, value);
     this.providers.set(port, providerKitId);
+  }
+
+  /**
+   * `Kernel.readOnlyPortView`: the facade a kit would get, made for `consumerId`, cut down to the
+   * contract's `readMembers`. Only for a port a kit provides: a driver port (a vault, a model) stays
+   * with the host. `undefined` when nothing provides the port or its contract lists no read members.
+   */
+  readOnlyView<T>(port: string, consumerId: string): T | undefined {
+    if (this.driverPorts.has(port) || !this.ports.has(port)) return undefined;
+    const reads = this.plan.portContracts.get(port)?.readMembers;
+    if (reads === undefined || reads.length === 0) return undefined;
+    const key = `${port}\u0000${consumerId}`;
+    let view = this.readOnlyViews.get(key);
+    if (view === undefined) {
+      const facade = this.kitPort<Record<string, unknown>>(port, consumerId)!;
+      const members: Record<string, unknown> = {};
+      for (const member of reads) {
+        const value = facade[member];
+        if (typeof value === 'function') members[member] = value;
+      }
+      view = Object.freeze(members);
+      this.readOnlyViews.set(key, view);
+    }
+    return view as T;
   }
 
   /** The port itself (a driver or a kit's port object), for the host. */

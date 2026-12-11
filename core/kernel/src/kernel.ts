@@ -66,6 +66,8 @@ export {
 
 /** The driver port whose driver receives spans when no `spanSink` is given. */
 const TELEMETRY_DRIVER_SLOT = 'telemetry';
+/** `<kind>:<id>`: the colon keeps a consumer that is not a kit apart from every kit id. */
+const CONSUMER_ID_RE = /^[a-z]+:[A-Za-z0-9._-]{1,64}$/;
 
 /**
  * The sink spans go to: `spanSink` when given (`false` turns span recording off), else the bound
@@ -378,6 +380,21 @@ export class Kernel {
 
   requirePort<T = unknown>(port: string): T {
     return this.ports.require(port) as T;
+  }
+
+  /**
+   * A read-only view of kit-provided `port` for code the host loads that is not a kit, such as a
+   * pack's connector (`consumerId` `connector:<id>`): the facade a kit would get (each context must be
+   * one this kernel issued, and keeps its tenant and actor; the provider reads `consumerId` as its
+   * caller, `handles.callerKitId()`), with only the members the port's contract lists as
+   * `readMembers`. `undefined` for a driver port, a port nothing provides, or a contract that lists
+   * no read members, so no write is reachable through it.
+   */
+  readOnlyPortView<T = unknown>(port: string, consumerId: string): T | undefined {
+    if (!CONSUMER_ID_RE.test(consumerId)) {
+      throw new Error(`A port view's consumer is named "<kind>:<id>" (such as "connector:forge"), got "${consumerId}".`);
+    }
+    return this.ports.readOnlyView<T>(port, consumerId);
   }
 
   authorizeAction(ctx: RuntimeContext, proposal: ActionProposal): Promise<GuardTallyResult> {
