@@ -143,6 +143,9 @@
       "path": "./kits/runtime/harness"
     },
     {
+      "path": "./kits/assurance/alerts"
+    },
+    {
       "path": "./kits/assurance/observability"
     },
     {

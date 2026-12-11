@@ -1,0 +1,48 @@
+{
+  "id": "alerts",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [],
+  "requires": [
+    "notifier@1"
+  ],
+  "optional": [],
+  "owns": [],
+  "collections": [],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [],
+    "listens": [
+      "*",
+      "action.completed",
+      "budget.exceeded",
+      "kill_switch.changed",
+      "plan.budget_exhausted",
+      "plan.step_failed",
+      "task.changed"
+    ],
+    "delivery": {
+      "startAt": "latest",
+      "onFailure": "dead-letter"
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "defaultRules": {
+        "description": "Forward the built-in stops: a spent budget, the kill switch turned on, a failed plan step, a paused plan, a write refused as tainted, a secret leak blocked, and output held back.",
+        "type": "boolean",
+        "default": true
+      },
+      "rules": {
+        "description": "More rules, each { id, eventTypes (exact or prefix.*), where? (top-level payload fields: a value or a list of values), codes? (code, haltCode, failureCode or reasonCode; exact or PREFIX_*), urgency? (low, normal, urgent; default normal), title? }. Every matching rule sends its own notice.",
+        "type": "array",
+        "default": []
+      }
+    }
+  }
+}

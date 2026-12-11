@@ -49,9 +49,9 @@ Package names are `@neusym/driver-<id>` for drivers, `@neusym/kit-<id>` for kits
 | **Apps (`apps/*`)** | **5** | **5** (`@neusym/builder`, `@neusym/cli`, `neusym`, `@neusym/server`, `@neusym/tui`) | 0 | 0 |
 | **Profiles (`profiles*`)** | **2** | **1** (`@neusym/profiles`) | **1** (`@neusym/profiles-ee`) | 0 |
 | **Drivers (`drivers/*/*`)** | **38** | **27** | **11** | 0 |
-| **Kits (`kits/*/*`)** | **62** | **44** | **18** | 0 |
+| **Kits (`kits/*/*`)** | **63** | **45** | **18** | 0 |
 | **Examples & Scenarios** | **3** | 0 | 0 | **3** (`@neusym/example-connector-demo`, `@neusym/example-status-report`, `@neusym/scenarios`) |
-| **Total** | **190** | **157** | **30** | **3** |
+| **Total** | **191** | **158** | **30** | **3** |
 <!-- END:AUTO:EDITIONS_BREAKDOWN -->
 
 ## What the open-source edition contains
@@ -73,7 +73,7 @@ This list is generated too.
   - *Safety:* `action-gate`, `approvals`, `budget`, `completion-gate`, `injection-guard`, `reversibility-gate`, `secrets`, `tenancy`, `validators`
   - *Tools:* `mcp-bridge`, `tool-gateway`
   - *Collaboration:* `artifacts`, `blackboard`, `delegation`, `workspace-ui`
-  - *Assurance:* `audit-ledger`, `diagnostics`, `evals`, `harness-refinement`, `independent-review`, `observability`
+  - *Assurance:* `alerts`, `audit-ledger`, `diagnostics`, `evals`, `harness-refinement`, `independent-review`, `observability`
 <!-- END:AUTO:OSS_SUMMARY -->
 
 The examples, `examples/demo-product` and `examples/coding-benchmark`, use only open-source kits and drivers.
