@@ -20,7 +20,7 @@ import { CODE_INVALID_PROCEDURE_INPUT, describeInvalidTaskCriteria } from '@neus
 import { EVIDENCE_FIELD_PATH_RE } from '@neusym/sdk';
 import { MAX_STEP_ATTEMPTS, STEP_OUTPUT_REF_FIELDS, TREE_DELTA_CONTENT_TYPE } from '../constants.js';
 import { codedError } from '../helpers.js';
-import { ancestorIds } from './dag.js';
+import { ancestorIds, causalRerunSet } from './dag.js';
 
 export function isReadableTextContentType(contentType: string): boolean {
   const mime = contentType.split(';', 1)[0]!.trim().toLowerCase();
@@ -437,6 +437,20 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
     for (const rerunId of step.retry?.rerun ?? []) {
       if (!mine.has(rerunId)) {
         throw codedError(CODE_INVALID_STEP_RETRY, `Plan step "${step.id}" retry.rerun names "${rerunId}", which it does not depend on.`);
+      }
+    }
+    // A retry may not rerun a forEach step together with the step it reads its list from: the
+    // rerun source could return another list, and the shards already made would run stale elements.
+    if ((step.retry?.rerun ?? []).length > 0) {
+      const rerunSet = causalRerunSet(steps, step.id, step.retry!.rerun!);
+      for (const id of rerunSet) {
+        const fanOut = byId.get(id)?.forEach;
+        if (fanOut !== undefined && rerunSet.has(fanOut.$fromStep)) {
+          throw codedError(
+            CODE_INVALID_STEP_RETRY,
+            `Plan step "${step.id}" retry would rerun forEach step "${id}" together with "${fanOut.$fromStep}", the step it reads its list from; rerun the forEach step only.`
+          );
+        }
       }
     }
     if (step.when !== undefined && !mine.has(step.when.$fromStep)) {
