@@ -62,6 +62,7 @@ import {
   applySessionArchivesToDir,
   diffTrees,
   readSessionFileNoFollow,
+  isIgnoredSymlinkName,
   scanTree,
   snapshotTree,
   type ExternalStructuredMerger,
@@ -1124,12 +1125,13 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
         let baseEntries: readonly RunnerTreeEntry[];
         let baseDigestSha256: string;
         if (poolResult !== undefined && relativeMountTargets.size === 0) {
+          // The same tree `scanTree` gives: nothing under an ignored folder, and no link named like one.
           const filtered = poolResult.entries.filter((e) => {
             const segs = e.path.split('/');
             for (let i = 0; i < segs.length - 1; i++) {
               if (exportIgnoreSet.has(segs[i]!)) return false;
             }
-            return true;
+            return !(e.kind === 'symlink' && isIgnoredSymlinkName(segs[segs.length - 1]!, exportIgnoreSet));
           });
           baseEntries = filtered;
           baseDigestSha256 =
