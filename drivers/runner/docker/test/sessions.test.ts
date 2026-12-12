@@ -58,6 +58,37 @@ describe('runner sessions: takeover fencing (no Docker needed)', () => {
     assert.deepEqual(selectSessionContainersUpToEpoch(ps, 0), ['ddd', 'eee']);
   });
 
+  it('stopping a session waits until its containers are gone, not only until docker rm returns', async () => {
+    // A fake docker: the container stays listed ("removal in progress") for two more listings after
+    // `rm -f`, which returns at once, as it does for a container the daemon is already removing.
+    const root = mkdtempSync(join(tmpdir(), 'neusym-ses-stop-wait-'));
+    const savedPath = process.env.PATH;
+    try {
+      const log = join(root, 'calls.log');
+      const fake = join(root, 'docker');
+      writeFileSync(
+        fake,
+        [
+          '#!/bin/sh',
+          `echo "$1" >> '${log}'`,
+          'if [ "$1" = ps ]; then',
+          `  n=$(grep -c '^ps$' '${log}')`,
+          '  if [ "$n" -le 3 ]; then echo "abc 1"; fi',
+          'fi',
+          'exit 0',
+          '',
+        ].join('\n'),
+        { mode: 0o755 }
+      );
+      process.env.PATH = `${root}:${savedPath ?? ''}`;
+      await stopDockerSessionContainers('ses_x', 1);
+      assert.deepEqual(readFileSync(log, 'utf8').trim().split('\n'), ['ps', 'rm', 'ps', 'rm', 'ps', 'rm', 'ps']);
+    } finally {
+      process.env.PATH = savedPath;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('gives openSession refusals codes that say whether a retry can help', async () => {
     const root = mkdtempSync(join(tmpdir(), 'neusym-ses-codes-'));
     try {
