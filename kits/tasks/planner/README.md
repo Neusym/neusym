@@ -71,6 +71,11 @@ A finite plan can run a build → verify → retry loop by itself:
 - **Retries.** When a step with `retry` does not complete and has attempts left, it and the steps in `rerun` (which it
   must depend on), plus every step between them, go back to `pending` instead of the plan pausing. Their next tasks get
   the failure as an untrusted `plan.retry` context item. Every attempt is a new subtask (`maxSubtasksPerGoal` counts it).
+  A `rerun` naming a `forEach` step that was expanded reruns all its shards (the failure does not say which one is at
+  fault) and the steps between them and the failed step, such as the one that gathered their outputs; an empty fan-out
+  stays completed. A plan whose retry would rerun a `forEach` step together with the step it reads its list from is
+  refused (`INVALID_STEP_RETRY`): that source could return another list, and the shards already made would run stale
+  elements.
   The trusted `active-plan` item shows only a step's failure facts (step, task, attempt, status, halt code); the halt
   reason and diagnostic excerpt, which can quote a failed run's output, travel in a separate untrusted item.
   With `convergence@1` bound, a repeated failure fingerprint stops the retries and the plan pauses with

@@ -7,6 +7,7 @@ import {
   CODE_INDEPENDENT_REVIEW_REQUIRED,
   CODE_REVIEW_ALREADY_SETTLED,
   CODE_REVIEW_NOT_FOUND,
+  CODE_REVIEWER_INPUT_FORBIDDEN,
   computeReviewBindingHash,
   EVENT_REVIEW_COMPLETED,
   EVENT_REVIEW_DISAGREED,
@@ -320,6 +321,38 @@ describe('@neusym/kit-independent-review characterization: guards and tool', () 
 
       const more = await tools.invoke(ctx, { toolName: REVIEW_REQUEST_TOOL, args: { subjectKind: 'task', subjectId: 'tool-subject-2', reviewerCount: 4 } });
       assert.equal((more.data as { reviewerTaskIds: string[] }).reviewerTaskIds.length, 4);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('gives reviewer tasks the procedureInput trusted code chose, and refuses it from a call a model may have chosen', async () => {
+    const { h, ctx, review, tasks } = await boot();
+    try {
+      const session = { session: { baseDir: '/work/base', applyArchiveArtifactIds: ['archive-1'] } };
+      // A port caller (trusted code) sets it: every reviewer task carries it, and the binding is unchanged.
+      const withInput = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 'subject-a', reviewerProcedureInput: session });
+      const plain = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 'subject-a' });
+      assert.equal(withInput.bindingHash, plain.bindingHash);
+      for (const id of withInput.reviewerTaskIds) assert.deepEqual((await tasks.getTask(ctx, id))!.procedureInput, session);
+      assert.equal((await tasks.getTask(ctx, plain.reviewerTaskIds[0]!))!.procedureInput, undefined);
+      await assert.rejects(
+        () => review.requestReview(ctx, { subjectKind: 'task', subjectId: 'subject-b', reviewerProcedureInput: [] as never }),
+        (e: { code?: string }) => e.code === 'INVALID_REVIEW_REQUEST'
+      );
+
+      // Through the tool: only a call no model chose (a procedure step), from clean context.
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const call = (extra: { modelFree?: boolean; tainted?: boolean }) =>
+        tools.invoke(ctx, { toolName: REVIEW_REQUEST_TOOL, args: { subjectKind: 'task', subjectId: 'subject-c', reviewerProcedureInput: session }, ...extra });
+      for (const refused of [await call({}), await call({ modelFree: true, tainted: true })]) {
+        assert.notEqual(refused.status, 'ok');
+        assert.equal(refused.code, CODE_REVIEWER_INPUT_FORBIDDEN, JSON.stringify(refused));
+      }
+      const fromProcedure = await call({ modelFree: true, tainted: false });
+      assert.equal(fromProcedure.status, 'ok', JSON.stringify(fromProcedure));
+      const ids = (fromProcedure.data as { reviewerTaskIds: string[] }).reviewerTaskIds;
+      assert.deepEqual((await tasks.getTask(ctx, ids[0]!))!.procedureInput, session);
     } finally {
       await h.stop();
     }
