@@ -33,6 +33,9 @@
       "path": "../../../contracts/redactor"
     },
     {
+      "path": "../../../contracts/runner"
+    },
+    {
       "path": "../../../contracts/tasks"
     },
     {
