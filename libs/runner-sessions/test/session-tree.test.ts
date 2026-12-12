@@ -545,6 +545,117 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
     }
   });
 
+  it('a merge takes the same change made in several parallel archives as one change', () => {
+    // Parallel sessions that each start from the base plus a shared earlier archive export that
+    // archive's entries again: every one of them adds, deletes or edits those paths the same way.
+    const root = mkdtempSync(join(tmpdir(), 'neusym-same-change-'));
+    try {
+      const baseDir = join(root, 'base');
+      mkdirSync(join(baseDir, 'src', 'old'), { recursive: true });
+      writeFileSync(join(baseDir, 'src', 'main.ts'), 'export const main = 1;\n', 'utf8');
+      writeFileSync(join(baseDir, 'src', 'gone.ts'), 'export const gone = 1;\n', 'utf8');
+      writeFileSync(join(baseDir, 'src', 'old', 'inner.ts'), 'export const inner = 1;\n', 'utf8');
+      writeFileSync(join(baseDir, 'logo.bin'), Buffer.from([0x00, 0x01, 0x02]));
+      const baseEntries = scanTree(baseDir);
+
+      // The shared earlier change: a new file, a new link, a deleted file, a folder that becomes a
+      // file, and an edit to an existing binary file.
+      const shared = (d: string): void => {
+        writeFileSync(join(d, 'src', 'types.ts'), 'export interface Item { id: string }\n', 'utf8');
+        symlinkSync('types.ts', join(d, 'src', 'types-link.ts'));
+        rmSync(join(d, 'src', 'gone.ts'));
+        rmSync(join(d, 'src', 'old'), { recursive: true });
+        writeFileSync(join(d, 'src', 'old'), 'now a file\n', 'utf8');
+        writeFileSync(join(d, 'logo.bin'), Buffer.from([0x00, 0x09, 0x02]));
+      };
+      const makeArchive = (name: string, mutate: (d: string) => void): RunnerSessionArchive => {
+        const work = join(root, name);
+        cpSync(baseDir, work, { recursive: true });
+        mutate(work);
+        return archiveBetween(baseDir, work).archive;
+      };
+      const archA = makeArchive('w-a', (d) => {
+        shared(d);
+        writeFileSync(join(d, 'src', 'a.ts'), 'export const a = 1;\n', 'utf8');
+      });
+      const archB = makeArchive('w-b', (d) => {
+        shared(d);
+        writeFileSync(join(d, 'src', 'b.ts'), 'export const b = 1;\n', 'utf8');
+      });
+      const archC = makeArchive('w-c', (d) => {
+        shared(d);
+        writeFileSync(join(d, 'src', 'main.ts'), 'export const main = 2;\n', 'utf8');
+      });
+
+      for (const strategy of ['text-merge-3way', 'ast-merge-3way'] as const) {
+        const target = join(root, `target-${strategy}`);
+        cpSync(baseDir, target, { recursive: true });
+        const applied = applySessionArchivesToDir(target, baseEntries, [archA, archB, archC], {
+          conflictStrategy: strategy,
+        });
+        const expected = join(root, `expected-${strategy}`);
+        cpSync(baseDir, expected, { recursive: true });
+        shared(expected);
+        writeFileSync(join(expected, 'src', 'a.ts'), 'export const a = 1;\n', 'utf8');
+        writeFileSync(join(expected, 'src', 'b.ts'), 'export const b = 1;\n', 'utf8');
+        writeFileSync(join(expected, 'src', 'main.ts'), 'export const main = 2;\n', 'utf8');
+        assert.equal(applied.resultDigestSha256, computeTreeDigest(scanTree(expected)), strategy);
+        assert.equal(applied.resultDigestSha256, computeTreeDigest(scanTree(target)), strategy);
+        assert.equal(readFileSync(join(target, 'src', 'types.ts'), 'utf8'), 'export interface Item { id: string }\n');
+        assert.equal(readlinkSync(join(target, 'src', 'types-link.ts')), 'types.ts');
+        assert.equal(existsSync(join(target, 'src', 'gone.ts')), false);
+        assert.equal(readFileSync(join(target, 'src', 'old'), 'utf8'), 'now a file\n');
+      }
+
+      // The same path added with other bytes, or with another mode, is still a conflict, and
+      // nothing is written.
+      const archOther = makeArchive('w-other', (d) => {
+        writeFileSync(join(d, 'src', 'types.ts'), 'export interface Item { id: number }\n', 'utf8');
+      });
+      const archMode = makeArchive('w-mode', (d) => {
+        writeFileSync(join(d, 'src', 'types.ts'), 'export interface Item { id: string }\n', 'utf8');
+        chmodSync(join(d, 'src', 'types.ts'), 0o755);
+      });
+      for (const other of [archOther, archMode]) {
+        const target = join(root, `target-conflict-${other === archOther ? 'bytes' : 'mode'}`);
+        cpSync(baseDir, target, { recursive: true });
+        assert.throws(
+          () => applySessionArchivesToDir(target, baseEntries, [archA, other], { conflictStrategy: 'ast-merge-3way' }),
+          (err: unknown) =>
+            codeOf(err) === CODE_SESSION_ARCHIVE_CONFLICT && (err as { conflictPath?: unknown }).conflictPath === 'src/types.ts'
+        );
+        assert.equal(existsSync(join(target, 'src', 'a.ts')), false);
+        assert.equal(existsSync(join(target, 'src', 'gone.ts')), true);
+      }
+
+      // A merge still checks the bytes of a copy it skips: a corrupt duplicate is refused.
+      const corrupt: RunnerSessionArchive = {
+        ...archB,
+        entries: archB.entries.map((e) =>
+          e.path === 'src/types.ts' ? { ...e, contentBase64: Buffer.from('tampered\n').toString('base64') } : e
+        ),
+      };
+      const targetCorrupt = join(root, 'target-corrupt');
+      cpSync(baseDir, targetCorrupt, { recursive: true });
+      assert.throws(
+        () => applySessionArchivesToDir(targetCorrupt, baseEntries, [archA, corrupt], { conflictStrategy: 'ast-merge-3way' }),
+        /sha256 mismatch/
+      );
+      assert.equal(existsSync(join(targetCorrupt, 'src', 'a.ts')), false);
+
+      // `fail` keeps refusing any path two archives share, the same change or not: it is the mode
+      // for archives whose leases say no two of them touch one path.
+      const targetFail = join(root, 'target-fail');
+      cpSync(baseDir, targetFail, { recursive: true });
+      assert.throws(
+        () => applySessionArchivesToDir(targetFail, baseEntries, [archA, archB]),
+        (err: unknown) => codeOf(err) === CODE_SESSION_ARCHIVE_CONFLICT
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('a merge does not take an archive that replaces a folder with a file as colliding with itself', () => {
     const root = mkdtempSync(join(tmpdir(), 'neusym-own-paths-'));
     try {
