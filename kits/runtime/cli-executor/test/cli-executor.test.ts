@@ -1350,6 +1350,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
   it('a retried run keeps the agent definition its manifest pinned, or none, whatever is active by then', async () => {
     const ws = createTempWorkspace();
     const instructionsSeen: string[] = [];
+    const effortsSeen: (string | undefined)[] = [];
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
@@ -1360,8 +1361,9 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       runtimeOverrides: {
         'cli-harness': {
           // Every first attempt crashes after the run is pinned; the retry completes.
-          defaultRun: (request: { readonly instructions: string }) => {
+          defaultRun: (request: { readonly instructions: string; readonly effort?: string }) => {
             instructionsSeen.push(request.instructions);
+            effortsSeen.push(request.effort);
             if (instructionsSeen.length % 2 === 1) throw new Error('The CLI adapter crashed.');
             return { result: { status: 'ok', output: 'done', exitCode: 0 } };
           },
@@ -1378,7 +1380,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       // Started with no definition active: the retry still runs without one.
       const bare = await tasks.createTask(ctx, { prompt: 'Started bare' });
       await assert.rejects(tasks.runTask(ctx, bare.id), /adapter crashed/);
-      const v1 = await executor.registerAgentDef!(ctx, { name: 'coder', instructions: 'Use v1.' });
+      const v1 = await executor.registerAgentDef!(ctx, { name: 'coder', instructions: 'Use v1.', effort: 'xhigh' });
       await executor.setActiveAgentDef!(ctx, { agentDefId: v1.id });
       assert.equal((await tasks.runTask(ctx, bare.id)).status, 'completed');
       const bareRun = (await tasks.getLatestRunForTask(ctx, bare.id))!;
@@ -1387,13 +1389,15 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       // Started under v1: the retry keeps v1 after v2 is activated.
       const pinned = await tasks.createTask(ctx, { prompt: 'Started under v1' });
       await assert.rejects(tasks.runTask(ctx, pinned.id), /adapter crashed/);
-      const v2 = await executor.registerAgentDef!(ctx, { name: 'coder', instructions: 'Use v2.' });
+      const v2 = await executor.registerAgentDef!(ctx, { name: 'coder', instructions: 'Use v2.', effort: 'low' });
       await executor.setActiveAgentDef!(ctx, { agentDefId: v2.id });
       assert.equal((await tasks.runTask(ctx, pinned.id)).status, 'completed');
       const pinnedRun = (await tasks.getLatestRunForTask(ctx, pinned.id))!;
       assert.equal(pinnedRun.checkpoint.agentDefId, v1.id);
 
       assert.deepEqual(instructionsSeen, ['', '', 'Use v1.', 'Use v1.']);
+      // The run asks the CLI for its pinned definition's effort, on the retry too.
+      assert.deepEqual(effortsSeen, [undefined, undefined, 'xhigh', 'xhigh']);
     } finally {
       await h.stop();
       ws.cleanup();

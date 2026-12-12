@@ -52,6 +52,7 @@ export interface RecordedCliHarnessCall {
   readonly prompt: string;
   readonly instructionsSha256: string;
   readonly model?: string;
+  readonly effort?: string;
   readonly result: CliHarnessRunResult;
 }
 
@@ -166,6 +167,7 @@ export class ScriptedCliHarness implements CliHarnessDriver {
         prompt: request.prompt,
         instructionsSha256: request.instructionsSha256,
         ...(request.model !== undefined ? { model: request.model } : {}),
+        ...(request.effort !== undefined ? { effort: request.effort } : {}),
         result,
       });
       return result;

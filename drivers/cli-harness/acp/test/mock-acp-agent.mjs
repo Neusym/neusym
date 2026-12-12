@@ -24,6 +24,11 @@ let turnActive = false;
 const MOCK_MODELS = ['mock-small', 'mock-large'];
 let sessionModel = 'mock-small';
 const modelOption = () => ({ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: sessionModel, options: MOCK_MODELS.map((value) => ({ value, name: value })) });
+// Like Claude Code's adapter: effort is a session config option too, and the levels depend on the model.
+const effortsFor = (model) => (model === 'mock-large' ? ['low', 'medium', 'high', 'xhigh', 'max'] : ['low', 'medium', 'high']);
+let sessionEffort = 'medium';
+const effortOption = () => ({ id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: sessionEffort, options: effortsFor(sessionModel).map((value) => ({ value, name: value })) });
+const configOptions = () => [modelOption(), ...(process.env.MOCK_ACP_NO_EFFORT_OPTION === '1' ? [] : [effortOption()])];
 const runningCosts = (process.env.MOCK_ACP_RUNNING_COSTS ?? '').split(',').filter(Boolean).map(Number);
 let nextReqId = 1000;
 const pendingClientRequests = new Map();
@@ -106,7 +111,7 @@ rl.on('line', async (line) => {
       result: {
         sessionId: 'acp_ses_mock_1',
         instructionsAccepted: mode !== 'v1-only',
-        ...(process.env.MOCK_ACP_NO_CONFIG_OPTIONS === '1' ? {} : { configOptions: [modelOption()] }),
+        ...(process.env.MOCK_ACP_NO_CONFIG_OPTIONS === '1' ? {} : { configOptions: configOptions() }),
       },
     });
     return;
@@ -122,13 +127,24 @@ rl.on('line', async (line) => {
     return;
   }
 
+  if (msg.method === 'session/set_config_option' && msg.params?.configId === 'effort') {
+    if (process.env.MOCK_ACP_NO_EFFORT_OPTION === '1' || !effortsFor(sessionModel).includes(msg.params?.value)) {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: `Invalid value for config option effort: ${msg.params?.value}` } });
+      return;
+    }
+    // An agent that answers but keeps its own level (MOCK_ACP_EFFORT_IGNORED).
+    if (process.env.MOCK_ACP_EFFORT_IGNORED !== '1') sessionEffort = msg.params.value;
+    send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: configOptions() } });
+    return;
+  }
+
   if (msg.method === 'session/set_config_option') {
     if (msg.params?.configId !== 'model' || !MOCK_MODELS.includes(msg.params?.value)) {
       send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: `Invalid value for config option ${msg.params?.configId}: ${msg.params?.value}` } });
       return;
     }
     sessionModel = msg.params.value;
-    send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: [modelOption()] } });
+    send({ jsonrpc: '2.0', id: msg.id, result: { configOptions: configOptions() } });
     return;
   }
 
@@ -319,7 +335,7 @@ rl.on('line', async (line) => {
           sessionUpdate: 'agent_message_chunk',
           content: {
             type: 'text',
-            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}; promptChars=${promptText.length}; cwd=${sessionCwd}; mode=${sessionMode}; settingSources=${JSON.stringify(sessionMeta?.claudeCode?.options?.settingSources ?? null)}; driverInstructions=${sessionMeta?.instructions !== 'OVERRIDE'}; model=${sessionModel}${runToolsReport}${steered.length > 0 ? `; steered=${JSON.stringify(steered)}` : ''}`,
+            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}; promptChars=${promptText.length}; cwd=${sessionCwd}; mode=${sessionMode}; settingSources=${JSON.stringify(sessionMeta?.claudeCode?.options?.settingSources ?? null)}; driverInstructions=${sessionMeta?.instructions !== 'OVERRIDE'}; model=${sessionModel}; effort=${sessionEffort}${runToolsReport}${steered.length > 0 ? `; steered=${JSON.stringify(steered)}` : ''}`,
           },
         },
       },
