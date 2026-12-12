@@ -4,6 +4,8 @@ Provides `review@1`: runs 1–5 context-isolated reviewer tasks with zero produc
 
 The `review.request` tool is how the agent whose work is under review asks for one, so it cannot weaken it: its `reviewerCount` can only raise `defaultReviewerCount`, and its `instructions` reach the reviewers as an untrusted `review_requester_notes` context item (`requesterNotes` on the port) while the review prompt stays the kit's own. Operators calling `requestReview` (CLI, HTTP) still set `instructions`, counts and quorum directly.
 
+The tool's result stays a closed summary (status, each verdict, each finding's severity), so a clean caller is never tainted by reviewer text. When the review it waits on settles without approval (`rejected`, `disagreed` or `timed_out`), the tool first saves what the reviewers found on the task that asked: one untrusted `data` artifact per review, key `review-findings/<reviewId>`, JSON with each reviewer's verdict and findings (severity, summary, ref; most severe first), redacted when `redactor@1` is bound, at most 64 KiB (the least severe findings are left out past it). The settled result names it as `findingsArtifactId`, never its text. It is saved in the requesting task's run, so it exists before that task can end; a plan retry that reruns earlier steps then gives their new tasks the findings as untrusted `plan.retry` detail (the planner reads the failed task's newest `data` artifact). An approved review, and a review with no parent task, save none.
+
 By default a reviewer reads the work through the `artifacts.read` tool. `reviewerProcedureInput` becomes every reviewer task's `procedureInput`, so a reviewer run by a CLI executor can work in a checkout with the change applied (for `cli-executor`: `{ "session": { "baseDir": "...", "applyArchiveArtifactIds": ["..."] } }`). It decides what the reviewers see, so only trusted code sets it: a port caller, or a `review.request` call that no model chose (`ToolInvokeEnv.modelFree`, which `procedure-executor` sets) made from clean context. Any other call carrying it is refused with `REVIEWER_INPUT_FORBIDDEN`. It is not part of the binding: the review approves only the bound subject, artifacts and arguments, and a reviewer task that cannot open its session fails like any other.
 
 A review of an action is bound to the tool name, the digests of the archives its arguments name (`archiveArtifactId`, `archiveArtifactIds`, `artifactIds`, read by `actionArchiveArtifactIds` in `@neusym/contract-review`) and a hash of the exact arguments. This gate and `reversibility-gate` look reviews up the same way. A request that passes the call's `args` takes the archives from them when it lists none, and is refused (`INVALID_REVIEW_REQUEST`) when it lists others, because no call with those arguments could match it. Any change to the arguments, such as a new head revision, needs a new review.
@@ -20,7 +22,7 @@ A review of an action is bound to the tool name, the digests of the archives its
 | **Minimum Level** | `draft` |
 | **Provides Ports** | `review@1` |
 | **Requires Ports** | `tasks@1`, `artifacts@1` |
-| **Optional Ports** | `delegation@1`, `notifier@1`, `tools@1`, `diagnostics@1`, `convergence@1`, `goals@1`, `scheduler@1` |
+| **Optional Ports** | `delegation@1`, `notifier@1`, `tools@1`, `diagnostics@1`, `convergence@1`, `goals@1`, `scheduler@1`, `redactor@1` |
 
 ## Extension Points
 
