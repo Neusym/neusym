@@ -1,4 +1,5 @@
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { budgetScopeFor } from '@neusym/contract-budget';
 import { EXECUTOR_PORT, type ExecutorPort } from '@neusym/contract-executor';
 import {
   actionArchiveArtifactIds,
@@ -10,6 +11,7 @@ import {
   EVENT_REVIEW_COMPLETED,
   REVIEW_SIGNAL_KIND,
   REVIEW_VERDICT_OUTPUT_SCHEMA,
+  reviewerGoalIdFor,
   type RequestReviewInput,
   type ResolveReviewDisagreementInput,
   type ReviewArtifactDigest,
@@ -138,7 +140,6 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
       });
 
       const reviewId = ctx.nextId('rev');
-      const reviewGoalId = await ensureReviewGoal(rt, ctx);
 
       // What reviewers need to find the work: platform facts in the trusted subject (id, digest,
       // kind, size, a well-formed content type) and the producer's own words about each artifact
@@ -239,11 +240,20 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
           : ctx.taskId !== undefined
             ? ctx.taskId
             : undefined;
-      let resolvedGoalId = input.goalId;
-      if (resolvedGoalId === undefined && parentTaskId !== undefined) {
-        const parentTask = await tasks.getTask(ctx, parentTaskId);
-        resolvedGoalId = parentTask?.goalId;
-      }
+      const parentTask = parentTaskId !== undefined ? await tasks.getTask(ctx, parentTaskId) : undefined;
+      const resolvedGoalId = input.goalId ?? parentTask?.goalId;
+      // Reviewers run under a review goal of the work's own budget scope (its goal, else its scope,
+      // else the task): it asks no evidence of them, and its id is where their spend is charged, so a
+      // host can cap and read review spend per goal. A review with no parent task uses the shared one.
+      const reviewGoalId = await ensureReviewGoal(
+        rt,
+        ctx,
+        reviewerGoalIdFor(
+          parentTask !== undefined
+            ? budgetScopeFor({ goalId: parentTask.goalId, scopeId: parentTask.scopeId, taskId: parentTask.id })
+            : undefined
+        )
+      );
       const resolvedArbiterId =
         typeof input.arbiterId === 'string' && input.arbiterId.trim().length > 0
           ? input.arbiterId.trim()
@@ -268,6 +278,7 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         ...(input.parentRunId !== undefined ? { parentRunId: input.parentRunId } : {}),
         ...(input.callId !== undefined ? { callId: input.callId } : {}),
         ...(resolvedGoalId !== undefined ? { goalId: resolvedGoalId } : {}),
+        ...(reviewGoalId !== undefined ? { reviewerGoalId: reviewGoalId } : {}),
         ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
         ...(resolvedArbiterId !== undefined ? { arbiterId: resolvedArbiterId } : {}),
         reviewerCount,
