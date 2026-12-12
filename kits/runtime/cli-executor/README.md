@@ -23,7 +23,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 
 ## Events
 
-- **Publishes:** `agent.tool_called`, `model.called`
+- **Publishes:** `agent.tool_called`, `model.called`, `model.limit_reached`
 - **Listens:** —
 
 ## Owned State & Collections
@@ -33,6 +33,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | Collection | Indexes |
 |---|---|
 | `agent_defs` | `by_name` (`name`), `by_kind` (`kind`) |
+| `provider_limits` | — |
 | `run_manifests` | `by_run` (`runId`) |
 
 ## Configuration (`configSchema`)
@@ -50,6 +51,9 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | `relaySocketPath` | `string` | — | No | Optional host Unix relay socket path forwarded to runner.openSession. *(minLength: 1)* |
 | `maxRawStreamBytes` | `integer` | `1048576` | No | Maximum raw stream log bytes saved as a data artifact (0 disables saving raw stream). *(min: 0)* |
 | `maxTokenRequeues` | `integer` | `10` | No | Consecutive transient step refusals (TOKENS_RESERVED, GUARD_COMMIT_CONFLICT) allowed before halting with REQUEUE_LIMIT_EXCEEDED. *(min: 0)* |
+| `maxLimitRequeues` | `integer` | `10` | No | Times a run may wait in the queue for a model provider's limit before it halts with REQUEUE_LIMIT_EXCEEDED; see Provider limits below. *(min: 0)* |
+| `limitWaitMs` | `integer` | `900000` | No | How long runs for an adapter wait after it met a limit that came without a reset time. *(min: 1000)* |
+| `maxLimitWaitMs` | `integer` | `86400000` | No | The longest wait for a limit, whatever reset time the provider gave. *(min: 1000)* |
 | `requireBlackboardLease` | `boolean` | `false` | No | When true, fail closed at boot if blackboard@1 is unbound and refuse tasks lacking procedureInput.lease. |
 | `enforceLeasePaths` | `boolean` | `true` | No | Verify every mutated entry in the exported RunnerSessionArchive is covered by the held lease paths. |
 | `leaseConflictBehavior` | `"requeue"` \| `"fail"` | `"requeue"` | No | Action when blackboard.acquireLease returns RESOURCE_LOCK_CONFLICT. |
@@ -63,6 +67,12 @@ Executor kit providing `executor@1` for running external command-line agents ins
 Sessions have no network, so an agent cannot install what its tests depend on. `sessionMounts` lists host folders, `{ hostPath, target, strategy? }` as the sandbox kit's `verifyMounts`, that every session this executor opens holds read-only at `target`. The runner checks each `hostPath` against its `allowedMountRoots` (a refusal fails the task with `SESSION_SOURCE_INVALID`). Nothing under a mount target enters the exported archive, counts as a change for the lease check, or changes the session's base digest, so the archive applies over the same base with or without the mount. Only kit config mounts folders: a task whose `procedureInput.session` names `mounts` fails with `CLI_SESSION_MOUNTS_NOT_ALLOWED`. The mounts set the run manifest's id.
 
 A container runner bind-mounts the folder read-only, at no cost when the session opens. A runner whose command runs on the host (`runner-process`, `runner-firecracker`) puts a private copy in the work tree, so the agent cannot write through to the host folder; the copy follows the runner's `snapshotStrategy` (a copy-on-write clone per file with `cow` or `auto`) and costs one file creation per file: about 6–7 s for 20,000 files on an APFS laptop. Keep a large dependency folder on a container runner, or out of the session (Node, for one, also finds packages in a parent folder of the work tree).
+
+### Provider limits
+
+Many sessions can share one model provider account, and a usage or rate limit would otherwise fail them all at once and use up their plan steps' attempts. When the `cli-harness@1` driver reports that the provider refused the run for a limit (`errorCode` `CLI_PROVIDER_LIMIT`, with `providerLimit.resetsAtMs` when the provider said when it resets; the ACP driver recognises it from signals the operator configures per adapter), the run is not failed: its unfinished files are dropped (no archive is saved), the usage it reported so far stays charged, and the task goes back to `queued` with `haltCode` `CLI_PROVIDER_LIMIT` and `notBefore` set to the reset time (or `limitWaitMs` from now when there is none, never more than `maxLimitWaitMs`). It keeps its run, so the plan step's attempt does not rise, and the worker pool leases it no earlier, past its usual backoff ceiling.
+
+The limit is recorded per adapter (collection `provider_limits`): until it passes, every other run for that adapter goes back to the queue the same way before it opens a session, takes a path lease or reserves budget, so a limit costs one failed turn, not one per queued task. The first run to meet a limit publishes `model.limit_reached` (`adapter`, `resetsAt`, `waitUntil`, `code`, the task and run), once per limit, for `alerts` to forward by rule. Each such requeue counts toward `maxLimitRequeues`; past it the run halts with `REQUEUE_LIMIT_EXCEEDED`.
 
 ### Path leases (`procedureInput.lease`)
 

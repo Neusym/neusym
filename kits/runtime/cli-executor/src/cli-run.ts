@@ -42,6 +42,7 @@ export interface CliRun {
   streamBlobSha256: string | undefined;
   tokenRequeues: CliExecutorState['tokenRequeues'];
   leaseRequeues: CliExecutorState['leaseRequeues'];
+  limitRequeues: CliExecutorState['limitRequeues'];
   totalInputTokens: number;
   totalOutputTokens: number;
   totalCostUsd: number;
@@ -84,6 +85,7 @@ export const snapshot = (cliRun: CliRun, nextStep = cliRun.step, extraObs?: read
     streamBlobSha256,
     tokenRequeues,
     leaseRequeues,
+    limitRequeues,
   } = cliRun;
   const usage: RunUsageSummary | undefined =
     cliRun.totalModelCalls > 0
@@ -105,6 +107,7 @@ export const snapshot = (cliRun: CliRun, nextStep = cliRun.step, extraObs?: read
     ...(streamBlobSha256 !== undefined ? { streamBlobSha256 } : {}),
     ...(tokenRequeues !== undefined ? { tokenRequeues } : {}),
     ...(leaseRequeues !== undefined ? { leaseRequeues } : {}),
+    ...(limitRequeues !== undefined ? { limitRequeues } : {}),
   };
   return {
     step: nextStep,

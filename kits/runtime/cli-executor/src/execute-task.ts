@@ -10,6 +10,7 @@ import {
   CLI_HARNESS_PORT,
   CODE_CLI_HARNESS_FAILED,
   CODE_CLI_HARNESS_TIMEOUT,
+  CODE_CLI_PROVIDER_LIMIT,
   CODE_CLI_SESSION_SOURCE_MISSING,
   type CliHarnessDriver,
   type CliHarnessRunResult,
@@ -74,6 +75,7 @@ import {
   truncateUtf8Bytes,
 } from './parsing.js';
 import { buildCliPrompt } from './prompt.js';
+import { activeProviderLimit, recordProviderLimit, requeueForProviderLimit } from './provider-limit.js';
 import { pinRunManifest } from './run-manifest.js';
 import { buildRunTools } from './run-tools.js';
 import { createLiveUpdates } from './live-updates.js';
@@ -207,6 +209,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     streamBlobSha256: resumed.streamBlobSha256,
     tokenRequeues: resumed.tokenRequeues,
     leaseRequeues: resumed.leaseRequeues,
+    limitRequeues: resumed.limitRequeues,
     totalInputTokens: run.checkpoint.usage?.inputTokens ?? 0,
     totalOutputTokens: run.checkpoint.usage?.outputTokens ?? 0,
     totalCostUsd: run.checkpoint.usage?.costUsd ?? 0,
@@ -218,6 +221,17 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
   };
 
   await tasks.saveCheckpoint(ctx, run.id, snapshot(cliRun));
+
+  // 3.5. A provider limit another run met for this adapter still holds: wait it out without a
+  //      session, a lease or a reservation (a limit costs one failed turn, not one per task).
+  const knownLimit = await activeProviderLimit(cliRun);
+  if (knownLimit !== undefined) {
+    return requeueForProviderLimit(
+      cliRun,
+      knownLimit.untilMs,
+      `Adapter "${adapter}" met a provider limit (run "${knownLimit.runId}"); runs for it wait until ${new Date(knownLimit.untilMs).toISOString()}.`
+    );
+  }
 
   // 4. Guards (`harness.step`). Unless an external proxy bills the run's model calls (and reserves
   //    each one itself), the guard reserves what the scope has left for this run, as for a harness
@@ -445,53 +459,64 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       );
     }
 
+    // A provider limit is not the run's fault: its unfinished files are dropped (no archive), its
+    // usage was charged as it came, and the task waits in the queue until the limit resets.
+    const providerLimit =
+      cliRun.watchdogAbort === undefined &&
+      runResult.status === 'failed' &&
+      runResult.errorCode === CODE_CLI_PROVIDER_LIMIT
+        ? (runResult.providerLimit ?? { signal: 'unspecified' })
+        : undefined;
+
     // 8. Export session archive and save artifacts (untrusted). A refusal a retry would repeat
     //    (e.g. `SESSION_ARCHIVE_TOO_LARGE`) does not throw: the run's outcome is still recorded, and
     //    a run that would otherwise complete fails with the refusal's code, because the archive is
     //    the only record of what the agent changed.
     let archiveRefusal: SessionRefusal | undefined;
     let leaseViolations: string[] = [];
-    try {
-      const archive = await runner.exportSessionArchive(ctx, {
-        sessionId: session.sessionId,
-        claimEpoch,
-      });
-      if (cliRun.heldLease !== undefined && enforceLeasePaths) {
-        leaseViolations = leaseScopeViolations(
-          cliRun.heldLease,
-          archive,
-          preAppliedEntries,
-          preAppliedMayBeAbsent,
-          preRunSymbolLeaseFiles
-        );
-      }
-      await artifacts.saveArtifact(ctx, {
-        key: `session/${run.id}`,
-        kind: 'evidence',
-        content: JSON.stringify(archive),
-        contentType: ARCHIVE_CONTENT_TYPE,
-        taskId: task.id,
-        runId: run.id,
-        ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
-        metadata: {
-          format: archive.format,
-          baseDigestSha256: archive.baseDigestSha256,
-          resultDigestSha256: archive.resultDigestSha256,
-          adapter: runResult.adapter,
-          adapterVersion: runResult.adapterVersion,
-          instructionsSha256,
-          streamStatus: runResult.streamStatus,
-          ...(leaseViolations.length > 0 ? { leaseViolationPaths: leaseViolations.slice(0, 20) } : {}),
-        },
-      });
-    } catch (err) {
-      if (isFenceStale(err)) {
-        throw Object.assign(new Error('Run claim superseded while exporting session archive.'), {
-          code: HALT_LEASE_LOST,
+    if (providerLimit === undefined) {
+      try {
+        const archive = await runner.exportSessionArchive(ctx, {
+          sessionId: session.sessionId,
+          claimEpoch,
         });
+        if (cliRun.heldLease !== undefined && enforceLeasePaths) {
+          leaseViolations = leaseScopeViolations(
+            cliRun.heldLease,
+            archive,
+            preAppliedEntries,
+            preAppliedMayBeAbsent,
+            preRunSymbolLeaseFiles
+          );
+        }
+        await artifacts.saveArtifact(ctx, {
+          key: `session/${run.id}`,
+          kind: 'evidence',
+          content: JSON.stringify(archive),
+          contentType: ARCHIVE_CONTENT_TYPE,
+          taskId: task.id,
+          runId: run.id,
+          ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
+          metadata: {
+            format: archive.format,
+            baseDigestSha256: archive.baseDigestSha256,
+            resultDigestSha256: archive.resultDigestSha256,
+            adapter: runResult.adapter,
+            adapterVersion: runResult.adapterVersion,
+            instructionsSha256,
+            streamStatus: runResult.streamStatus,
+            ...(leaseViolations.length > 0 ? { leaseViolationPaths: leaseViolations.slice(0, 20) } : {}),
+          },
+        });
+      } catch (err) {
+        if (isFenceStale(err)) {
+          throw Object.assign(new Error('Run claim superseded while exporting session archive.'), {
+            code: HALT_LEASE_LOST,
+          });
+        }
+        archiveRefusal = deterministicSessionRefusal(err);
+        if (!archiveRefusal) throw err;
       }
-      archiveRefusal = deterministicSessionRefusal(err);
-      if (!archiveRefusal) throw err;
     }
     const archiveNote =
       archiveRefusal !== undefined ? ` The session archive was not saved (${archiveRefusal.code}).` : '';
@@ -514,6 +539,15 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
         },
       });
       cliRun.streamBlobSha256 = streamArtifact.artifact.sha256;
+    }
+
+    if (providerLimit !== undefined) {
+      const untilMs = await recordProviderLimit(cliRun, providerLimit);
+      return requeueForProviderLimit(
+        cliRun,
+        untilMs,
+        `CLI harness adapter "${runResult.adapter}" was refused for a provider limit (${providerLimit.signal}); the run waits until ${new Date(untilMs).toISOString()}.`
+      );
     }
 
     // 8.5. The run had exclusive use of its leased paths only if it still holds the lease now: it

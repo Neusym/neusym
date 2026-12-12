@@ -71,6 +71,12 @@ export const cliExecutorKit: KitDefinition = {
     const leaseTtlMs = (config.leaseTtlMs as number | undefined) ?? 300_000;
     const runTools = [...new Set((config.runTools as readonly string[] | undefined) ?? [])];
     const liveUpdateIntervalMs = (config.liveUpdateIntervalMs as number | undefined) ?? 0;
+    const maxLimitRequeues = (config.maxLimitRequeues as number | undefined) ?? 10;
+    const limitWaitMs = (config.limitWaitMs as number | undefined) ?? 900_000;
+    const maxLimitWaitMs = (config.maxLimitWaitMs as number | undefined) ?? 86_400_000;
+    if (limitWaitMs > maxLimitWaitMs) {
+      throw new Error(`cli-executor limitWaitMs (${limitWaitMs}) must not exceed maxLimitWaitMs (${maxLimitWaitMs}).`);
+    }
     // Always read-only, whatever a runner allows: what the agent writes under a mount is never part
     // of its work (the archive, lease checks and base digest leave mount targets out).
     const sessionMounts: readonly RunnerMountSpec[] = (
@@ -113,6 +119,9 @@ export const cliExecutorKit: KitDefinition = {
       runTools,
       liveUpdateIntervalMs,
       sessionMounts,
+      maxLimitRequeues,
+      limitWaitMs,
+      maxLimitWaitMs,
     };
     const executorPort = createExecutorPort(rt);
 

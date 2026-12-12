@@ -19,6 +19,8 @@ export interface CliExecutorState {
   readonly streamBlobSha256?: string;
   readonly tokenRequeues?: { readonly step: number; readonly count: number };
   readonly leaseRequeues?: { readonly step: number; readonly count: number };
+  /** How many times the run was put back in the queue for a provider limit (`maxLimitRequeues`). */
+  readonly limitRequeues?: number;
 }
 
 export interface SessionSourceSpec {
@@ -70,4 +72,10 @@ export interface CliExecutorRuntime {
   readonly liveUpdateIntervalMs: number;
   /** Read-only host folders mounted into every session (`sessionMounts` config); empty: none. */
   readonly sessionMounts: readonly RunnerMountSpec[];
+  /** Provider-limit requeues a run may take before it halts (`maxLimitRequeues`). */
+  readonly maxLimitRequeues: number;
+  /** How long runs wait for a provider limit that came without a reset time (`limitWaitMs`). */
+  readonly limitWaitMs: number;
+  /** The longest wait for a provider limit, whatever reset time it gave (`maxLimitWaitMs`). */
+  readonly maxLimitWaitMs: number;
 }
