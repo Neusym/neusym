@@ -33,7 +33,10 @@ export type StoreErrorCode =
   | 'PORT_TENANT_BINDING_UNDECLARED'
   | 'CONTEXT_CAPTURE_INVALID'
   | 'EVENT_CONTEXT_REQUIRED'
-  | 'EVENT_DEPTH_EXCEEDED';
+  | 'EVENT_DEPTH_EXCEEDED'
+  | 'EVENT_CHAIN_BUDGET_SPENT'
+  | 'EVENT_CHAIN_ANCHOR_NOT_FOUND'
+  | 'EVENT_CHAIN_ANCHOR_INVALID';
 
 export class StoreError extends Error {
   readonly code: StoreErrorCode;

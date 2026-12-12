@@ -24,7 +24,8 @@ import {
 /** Kernel-managed slots that kits reach via handles.storeFor/events, never via requires/optional. */
 const KERNEL_SLOT_PORTS: ReadonlySet<string> = new Set(['store@1', 'bus@1']);
 /** Collection prefixes reserved for internal driver/kernel state. */
-const RESERVED_COLLECTION_PREFIXES = ['__queue_', '__kit_'] as const;
+// `__event_`: the kernel's event chain anchors (`event-chains.ts`); a kit writing them could forge its depth.
+const RESERVED_COLLECTION_PREFIXES = ['__queue_', '__kit_', '__event_'] as const;
 
 export class CompositionError extends Error {
   readonly diagnostics: readonly CompositionDiagnostic[];

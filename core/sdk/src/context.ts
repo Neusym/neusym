@@ -202,6 +202,44 @@ export interface RuntimeHandles {
    * was started with so the event chain and its depth limit continue across the queue.
    */
   readonly issueContext?: (input: IssueContextInput) => RuntimeContext;
+  /**
+   * Event chain anchors, for work that advances in bounded steps over many events (a plan's steps).
+   * Every commit sits one hop deeper than the event it handles, and the kernel refuses a commit past
+   * its depth limit (`EVENT_DEPTH_EXCEEDED`), so a chain of a hundred steps would stop at the limit.
+   * An anchor records a context's place in its chain, once; each `resume` continues from one hop
+   * below it, whatever the depth of the event being handled, and uses one unit of the anchor's
+   * budget, which the kernel counts in the store (across processes). The work stays bounded: by the
+   * budget, and by the depth limit for chains a resume starts in turn.
+   *
+   * Absent in a kit run in a worker isolate: such a kit's events keep the ordinary depth.
+   */
+  readonly eventChains?: EventChainsHandle;
+}
+
+/** The most resumes one event chain anchor allows. */
+export const MAX_EVENT_CHAIN_ANCHOR_BUDGET = 1000;
+/** `eventChains.resume` of an anchor whose budget is used up. */
+export const CODE_EVENT_CHAIN_BUDGET_SPENT = 'EVENT_CHAIN_BUDGET_SPENT' as const;
+/** `eventChains.resume` of an id that is not one of this kit's anchors in this tenant. */
+export const CODE_EVENT_CHAIN_ANCHOR_NOT_FOUND = 'EVENT_CHAIN_ANCHOR_NOT_FOUND' as const;
+/** `eventChains.anchor` with a budget that is not an integer from 1 to `MAX_EVENT_CHAIN_ANCHOR_BUDGET`. */
+export const CODE_EVENT_CHAIN_ANCHOR_INVALID = 'EVENT_CHAIN_ANCHOR_INVALID' as const;
+
+/** `handles.eventChains`. */
+export interface EventChainsHandle {
+  /**
+   * Records the place of `ctx` in its event chain (the depth its events get) and returns the
+   * anchor's id. Up to `budget` later resumes may continue from it.
+   */
+  anchor(ctx: RuntimeContext, input: { readonly budget: number }): Promise<string>;
+  /**
+   * Runs `fn` with a copy of `ctx` (same tenant, actor, run, task, trace and cause) whose events sit
+   * one hop below the anchor, and uses one unit of its budget. Only inside `fn`: a context kept from
+   * it and used afterwards is as deep as the work using it. Refused with `EVENT_CHAIN_BUDGET_SPENT`
+   * once the budget is used up, and `EVENT_CHAIN_ANCHOR_NOT_FOUND` for an id this kit did not anchor
+   * in this tenant.
+   */
+  resume<T>(ctx: RuntimeContext, anchorId: string, fn: (ctx: RuntimeContext) => Promise<T>): Promise<T>;
 }
 
 /** What `handles.issueContext` issues a context for. */
