@@ -19,7 +19,7 @@ import { MAX_RETRY_ARTIFACT_BYTES, MAX_RETRY_DETAIL_CHARS, MAX_RETRY_REASON_CHAR
 import { codedError } from '../helpers.js';
 import { mutatePlan } from '../store.js';
 import type { PlannerRuntime } from '../types.js';
-import { activeIdsOf, effectiveDependencies } from './dag.js';
+import { activeIdsOf, effectiveDependencies, isEmptyFanOut } from './dag.js';
 import { boundRetryPayload, isReadableTextContentType } from './validation.js';
 
 /**
@@ -131,9 +131,6 @@ export const forEachShardsOf = (plan: PlanRecord, fromId: string): readonly Plan
   return shards.length > 0 ? shards : undefined;
 };
 
-/** A `forEach` step whose array was empty: completed with no task and no shards. */
-const isEmptyFanOut = (step: PlanStep): boolean =>
-  step.status === 'completed' && step.taskId === undefined && step.expandedFromStepId === undefined;
 
 /**
  * The step's procedureInput with every `StepOutputRef` replaced by the referenced step's output.
