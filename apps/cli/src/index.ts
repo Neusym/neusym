@@ -341,6 +341,7 @@ export const USAGE = [
   '  neusym kill-switch status|on|off <dir> [--as actorId] [--reason text] [--json]',
   '  neusym retention prune <dir> (--days <n> | --before <iso>) [--target tasks|feedback|evals|events]... [--json]',
   '  neusym reviews list|request|resolve <dir> ... [--json]',
+  '  neusym choices list|show|answer <dir> ... [--json]',
   '  neusym constraints list|register|activate <dir> ... [--json]',
   '  neusym convergence show|reset <dir> <scopeId> [--as actorId] [--json]',
   '  neusym reversibility list|upsert <dir> ... [--json]',

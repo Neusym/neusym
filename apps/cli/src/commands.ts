@@ -16,6 +16,7 @@ import {
   grantsCommand,
   budgetCommand,
   reviewsCommand,
+  choicesCommand,
   reversibilityCommand,
 } from './commands/governance.js';
 import {
@@ -182,6 +183,9 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
     switches: ['json'],
   },
   'reviews:resolve': { values: ['decision', 'note', 'as'], switches: ['json'] },
+  'choices:list': { values: ['status', 'task', 'goal'], switches: ['json'] },
+  'choices:show': { values: [], switches: ['json'] },
+  'choices:answer': { values: ['option', 'note', 'as'], switches: ['json'] },
   'constraints:list': { values: ['name'], switches: ['json'] },
   'constraints:register': { values: ['name', 'domain', 'file', 'as'], switches: ['activate', 'json'] },
   'constraints:activate': { values: ['release', 'as'], switches: ['json'] },
@@ -242,6 +246,7 @@ export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
   'kill-switch',
   'retention',
   'reviews',
+  'choices',
   'constraints',
   'convergence',
   'reversibility',
@@ -279,6 +284,7 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'kill-switch',
   'retention',
   'reviews',
+  'choices',
   'constraints',
   'convergence',
   'reversibility',
@@ -362,6 +368,8 @@ export async function executeCommand(
       return retentionCommand(session, sub, args);
     case 'reviews':
       return reviewsCommand(session, sub, args);
+    case 'choices':
+      return choicesCommand(session, sub, args);
     case 'constraints':
       return constraintsCommand(session, sub, args);
     case 'convergence':
