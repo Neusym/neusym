@@ -497,7 +497,9 @@ export function applyArchiveToTree(
  * (`mergeStructured3Way`). Despite the historical name it builds no syntax tree: plain code splits
  * each file into top-level entities (JSON keys; JavaScript/TypeScript imports, export lists and
  * declarations; Python, Go, Rust, YAML and SQL top-level units) and merges entity by entity, writing
- * untouched text back as it was. Both merges are in `@neusym/lib-workspace-merge`.
+ * untouched text back as it was. Both merges are in `@neusym/lib-workspace-merge`. Both merge
+ * strategies take the same change in several archives (a file added with the same bytes and mode,
+ * a path deleted, a link) as one change; `fail` refuses any path two parallel archives share.
  */
 export type ArchiveConflictStrategy = 'fail' | 'text-merge-3way' | 'ast-merge-3way';
 
