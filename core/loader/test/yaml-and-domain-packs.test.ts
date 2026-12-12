@@ -748,4 +748,73 @@ domain:
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('reads credential ref seeds from files and inline, pins the files, and refuses a ref that could carry a secret or share a target', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-credential-ref-seeds-'));
+    try {
+      const wsDir = join(tmp, 'ws');
+      mkdirSync(join(wsDir, 'seeds'), { recursive: true });
+      writeFileSync(
+        join(wsDir, 'seeds', 'refs.yaml'),
+        `credentialRefs:
+  - id: " ticketing-token "
+    target: ticketing
+    vaultKey: TICKETING_TOKEN
+    ttlSeconds: 900
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(wsDir, 'workspace.yaml'),
+        `level: review
+profile: test
+kits:
+  - "@neusym/kit-secrets"
+domain:
+  seeds:
+    credentialRefFiles:
+      - ./seeds/refs.yaml
+    credentialRefs:
+      - id: db
+        target: reports-db
+        vaultKey: database/creds/reports
+        dynamic: true
+`,
+        'utf8'
+      );
+
+      const ws = loadWorkspaceConfig(wsDir);
+      const resolved = resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: ws, kits: [] });
+      assert.deepEqual(resolved.seeds.credentialRefs, [
+        { id: 'ticketing-token', target: 'ticketing', vaultKey: 'TICKETING_TOKEN', ttlSeconds: 900 },
+        { id: 'db', target: 'reports-db', vaultKey: 'database/creds/reports', dynamic: true },
+      ]);
+      const lockFiles = collectWorkspaceDomainLockFiles(wsDir, ws, [], resolved.files);
+      assert.ok(
+        lockFiles.some((f) => f.endsWith(join('seeds', 'refs.yaml'))),
+        'credentialRefFiles must be pinned by the workspace lock'
+      );
+
+      const good = { id: 'r', target: 't', vaultKey: 'K' };
+      const refuses = (credentialRefs: readonly Record<string, unknown>[], pattern: RegExp): void => {
+        assert.throws(
+          () =>
+            resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: { ...ws, domain: { seeds: { credentialRefs } } }, kits: [] }),
+          pattern
+        );
+      };
+      // A seed names where a secret is kept, never the secret.
+      refuses([{ ...good, value: 'hunter2' }], /unknown keys "value".*never a secret value/);
+      refuses([{ ...good, id: ' ' }], /non-empty string "id"/);
+      refuses([{ id: 'r', target: 't' }], /requires non-empty string "vaultKey"/);
+      refuses([{ ...good, target: '' }], /requires non-empty string "target"/);
+      refuses([{ ...good, ttlSeconds: 0 }], /ttlSeconds must be a positive integer/);
+      refuses([{ ...good, dynamic: 'yes' }], /dynamic must be a boolean/);
+      refuses([good, { ...good, target: 'other' }], /Duplicate seeded credentialRef id "r"/);
+      // One target leases one vault key.
+      refuses([good, { ...good, id: 'r2', vaultKey: 'K2' }], /credentialRefs "r" and "r2" .*both name target "t"/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

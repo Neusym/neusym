@@ -16,6 +16,7 @@ export {
   type DomainActorScopeSeed,
   type DomainAgentDefSeed,
   type DomainBudgetScopeSeed,
+  type DomainCredentialRefSeed,
   type DomainDefectDefinitionSeed,
   type DomainGrantSeed,
   type DomainPolicyRuleSeed,

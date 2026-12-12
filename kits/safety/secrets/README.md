@@ -50,3 +50,17 @@ level: review
 kits:
   - "@neusym/kit-secrets@0.1.0"
 ```
+
+Credential refs (which vault key a target leases) are registered by the host, never by a kit. A pack or workspace declares them as seeds, applied at boot for each tenant:
+
+```yaml
+domain:
+  seeds:
+    credentialRefs:
+      - id: ticketing-token
+        target: ticketing
+        vaultKey: TICKETING_TOKEN
+        ttlSeconds: 900
+```
+
+A seed names the vault key, never the value, and is checked against `allowedVaultKeys` like any other ref.

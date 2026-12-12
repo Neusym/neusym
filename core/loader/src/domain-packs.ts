@@ -14,6 +14,7 @@ import {
   validateActorScopeSeed,
   validateAgentDefSeed,
   validateBudgetScopeSeed,
+  validateCredentialRefSeed,
   validateDefectSeed,
   validateGrantSeed,
   validatePolicySeed,
@@ -27,6 +28,7 @@ import {
   type DomainActorScopeSeed,
   type DomainAgentDefSeed,
   type DomainBudgetScopeSeed,
+  type DomainCredentialRefSeed,
   type DomainDefectDefinitionSeed,
   type DomainGrantSeed,
   type DomainPolicyRuleSeed,
@@ -44,6 +46,7 @@ export type {
   DomainActorScopeSeed,
   DomainAgentDefSeed,
   DomainBudgetScopeSeed,
+  DomainCredentialRefSeed,
   DomainDefectDefinitionSeed,
   DomainGrantSeed,
   DomainPolicyRuleSeed,
@@ -204,6 +207,7 @@ export function resolveDomainConfig(
   const standingSeals: DomainStandingSealSeed[] = [];
   const grants: DomainGrantSeed[] = [];
   const actorScopes: DomainActorScopeSeed[] = [];
+  const credentialRefs: DomainCredentialRefSeed[] = [];
   const trialSuites: DomainTrialSuiteSeed[] = [];
 
   const absorbOntology = (raw: unknown, label: string): void => {
@@ -469,6 +473,18 @@ export function resolveDomainConfig(
       actorScopes.push(validateActorScopeSeed(item, `${sourceLabel}.domain.seeds.actorScopes`));
     }
 
+    for (const rel of seeds.credentialRefFiles ?? []) {
+      const full = resolveSafeDomainAssetPath(baseDir, rel, `${sourceLabel}.domain.seeds.credentialRefFiles`);
+      files.push(full);
+      for (const item of asObjectList(readConfigFile(full), ['credentialRefs', 'refs'], `${sourceLabel}:${rel}`)) {
+        credentialRefs.push(validateCredentialRefSeed(item, `${sourceLabel}:${rel}`));
+      }
+    }
+    for (const item of seeds.credentialRefs ?? []) {
+      if (!isPlainObject(item)) throw new Error(`${sourceLabel}.domain.seeds.credentialRefs: expected objects.`);
+      credentialRefs.push(validateCredentialRefSeed(item, `${sourceLabel}.domain.seeds.credentialRefs`));
+    }
+
     for (const rel of seeds.trialSuiteFiles ?? []) {
       const full = resolveSafeDomainAssetPath(baseDir, rel, `${sourceLabel}.domain.seeds.trialSuiteFiles`);
       files.push(full);
@@ -509,6 +525,7 @@ export function resolveDomainConfig(
       standingSeals,
       grants,
       actorScopes,
+      credentialRefs,
       trialSuites,
     },
     files,
@@ -598,6 +615,9 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
   const seenGrantIds = new Set<string>();
   const actorScopes: DomainActorScopeSeed[] = [];
   const seenActorScopeIds = new Set<string>();
+  const credentialRefs: DomainCredentialRefSeed[] = [];
+  const seenCredentialRefIds = new Set<string>();
+  const seenCredentialRefTargets = new Map<string, string>();
   const trialSuites: DomainTrialSuiteSeed[] = [];
   const seenTrialSuiteNames = new Set<string>();
 
@@ -719,6 +739,21 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
       actorScopes.push(scope);
     }
 
+    // A target leases one vault key: two refs for one target would leave which one a lease uses to
+    // the store's index order.
+    for (const ref of bundle.seeds.credentialRefs) {
+      if (seenCredentialRefIds.has(ref.id)) {
+        throw new Error(`Duplicate seeded credentialRef id "${ref.id}" declared in ${label}.`);
+      }
+      const other = seenCredentialRefTargets.get(ref.target);
+      if (other !== undefined) {
+        throw new Error(`Seeded credentialRefs "${other}" and "${ref.id}" (in ${label}) both name target "${ref.target}".`);
+      }
+      seenCredentialRefIds.add(ref.id);
+      seenCredentialRefTargets.set(ref.target, ref.id);
+      credentialRefs.push(ref);
+    }
+
     // One source owns a suite: two packs adding cases to one suite would make its case order,
     // and so its case ids, depend on pack order.
     for (const ts of bundle.seeds.trialSuites) {
@@ -756,6 +791,7 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
       standingSeals,
       grants,
       actorScopes,
+      credentialRefs,
       trialSuites,
     },
     files: [...new Set(allFiles)],
