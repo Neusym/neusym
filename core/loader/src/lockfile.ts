@@ -141,8 +141,10 @@ export function computeLocalDomainFileDigests(
  * Collects every local declarative domain file: external domain assets, local pack manifests that
  * declare `domain`, and the workspace config file itself, always. The config says which kits load,
  * at what level, with which grants, driver overrides and isolation; a lock that pins the packages
- * but not the file that chooses among them would let that file change unnoticed. Files of an
- * npm-installed pack are left out: its package digest covers its folder.
+ * but not the file that chooses among them would let that file change unnoticed. A profile given by
+ * path is pinned for the same reason: it binds the drivers and their config (a runner's mount roots,
+ * its test-only switch). Files of an npm-installed pack are left out: its package digest covers its
+ * folder.
  */
 export function collectWorkspaceDomainLockFiles(
   workspaceDir: string,
@@ -159,6 +161,10 @@ export function collectWorkspaceDomainLockFiles(
   const configFile = locateWorkspaceConfigFile(workspaceDir);
   if (workspace.domain || existsSync(configFile)) {
     out.add(configFile);
+  }
+  const profile = workspace.profile;
+  if (profile.startsWith('./') || profile.startsWith('../') || profile.startsWith('/')) {
+    out.add(resolve(workspaceDir, profile));
   }
   for (const pack of packs) {
     if (pack.isPath && pack.manifest.domain) {
