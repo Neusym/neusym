@@ -76,6 +76,14 @@ export interface OpenWorkspaceSessionOptions<TConnectorItem = unknown> {
   readonly extraPorts?: readonly string[];
   /** Per-port injections for the drivers; `vault` always gets `env` too. */
   readonly runtimeOverrides?: RuntimeOverrides;
+  /**
+   * Where notice lines go: the `notifier` binding's `writeLine` (a `writeLine` in
+   * `runtimeOverrides.notifier` wins). The CLI notifier (`@neusym/driver-notifier-cli`) keeps its
+   * inbox in this process and writes a line per notice only through it, so without one a notice (an
+   * alert, an approval asked for, a review waiting for arbitration) reaches no one. `neusym-server`
+   * passes its log and the `neusym` command line its stderr.
+   */
+  readonly onNoticeLine?: (line: string) => void;
   /** How the drivers' `vault:` secrets are kept alive after boot. */
   readonly secretRefresh?: SecretRefreshSettings;
   /**
@@ -188,7 +196,13 @@ export async function openWorkspaceSession<TConnectorItem = unknown>(
     clock: options.clock,
     ids: options.ids,
     bootstrapSecrets: env,
-    runtimeOverrides: { ...options.runtimeOverrides, vault: { env, ...options.runtimeOverrides?.vault } },
+    runtimeOverrides: {
+      ...options.runtimeOverrides,
+      vault: { env, ...options.runtimeOverrides?.vault },
+      ...(options.onNoticeLine !== undefined
+        ? { notifier: { writeLine: options.onNoticeLine, ...options.runtimeOverrides?.notifier } }
+        : {}),
+    },
     ...(options.secretRefresh ? { secretRefresh: options.secretRefresh } : {}),
   });
 

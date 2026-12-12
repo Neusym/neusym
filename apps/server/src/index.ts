@@ -388,6 +388,9 @@ async function main(): Promise<void> {
         fallbackRoot,
         ...(seedTenants !== undefined ? { seedTenants } : {}),
         onDeliveryIssue: (issue) => log.error(describeDeliveryIssue(issue), issue.error, { tenantId: issue.tenantId }),
+        // The CLI notifier's notices (alerts, approvals asked for, reviews waiting for arbitration)
+        // have no other way out of this process.
+        onNoticeLine: (line) => log.info(`notice ${line}`),
       });
       if (webhooks !== undefined) {
         try {
