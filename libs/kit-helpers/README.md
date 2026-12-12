@@ -10,6 +10,7 @@ Helpers that kits share instead of each carrying its own copy: the compare-and-s
 | `isFenceStale(err)` | True for a store `FENCE_STALE`: the writer's claim was superseded, so it stops instead of retrying. Read by code, like `isCasConflict`. |
 | `storeErrorCodeOf(err)` | The `code` an error carries when it is a string, else `undefined`. |
 | `CODE_CAS_CONFLICT`, `CODE_FENCE_STALE`, `CODE_RESTORE_MODE_BLOCKED` | The store's codes for these errors. A kit may not depend on `@neusym/contract-store`, so it compares with these instead of writing the strings. |
+| `activeProviderLimit(store, ctx, adapter)` · `recordProviderLimit(store, ctx, input)` · `PROVIDER_LIMITS_COLLECTION` | The model provider limits an `executor@1` provider's runs met, per tenant, one document per route (a CLI adapter, `model:<driver id>`), in a `provider_limits` collection the kit declares. `recordProviderLimit` stores until when runs for the route wait (the reset time, else `waitMs`; at least `MIN_PROVIDER_LIMIT_WAIT_MS`, at most `maxWaitMs`) and, when no limit was known, publishes `model.limit_reached` in the same commit, so a limit is announced once. `activeProviderLimit` returns the limit while it holds. `cli-executor` and `harness` both use it. |
 
 ```ts
 import { withCasRetry } from '@neusym/lib-kit-helpers';
