@@ -24,6 +24,13 @@ export const AGENT_DEF_NAME = /^[A-Za-z0-9._-]{1,64}$/;
 /** The name of an agent definition registered without one. */
 export const DEFAULT_AGENT_DEF_NAME = 'default';
 
+/**
+ * The efforts an agent definition may name: `executor@1`'s `AGENT_DEF_EFFORTS`, repeated because a lib
+ * imports contracts for their types only. A level the contract adds later is refused here until it is
+ * added too, so no definition is stored with an effort a run could not ask for.
+ */
+const AGENT_DEF_EFFORT_LEVELS: readonly NonNullable<RegisterAgentDefInput['effort']>[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+
 const ACTIVE_DEFAULT_DOC_ID = '__active__';
 const MAX_CAS_ATTEMPTS = 5;
 
@@ -120,6 +127,9 @@ export const registerAgentDef = async (
   ) {
     throw new Error(`Agent definition temperature must be a finite number in [0, 2], got ${input.temperature}.`);
   }
+  if (input.effort !== undefined && !(AGENT_DEF_EFFORT_LEVELS as readonly unknown[]).includes(input.effort)) {
+    throw new Error(`Agent definition effort must be one of ${AGENT_DEF_EFFORT_LEVELS.join(', ')}, got ${String(input.effort)}.`);
+  }
   let toolAllowlist: string[] | undefined;
   if (input.toolAllowlist !== undefined) {
     if (!Array.isArray(input.toolAllowlist)) {
@@ -142,6 +152,7 @@ export const registerAgentDef = async (
     ...(toolAllowlist !== undefined ? { toolAllowlist } : {}),
     ...(input.maxSteps !== undefined ? { maxSteps: input.maxSteps } : {}),
     ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
+    ...(input.effort !== undefined ? { effort: input.effort } : {}),
   });
   const headId = headDocIdFor(name);
   return withCasRetry({ attempts: MAX_CAS_ATTEMPTS, seed: casSeed(ctx, headId) }, async () => {
@@ -158,6 +169,7 @@ export const registerAgentDef = async (
       ...(toolAllowlist !== undefined ? { toolAllowlist } : {}),
       ...(input.maxSteps !== undefined ? { maxSteps: input.maxSteps } : {}),
       ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
+      ...(input.effort !== undefined ? { effort: input.effort } : {}),
       specHash,
       createdAt: ctx.nowIso(),
       ...(ctx.actorId !== undefined ? { createdBy: ctx.actorId } : {}),

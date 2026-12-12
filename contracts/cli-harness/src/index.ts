@@ -28,6 +28,14 @@ export const CLI_HARNESS_CAPABILITY_RUN_TOOLS = 'run-tools' as const;
 /** The agent could not be set to the run's `model` (it offers no way to choose one, or refused the id). */
 export const CODE_CLI_MODEL_NOT_SELECTABLE = 'CLI_MODEL_NOT_SELECTABLE' as const;
 /**
+ * The agent could not be set to the run's `effort`: it offers no way to choose one, refused the level
+ * (a model may not take every level), or kept another.
+ */
+export const CODE_CLI_EFFORT_NOT_SELECTABLE = 'CLI_EFFORT_NOT_SELECTABLE' as const;
+/** The efforts a run may ask for, lowest first: an agent definition's (the model contract's levels). */
+export const CLI_HARNESS_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type CliHarnessEffort = (typeof CLI_HARNESS_EFFORTS)[number];
+/**
  * The model provider refused the run for a usage or rate limit (`CliHarnessRunResult.providerLimit`
  * says when it resets, when the provider said). Not a fault of the run: waiting is the remedy.
  */
@@ -105,6 +113,12 @@ export interface CliHarnessRunRequest {
   /** `sha256Hex(instructions)`; the driver refuses a mismatch. */
   readonly instructionsSha256: string;
   readonly model?: string;
+  /**
+   * How hard the agent thinks for this run (its agent definition's effort). A driver that cannot set
+   * it fails the run with `CLI_EFFORT_NOT_SELECTABLE` before any prompt: a run never runs at another
+   * effort than the one asked for.
+   */
+  readonly effort?: CliHarnessEffort;
   readonly env?: Readonly<Record<string, string>>;
   readonly timeoutMs: number;
   readonly maxOutputBytes?: number;
