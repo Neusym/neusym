@@ -14,6 +14,7 @@ import {
   isReviewerGoalId,
   REVIEW_PORT,
   REVIEW_REQUEST_TOOL,
+  REVIEW_VERDICT_OUTPUT_SCHEMA,
   reviewerGoalIdFor,
   type ReviewPort,
   type ReviewVerdictOutput,
@@ -29,7 +30,7 @@ import completionGateKit from '@neusym/kit-completion-gate';
 import goalsKit from '@neusym/kit-goals';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import { sha256Hex, stableJson, type DriverDefinition } from '@neusym/sdk';
+import { sha256Hex, stableJson, validateJsonValue, type DriverDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import independentReviewKit from '../src/index.js';
 
@@ -175,6 +176,25 @@ describe('@neusym/kit-independent-review characterization: port', () => {
     } finally {
       await h.stop();
     }
+  });
+});
+
+describe('@neusym/kit-independent-review characterization: verdict bounds', () => {
+  it('takes long findings: a verdict only fails on runaway output, never on a careful finding', () => {
+    const finding = (chars: number) => ({ severity: 'high', summary: 'x'.repeat(chars), ref: 'r'.repeat(2_000) });
+    // A summary a little over the old 500 (523 and 553 failed live reviews) and up to 5,000 passes.
+    for (const chars of [523, 553, 5_000]) {
+      assert.deepEqual(validateJsonValue(REVIEW_VERDICT_OUTPUT_SCHEMA, { verdict: 'reject', findings: [finding(chars)] }), [], String(chars));
+    }
+    assert.deepEqual(
+      validateJsonValue(REVIEW_VERDICT_OUTPUT_SCHEMA, { verdict: 'reject', findings: Array.from({ length: 320 }, () => finding(10)) }),
+      []
+    );
+    // Runaway output is still refused.
+    assert.ok(validateJsonValue(REVIEW_VERDICT_OUTPUT_SCHEMA, { verdict: 'reject', findings: [finding(5_001)] }).length > 0);
+    assert.ok(
+      validateJsonValue(REVIEW_VERDICT_OUTPUT_SCHEMA, { verdict: 'reject', findings: Array.from({ length: 321 }, () => finding(10)) }).length > 0
+    );
   });
 });
 

@@ -86,6 +86,11 @@ export interface ReviewVerdictOutput {
   readonly findings: readonly ReviewFinding[];
 }
 
+/**
+ * A reviewer task's output. Its bounds only stop runaway output: a verdict a few characters over a
+ * limit fails the reviewer task, the review escalates, and the work under review reruns, so they are
+ * kept far above what a careful finding needs.
+ */
 export const REVIEW_VERDICT_OUTPUT_SCHEMA: JsonSchema = {
   type: 'object',
   required: ['verdict', 'findings'],
@@ -94,15 +99,15 @@ export const REVIEW_VERDICT_OUTPUT_SCHEMA: JsonSchema = {
     verdict: { type: 'string', enum: ['approve', 'reject', 'escalate'] },
     findings: {
       type: 'array',
-      maxItems: 32,
+      maxItems: 320,
       items: {
         type: 'object',
         required: ['severity', 'summary'],
         additionalProperties: false,
         properties: {
           severity: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
-          summary: { type: 'string', minLength: 1, maxLength: 500 },
-          ref: { type: 'string', maxLength: 200 },
+          summary: { type: 'string', minLength: 1, maxLength: 5_000 },
+          ref: { type: 'string', maxLength: 2_000 },
         },
       },
     },
