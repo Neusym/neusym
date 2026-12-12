@@ -67,7 +67,7 @@ import budgetKit from '@neusym/kit-budget';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
 import injectionGuardKit from '@neusym/kit-injection-guard';
-import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { CODE_TOOL_WAIT_UNSUPPORTED, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import cliExecutorKit, {
@@ -79,6 +79,7 @@ import cliExecutorKit, {
   CODE_CLI_SESSION_MOUNTS_NOT_ALLOWED,
   CODE_INVALID_ARCHIVE_ARTIFACT,
   CODE_RUN_TOOL_NOT_OFFERED,
+  CODE_RUN_TOOL_WAIT_UNSUPPORTED,
 } from '../src/index.js';
 
 function createTempWorkspace() {
@@ -1917,6 +1918,8 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
                 schemaOrSignature: {},
               });
               await call('test.deploy', {});
+              await call('test.park', {});
+              await call('test.ask', {});
             }
             probes.set(request.taskId!, probe);
             return { result: { status: 'ok', output: 'done', exitCode: 0 } };
@@ -1927,7 +1930,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       kitConfigs: {
         'cli-executor': {
           defaultSession: { workspace: 'repo' },
-          runTools: ['blackboard.note_put', 'blackboard.note_list', 'blackboard.contract_publish', 'test.deploy', 'no.such_tool'],
+          runTools: ['blackboard.note_put', 'blackboard.note_list', 'blackboard.contract_publish', 'test.deploy', 'test.park', 'test.ask', 'no.such_tool'],
         },
         // A CLI run is tainted from its start: only the draft tools the operator lists may write.
         'injection-guard': { taintedDraftAllowlist: ['blackboard.note_put'] },
@@ -1949,12 +1952,40 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
         },
       });
 
+      // A tool that parks its caller: one answers `wait` (refused after it ran), one honours noWait
+      // (refused before it starts anything).
+      tools.registerTool({
+        name: 'test.park',
+        description: 'Waits for a signal.',
+        effect: 'read',
+        inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+        async execute() {
+          return { untrusted: false, data: { parked: true }, wait: { kind: 'test', ref: 'r1' } };
+        },
+      });
+      const asked: boolean[] = [];
+      tools.registerTool({
+        name: 'test.ask',
+        description: 'Asks a person, then waits.',
+        effect: 'read',
+        inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+        async execute(_args, env) {
+          if (env.noWait === true) throw Object.assign(new Error('cannot wait'), { code: CODE_TOOL_WAIT_UNSUPPORTED });
+          asked.push(true);
+          return { untrusted: false, data: {}, wait: { kind: 'test', ref: 'r2' } };
+        },
+      });
+
       const task = await tasks.createTask(ctx, { prompt: 'Work with the board' });
       const done = await tasks.runTask(ctx, task.id);
       assert.equal(done.status, 'completed', done.haltReason ?? '');
       const probe = probes.get(task.id)!;
       // Only registered read/draft tools are offered: not the execute tool, not an unknown name.
-      assert.deepEqual(probe.offered, ['blackboard.note_put', 'blackboard.note_list', 'blackboard.contract_publish']);
+      assert.deepEqual(probe.offered, ['blackboard.note_put', 'blackboard.note_list', 'blackboard.contract_publish', 'test.park', 'test.ask']);
+      for (const name of ['test.park', 'test.ask']) {
+        assert.equal((probe.results[name]!.content as { code?: string }).code, CODE_RUN_TOOL_WAIT_UNSUPPORTED, name);
+      }
+      assert.deepEqual(asked, [], 'a tool that honours noWait started nothing');
       assert.equal(probe.results['blackboard.note_put']!.isError, false, JSON.stringify(probe.results['blackboard.note_put']));
       const listed = probe.results['blackboard.note_list']!;
       assert.equal(listed.isError, false);
