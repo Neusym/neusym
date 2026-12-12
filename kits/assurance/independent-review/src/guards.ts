@@ -6,12 +6,13 @@ import {
   CODE_INDEPENDENT_REVIEW_REQUIRED,
   CODE_INDEPENDENT_REVIEW_TIMED_OUT,
   computeReviewBindingHash,
+  isReviewerGoalId,
   type ReviewRequestRecord,
 } from '@neusym/contract-review';
 import type { TaskCompleteInput } from '@neusym/contract-tasks';
 import type { ActionAuthorizeInput } from '@neusym/contract-tools';
 import { compareText, sha256Hex, stableJson, type KitInstance } from '@neusym/sdk';
-import { COLLECTION, REVIEW_GOAL_ID } from './constants.js';
+import { COLLECTION } from './constants.js';
 import { pickLatestForBinding } from './helpers.js';
 import { loadArtifactDigests } from './reviews.js';
 import type { IndependentReviewRuntime } from './types.js';
@@ -87,7 +88,7 @@ export function createIndependentReviewGuards(rt: IndependentReviewRuntime): Non
       const completeInput = input as TaskCompleteInput;
       if (!enforceOnTaskComplete) return { decision: 'abstain' };
       // Never gate the internal independent reviewer tasks themselves (even if goals@1 is unbound).
-      if (completeInput.goalId === REVIEW_GOAL_ID) return { decision: 'abstain' };
+      if (isReviewerGoalId(completeInput.goalId)) return { decision: 'abstain' };
       const pendingReviews = await store.query<ReviewRequestRecord>(COLLECTION, {
         index: 'by_status',
         values: ['pending'],

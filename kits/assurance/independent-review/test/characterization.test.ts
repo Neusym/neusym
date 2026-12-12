@@ -11,12 +11,15 @@ import {
   computeReviewBindingHash,
   EVENT_REVIEW_COMPLETED,
   EVENT_REVIEW_DISAGREED,
+  isReviewerGoalId,
   REVIEW_PORT,
   REVIEW_REQUEST_TOOL,
+  reviewerGoalIdFor,
   type ReviewPort,
   type ReviewVerdictOutput,
 } from '@neusym/contract-review';
 import { POINT_TASK_COMPLETE, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { CODE_TOOL_WAIT_UNSUPPORTED, POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import memoryBlobsDriver from '@neusym/driver-blobs-memory';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
@@ -73,6 +76,7 @@ async function boot(config: Record<string, unknown> = {}, gate: Record<string, u
     tasks,
     settle,
     review: h.kernel.requirePort<ReviewPort>(REVIEW_PORT),
+    goals: h.kernel.requirePort<GoalsPort>(GOALS_PORT),
     artifacts: h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT),
     eventsOf: async (type: string) => (await h.kernel.readEvents('t1')).filter((e) => e.type === type),
   };
@@ -98,7 +102,7 @@ describe('@neusym/kit-independent-review characterization: port', () => {
   });
 
   it('builds reviewer tasks from config and input, and records the binding and defaults', async () => {
-    const { h, ctx, review, tasks, artifacts } = await boot({
+    const { h, ctx, review, tasks, artifacts, goals } = await boot({
       defaultReviewerCount: 2,
       reviewerRole: ' reviewers ',
       reviewerAgentDefIds: ['def-a', 'def-b'],
@@ -132,21 +136,42 @@ describe('@neusym/kit-independent-review characterization: port', () => {
       );
       const reviewers = await Promise.all(req.reviewerTaskIds.map((id) => tasks.getTask(ctx, id)));
       assert.deepEqual(reviewers.map((t) => t?.agentDefId), ['def-a', 'def-b', 'def-a', 'def-b', 'def-a']);
-      assert.ok(reviewers.every((t) => t?.workerRole === 'reviewers' && t?.goalId === REVIEW_GOAL_ID));
+      // Reviewers run under the review goal of the reviewed work's budget scope (here the task
+      // itself: it has no goal), which is where their spend is charged.
+      assert.ok(reviewers.every((t) => t?.workerRole === 'reviewers' && t?.goalId === `${REVIEW_GOAL_ID}:${parent.id}`));
+      assert.equal(req.reviewerGoalId, `${REVIEW_GOAL_ID}:${parent.id}`);
       assert.match(reviewers[1]!.prompt, /independent reviewer #2 of 5/);
 
       const defaulted = await review.requestReview(ctx, { subjectKind: 'task', subjectId: parent.id, instructions: '  Check it.  ' });
       assert.equal(defaulted.reviewerCount, 2);
+      // No parent task: the shared review goal.
+      assert.equal((await tasks.getTask(ctx, defaulted.reviewerTaskIds[0]!))?.goalId, REVIEW_GOAL_ID);
+      // A parent in a goal: its reviewers spend on that goal's own review goal, one per goal, which
+      // asks no evidence of them; a host can cap it before any review runs (reviewerGoalIdFor).
+      const inGoal = await tasks.createTask(ctx, { prompt: 'produce in a goal', goalId: 'idea-1' });
+      const goalReview = await review.requestReview(ctx, { subjectKind: 'task', subjectId: inGoal.id, parentTaskId: inGoal.id });
+      assert.equal(goalReview.reviewerGoalId, reviewerGoalIdFor('idea-1'));
+      assert.equal(reviewerGoalIdFor('idea-1'), `${REVIEW_GOAL_ID}:idea-1`);
+      assert.equal((await tasks.getTask(ctx, goalReview.reviewerTaskIds[0]!))?.goalId, `${REVIEW_GOAL_ID}:idea-1`);
+      const reviewGoal = await goals.getGoal(ctx, `${REVIEW_GOAL_ID}:idea-1`);
+      assert.deepEqual([reviewGoal?.requireEvidence, reviewGoal?.kind], [false, 'continuous']);
+      // A review of a reviewer's own work stays in that review goal.
+      assert.equal(reviewerGoalIdFor(`${REVIEW_GOAL_ID}:idea-1`), `${REVIEW_GOAL_ID}:idea-1`);
+      assert.equal(reviewerGoalIdFor('  '), REVIEW_GOAL_ID);
+      assert.deepEqual(
+        [REVIEW_GOAL_ID, `${REVIEW_GOAL_ID}:x`, 'idea-1', `${REVIEW_GOAL_ID}x`, undefined].map((g) => isReviewerGoalId(g)),
+        [true, true, false, false, false]
+      );
       assert.equal((await tasks.getTask(ctx, defaulted.reviewerTaskIds[0]!))?.prompt.startsWith('Check it.\n'), true);
 
       assert.equal((await review.getReview(ctx, req.id))?.id, req.id);
       assert.equal(await review.getReview(ctx, 'rev-missing'), undefined);
       assert.equal((await review.getLatestForBinding(ctx, req.bindingHash))?.id, req.id);
       assert.equal(await review.getLatestForBinding(ctx, 'no-binding'), undefined);
-      assert.deepEqual((await review.listReviews(ctx)).map((r) => r.id).sort(), [req.id, defaulted.id].sort());
+      assert.deepEqual((await review.listReviews(ctx)).map((r) => r.id).sort(), [req.id, defaulted.id, goalReview.id].sort());
       assert.deepEqual((await review.listReviews(ctx, { subjectId: 'subject' })).map((r) => r.id), [req.id]);
       assert.equal((await review.listReviews(ctx, { status: 'approved' })).length, 0);
-      assert.equal((await review.listReviews(ctx, { status: 'pending' })).length, 2);
+      assert.equal((await review.listReviews(ctx, { status: 'pending' })).length, 3);
     } finally {
       await h.stop();
     }
