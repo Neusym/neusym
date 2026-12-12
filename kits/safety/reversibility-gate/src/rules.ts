@@ -29,7 +29,18 @@ export function validatePolicyInput(input: UpsertReversibilityPolicyInput): Upse
     if (!isUndoTier(r.tier)) {
       throw new Error(`Reversibility policy "${name}" rule "${id}" has invalid tier "${String(r.tier)}".`);
     }
-    return structuredClone({ ...r, id });
+    // A segment is one file or folder name: a "/" in it could never equal a segment.
+    const segments = validatePathList(name, id, 'mutatedPathSegments', r.mutatedPathSegments);
+    if (segments?.some((seg) => seg.includes('/'))) {
+      throw new Error(`Reversibility policy "${name}" rule "${id}" mutatedPathSegments are file or folder names, without "/".`);
+    }
+    const outside = validatePathList(name, id, 'mutatedPathsOutsidePrefixes', r.mutatedPathsOutsidePrefixes);
+    return structuredClone({
+      ...r,
+      id,
+      ...(segments !== undefined ? { mutatedPathSegments: segments } : {}),
+      ...(outside !== undefined ? { mutatedPathsOutsidePrefixes: outside } : {}),
+    });
   });
   if (input.unknownLabelTier !== undefined && !isUndoTier(input.unknownLabelTier)) {
     throw new Error(`Reversibility policy "${name}" has invalid unknownLabelTier "${String(input.unknownLabelTier)}".`);
@@ -131,7 +142,24 @@ export function ruleMatches(
     const hitsPath = mutatedPaths.some((p) => rule.mutatedPathPrefixes!.some((pfx) => p.startsWith(pfx)));
     if (!hitsPath) return false;
   }
+  if (rule.mutatedPathSegments && rule.mutatedPathSegments.length > 0) {
+    const names = new Set(rule.mutatedPathSegments);
+    if (!mutatedPaths.some((p) => p.split('/').some((segment) => names.has(segment)))) return false;
+  }
+  if (rule.mutatedPathsOutsidePrefixes && rule.mutatedPathsOutsidePrefixes.length > 0) {
+    const inside = rule.mutatedPathsOutsidePrefixes;
+    if (!mutatedPaths.some((p) => !inside.some((pfx) => p.startsWith(pfx)))) return false;
+  }
   return true;
+}
+
+/** A rule's path list field: absent, or a non-empty array of non-empty strings (trimmed). */
+function validatePathList(policyName: string, ruleId: string, field: string, value: unknown): readonly string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length === 0 || value.some((v) => typeof v !== 'string' || v.trim().length === 0)) {
+    throw new Error(`Reversibility policy "${policyName}" rule "${ruleId}" ${field} must be a non-empty array of non-empty strings.`);
+  }
+  return [...new Set((value as string[]).map((v) => v.trim()))];
 }
 
 /** The archives a call names; the same set a review of the call binds (see `actionArchiveArtifactIds`). */
