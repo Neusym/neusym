@@ -150,6 +150,42 @@ export const procedureExecutorKit: KitDefinition = {
       const opKey =
         parsedState.kind === 'resumed' ? parsedState.state.opKey : business !== undefined ? business.opKey : callId;
       const priorObservations = [...(run.checkpoint.observations ?? [])];
+
+      /**
+       * Puts the task back in the queue on a transient refusal, or halts it past MAX_TOKEN_REQUEUES
+       * in a row. The run starts afresh next time (nothing it did is kept as invoked), and the count
+       * stays on the run, since the task's own `requeues` is cleared when its run resumes.
+       */
+      const requeueOrHalt = async (input: {
+        readonly haltCode: string;
+        readonly haltReason?: string;
+        /** Says what happened, for the halt reason ("Procedure step refused"). */
+        readonly what: string;
+        /** The wait before the task may run again, from the requeue count. */
+        readonly waitMs?: (requeues: number) => number;
+      }): Promise<TaskRecord> => {
+        const requeues = (parsedState.kind === 'fresh' ? (parsedState.requeues ?? 0) : 0) + 1;
+        if (requeues > MAX_TOKEN_REQUEUES) {
+          return tasks.transitionTask(ctx, task.id, 'halted', {
+            haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
+            haltReason: `${input.what} ${requeues} times in a row (limit ${MAX_TOKEN_REQUEUES}): ${input.haltReason ?? input.haltCode}`,
+          });
+        }
+        const requeuedState: RequeuedProcedureState = { format: STATE_FORMAT, phase: 'requeued', requeues };
+        await tasks.saveCheckpoint(ctx, run.id, {
+          step: 0,
+          tainted,
+          observations: priorObservations,
+          executorState: requeuedState as unknown as Readonly<Record<string, unknown>>,
+        });
+        const waitMs = input.waitMs?.(requeues);
+        return tasks.transitionTask(ctx, task.id, 'queued', {
+          haltCode: input.haltCode,
+          ...(input.haltReason !== undefined ? { haltReason: input.haltReason } : {}),
+          requeues,
+          ...(waitMs !== undefined ? { notBefore: new Date(ctx.nowMs() + waitMs).toISOString() } : {}),
+        });
+      };
       const isJournaledEffect = toolDesc.effect === 'execute' || toolDesc.effect === 'commit';
 
       // 2. Run `harness.step` guards on a fresh run only (resumed runs do not re-bill a step).
@@ -169,17 +205,10 @@ export const procedureExecutorKit: KitDefinition = {
             throw Object.assign(new Error(stepGuard.reason ?? 'Run lease lost.'), { code: HALT_LEASE_LOST });
           }
           if (haltCode === HALT_TOKENS_RESERVED || haltCode === GUARD_COMMIT_CONFLICT) {
-            const requeues = (task.requeues ?? 0) + 1;
-            if (requeues > MAX_TOKEN_REQUEUES) {
-              return tasks.transitionTask(ctx, task.id, 'halted', {
-                haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
-                haltReason: `Procedure step refused ${requeues} times in a row (limit ${MAX_TOKEN_REQUEUES}): ${stepGuard.reason ?? haltCode}`,
-              });
-            }
-            return tasks.transitionTask(ctx, task.id, 'queued', {
+            return requeueOrHalt({
               haltCode,
-              haltReason: stepGuard.reason,
-              requeues,
+              ...(stepGuard.reason !== undefined ? { haltReason: stepGuard.reason } : {}),
+              what: 'Procedure step refused',
             });
           }
           return tasks.transitionTask(ctx, task.id, 'halted', {
@@ -347,18 +376,10 @@ export const procedureExecutorKit: KitDefinition = {
         result = await invokeTool();
       }
       if (result.status === 'denied' && result.code === GUARD_COMMIT_CONFLICT) {
-        await tasks.saveCheckpoint(ctx, run.id, run.checkpoint);
-        const requeues = (task.requeues ?? 0) + 1;
-        if (requeues > MAX_TOKEN_REQUEUES) {
-          return tasks.transitionTask(ctx, task.id, 'halted', {
-            haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
-            haltReason: `Tool "${toolName}" was refused ${requeues} times in a row (limit ${MAX_TOKEN_REQUEUES}): ${result.reason ?? GUARD_COMMIT_CONFLICT}`,
-          });
-        }
-        return tasks.transitionTask(ctx, task.id, 'queued', {
+        return requeueOrHalt({
           haltCode: GUARD_COMMIT_CONFLICT,
           ...(result.reason !== undefined ? { haltReason: result.reason } : {}),
-          requeues,
+          what: `Tool "${toolName}" was refused`,
         });
       }
 
@@ -425,29 +446,13 @@ export const procedureExecutorKit: KitDefinition = {
         // there is no outcome to record. The step waits in the queue and runs again, with a growing
         // pause, instead of failing as if its command had (a verify step's retry would rerun the
         // build it judges). Past MAX_TOKEN_REQUEUES it halts. A journaled effect keeps the
-        // journal's say (above). The count stays on the run: the task's `requeues` is cleared when
-        // the run resumes.
+        // journal's say (above).
         if (result.code === RUNNER_UNAVAILABLE_CODE && !isJournaledEffect) {
-          const requeues = (parsedState.kind === 'fresh' ? (parsedState.runnerUnavailableRequeues ?? 0) : 0) + 1;
-          const requeuedState: RequeuedProcedureState = { format: STATE_FORMAT, phase: 'requeued', runnerUnavailableRequeues: requeues };
-          await tasks.saveCheckpoint(ctx, run.id, {
-            step: 0,
-            tainted,
-            observations: priorObservations,
-            executorState: requeuedState as unknown as Readonly<Record<string, unknown>>,
-          });
-          if (requeues > MAX_TOKEN_REQUEUES) {
-            return tasks.transitionTask(ctx, task.id, 'halted', {
-              haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
-              haltReason: `Tool "${toolName}" found its runner unavailable ${requeues} times in a row (limit ${MAX_TOKEN_REQUEUES}): ${result.reason ?? RUNNER_UNAVAILABLE_CODE}`,
-            });
-          }
-          const waitMs = Math.min(RUNNER_UNAVAILABLE_MAX_WAIT_MS, RUNNER_UNAVAILABLE_FIRST_WAIT_MS * 2 ** (requeues - 1));
-          return tasks.transitionTask(ctx, task.id, 'queued', {
+          return requeueOrHalt({
             haltCode: RUNNER_UNAVAILABLE_CODE,
             ...(result.reason !== undefined ? { haltReason: result.reason } : {}),
-            requeues,
-            notBefore: new Date(ctx.nowMs() + waitMs).toISOString(),
+            what: `Tool "${toolName}" found its runner unavailable`,
+            waitMs: (n) => Math.min(RUNNER_UNAVAILABLE_MAX_WAIT_MS, RUNNER_UNAVAILABLE_FIRST_WAIT_MS * 2 ** (n - 1)),
           });
         }
         return tasks.transitionTask(ctx, task.id, 'failed', {

@@ -9,16 +9,17 @@ export interface ProcedureState {
 }
 
 /**
- * A run put back in the queue because its runner was unavailable: it starts afresh, and the count
- * stays on the run (the task's own `requeues` is cleared when the run resumes).
+ * A run put back in the queue on a transient refusal (tokens reserved, a guard commit conflict, its
+ * runner unavailable): it starts afresh, and the count of requeues in a row stays on the run (the
+ * task's own `requeues` is cleared when the run resumes).
  */
 export interface RequeuedProcedureState {
   readonly format: typeof STATE_FORMAT;
   readonly phase: 'requeued';
-  readonly runnerUnavailableRequeues: number;
+  readonly requeues: number;
 }
 
 export type ParsedProcedureState =
-  | { readonly kind: 'fresh'; readonly runnerUnavailableRequeues?: number }
+  | { readonly kind: 'fresh'; readonly requeues?: number }
   | { readonly kind: 'resumed'; readonly state: ProcedureState }
   | { readonly kind: 'unrecognized' };
