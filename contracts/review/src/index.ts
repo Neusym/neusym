@@ -156,8 +156,12 @@ export interface ReviewRequestRecord {
   readonly quorumMode?: ReviewQuorumMode;
   readonly minApproveCount?: number;
   readonly requireDistinctAgentDefs?: boolean;
-  /** Set when every reviewer was checked to use a model distinct from the others' and the producer's. */
+  /** Set when every reviewer must use a model distinct from the others' and the producer's. */
   readonly requireDistinctModels?: boolean;
+  /** When that is checked: when the review was requested (agent definitions), or when it settles (models the runs used). */
+  readonly distinctModelsCheckedAt?: 'request' | 'settle';
+  /** Why the check at settle failed, when it did (the review then settled `disagreed`). */
+  readonly distinctModelsViolation?: string;
   readonly expiresAtMs?: number;
   readonly reviewerVerdicts: readonly ReviewerVerdictRecord[];
   readonly status: ReviewStatus;
@@ -210,9 +214,13 @@ export interface RequestReviewInput {
   readonly minApproveCount?: number;
   readonly requireDistinctAgentDefs?: boolean;
   /**
-   * Refuse (`REVIEW_DIVERSITY_UNSATISFIED`) unless each reviewer's agent definition names a model no
-   * other reviewer and not the producer (the parent task's definition) uses. A definition without a
-   * model counts as the shared default model. Needs `executor@1` with versioned agent definitions.
+   * Each reviewer must run on a model no other reviewer and not the producer (the parent task) uses.
+   * With `executor@1` agent definitions in this workspace, checked when the review is requested
+   * (`REVIEW_DIVERSITY_UNSATISFIED`; a definition without a model counts as the shared default
+   * model). Without them (a model-free workspace), checked when the review settles, from the models
+   * the reviewer runs and the producer's run actually used (`RunCheckpoint.usage.modelIds`): an
+   * approval that fails the check, or whose reviewer recorded no model, settles `disagreed` for a
+   * person to decide.
    */
   readonly requireDistinctModels?: boolean;
   readonly reviewTimeoutMs?: number;
