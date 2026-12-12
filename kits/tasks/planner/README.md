@@ -46,6 +46,7 @@ Multi-step finite DAG and continuous monitoring plan coordinator (`planner@1`) s
 | `maxParallelSteps` | `integer` | `1` | No | Maximum number of independent DAG steps a finite plan may run concurrently. *(min: 1)* |
 | `allowModelProcedureInput` | `boolean` | `false` | No | Whether model-invoked planner.create_plan and planner.revise_plan tool calls may supply step procedureInput. |
 | `allowModelPriority` | `boolean` | `false` | No | Whether planner tool calls a model may have chosen can set a plan's or a step's priority or urgency (refused with PLAN_PRIORITY_FORBIDDEN otherwise); a call no model chose always can. |
+| `noRetryCodes` | `string[]` | the setup codes listed below | No | Task failure codes a step is neither retried nor replanned for: they come from how the environment is set up, not from the step's work (see "Failures no retry can fix"). |
 
 ## Step Outputs, Step Criteria and Retries
 
@@ -123,6 +124,11 @@ A finite plan can run a build → verify → retry loop by itself:
   waiting work goes first; a plan without them keeps first-in, first-out order. Which work runs first is the
   operator's call: a `planner.create_plan` or `planner.revise_plan` call a model may have chosen (and a replan's
   steps) cannot set them unless `allowModelPriority` is on (`PLAN_PRIORITY_FORBIDDEN`).
+- **Failures no retry can fix.** A step whose task fails with one of `noRetryCodes` (by default: an image missing
+  or not allowed, a wrong session source or runner workspace, an unknown CLI adapter, mounts a task may not ask for, a
+  procedure tool not configured, a step requeued to its limit) is neither retried nor replanned: its retry would rerun
+  the steps before it (a verify step reruns the build) and fail the same way. It fails with that `failureCode`, which
+  `plan.step_failed` carries, and the plan pauses with `PLAN_STEP_FAILED` until someone fixes the cause.
 - **Long plans and the event depth limit.** A finite plan keeps its place in its event chain (`chainAnchorId`, an
   anchor from `handles.eventChains` with a budget of `maxSubtasksPerGoal` + replans + 4): its step and replan tasks are
   created one hop below it, not one hop below the step before, so a plan of any length stays within the kernel's

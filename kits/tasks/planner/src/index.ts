@@ -55,6 +55,11 @@ export const plannerKit: KitDefinition = {
     const maxParallelSteps = typeof config.maxParallelSteps === 'number' ? config.maxParallelSteps : 1;
     const allowModelProcedureInput = config.allowModelProcedureInput === true;
     const allowModelPriority = config.allowModelPriority === true;
+    const noRetryCodes = new Set(
+      Array.isArray(config.noRetryCodes)
+        ? (config.noRetryCodes as unknown[]).filter((c): c is string => typeof c === 'string' && c.length > 0)
+        : []
+    );
 
     const rt: PlannerRuntime = {
       handles,
@@ -68,6 +73,7 @@ export const plannerKit: KitDefinition = {
       maxParallelSteps,
       allowModelProcedureInput,
       allowModelPriority,
+      noRetryCodes,
     };
     const plannerPort = createPlannerPort(rt);
 
