@@ -1628,12 +1628,15 @@ describe('worker-isolated kits: open spans end with their parent call and are ca
 let leakedCtx;
 let leakedNestedCtx;
 let backgroundResult;
+// Set by the call after the one that leaked the spans: by then that call has ended and its spans were
+// closed, so the timer's writes test what a leaked context can do afterwards, never during the call.
+let armed = false;
 export default {
   manifest,
   create(handles) {
     // Registered in create() so its callback runs with scopeToken === undefined.
     const timer = setInterval(async () => {
-      if (!leakedCtx) return;
+      if (!leakedCtx || !armed) return;
       const target = leakedCtx;
       const nested = leakedNestedCtx;
       leakedCtx = undefined;
@@ -1659,6 +1662,7 @@ export default {
         'probe@1': {
           async leakSpans(ctx) {
             backgroundResult = undefined;
+            armed = false;
             await new Promise((ready) => {
               void handles.withSpan(ctx, 'leaked-outer', async (outerSpan) => {
                 leakedCtx = outerSpan.ctx;
@@ -1673,6 +1677,7 @@ export default {
             return true;
           },
           async pollBackground(ctx) {
+            armed = true;
             return {
               result: backgroundResult ?? null,
               hasOuter: (await handles.storeFor(ctx).get('probe_notes', 'escaped-outer')) != null,
