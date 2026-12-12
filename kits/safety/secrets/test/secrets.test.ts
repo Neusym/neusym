@@ -81,6 +81,26 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     it(`redactor@1 contract: ${tc.name}`, () => tc.run());
   }
 
+  it("registerRef replaces the target's ref, also one registered under another id", async () => {
+    const h = await bootKitInIsolation(secretsKit, {
+      driverDefinitions: drivers(),
+      runtimeOverrides: { vault: { env: { OLD_TOKEN: 'tok-old', NEW_TOKEN: 'tok-new', OTHER_TOKEN: 'tok-other' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const secrets = h.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+      await secrets.registerRef(ctx, { id: 'old-id', target: 'api', vaultKey: 'OLD_TOKEN' });
+      await secrets.registerRef(ctx, { id: 'other', target: 'api-b', vaultKey: 'OTHER_TOKEN' });
+      await secrets.registerRef(ctx, { id: 'new-id', target: 'api', vaultKey: 'NEW_TOKEN' });
+      const lease = await secrets.leaseForTarget(ctx, 'api');
+      assert.deepEqual([lease.refId, lease.secretValue], ['new-id', 'tok-new']);
+      assert.equal(await h.store.get('t1', 'credential_refs', 'old-id'), undefined, 'the renamed ref is gone');
+      assert.equal((await secrets.leaseForTarget(ctx, 'api-b')).secretValue, 'tok-other', "another target's ref stays");
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('hands kits no registerRef (hostMembers), and redactor@1 only its redaction members', async () => {
     let secretsFacade: SecretsPort | undefined;
     let redactorFacade: RedactorPort | undefined;
