@@ -544,6 +544,9 @@ export function createTaskRoutes(scope: RouteScope) {
         ...(typeof body.checkPrompt === 'string' ? { checkPrompt: body.checkPrompt } : {}),
         ...(typeof body.startImmediately === 'boolean' ? { startImmediately: body.startImmediately } : {}),
         ...(body.continueOnStepFailure === true ? { continueOnStepFailure: true } : {}),
+        // Checked by the planner (INVALID_PLAN): an integer 0..100, and a task urgency.
+        ...(body.priority !== undefined ? { priority: body.priority as number } : {}),
+        ...(body.urgency !== undefined ? { urgency: body.urgency as CreatePlanInput['urgency'] } : {}),
       };
       const plan = await planner.createPlan(makeContext(principal, req), input);
       await kernel.settleEvents();
