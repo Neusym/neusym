@@ -148,10 +148,12 @@ export function assertSeedPortsAvailable(
  * - Budget scopes are created only when absent (never resetting spent usage on restart).
  * - Standing seals (never covering `commit`) and grants are issued only when their id is absent.
  * - Actor scopes are granted only when their id does not exist (never un-revoking a revoked scope).
- * - Credential refs are registered on every apply (`secrets@1` `registerRef` replaces a ref by id):
- *   a ref holds no state of its own, only which vault key a target leases, so the declaration wins
- *   and a changed `vaultKey` takes effect at the next start. The secrets kit checks each key against
- *   its `allowedVaultKeys`.
+ * - Credential refs are passed to `secrets@1` `registerRef` on every apply (it replaces a ref by
+ *   id): a ref holds no state of its own, only which vault key a target leases, so the declaration
+ *   wins and a changed `vaultKey` takes effect at the next start. `registerRef` writes nothing for
+ *   a ref already stored as declared, so an unchanged ref never moves the tenant's refs epoch (which
+ *   would make every other process refuse releases until it warmed up again). The secrets kit checks
+ *   each key against its `allowedVaultKeys`.
  * - Trial suites are configured only when absent, and a case is created only when its suite holds
  *   no case of that name: a stored case is never rewritten (give a changed case a new name), and a
  *   locked suite takes no new case.

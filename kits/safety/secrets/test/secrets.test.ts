@@ -740,6 +740,64 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     }
   });
 
+  it('registering a ref already stored as declared writes nothing, so it never makes another process refuse a release', async () => {
+    const FIRST = 'sk-first-ref-value-1';
+    const env = { vault: { env: { FIRST_KEY: FIRST, OTHER_KEY: 'sk-other-ref-value-3' } } };
+    const procA = await bootKitInIsolation(secretsKit, { driverDefinitions: drivers(), runtimeOverrides: env });
+    const sharedStore = procA.store;
+    const procB = await bootKitInIsolation(secretsKit, {
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', { ...memoryStoreDriver, create: () => sharedStore }],
+        ['bus', inprocBusDriver],
+        ['vault', envVaultDriver],
+      ]),
+      runtimeOverrides: env,
+      kitConfig: { warmCacheTtlMs: 3_600_000 },
+    });
+    try {
+      const secretsA = procA.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+      const secretsB = procB.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+      const ctxA = procA.kernel.createContext({ tenantId: 't1' });
+      const ctxB = procB.kernel.createContext({ tenantId: 't1' });
+      const ref = { id: 'first', target: 'first', vaultKey: 'FIRST_KEY', ttlSeconds: 60 };
+      await secretsA.registerRef(ctxA, ref);
+      await secretsB.warmTenant!(ctxB);
+
+      // A command line that applies the seeds on every start registers the same ref again and
+      // again (one rehearsal moved the epoch 337 times). Process B, warmed before, keeps releasing.
+      for (let i = 0; i < 20; i++) await secretsA.registerRef(ctxA, { ...ref });
+      assert.equal((await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, { text: 'clean' })).decision, 'allow');
+      assert.equal((await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, { text: `x=${FIRST}` })).code, 'SECRET_LEAK_BLOCKED');
+
+      // A real change still moves the epoch: another vault key, ttl, or `dynamic` each count.
+      for (const changed of [
+        { ...ref, vaultKey: 'OTHER_KEY' },
+        { ...ref, vaultKey: 'OTHER_KEY', ttlSeconds: 120 },
+        { ...ref, vaultKey: 'OTHER_KEY', ttlSeconds: 120, dynamic: false },
+      ]) {
+        await secretsA.registerRef(ctxA, changed);
+        const stale = await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, { text: 'clean' });
+        assert.equal(stale.code, 'SECRETS_NOT_WARMED', JSON.stringify(changed));
+        await secretsB.warmTenant!(ctxB);
+        assert.equal((await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, { text: 'clean' })).decision, 'allow');
+      }
+
+      // A second ref left under another id for the same target is still replaced, even when the
+      // declared one is unchanged: a lease never picks between two by index order.
+      const declared = { ...ref, vaultKey: 'OTHER_KEY', ttlSeconds: 120, dynamic: false };
+      await procA.store.commit({
+        tenantId: 't1',
+        writes: [{ kind: 'put', collection: 'credential_refs', id: 'stray', data: { ...declared, id: 'stray', tenantId: 't1' } }],
+      });
+      await secretsA.registerRef(ctxA, declared);
+      assert.equal(await procA.store.get('t1', 'credential_refs', 'stray'), undefined, 'the stray ref for the target is gone');
+      assert.notEqual(await procA.store.get('t1', 'credential_refs', 'first'), undefined);
+    } finally {
+      await procB.stop();
+      await procA.stop();
+    }
+  });
+
   it('redacts and blocks unleased high-confidence secret patterns and custom redactPatterns', async () => {
     // The fake key, provider key and token are assembled at runtime so the source never holds a literal
     // that repository secret scanners (GitHub push protection, gitleaks) report as a leaked credential.

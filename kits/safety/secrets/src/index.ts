@@ -1,5 +1,5 @@
 import { EXECUTOR_POINTS } from '@neusym/contract-executor';
-import { REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
+import { CODE_SECRETS_NOT_WARMED, REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
   SECRETS_CONTRACT,
   SECRETS_PORT,
@@ -35,6 +35,18 @@ type StoredCredentialRef = CredentialRef & { readonly tenantId?: string };
  */
 const REFS_META_COLLECTION = 'credential_refs_meta';
 const REFS_META_ID = 'refs';
+
+/** True when a stored ref leases what `ref` declares, for the same tenant: every `CredentialRef` field alike. */
+function sameStoredRef(stored: StoredCredentialRef, ref: CredentialRef, tenantId: string): boolean {
+  return (
+    stored.tenantId === tenantId &&
+    stored.id === ref.id &&
+    stored.target === ref.target &&
+    stored.vaultKey === ref.vaultKey &&
+    stored.ttlSeconds === ref.ttlSeconds &&
+    stored.dynamic === ref.dynamic
+  );
+}
 
 /**
  * contract review #15: the dynamic leases this kit handed out and nobody released yet, by lease id
@@ -334,6 +346,13 @@ export const secretsKit: KitDefinition = {
         // host renamed) is replaced, so a lease never picks between two by index order. Each delete
         // is against the version read, so a concurrent change fails this commit instead.
         const sameTarget = await store.query<StoredCredentialRef>('credential_refs', { index: 'by_target', values: [ref.target] });
+        // Already stored exactly as declared, and alone on its target: nothing to write. Writing it
+        // again would move the refs epoch, and every other process would refuse releases until it
+        // warmed up again; a host that applies its seeds on every start (a command line polled every
+        // few seconds) would keep the epoch moving for nothing.
+        if (sameTarget.length === 1 && sameTarget[0]!.id === ref.id && sameStoredRef(sameTarget[0]!.data, ref, store.tenantId)) {
+          return;
+        }
         await store.commit({
           writes: [
             ...sameTarget
@@ -455,7 +474,7 @@ export const secretsKit: KitDefinition = {
             if (hasStaticRefs) {
               return {
                 decision: 'deny',
-                code: 'SECRETS_NOT_WARMED',
+                code: CODE_SECRETS_NOT_WARMED,
                 reason: 'Output blocked: tenant static secrets have not been warmed on this process.',
               };
             }
