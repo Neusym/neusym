@@ -42,6 +42,8 @@ export function createServerIds(): IdGenerator {
 export interface OpenServerWorkspaceOptions {
   fallbackRoot?: string;
   runtimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** Where notice lines go (the CLI notifier's only output): `neusym-server` passes its log. See `openWorkspaceSession`. */
+  onNoticeLine?: (line: string) => void;
   env?: Readonly<Record<string, string | undefined>>;
   clock?: Clock;
   ids?: IdGenerator;
@@ -118,6 +120,7 @@ export async function openServerWorkspace(
     ...(options.trustedPublicKeys ? { trustedPublicKeys: options.trustedPublicKeys } : {}),
     extraPorts: ['identity'],
     ...(options.runtimeOverrides ? { runtimeOverrides: options.runtimeOverrides } : {}),
+    ...(options.onNoticeLine ? { onNoticeLine: options.onNoticeLine } : {}),
     ...(options.secretRefresh ? { secretRefresh: options.secretRefresh } : {}),
     kernel: {
       migrationTenants: seedTenants,
