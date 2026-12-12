@@ -59,6 +59,8 @@ export interface OpenWorkspaceOptions {
   tenantId?: string;
   /** Non-serializable driver injections, merged per driver port (for example a scripted model's `turns`). */
   runtimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** Where notice lines go (the CLI notifier's only output): the `neusym` bin passes stderr. See `openWorkspaceSession`. */
+  onNoticeLine?: (line: string) => void;
   /** Where `env:*` and the env vault read secrets (default `process.env`). */
   env?: Readonly<Record<string, string | undefined>>;
   clock?: Clock;
@@ -181,6 +183,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
     ...(options.packageLockPath !== undefined ? { packageLockPath: options.packageLockPath } : {}),
     ...(options.trustedPublicKeys ? { trustedPublicKeys: options.trustedPublicKeys } : {}),
     ...(options.runtimeOverrides ? { runtimeOverrides: options.runtimeOverrides } : {}),
+    ...(options.onNoticeLine ? { onNoticeLine: options.onNoticeLine } : {}),
     ...(options.secretRefresh ? { secretRefresh: options.secretRefresh } : {}),
     kernel: (drivers) => {
       telemetry = drivers.drivers.get('telemetry')?.instance as typeof telemetry;
