@@ -215,6 +215,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'INVALID_DISPUTE_CHOICE':
     case 'INVALID_APPROVAL_REQUEST':
     case 'INVALID_CHOICE_REQUEST':
+    case 'INVALID_GOAL':
     case 'CHOICE_OPTION_UNKNOWN':
     case 'INVALID_EVENT_ROUTE':
     case 'INVALID_MODEL_ROUTE':

@@ -4,6 +4,8 @@ import {
   EVENT_GOAL_REVISED,
   EVENT_GOAL_STATUS_CHANGED,
   GOALS_CONTRACT,
+  CODE_INVALID_GOAL,
+  describeInvalidGoalLabels,
   GOALS_EVENTS,
   GOALS_PORT,
   type CreateGoalInput,
@@ -14,6 +16,7 @@ import {
   type GoalStatus,
   type GoalStatusChangedPayload,
   type GoalsPort,
+  type ListGoalsFilter,
   type ReviseGoalInput,
   isAllowedGoalStatusTransition,
 } from '@neusym/contract-goals';
@@ -154,6 +157,10 @@ export const goalsKit: KitDefinition = {
   create(handles) {
     const goalsPort: GoalsPort = {
       async createGoal(ctx: RuntimeContext, input: CreateGoalInput): Promise<GoalRecord> {
+        if (input.labels !== undefined) {
+          const invalid = describeInvalidGoalLabels(input.labels);
+          if (invalid !== undefined) throw Object.assign(new Error(`Goal ${invalid}`), { code: CODE_INVALID_GOAL });
+        }
         const title = input.title.trim();
         if (title.length === 0) {
           throw new Error('Goal title must be a non-empty string.');
@@ -178,6 +185,9 @@ export const goalsKit: KitDefinition = {
           scope: input.scope ? { ...input.scope } : {},
           acceptanceCriteria: input.acceptanceCriteria ? input.acceptanceCriteria.map(cloneCriterion) : [],
           requireEvidence: input.requireEvidence ?? true,
+          ...(input.labels !== undefined && Object.keys(input.labels).length > 0
+            ? { labels: Object.fromEntries(Object.entries(input.labels).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) }
+            : {}),
           createdAt: now,
           updatedAt: now,
         };
@@ -201,12 +211,17 @@ export const goalsKit: KitDefinition = {
         return doc?.data;
       },
 
-      async listGoals(
-        ctx: RuntimeContext,
-        filter?: { status?: GoalStatus; limit?: number }
-      ): Promise<readonly GoalRecord[]> {
+      async listGoals(ctx: RuntimeContext, filter?: ListGoalsFilter): Promise<readonly GoalRecord[]> {
         if (filter?.limit !== undefined && (!Number.isInteger(filter.limit) || filter.limit < 1)) {
           throw new Error(`listGoals limit must be a positive integer, got ${String(filter.limit)}.`);
+        }
+        const wanted = filter?.labels !== undefined ? Object.entries(filter.labels) : [];
+        if (wanted.length > 0) {
+          // Labels are not indexed: read without the limit, keep the matches, then take the limit.
+          const { labels: _l, limit, ...rest } = filter!;
+          const matching = (await goalsPort.listGoals(ctx, rest)).filter((g) => wanted.every(([k, v]) => g.labels?.[k] === v));
+          const newestFirst = [...matching].sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+          return limit !== undefined ? newestFirst.slice(0, limit) : matching;
         }
         const store = handles.storeFor(ctx);
         const docs =

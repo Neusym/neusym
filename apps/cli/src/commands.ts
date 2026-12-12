@@ -157,10 +157,10 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   'a2a:card': { values: [], switches: ['json'] },
   'a2a:exchanges': { values: ['direction'], switches: ['json'] },
   'goals:create': {
-    values: ['title', 'id', 'kind', 'description', 'file', 'as'],
+    values: ['title', 'id', 'kind', 'description', 'file', 'as', 'label'],
     switches: ['no-evidence', 'json'],
   },
-  'goals:list': { values: ['status', 'limit'], switches: ['json'] },
+  'goals:list': { values: ['status', 'limit', 'label'], switches: ['json'] },
   'goals:get': { values: [], switches: ['json'] },
   'plans:create': {
     values: ['file', 'goal', 'check-interval-ms', 'check-prompt', 'as'],

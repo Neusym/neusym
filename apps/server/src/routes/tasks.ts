@@ -4,7 +4,7 @@ import {
   type DisputeStatus,
   type SpawnBatchInput,
 } from '@neusym/contract-delegation';
-import { type GoalCriterion, type GoalKind, GOALS_PORT, type GoalsPort, type GoalStatus } from '@neusym/contract-goals';
+import { describeInvalidGoalLabels, type GoalCriterion, type GoalKind, GOALS_PORT, type GoalsPort, type GoalStatus } from '@neusym/contract-goals';
 import {
   type CreatePlanInput,
   PLANNER_PORT,
@@ -436,9 +436,17 @@ export function createTaskRoutes(scope: RouteScope) {
         throw new HttpError(400, 'INVALID_URL', `Invalid goal status "${statusRaw}".`);
       }
       const limit = parseBoundedIntParam(parsedUrl.searchParams.get('limit'), 'limit', 1, 500) ?? 100;
+      // ?label=key=value, repeatable: goals holding every one.
+      const labels: Record<string, string> = {};
+      for (const pair of parsedUrl.searchParams.getAll('label')) {
+        const at = pair.indexOf('=');
+        if (at <= 0) throw new HttpError(400, 'INVALID_URL', `Invalid label filter "${pair}" (key=value).`);
+        labels[pair.slice(0, at)] = pair.slice(at + 1);
+      }
       const list = await goals.listGoals(makeContext(principal, req), {
         ...(statusRaw !== null ? { status: statusRaw as GoalStatus } : {}),
         limit,
+        ...(Object.keys(labels).length > 0 ? { labels } : {}),
       });
       sendJson(res, 200, { goals: list });
       return;
@@ -469,6 +477,10 @@ export function createTaskRoutes(scope: RouteScope) {
       if (body.requireEvidence !== undefined && typeof body.requireEvidence !== 'boolean') {
         throw new HttpError(400, 'INVALID_GOAL', 'Goal requireEvidence must be a boolean when provided.');
       }
+      if (body.labels !== undefined) {
+        const invalid = describeInvalidGoalLabels(body.labels);
+        if (invalid !== undefined) throw new HttpError(400, 'INVALID_GOAL', `Goal ${invalid}`);
+      }
       const ctx = makeContext(principal, req);
       const goal = await goals.createGoal(ctx, {
         ...(typeof body.id === 'string' ? { id: body.id.trim() } : {}),
@@ -480,6 +492,7 @@ export function createTaskRoutes(scope: RouteScope) {
           ? { acceptanceCriteria: body.acceptanceCriteria as readonly GoalCriterion[] }
           : {}),
         ...(typeof body.requireEvidence === 'boolean' ? { requireEvidence: body.requireEvidence } : {}),
+        ...(body.labels !== undefined ? { labels: body.labels as Record<string, string> } : {}),
       });
       await kernel.settleEvents();
       sendJson(res, 201, { goal });

@@ -97,7 +97,7 @@ Every command except `plan`, `lock`, `kit`, `migrate` and `db migrate` boots the
 | `neusym constraints list\|register\|activate <dir> ...` | Lists, registers, and activates versioned deterministic constraint sets (`constraints@1`). While `releases@1` is loaded, `activate` and `register --activate` are refused with `RELEASE_GATE_REQUIRED`: a version goes live by promoting a release. |
 | `neusym convergence show\|reset <dir> <scopeId> [--as actorId]` | Inspects or resets stage-aware convergence stagnation state (`convergence@1`). |
 | `neusym reversibility list\|upsert <dir> ...` | Lists or upserts 3-tier undo-price reversibility policies (`reversibility@1`). |
-| `neusym goals create\|list\|get <dir> ...` · `neusym plans create\|list\|get\|status <dir> ...` | Creates and inspects goals and their plans (`plans create --file [--continue-on-step-failure]` takes steps with `procedureInput`). |
+| `neusym goals create\|list\|get <dir> ...` · `neusym plans create\|list\|get\|status <dir> ...` | Creates and inspects goals and their plans (`goals create --label key=value`, repeatable, sets labels and `goals list --label key=value` filters by them; `plans create --file [--continue-on-step-failure]` takes steps with `procedureInput`). |
 | `neusym retention prune <dir> (--days <n> \| --before <iso>) [--target tasks\|feedback\|evals\|events]... [--json]` | Prunes old terminal tasks, raw feedback, recordings, and events per tenant while preserving summaries and `audit-ledger`. |
 
 **Global Options (all commands except `plan`, `lock`, `kit` and `db migrate`, which refuses them; `migrate` ignores `--model-turns`):**
