@@ -59,6 +59,12 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
       const minApproveCount = input.minApproveCount ?? rt.minApproveCount;
       const requireDistinct = input.requireDistinctAgentDefs ?? rt.requireDistinctAgentDefs;
       const requireDistinctModels = input.requireDistinctModels ?? rt.requireDistinctModels;
+      if (
+        input.reviewerAgentDefIds !== undefined &&
+        (!Array.isArray(input.reviewerAgentDefIds) || input.reviewerAgentDefIds.some((d) => typeof d !== 'string'))
+      ) {
+        throw codedError('INVALID_REVIEW_REQUEST', 'reviewerAgentDefIds must be an array of agent definition ids.');
+      }
       const candidateDefs = (input.reviewerAgentDefIds ?? reviewerAgentDefIds)
         .map((s) => s.trim())
         .filter(Boolean);
@@ -70,6 +76,10 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         );
       }
       const assignedDefs = requireDistinct ? distinctDefs.slice(0, reviewerCount) : candidateDefs;
+      if (input.reviewerRole !== undefined && (typeof input.reviewerRole !== 'string' || input.reviewerRole.trim().length === 0)) {
+        throw codedError('INVALID_REVIEW_REQUEST', 'reviewerRole must be a non-empty string.');
+      }
+      const requestRole = input.reviewerRole !== undefined ? input.reviewerRole.trim() : reviewerRole;
       const reviewerProcedureInput = input.reviewerProcedureInput;
       if (reviewerProcedureInput !== undefined) {
         if (reviewerProcedureInput === null || typeof reviewerProcedureInput !== 'object' || Array.isArray(reviewerProcedureInput)) {
@@ -259,6 +269,7 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         reviewerCount,
         reviewerTaskIds,
         ...(usedAgentDefIds.length > 0 ? { reviewerAgentDefIds: usedAgentDefIds } : {}),
+        ...(requestRole !== undefined ? { reviewerRole: requestRole } : {}),
         quorumMode,
         ...(minApproveCount !== undefined ? { minApproveCount } : {}),
         ...(requireDistinct ? { requireDistinctAgentDefs: true } : {}),
@@ -297,7 +308,7 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
             // What the reviewer works on (a session with the change applied), set by trusted code only.
             ...(reviewerProcedureInput !== undefined ? { procedureInput: { ...reviewerProcedureInput } } : {}),
             ...(reviewGoalId !== undefined ? { goalId: reviewGoalId } : {}),
-            ...(reviewerRole !== undefined ? { workerRole: reviewerRole } : {}),
+            ...(requestRole !== undefined ? { workerRole: requestRole } : {}),
             ...(spec.agentDefId !== undefined ? { agentDefId: spec.agentDefId } : {}),
           });
           created.push(child.id);

@@ -73,6 +73,8 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
         instructions: { type: 'string' },
         reviewerCount: { type: 'integer', minimum: 1, maximum: 5 },
         reviewerProcedureInput: { type: 'object' },
+        reviewerRole: { type: 'string', minLength: 1 },
+        reviewerAgentDefIds: { type: 'array' },
       },
     },
     async execute(args, env) {
@@ -87,14 +89,23 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
         args.reviewerProcedureInput !== null && typeof args.reviewerProcedureInput === 'object' && !Array.isArray(args.reviewerProcedureInput)
           ? (args.reviewerProcedureInput as Record<string, unknown>)
           : undefined;
-      if (args.reviewerProcedureInput !== undefined && (env.modelFree !== true || env.tainted === true)) {
+      // Who reviews (role, agent definitions) is chosen by trusted code too: an agent under review
+      // must not pick reviewers that would approve it.
+      const trustedOnly = (['reviewerProcedureInput', 'reviewerRole', 'reviewerAgentDefIds'] as const).filter(
+        (field) => args[field] !== undefined
+      );
+      if (trustedOnly.length > 0 && (env.modelFree !== true || env.tainted === true)) {
         throw codedError(
           CODE_REVIEWER_INPUT_FORBIDDEN,
           env.modelFree !== true
-            ? 'reviewerProcedureInput is taken only from a call no model chose (a procedure step).'
-            : 'reviewerProcedureInput is not taken from a call made from tainted context.'
+            ? `${trustedOnly.join(', ')} is taken only from a call no model chose (a procedure step).`
+            : `${trustedOnly.join(', ')} is not taken from a call made from tainted context.`
         );
       }
+      const reviewerRole = typeof args.reviewerRole === 'string' ? args.reviewerRole : undefined;
+      const reviewerAgentDefIds = Array.isArray(args.reviewerAgentDefIds)
+        ? (args.reviewerAgentDefIds as unknown[]).filter((d): d is string => typeof d === 'string')
+        : undefined;
       // Harness resumes a parked tool call by re-invoking it with the same (runId, callId):
       // return the existing review (still waiting, or settled) instead of spawning a duplicate.
       if (env.callId !== undefined && env.ctx.runId !== undefined) {
@@ -129,6 +140,8 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
         ...(env.ctx.runId !== undefined ? { parentRunId: env.ctx.runId } : {}),
         ...(env.callId !== undefined ? { callId: env.callId } : {}),
         ...(reviewerProcedureInput !== undefined ? { reviewerProcedureInput } : {}),
+        ...(reviewerRole !== undefined ? { reviewerRole } : {}),
+        ...(reviewerAgentDefIds !== undefined ? { reviewerAgentDefIds } : {}),
       });
       return reviewToolResult(rt, env.ctx, review);
     },
