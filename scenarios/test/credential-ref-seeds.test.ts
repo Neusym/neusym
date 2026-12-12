@@ -74,8 +74,16 @@ describe('Credential ref seeds', () => {
       const other = h.kernel.createContext({ tenantId: 't2', actorId: 'ops' });
       await assert.rejects(() => secrets.leaseForTarget(other, 'ticketing'), /No credential_ref registered/);
 
+      // Applying the same declaration again (a command line applies the seeds on every start)
+      // writes nothing: the tenant's refs epoch stays put, so no other process has to warm up again.
+      const epoch = async (): Promise<number | undefined> => (await h.store.get('t1', 'credential_refs_meta', 'refs'))?.version;
+      const epochBefore = await epoch();
+      for (let i = 0; i < 5; i++) await applyDomainSeeds(h.kernel, ctx, seeds('TICKETING_TOKEN'));
+      assert.equal(await epoch(), epochBefore, 'an unchanged ref moves no refs epoch');
+
       // The declaration wins at the next apply: a changed vault key takes effect, under the same id.
       const again = await applyDomainSeeds(h.kernel, ctx, seeds('TICKETING_TOKEN_2'));
+      assert.notEqual(await epoch(), epochBefore, 'a changed ref moves it');
       assert.equal(again.credentialRefsRegistered, 1);
       assert.equal((await secrets.leaseForTarget(ctx, 'ticketing')).secretValue, 'tok-two');
 

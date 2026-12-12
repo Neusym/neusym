@@ -36,7 +36,8 @@ export interface LeasedCredential {
 export interface SecretsPort {
   /**
    * Registers (or replaces) the credential ref for `ref.target`, so a lease for that target leases
-   * `ref.vaultKey`. Host only (`hostMembers`): a kit that could register refs could point a target
+   * `ref.vaultKey`. A ref already stored exactly as given, alone on its target, is left as it is
+   * (nothing written), so registering on every start costs no cache refresh elsewhere. Host only (`hostMembers`): a kit that could register refs could point a target
    * it may lease at any vault key the allow-list admits.
    */
   registerRef(ctx: RuntimeContext, ref: CredentialRef): Promise<void>;

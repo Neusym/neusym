@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { budgetScopeFor, EVENT_BUDGET_EXCEEDED, EVENT_KILL_SWITCH_CHANGED, HALT_KILL_SWITCH_ACTIVE } from '@neusym/contract-budget';
+import { CODE_SECRETS_NOT_WARMED, REDACTOR_CONTRACT, REDACTOR_PORT } from '@neusym/contract-redactor';
 import {
   buildTasksContractCases,
   CODE_EXTERNAL_SIGNAL_HOST_ONLY,
@@ -102,6 +103,87 @@ describe('@neusym/kit-tasks (standalone + tasks@1 contract suite)', () => {
       tasks.registerExecutor(async (runCtx, t) => (await tasks.completeTask(runCtx, t.id, { output: 'done' })).task);
       await tasks.runTask(ctx, task.id);
       assert.deepEqual((seen.at(-1) as { acceptanceCriteria?: unknown }).acceptanceCriteria, criteria);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('warms up again and rechecks an output release refused only because secrets were not warmed', async () => {
+    // A stand-in redactor@1 provider: its release guard refuses "not warmed" for the first
+    // `staleChecks` checks (another process kept changing the tenant's refs), and a leak always.
+    let staleChecks = 0;
+    let checks = 0;
+    let warmUps = 0;
+    const redactorKit: KitDefinition = {
+      manifest: {
+        id: 'stale-redactor',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [REDACTOR_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [{ point: 'output.release', kind: 'guard', stage: 'leak', phase: 'secret-leak' }],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { ports: [REDACTOR_CONTRACT] },
+      create: () => ({
+        ports: {
+          [REDACTOR_PORT]: {
+            warmTenant: async () => {
+              warmUps++;
+            },
+            redactText: (_ctx: RuntimeContext, text: string) => text,
+            redactValue: <T>(_ctx: RuntimeContext, value: T) => value,
+            containsSecret: () => false,
+          },
+        },
+        guards: {
+          leak: (_g: unknown, input: unknown) => {
+            checks++;
+            if ((input as { text?: string }).text?.includes('sk-leaked')) {
+              return { decision: 'deny', code: 'SECRET_LEAK_BLOCKED', reason: 'leak' };
+            }
+            if (checks <= staleChecks) return { decision: 'deny', code: CODE_SECRETS_NOT_WARMED, reason: 'stale' };
+            return { decision: 'abstain' };
+          },
+        },
+      }),
+    };
+    const h = await bootKitInIsolation(tasksKit, { driverDefinitions: drivers(), extraKits: [redactorKit] });
+    try {
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const run = async (output: string, stale: number) => {
+        staleChecks = stale;
+        checks = 0;
+        warmUps = 0;
+        const task = await tasks.createTask(ctx, { prompt: 'p' });
+        const claimed = await tasks.transitionTask(ctx, task.id, 'running');
+        const result = await tasks.completeTask(ctx, claimed.id, { output });
+        return { result, checks, warmUps };
+      };
+
+      // Stale for two checks: the release is warmed up and checked twice more, then completes.
+      const recovered = await run('done', 2);
+      assert.equal(recovered.result.completed, true);
+      assert.deepEqual([recovered.checks, recovered.warmUps], [3, 3]);
+
+      // Still stale after the extra warm-ups: blocked, with the refusal's own code.
+      const stuck = await run('done', 100);
+      assert.equal(stuck.result.completed, false);
+      assert.equal(stuck.result.task.status, 'blocked_output');
+      assert.equal(stuck.result.task.haltCode, CODE_SECRETS_NOT_WARMED);
+      assert.deepEqual([stuck.checks, stuck.warmUps], [3, 3]);
+
+      // Any other refusal blocks at once: no warm-up makes a leak go away.
+      const leak = await run('token sk-leaked', 0);
+      assert.equal(leak.result.task.status, 'blocked_output');
+      assert.equal(leak.result.task.haltCode, 'SECRET_LEAK_BLOCKED');
+      assert.deepEqual([leak.checks, leak.warmUps], [1, 1]);
     } finally {
       await h.stop();
     }
