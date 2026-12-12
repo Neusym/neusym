@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { A2A_DELEGATE_TOOL, A2A_PORT, type A2aPort } from '@neusym/contract-a2a';
 import { BLACKBOARD_PORT, type BlackboardPort } from '@neusym/contract-blackboard';
+import { CHOICES_PORT, type ChoicesPort } from '@neusym/contract-choices';
 import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
 import { MEMORY_PORT, type MemoryClaimRecord, type MemoryPort } from '@neusym/contract-memory';
 import { PROPOSALS_PORT, type ProposalRecord } from '@neusym/contract-proposals';
@@ -1472,6 +1473,59 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
           rmSync(a2aDir, { recursive: true, force: true });
         }
       }
+    } finally {
+      await session.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('@neusym/cli choices', () => {
+  it('lists, shows and answers a choice as the --as actor, and refuses the asker and an unknown option', async () => {
+    const dir = createWorkspace({
+      level: 'draft',
+      profile: 'test',
+      kits: [
+        '@neusym/kit-tenancy@0.1.0',
+        '@neusym/kit-secrets@0.1.0',
+        '@neusym/kit-injection-guard@0.1.0',
+        '@neusym/kit-budget@0.1.0',
+        '@neusym/kit-tasks@0.1.0',
+        '@neusym/kit-goals@0.1.0',
+        '@neusym/kit-artifacts@0.1.0',
+        '@neusym/kit-validators@0.1.0',
+        '@neusym/kit-completion-gate@0.1.0',
+        '@neusym/kit-tool-gateway@0.1.0',
+        '@neusym/kit-harness@0.1.0',
+        '@neusym/kit-choices@0.1.0',
+      ],
+      grants: { systemStore: ['tenancy'] },
+    });
+    const session = await openWorkspace(dir, { fallbackRoot: repoRoot, env: {}, runtimeOverrides: { model: { turns: [] } } });
+    try {
+      const choices = session.kernel.requirePort<ChoicesPort>(CHOICES_PORT);
+      const asked = await choices.requestChoice(session.newContext({ actorId: 'agent-1' }), {
+        question: 'Which store?',
+        options: [
+          { id: 'pg', label: 'PostgreSQL', description: 'Many writers.' },
+          { id: 'sqlite', label: 'SQLite' },
+        ],
+        recommendedOptionId: 'pg',
+      });
+      const listed = JSON.parse((await executeCommand(session, 'choices', ['--status', 'pending', '--json'], 'list')).stdout) as { id: string }[];
+      assert.deepEqual(listed.map((c) => c.id), [asked.id]);
+      const shown = (await executeCommand(session, 'choices', [asked.id], 'show')).stdout;
+      assert.match(shown, /Which store\?/);
+      assert.match(shown, /pg: PostgreSQL {2}\(recommended\)/);
+
+      await assert.rejects(() => executeCommand(session, 'choices', [asked.id, '--option', 'pg', '--as', 'agent-1'], 'answer'), /cannot answer/);
+      await assert.rejects(() => executeCommand(session, 'choices', [asked.id, '--option', 'mongo', '--as', 'alice'], 'answer'), /no option "mongo"/);
+      await assert.rejects(() => executeCommand(session, 'choices', [asked.id, '--option', 'pg'], 'answer'), /--as/);
+      const answered = JSON.parse(
+        (await executeCommand(session, 'choices', [asked.id, '--option', 'sqlite', '--as', 'alice', '--note', 'small data', '--json'], 'answer')).stdout
+      ) as { status: string; chosenOptionId: string; answeredBy: string };
+      assert.deepEqual([answered.status, answered.chosenOptionId, answered.answeredBy], ['answered', 'sqlite', 'alice']);
+      assert.match((await executeCommand(session, 'choices', [asked.id], 'show')).stdout, /answer: sqlite by alice/);
     } finally {
       await session.close();
       rmSync(dir, { recursive: true, force: true });

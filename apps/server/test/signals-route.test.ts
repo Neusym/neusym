@@ -57,8 +57,10 @@ describe('@neusym/server POST /signals/resolve', () => {
       // Operators only.
       assert.equal((await post(url, '/signals/resolve', 'tok-client', signal)).status, 403);
       // A kit's own kind, or malformed input, is refused.
-      const reserved = await post(url, '/signals/resolve', 'tok-op', { ...signal, kind: 'approval' });
-      assert.deepEqual([reserved.status, reserved.body.error], [403, 'SIGNAL_KIND_RESERVED']);
+      for (const kind of ['approval', 'choice']) {
+        const reserved = await post(url, '/signals/resolve', 'tok-op', { ...signal, kind });
+        assert.deepEqual([reserved.status, reserved.body.error], [403, 'SIGNAL_KIND_RESERVED'], kind);
+      }
       const missing = await post(url, '/signals/resolve', 'tok-op', { kind: 'external.checks', ref: 'repo@sha-1' });
       assert.deepEqual([missing.status, missing.body.error], [400, 'INVALID_SIGNAL']);
       const malformed = await post(url, '/signals/resolve', 'tok-op', { ...signal, ref: 'has space' });

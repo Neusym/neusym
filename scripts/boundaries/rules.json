@@ -229,7 +229,7 @@
     ],
     "maxFileLines": 1000,
     "allowFileLines": {
-      "apps/server/src/route-policy.ts": 1540
+      "apps/server/src/route-policy.ts": 1560
     }
   }
 }

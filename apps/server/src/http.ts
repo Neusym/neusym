@@ -131,6 +131,8 @@ export function mapDomainError(err: unknown): HttpError {
     case 'DELEGATION_DENIED':
     case 'PLAN_TRIAL_DENIED':
     case 'SELF_APPROVAL_FORBIDDEN':
+    case 'CHOICE_SELF_ANSWER_FORBIDDEN':
+    case 'CHOICE_ROLE_FORBIDDEN':
     case 'STANDING_SEAL_REQUIRED':
     case 'TARGET_STATE_READ_DENIED':
     case 'SIGNAL_KIND_RESERVED':
@@ -140,6 +142,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'A2A_EXCHANGE_NOT_FOUND':
     case 'A2A_TASK_NOT_FOUND':
     case 'APPROVAL_NOT_FOUND':
+    case 'CHOICE_NOT_FOUND':
     case 'DEFECT_NOT_DEFINED':
     case 'DISPUTE_NOT_FOUND':
     case 'PARENT_TASK_NOT_FOUND':
@@ -160,6 +163,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'APPROVAL_TARGET_STATE_CHANGED':
     case 'TARGET_STATE_ARGS_REDACTED':
     case 'APPROVAL_NOT_PENDING':
+    case 'CHOICE_NOT_PENDING':
     case 'APPROVAL_EXPIRED':
     case 'BUDGET_DURATION_EXCEEDED':
     case 'CANARY_APPROVAL_REQUIRED':
@@ -210,6 +214,8 @@ export function mapDomainError(err: unknown): HttpError {
     case 'INVALID_DISPUTE':
     case 'INVALID_DISPUTE_CHOICE':
     case 'INVALID_APPROVAL_REQUEST':
+    case 'INVALID_CHOICE_REQUEST':
+    case 'CHOICE_OPTION_UNKNOWN':
     case 'INVALID_EVENT_ROUTE':
     case 'INVALID_MODEL_ROUTE':
     case 'INVALID_SIGNAL':
