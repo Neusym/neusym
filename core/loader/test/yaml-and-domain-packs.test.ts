@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -426,6 +426,43 @@ Check mutual obligations and survival term.
         (err: unknown) =>
           (err as { code?: unknown; path?: unknown }).code === CODE_DOMAIN_FILE_DIGEST_MISMATCH &&
           (err as { path?: unknown }).path === '../../packs/dev/skills/team.md'
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('pins a profile given by path, inside or outside the workspace folder', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-path-profile-lock-'));
+    try {
+      const repoRoot = join(import.meta.dirname, '../../../..');
+      const wsDir = join(tmp, 'workspaces', 'team');
+      mkdirSync(join(tmp, 'profiles'), { recursive: true });
+      mkdirSync(wsDir, { recursive: true });
+      const profileText = readFileSync(join(repoRoot, 'profiles', 'test.profile.json'), 'utf8');
+      writeFileSync(join(tmp, 'profiles', 'team.profile.json'), profileText, 'utf8');
+      writeFileSync(join(wsDir, 'own.profile.json'), profileText, 'utf8');
+      const lockWith = (profile: string) => {
+        writeFileSync(join(wsDir, 'workspace.yaml'), `level: review\nprofile: ${profile}\nkits:\n  - "@neusym/kit-skills"\n`, 'utf8');
+        return computeWorkspaceDigestLock({ workspaceDir: wsDir, levelPolicy: PLATFORM_LEVEL_POLICY, fallbackDirs: [repoRoot] });
+      };
+
+      assert.deepEqual(Object.keys(lockWith('../../profiles/team.profile.json').domainFiles ?? {}), [
+        '../../profiles/team.profile.json',
+        'workspace.yaml',
+      ]);
+      assert.deepEqual(Object.keys(lockWith('./own.profile.json').domainFiles ?? {}), ['own.profile.json', 'workspace.yaml']);
+      // A named profile is a platform package, not a workspace file.
+      assert.deepEqual(Object.keys(lockWith('test').domainFiles ?? {}), ['workspace.yaml']);
+
+      const lock = lockWith('../../profiles/team.profile.json');
+      const ws = loadWorkspaceConfig(wsDir);
+      const files = () => collectWorkspaceDomainLockFiles(wsDir, ws, [], []);
+      verifyWorkspaceDomainLock(lock, wsDir, files());
+      writeFileSync(join(tmp, 'profiles', 'team.profile.json'), profileText.replace('"test"', '"test" '), 'utf8');
+      assert.throws(
+        () => verifyWorkspaceDomainLock(lock, wsDir, files()),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_DOMAIN_FILE_DIGEST_MISMATCH
       );
     } finally {
       rmSync(tmp, { recursive: true, force: true });
