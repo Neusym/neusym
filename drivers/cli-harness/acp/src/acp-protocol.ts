@@ -11,7 +11,11 @@ export interface AcpPermissionOption {
   readonly kind?: string;
 }
 
-const READ_ONLY_KINDS = new Set(['read', 'search', 'inspect', 'fetch', 'list', 'think']);
+/**
+ * Tool kinds `read-only` allows. Not `fetch` (a web fetch or search): it sends a request the agent
+ * writes to any host, which can carry out whatever the agent has read.
+ */
+const READ_ONLY_KINDS = new Set(['read', 'search', 'inspect', 'list', 'think']);
 const PATH_KEYS = ['path', 'filePath', 'file', 'cwd', 'target', 'destination', 'dir', 'directory'] as const;
 
 function collectCandidatePaths(params: Record<string, unknown>): string[] {
@@ -83,7 +87,8 @@ export function evaluateAcpPermission(
   policy: AcpPermissionPolicy,
   params: Record<string, unknown>,
   workspaceRoot?: string,
-  runToolsPrefix?: string
+  runToolsPrefix?: string,
+  deniedToolKinds?: ReadonlySet<string>
 ): PermissionEvaluationOutcome {
   const options: AcpPermissionOption[] = Array.isArray(params.options)
     ? (params.options as unknown[])
@@ -134,6 +139,19 @@ export function evaluateAcpPermission(
     const toolName = meta?.claudeCode?.toolName;
     if (typeof toolName === 'string' && toolName.startsWith(runToolsPrefix)) {
       return allowResponse(`Run tool "${toolName}": governed by the tool gateway.`);
+    }
+  }
+
+  // Kinds the operator refuses under every policy (`deniedToolKinds`), for example `fetch`, or
+  // `execute` for an agent that must run no command.
+  if (deniedToolKinds !== undefined && deniedToolKinds.size > 0) {
+    const toolCall =
+      params.toolCall && typeof params.toolCall === 'object' && !Array.isArray(params.toolCall)
+        ? (params.toolCall as Record<string, unknown>)
+        : params;
+    const kind = typeof toolCall.kind === 'string' ? toolCall.kind.toLowerCase() : '';
+    if (deniedToolKinds.has(kind)) {
+      return rejectResponse(`Tool kind "${kind}" is denied for this agent (deniedToolKinds).`);
     }
   }
 

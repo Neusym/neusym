@@ -638,6 +638,12 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
               args: [MOCK_AGENT_PATH],
               permissionPolicy: 'read-only',
             },
+            nofetch: {
+              command: process.execPath,
+              args: [MOCK_AGENT_PATH],
+              permissionPolicy: 'allow-workspace',
+              deniedToolKinds: ['Fetch'],
+            },
           },
         });
         const ses = await runner.openSession!({
@@ -717,6 +723,29 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         });
         assert.equal(roDeny.status, 'ok');
         assert.ok(roDeny.output?.includes('perm=reject_once'), roDeny.output ?? '');
+
+        // read-only allows a read, and refuses a fetch (a web fetch or search sends a request out);
+        // deniedToolKinds refuses a kind under allow-workspace too, and leaves other kinds alone.
+        for (const [adapter, kind, decision] of [
+          ['ro', 'read', 'perm=allow_once'],
+          ['ro', 'fetch', 'perm=reject_once'],
+          ['ws', 'fetch', 'perm=allow_once'],
+          ['nofetch', 'fetch', 'perm=reject_once'],
+          ['nofetch', 'edit', 'perm=allow_once'],
+        ] as const) {
+          const res = await driver.run({
+            tenantId: 't1',
+            adapter,
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+            prompt: `${adapter}-${kind}`,
+            instructions,
+            instructionsSha256: sha256Hex(instructions),
+            timeoutMs: 10_000,
+            env: { MOCK_ACP_PERM_PATH: 'docs/page.md', MOCK_ACP_PERM_KIND: kind },
+          });
+          assert.ok(res.output?.includes(decision), `${adapter} ${kind}: ${res.output ?? ''}`);
+        }
 
         await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
       } finally {

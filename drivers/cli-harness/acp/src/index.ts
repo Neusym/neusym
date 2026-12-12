@@ -39,6 +39,12 @@ export interface AcpAdapterConfig {
   readonly args?: readonly string[];
   readonly protocolVersion?: AcpProtocolVersionPref;
   readonly permissionPolicy?: AcpPermissionPolicy;
+  /**
+   * ACP tool kinds refused under every policy (lower case), for example `["fetch"]` so an agent
+   * that may run commands still cannot fetch from the web. The run's own platform tools are not
+   * affected: the tool gateway governs them.
+   */
+  readonly deniedToolKinds?: readonly string[];
   readonly staticEnv?: Readonly<Record<string, string>>;
   readonly startupTimeoutMs?: number;
   readonly cancelGraceMs?: number;
@@ -181,6 +187,7 @@ export class AcpCliHarness implements CliHarnessDriver {
     }
 
     const permissionPolicy: AcpPermissionPolicy = cfg.permissionPolicy ?? 'allow-workspace';
+    const deniedToolKinds = new Set((cfg.deniedToolKinds ?? []).map((k) => k.toLowerCase()));
     const protocolPref: AcpProtocolVersionPref = cfg.protocolVersion ?? 'auto';
     const startupTimeoutMs = Math.min(cfg.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS, Math.max(100, request.timeoutMs));
     const cancelGraceMs = cfg.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
@@ -254,7 +261,13 @@ export class AcpCliHarness implements CliHarnessDriver {
       },
       onRequest: async (method, params) => {
         if (method === 'session/request_permission') {
-          const evalRes = evaluateAcpPermission(permissionPolicy, params, proc?.cwd, runToolsServer !== undefined ? `mcp__${runToolsServerName}__` : undefined);
+          const evalRes = evaluateAcpPermission(
+            permissionPolicy,
+            params,
+            proc?.cwd,
+            runToolsServer !== undefined ? `mcp__${runToolsServerName}__` : undefined,
+            deniedToolKinds
+          );
           await emitEvent({
             kind: 'message',
             seq: nextSeq(),
