@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -156,6 +156,20 @@ rl.on('line', async (line) => {
   }
 
   if (msg.method === 'session/prompt') {
+    // As Claude Code's adapter on a provider limit: the banner as agent text and the usage so far,
+    // then the prompt request answered with an error (MOCK_ACP_PROMPT_ERROR, a JSON-RPC error object).
+    // MOCK_ACP_PROMPT_ERROR_FILE: the same, read from a file while it exists (a test lifts the limit by deleting it).
+    const errorFile = process.env.MOCK_ACP_PROMPT_ERROR_FILE;
+    const promptError = process.env.MOCK_ACP_PROMPT_ERROR ?? (errorFile && existsSync(errorFile) ? readFileSync(errorFile, 'utf8') : undefined);
+    if (promptError) {
+      const sessionId = msg.params?.sessionId ?? 'acp_ses_mock_1';
+      if (process.env.MOCK_ACP_LIMIT_BANNER) {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: process.env.MOCK_ACP_LIMIT_BANNER } } } });
+      }
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'usage_update', modelId: 'acp-mock-model', inputTokens: 20, outputTokens: 0, costUsd: 0.0002 } } });
+      send({ jsonrpc: '2.0', id: msg.id, error: JSON.parse(promptError) });
+      return;
+    }
     if (failPrompt) {
       send({
         jsonrpc: '2.0',
@@ -310,6 +324,11 @@ rl.on('line', async (line) => {
         },
       },
     });
+
+    // The same banner text in a turn that ends normally (a model can write it): never a limit.
+    if (process.env.MOCK_ACP_LIMIT_BANNER) {
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: process.env.MOCK_ACP_LIMIT_BANNER } } } });
+    }
 
     if (bigTextChars > 0) {
       send({

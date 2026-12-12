@@ -5,6 +5,7 @@ import {
   CODE_CLI_HARNESS_TIMEOUT,
   CODE_CLI_INSTRUCTIONS_HASH_MISMATCH,
   CODE_CLI_MODEL_NOT_SELECTABLE,
+  CODE_CLI_PROVIDER_LIMIT,
   CODE_CLI_RUN_TOOLS_UNSUPPORTED,
   type CliHarnessAdapterDescriptor,
   type CliHarnessDriver,
@@ -30,9 +31,11 @@ import {
   type AcpProtocolVersionPref,
 } from './acp-protocol.js';
 import { JsonRpcRemoteError, JsonRpcStdioClient } from './json-rpc-stdio.js';
+import { matchProviderLimit, type AcpLimitSignals } from './provider-limit.js';
 import { startRunToolsServer, type RunToolsServer } from './run-tools-server.js';
 
 export const ACP_CLI_HARNESS_MANIFEST: DriverManifest = driverJson as DriverManifest;
+export type { AcpLimitSignals } from './provider-limit.js';
 
 export interface AcpAdapterConfig {
   readonly command: string;
@@ -85,6 +88,12 @@ export interface AcpAdapterConfig {
     readonly advertiseHost?: string;
     readonly serverName?: string;
   };
+  /**
+   * How this agent reports that its model provider refused the turn for a usage or rate limit (see
+   * `AcpLimitSignals`). A prompt error that matches ends the run `failed` with `CLI_PROVIDER_LIMIT`
+   * and `providerLimit`, so the executor waits for the reset instead of failing the task.
+   */
+  readonly limitSignals?: AcpLimitSignals;
 }
 
 export interface AcpCliHarnessOptions {
@@ -349,6 +358,8 @@ export class AcpCliHarness implements CliHarnessDriver {
     );
 
     let effectiveModel = request.model;
+    // The agent's error answer to the prompt request, when it gave one: where a provider limit shows.
+    let promptError: JsonRpcRemoteError | undefined;
     try {
       // 1. Handshake: initialize (ACP v2 preview with automatic v1 fallback)
       const clientCapabilities = {
@@ -511,6 +522,9 @@ export class AcpCliHarness implements CliHarnessDriver {
       let promptRes: Record<string, unknown> | undefined;
       try {
         promptRes = (await promptPending) as Record<string, unknown> | undefined;
+      } catch (err) {
+        if (err instanceof JsonRpcRemoteError) promptError = err;
+        throw err;
       } finally {
         turnRunning = false;
       }
@@ -612,6 +626,22 @@ export class AcpCliHarness implements CliHarnessDriver {
       }
 
       const msg = err instanceof Error ? err.message : String(err);
+      const providerLimit = promptError !== undefined ? matchProviderLimit(cfg.limitSignals, promptError) : undefined;
+      if (providerLimit !== undefined) {
+        return {
+          status: 'failed',
+          adapter: request.adapter,
+          adapterVersion,
+          ...(effectiveModel !== undefined ? { effectiveModel } : {}),
+          streamStatus: streamStatusOf(raw.truncated, execRes.stdoutTruncated),
+          exitCode: execRes.exitCode ?? 1,
+          output: outputChunks.length > 0 ? outputChunks.join('') : msg,
+          errorCode: CODE_CLI_PROVIDER_LIMIT,
+          providerLimit,
+          ...(raw.text.length > 0 ? { rawStreamLog: raw.text } : {}),
+          eventCount,
+        };
+      }
       await emitEvent({
         kind: 'error',
         seq: nextSeq(),
