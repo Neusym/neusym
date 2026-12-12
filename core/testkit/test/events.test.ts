@@ -288,6 +288,96 @@ describe('Kernel event backbone: who and what caused every event, loop limits, d
     await h.stop();
   });
 
+  it('event chain anchors: each resume continues one hop below the anchor, until its budget is spent', async () => {
+    let loop!: RuntimeHandles;
+    let anchorId = '';
+    // Like loopKit, but every hop commits from the anchor taken before the loop started.
+    const anchoredLoop: KitDefinition = {
+      manifest: manifest({
+        id: 'loop',
+        events: { publishes: ['ping.loop'], listens: ['ping.loop'], delivery: { onFailure: 'dead-letter', maxAttempts: 1 } },
+      }),
+      create(handles) {
+        loop = handles;
+        return {
+          events: {
+            'ping.loop': async (_ev, ctx) => {
+              await handles.eventChains!.resume(ctx, anchorId, (c) =>
+                handles.storeFor(c).commit({ events: [{ type: 'ping.loop', source: 'loop', traceId: c.traceId, payload: {} }] })
+              );
+            },
+          },
+        };
+      },
+    };
+    const h = await boot([anchoredLoop], { maxEventDepth: 3 });
+    const root = h.kernel.createContext({ tenantId: 't1' });
+    await assert.rejects(() => loop.eventChains!.anchor(root, { budget: 0 }), (e: { code?: string }) => e.code === 'EVENT_CHAIN_ANCHOR_INVALID');
+    await assert.rejects(() => loop.eventChains!.anchor(root, { budget: 1001 }), (e: { code?: string }) => e.code === 'EVENT_CHAIN_ANCHOR_INVALID');
+    anchorId = await loop.eventChains!.anchor(root, { budget: 5 });
+    await startLoop(loop, root);
+
+    const report = await h.kernel.drainEvents('t1');
+    const loops = await h.kernel.readEvents('t1', { types: ['ping.loop'] });
+    // Past the limit of 3 hops, five times over, each at one hop below the anchor; then the budget is spent.
+    assert.deepEqual(
+      loops.map((e) => e.depth),
+      [0, 1, 1, 1, 1, 1]
+    );
+    assert.equal(report.failed, 1);
+    assert.match(report.failures?.[0]?.message ?? '', /whole budget/);
+    // Another tenant has no such anchor.
+    await assert.rejects(
+      () => loop.eventChains!.resume(h.kernel.createContext({ tenantId: 't2' }), anchorId, async () => undefined),
+      (e: { code?: string }) => e.code === 'EVENT_CHAIN_ANCHOR_NOT_FOUND'
+    );
+    await h.stop();
+  });
+
+  it('event chain anchors: only the anchoring kit resumes one, and a context kept from a resume is as deep as the work using it', async () => {
+    let origin!: RuntimeHandles;
+    let resumer!: RuntimeHandles;
+    let anchorId = '';
+    const resumerKit: KitDefinition = {
+      manifest: manifest({ id: 'resumer', events: { publishes: ['job.relayed'], listens: ['job.requested'] } }),
+      create(handles) {
+        resumer = handles;
+        return {
+          events: {
+            'job.requested': async (_ev, ctx) => {
+              let kept!: RuntimeContext;
+              await handles.eventChains!.resume(ctx, anchorId, async (c) => {
+                kept = c;
+                await handles.storeFor(c).commit({ events: [{ type: 'job.relayed', source: 'resumer', traceId: c.traceId, payload: { inside: true } }] });
+              });
+              await handles.storeFor(kept).commit({ events: [{ type: 'job.relayed', source: 'resumer', traceId: kept.traceId, payload: { inside: false } }] });
+            },
+          },
+        };
+      },
+    };
+    const h = await boot([originKit((x) => (origin = x)), resumerKit]);
+    anchorId = await resumer.eventChains!.anchor(h.kernel.createContext({ tenantId: 't1' }), { budget: 3 });
+    // Another kit cannot use it.
+    await assert.rejects(
+      () => origin.eventChains!.resume(h.kernel.createContext({ tenantId: 't1' }), anchorId, async () => undefined),
+      (e: { code?: string }) => e.code === 'EVENT_CHAIN_ANCHOR_NOT_FOUND'
+    );
+    // The request comes from work already 4 hops deep, so the handler runs 5 deep.
+    const deep = h.kernel.createContext({ tenantId: 't1', eventDepth: 4 });
+    await origin.storeFor(deep).commit({ events: [{ type: 'job.requested', source: 'origin', traceId: deep.traceId, payload: {} }] });
+    await h.kernel.drainEvents('t1');
+    const relayed = await h.kernel.readEvents('t1', { types: ['job.relayed'] });
+    assert.deepEqual(
+      relayed.map((e) => [(e.payload as { inside: boolean }).inside, e.depth]),
+      [
+        [true, 1],
+        [false, 5],
+      ]
+    );
+    await h.stop();
+  });
+
   it('review #6: a handler committing through an older, shallower context still extends its chain', async () => {
     let loop!: RuntimeHandles;
     let rootCtx!: RuntimeContext;

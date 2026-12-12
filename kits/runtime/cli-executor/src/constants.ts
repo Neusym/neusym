@@ -2,6 +2,7 @@ import { CODE_CLI_ADAPTER_NOT_FOUND, CODE_CLI_INSTRUCTIONS_HASH_MISMATCH, CODE_C
 import {
   CODE_RELAY_SOCKET_NOT_ALLOWED,
   CODE_RUNNER_IMAGE_NOT_ALLOWED,
+  CODE_RUNNER_IMAGE_UNAVAILABLE,
   CODE_SESSION_ARCHIVE_CONFLICT,
   CODE_SESSION_ARCHIVE_TOO_LARGE,
   CODE_SESSION_BASE_CHANGED,
@@ -53,8 +54,9 @@ export const CODE_INVALID_ARCHIVE_ARTIFACT = 'INVALID_ARCHIVE_ARTIFACT' as const
  * resume compares against the same digest. `SESSION_EXPIRED` means the run outlived the session TTL,
  * which a rerun of the same agent under the same config does again. `RELAY_SOCKET_NOT_ALLOWED`,
  * `SESSION_SOURCE_INVALID` and `RUNNER_IMAGE_NOT_ALLOWED` refuse the configured paths, mounts and
- * image. `RELAY_SOCKET_UNAVAILABLE` (nothing at the socket path yet: the relay may still be starting)
- * is left out on purpose, so it is retried.
+ * image, and `RUNNER_IMAGE_UNAVAILABLE` says the image is not there to run (an operator pulls it).
+ * `RELAY_SOCKET_UNAVAILABLE` (nothing at the socket path yet: the relay may still be starting) and
+ * `RUNNER_UNAVAILABLE` (the Docker daemon is down) are left out on purpose, so they are retried.
  */
 export const DETERMINISTIC_SESSION_CODES: ReadonlySet<string> = new Set([
   CODE_SESSION_ARCHIVE_CONFLICT,
@@ -66,6 +68,7 @@ export const DETERMINISTIC_SESSION_CODES: ReadonlySet<string> = new Set([
   CODE_RELAY_SOCKET_NOT_ALLOWED,
   CODE_SESSION_SOURCE_INVALID,
   CODE_RUNNER_IMAGE_NOT_ALLOWED,
+  CODE_RUNNER_IMAGE_UNAVAILABLE,
   CODE_UNKNOWN_RUNNER_WORKSPACE,
   CODE_CLI_ADAPTER_NOT_FOUND,
   CODE_CLI_INSTRUCTIONS_HASH_MISMATCH,

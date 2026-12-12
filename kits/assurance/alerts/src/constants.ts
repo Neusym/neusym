@@ -46,7 +46,7 @@ const DEFAULTS: AlertRule[] = [
   { id: 'budget-exceeded', eventTypes: [EVENT_BUDGET_EXCEEDED], urgency: 'urgent', title: 'Budget spent: work charged to it stopped' },
   { id: 'kill-switch-on', eventTypes: [EVENT_KILL_SWITCH_CHANGED], where: { enabled: true }, urgency: 'urgent', title: 'Kill switch turned on' },
   { id: 'plan-step-failed', eventTypes: [EVENT_PLAN_STEP_FAILED], urgency: 'normal', title: 'A plan step failed' },
-  { id: 'plan-paused', eventTypes: [EVENT_PLAN_BUDGET_EXHAUSTED], urgency: 'normal', title: 'A plan paused: its allowance or budget ran out' },
+  { id: 'plan-paused', eventTypes: [EVENT_PLAN_BUDGET_EXHAUSTED], urgency: 'normal', title: 'A plan paused: its allowance, budget or event depth ran out' },
   {
     id: 'write-blocked',
     eventTypes: [EVENT_ACTION_COMPLETED],

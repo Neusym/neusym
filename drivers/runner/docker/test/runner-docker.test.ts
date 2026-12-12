@@ -103,6 +103,69 @@ describe('@neusym/driver-runner-docker (hardened offline container flags & patch
     assert.equal(writeDockerEnvFile({}).path, undefined, 'no env, no file');
   });
 
+  it("refuses a docker run that never ran its command (daemon down, image missing) instead of returning exit 125", async () => {
+    const answers: { exitCode: number; stderr: string }[] = [];
+    const runner = createDockerRunnerDriver({
+      network: 'none',
+      execFn: async () => {
+        const next = answers.shift()!;
+        return { ...next, stdout: '', stdoutTruncated: false, stderrTruncated: false, timedOut: false };
+      },
+    });
+    const codeOf = (e: unknown) => (e as { code?: unknown }).code;
+
+    answers.push({ exitCode: 125, stderr: 'docker: Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n' });
+    await assert.rejects(() => runner.exec({ command: 'npm', args: ['test'] }), (e) => codeOf(e) === 'RUNNER_UNAVAILABLE');
+
+    answers.push({
+      exitCode: 125,
+      stderr: "Unable to find image 'node:22-alpine' locally\ndocker: Error response from daemon: Get \"https://registry-1.docker.io/v2/\": dial tcp: lookup registry-1.docker.io: no such host.\n",
+    });
+    await assert.rejects(() => runner.exec({ command: 'npm', args: ['test'] }), (e) => codeOf(e) === 'RUNNER_IMAGE_UNAVAILABLE');
+
+    // A command that exits 125 itself is its own result.
+    answers.push({ exitCode: 125, stderr: 'bisect: skip this revision\n' });
+    assert.equal((await runner.exec({ command: 'sh', args: ['-c', 'exit 125'] })).exitCode, 125);
+    // And any other exit code is the command's, whatever it printed.
+    answers.push({ exitCode: 1, stderr: 'Cannot connect to the Docker daemon (a test that prints it)\n' });
+    assert.equal((await runner.exec({ command: 'npm', args: ['test'] })).exitCode, 1);
+  });
+
+  it('refuses a session command whose container never started, and the session stays usable', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-docker-start-fail-'));
+    try {
+      const baseDir = join(root, 'base');
+      mkdirSync(baseDir);
+      writeFileSync(join(baseDir, 'a.txt'), 'a', 'utf8');
+      let daemonUp = false;
+      const runner = createDockerRunnerDriver({
+        network: 'none',
+        defaultImage: 'node:22-alpine',
+        allowedMountRoots: [root],
+        sessionRootDir: join(root, 'sessions'),
+        execFn: async () =>
+          daemonUp
+            ? { exitCode: 0, stdout: 'ok', stderr: '', stdoutTruncated: false, stderrTruncated: false, timedOut: false }
+            : {
+                exitCode: 125,
+                stdout: '',
+                stderr: 'docker: error during connect: Head "http://%2Fvar%2Frun%2Fdocker.sock/_ping": dial unix /var/run/docker.sock: connect: no such file or directory.\n',
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                timedOut: false,
+              },
+      });
+      const handle = await runner.openSession!({ tenantId: 't1', sessionKey: 'k', claimEpoch: 1, baseDir });
+      const run = () => runner.execInSession!({ tenantId: 't1', sessionId: handle.sessionId, claimEpoch: 1, command: 'npm', args: ['test'] });
+      await assert.rejects(run, (e) => (e as { code?: unknown }).code === 'RUNNER_UNAVAILABLE');
+      daemonUp = true;
+      assert.equal((await run()).exitCode, 0, 'the session is not left busy');
+      await runner.closeSession!({ tenantId: 't1', sessionId: handle.sessionId, claimEpoch: 1 });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('materializes workspace, invokes hardened docker command, extracts patches, and rejects path traversal', async () => {
     const capturedArgs: string[][] = [];
     const runner = createDockerRunnerDriver({

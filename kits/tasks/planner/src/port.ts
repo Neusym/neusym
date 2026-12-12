@@ -14,6 +14,7 @@ import {
 import type { RuntimeContext } from '@neusym/sdk';
 import { PLAN_GOAL_CLAIMS_COLLECTION, PLANS_COLLECTION, VALID_PLAN_STATUSES } from './constants.js';
 import { codedError, isCasConflict, isSubtaskAllowanceExhausted } from './helpers.js';
+import { anchorPlanChain } from './planning/chain.js';
 import { checkStepsCreatable } from './planning/context-refs.js';
 import { activeIdsOf, resetStepToPending, usedStepAttempts, withActiveIds } from './planning/dag.js';
 import { spawnCheckOrStepTask } from './planning/dispatch.js';
@@ -85,6 +86,10 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
       }
 
       const planPriority = validatePriority('The plan', input);
+      // A finite plan keeps its place in its event chain: its steps are dispatched from there, not
+      // one hop below the step before (a continuous plan's checks come from its timers, which keep
+      // theirs). Taken before the commit: a refused commit leaves an unused anchor, nothing else.
+      const chainAnchorId = goal.kind === 'finite' ? await anchorPlanChain(rt, ctx) : undefined;
       const now = ctx.nowIso();
       const plan: PlanRecord = {
         id: ctx.nextId('plan'),
@@ -95,6 +100,7 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         stale: false,
         status: 'active',
         steps,
+        ...(chainAnchorId !== undefined ? { chainAnchorId } : {}),
         ...(input.continueOnStepFailure === true && goal.kind === 'finite' ? { continueOnStepFailure: true } : {}),
         ...planPriority,
         ...(input.maxReplans !== undefined ? { maxReplans: input.maxReplans } : {}),

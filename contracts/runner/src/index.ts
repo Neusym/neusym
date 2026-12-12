@@ -143,6 +143,16 @@ export const CODE_SESSION_SOURCE_INVALID = 'SESSION_SOURCE_INVALID' as const;
 export const CODE_RUNNER_IMAGE_NOT_ALLOWED = 'RUNNER_IMAGE_NOT_ALLOWED' as const;
 /** Requested session VCS mode (e.g. `jj`) is unavailable in this runner environment. */
 export const CODE_RUNNER_VCS_UNAVAILABLE = 'RUNNER_VCS_UNAVAILABLE' as const;
+/**
+ * The runner could not start the command because what runs it is down (the Docker daemon is not
+ * reachable). Nothing ran, so there is no result: a later attempt can succeed.
+ */
+export const CODE_RUNNER_UNAVAILABLE = 'RUNNER_UNAVAILABLE' as const;
+/**
+ * The command's image is not present and could not be pulled (a sandbox without network pulls
+ * nothing). Nothing ran; waiting does not fix it, an operator does.
+ */
+export const CODE_RUNNER_IMAGE_UNAVAILABLE = 'RUNNER_IMAGE_UNAVAILABLE' as const;
 
 export interface RunnerOpenSessionRequest {
   /** Filled by the kernel from the caller's context. A session belongs to one tenant. */

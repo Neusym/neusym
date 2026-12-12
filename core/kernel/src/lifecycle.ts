@@ -1,6 +1,7 @@
 import { StoreError } from '@neusym/sdk';
 import type { DriverInstance, DriverManifest, KitDefinition, KitInstance } from '@neusym/sdk';
 import type { EventDelivery } from './delivery.js';
+import { EVENT_CHAIN_ANCHORS_SPEC } from './event-chains.js';
 import { createKitHandles, registerKit, type KitWiring } from './kit-wiring.js';
 import {
   KIT_SCHEMA_VERSIONS_SPEC,
@@ -189,6 +190,8 @@ export class KernelLifecycle {
     if (hasVersionedKits) {
       colSpecs.push(KIT_SCHEMA_VERSIONS_SPEC);
     }
+    // Every kit is handed `eventChains`, so its anchors' collection always exists.
+    colSpecs.push(EVENT_CHAIN_ANCHORS_SPEC);
     if (colSpecs.length > 0) {
       this.parts.store.registerCollections(colSpecs);
     }
