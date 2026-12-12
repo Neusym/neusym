@@ -54,6 +54,8 @@ export interface HarnessState {
   readonly appliedSignalKey?: string;
   /** Consecutive `TOKENS_RESERVED` requeues at `step` (cleared once a step's guards pass). */
   readonly tokenRequeues?: { readonly step: number; readonly count: number };
+  /** How many times the run was put back in the queue for a model provider's limit (`maxLimitRequeues`). */
+  readonly limitRequeues?: number;
   /** Number of non-terminal completion refusals fed back to the model in this run. */
   readonly completionRetries?: number;
   /** The turn the run parked in, waiting on one of its calls; the run resumes it before anything else. */
@@ -73,6 +75,12 @@ export interface HarnessRuntime {
   readonly maxSteps: number;
   readonly loopRepeatThreshold: number;
   readonly maxTokenRequeues: number;
+  /** Provider-limit requeues a run may take before it halts (`maxLimitRequeues`). */
+  readonly maxLimitRequeues: number;
+  /** How long runs wait for a provider limit that came without a reset time (`limitWaitMs`). */
+  readonly limitWaitMs: number;
+  /** The longest wait for a provider limit (`maxLimitWaitMs`). */
+  readonly maxLimitWaitMs: number;
   readonly maxSeenToolChars: number;
   readonly synthesizeOnMaxSteps: boolean;
   readonly externalProxyBilling: boolean;

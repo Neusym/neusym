@@ -64,6 +64,12 @@ export const harnessKit: KitDefinition = {
     const maxSteps = config.maxSteps as number;
     const loopRepeatThreshold = config.loopRepeatThreshold as number;
     const maxTokenRequeues = config.maxTokenRequeues as number;
+    const maxLimitRequeues = (config.maxLimitRequeues as number | undefined) ?? 10;
+    const limitWaitMs = (config.limitWaitMs as number | undefined) ?? 60_000;
+    const maxLimitWaitMs = (config.maxLimitWaitMs as number | undefined) ?? 86_400_000;
+    if (limitWaitMs > maxLimitWaitMs) {
+      throw new Error(`harness limitWaitMs (${limitWaitMs}) must not exceed maxLimitWaitMs (${maxLimitWaitMs}).`);
+    }
     const maxSeenToolChars = config.maxSeenToolChars as number;
     const synthesizeOnMaxSteps = config.synthesizeOnMaxSteps as boolean;
     const billingMode = (config.billingMode as 'local' | 'external-proxy' | undefined) ?? 'local';
@@ -86,6 +92,9 @@ export const harnessKit: KitDefinition = {
       maxSteps,
       loopRepeatThreshold,
       maxTokenRequeues,
+      maxLimitRequeues,
+      limitWaitMs,
+      maxLimitWaitMs,
       maxSeenToolChars,
       synthesizeOnMaxSteps,
       externalProxyBilling,

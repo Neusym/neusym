@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { CODE_CLI_PROVIDER_LIMIT } from '@neusym/contract-cli-harness';
-import { EVENT_MODEL_LIMIT_REACHED } from '@neusym/contract-executor';
+import { EVENT_MODEL_LIMIT_REACHED, type ModelLimitReachedPayload } from '@neusym/contract-executor';
+import { ModelError } from '@neusym/contract-model';
 import { QUEUE_PORT, type QueueDriver } from '@neusym/contract-queue';
 import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { taskQueueForRole, WORKERS_PORT, type WorkersPort } from '@neusym/contract-workers';
@@ -13,9 +14,12 @@ import inprocBusDriver from '@neusym/driver-bus-inproc';
 import acpCliHarnessDriver from '@neusym/driver-cli-harness-acp';
 import memoryQueueDriver from '@neusym/driver-queue-memory';
 import processRunnerDriver from '@neusym/driver-runner-process';
+import scriptedModelDriver, { type ScriptedModel } from '@neusym/driver-model-scripted';
 import memoryStoreDriver from '@neusym/driver-store-memory';
 import artifactsKit from '@neusym/kit-artifacts';
 import cliExecutorKit from '@neusym/kit-cli-executor';
+import harnessKit from '@neusym/kit-harness';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
 import tasksKit from '@neusym/kit-tasks';
 import workerPoolKit from '@neusym/kit-worker-pool';
 import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
@@ -142,6 +146,68 @@ describe('A provider limit pauses runs until it resets (worker pool, cli-executo
     } finally {
       await h.stop();
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("a harness run whose model call meets a provider limit waits for the provider's Retry-After instead of failing", async () => {
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['queue', memoryQueueDriver],
+        ['model', scriptedModelDriver],
+      ]),
+      kits: [tasksKit, toolGatewayKit, harnessKit, workerPoolKit, allowCompleteKit],
+      grants: { contextIssuer: ['worker-pool'] },
+      kitConfigs: { 'worker-pool': { maxAttempts: 2, retryAfterMs: 1_000, maxRetryAfterMs: 60_000, concurrency: 1 } },
+      runtimeOverrides: {
+        model: {
+          turns: [
+            () => {
+              throw new ModelError('429 Too Many Requests', { code: 'MODEL_RATE_LIMITED', retryable: true, statusCode: 429, retryAfterMs: 2 * 3_600_000 });
+            },
+          ],
+        },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const workers = h.kernel.requirePort<WorkersPort>(WORKERS_PORT);
+      const model = h.kernel.requirePort<ScriptedModel>('model@1');
+      const resetAt = new Date(h.clock.nowMs() + 2 * 3_600_000).toISOString();
+
+      const first = await tasks.createTask(ctx, { prompt: 'first' });
+      await h.kernel.drainEvents('t1');
+      await workers.runPending({ tenantId: 't1' });
+      const limited = (await tasks.getTask(ctx, first.id))!;
+      assert.deepEqual([limited.status, limited.haltCode, limited.notBefore], ['queued', 'MODEL_RATE_LIMITED', resetAt]);
+      const events = await h.store.readEvents({ tenantId: 't1', types: [EVENT_MODEL_LIMIT_REACHED] });
+      assert.deepEqual(
+        events.map((e) => [(e.payload as ModelLimitReachedPayload).code, (e.payload as ModelLimitReachedPayload).waitUntil]),
+        [['MODEL_RATE_LIMITED', resetAt]]
+      );
+
+      // A run queued meanwhile waits without calling the model.
+      const second = await tasks.createTask(ctx, { prompt: 'second' });
+      await h.kernel.drainEvents('t1');
+      await workers.runPending({ tenantId: 't1' });
+      assert.deepEqual([(await tasks.getTask(ctx, second.id))?.status, (await tasks.getTask(ctx, second.id))?.notBefore], ['queued', resetAt]);
+      // The model's only turn was the refusal: a call from the held-back run would have found none
+      // and failed it, so its queued state shows it never called.
+      assert.equal(model.getCalls().length, 0);
+
+      h.clock.advance(2 * 3_600_000 - 1_000);
+      assert.equal((await workers.runPending({ tenantId: 't1' })).leased, 0, 'nothing before the reset');
+      h.clock.advance(1_001);
+      model.enqueue({ text: 'first done' }, { text: 'second done' });
+      for (let i = 0; i < 2; i++) await workers.runPending({ tenantId: 't1', refill: true });
+      for (const t of [first, second]) assert.equal((await tasks.getTask(ctx, t.id))?.status, 'completed', t.prompt);
+      assert.equal((await h.store.readEvents({ tenantId: 't1', types: [EVENT_MODEL_LIMIT_REACHED] })).length, 1);
+    } finally {
+      await h.stop();
     }
   });
 });

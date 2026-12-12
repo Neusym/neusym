@@ -22,7 +22,7 @@ Native multi-step LLM agent executor (`executor@1`) supporting versioned `agent_
 
 ## Events
 
-- **Publishes:** `model.called`
+- **Publishes:** `model.called`, `model.limit_reached`
 - **Listens:** —
 
 ## Owned State & Collections
@@ -32,6 +32,7 @@ Native multi-step LLM agent executor (`executor@1`) supporting versioned `agent_
 | Collection | Indexes |
 |---|---|
 | `agent_defs` | `by_name` (`name`), `by_kind` (`kind`) |
+| `provider_limits` | — |
 | `run_manifests` | `by_run` (`runId`) |
 
 ## Configuration (`configSchema`)
@@ -41,6 +42,9 @@ Native multi-step LLM agent executor (`executor@1`) supporting versioned `agent_
 | `maxSteps` | `integer` | `20` | No | *(min: 1)* |
 | `loopRepeatThreshold` | `integer` | `3` | No | *(min: 1)* |
 | `maxTokenRequeues` | `integer` | `10` | No | Times in a row a run's step may be requeued on a transient refusal (other runs hold the tokens or cost its model call needs, TOKENS_RESERVED, or a guard commit kept losing races with them, GUARD_COMMIT_CONFLICT) before the task is halted (REQUEUE_LIMIT_EXCEEDED). *(min: 0)* |
+| `maxLimitRequeues` | `integer` | `10` | No | Times a run may wait in the queue for a model provider's limit before it halts with REQUEUE_LIMIT_EXCEEDED; see Provider limits below. *(min: 0)* |
+| `limitWaitMs` | `integer` | `60000` | No | How long runs on a model driver wait after it met a limit that came without a reset time (no Retry-After). *(min: 1000)* |
+| `maxLimitWaitMs` | `integer` | `86400000` | No | The longest wait for a limit, whatever reset time the provider gave. *(min: 1000)* |
 | `maxSeenToolChars` | `integer` | `4000` | No | Compacts previously-seen tool messages longer than this many characters in outbound model prompts (0 disables trimming; full results remain in checkpoints). *(min: 0)* |
 | `synthesizeOnMaxSteps` | `boolean` | `false` | No | When true, reaching maxSteps runs one final tools-off synthesis call (still subject to step guards and completion gates) instead of immediately halting. |
 | `billingMode` | `"local"` \| `"external-proxy"` | `"local"` | No | Controls whether this harness charges model calls to the local budget kit ('local') or delegates per-call reservations and settlement to an external proxy ('external-proxy'). |
@@ -50,6 +54,10 @@ Native multi-step LLM agent executor (`executor@1`) supporting versioned `agent_
 | `keepRecentTurns` | `integer` | `2` | No | Number of most recent assistant+tool turns kept intact during token-budget context compaction. *(min: 1)* |
 | `watchdogIntervalMs` | `integer` | `5000` | No | How often (ms) an in-flight model call polls the kill switch, shared budget scope, and run claim epoch to abort mid-flight via AbortSignal (0 disables polling). *(min: 0)* |
 | `maxCompletionRetries` | `integer` | `0` | No | How many times a non-terminal task.complete refusal (e.g. TASK_CRITERIA_UNMET, GOAL_CRITERIA_UNMET, MISSING_COMPUTED_EVIDENCE) is fed back to the model for another attempt while steps remain (0 keeps legacy terminal fail). *(min: 0)* |
+
+## Provider Limits
+
+A model call the provider refuses for a usage or rate limit (`MODEL_RATE_LIMITED`, an HTTP 429, after any `model-router@1` failover) does not fail the run, and the worker pool does not spend its attempts retrying it. The run's usage so far is checkpointed and the task goes back to `queued` with `haltCode` `MODEL_RATE_LIMITED` and `notBefore` set to the provider's reset time (its `Retry-After`, the driver's `retryAfterMs`; `limitWaitMs` from now when there is none, never more than `maxLimitWaitMs`). It keeps its run and resumes at the same step. The limit is recorded for the run's model driver (collection `provider_limits`, shared with `cli-executor` through `@neusym/lib-kit-helpers`): until it passes, every other run on that driver goes back to the queue the same way before it calls the model. The first run to meet a limit publishes `model.limit_reached` (`adapter` `model:<driver id>`), once per limit. Each such requeue counts toward `maxLimitRequeues`; past it the run halts with `REQUEUE_LIMIT_EXCEEDED`.
 
 ## Tools Offered to the Model
 

@@ -42,6 +42,10 @@
       ]
     },
     {
+      "name": "provider_limits",
+      "indexes": []
+    },
+    {
       "name": "run_manifests",
       "indexes": [
         {
@@ -61,7 +65,8 @@
   "contributes": [],
   "events": {
     "publishes": [
-      "model.called"
+      "model.called",
+      "model.limit_reached"
     ],
     "listens": []
   },
@@ -84,6 +89,24 @@
         "type": "integer",
         "minimum": 0,
         "default": 10
+      },
+      "maxLimitRequeues": {
+        "description": "Times a run may be put back in the queue for a model provider's limit (its own call refused with MODEL_RATE_LIMITED, or held back by a limit another run met on the same model driver) before it halts with REQUEUE_LIMIT_EXCEEDED.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 10
+      },
+      "limitWaitMs": {
+        "description": "How long, in milliseconds, runs on a model driver wait after it met a provider limit that came without a reset time (no Retry-After).",
+        "type": "integer",
+        "minimum": 1000,
+        "default": 60000
+      },
+      "maxLimitWaitMs": {
+        "description": "The longest wait, in milliseconds, for a provider limit, whatever reset time the provider gave.",
+        "type": "integer",
+        "minimum": 1000,
+        "default": 86400000
       },
       "maxSeenToolChars": {
         "description": "Compacts previously-seen tool messages longer than this many characters in outbound model prompts (0 disables trimming; full results remain in checkpoints).",
