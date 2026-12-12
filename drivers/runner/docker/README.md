@@ -97,6 +97,11 @@ A command that exits 125 itself, without such a message, is its own result. Clos
 until its containers are gone (a command's container runs with `--rm`, which the daemon finishes after
 the command returns), so its folder is never renamed while a container still holds a mount in it.
 
+A command stopped by its timeout, its caller's signal or `close()` returns once its container is
+removed. When the stop comes while `docker run` is still creating the container, the daemon finishes
+the creation after the CLI is killed; the driver watches for that container for a few seconds and
+removes it, so no container is left behind created and never started.
+
 ## Relay socket
 
 A session's containers have no network. The relay socket is their one way out: a Unix socket on
