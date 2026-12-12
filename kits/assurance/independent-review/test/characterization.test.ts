@@ -17,7 +17,7 @@ import {
   type ReviewVerdictOutput,
 } from '@neusym/contract-review';
 import { POINT_TASK_COMPLETE, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { CODE_TOOL_WAIT_UNSUPPORTED, POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import memoryBlobsDriver from '@neusym/driver-blobs-memory';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
@@ -349,6 +349,11 @@ describe('@neusym/kit-independent-review characterization: guards and tool', () 
         assert.notEqual(refused.status, 'ok');
         assert.equal(refused.code, CODE_REVIEWER_INPUT_FORBIDDEN, JSON.stringify(refused));
       }
+      // A caller that cannot wait (a command-line agent's run tool) starts no reviewers.
+      const before = (await review.listReviews(ctx, { subjectId: 'subject-c' })).length;
+      const noWait = await tools.invoke(ctx, { toolName: REVIEW_REQUEST_TOOL, args: { subjectKind: 'task', subjectId: 'subject-c' }, noWait: true });
+      assert.equal(noWait.code, CODE_TOOL_WAIT_UNSUPPORTED, JSON.stringify(noWait));
+      assert.equal((await review.listReviews(ctx, { subjectId: 'subject-c' })).length, before);
       const fromProcedure = await call({ modelFree: true, tainted: false });
       assert.equal(fromProcedure.status, 'ok', JSON.stringify(fromProcedure));
       const ids = (fromProcedure.data as { reviewerTaskIds: string[] }).reviewerTaskIds;

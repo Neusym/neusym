@@ -6,7 +6,7 @@ import {
   type ReviewRequestRecord,
   type ReviewSubjectKind,
 } from '@neusym/contract-review';
-import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { CODE_TOOL_WAIT_UNSUPPORTED, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import type { RuntimeContext } from '@neusym/sdk';
 import { ensureFindingsArtifact } from './findings.js';
 import { codedError } from './helpers.js';
@@ -80,6 +80,10 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
     async execute(args, env) {
       if ((env.ctx.mode ?? 'live') !== 'live') {
         return { untrusted: false, data: { status: 'skipped' } };
+      }
+      // A caller that cannot be parked would never see the verdict: start no reviewers for it.
+      if (env.noWait === true) {
+        throw codedError(CODE_TOOL_WAIT_UNSUPPORTED, 'review.request waits for the reviewers; this caller cannot wait.');
       }
       const subjectId = typeof args.subjectId === 'string' ? args.subjectId.trim() : '';
       // What the reviewers work on is chosen by trusted code only: a call no model chose (a procedure

@@ -456,7 +456,16 @@ export interface ToolInvokeEnv {
   readonly tainted?: boolean;
   /** True when the caller said no model chose this call (the request's `modelFree`). */
   readonly modelFree?: boolean;
+  /**
+   * True when the caller cannot be parked (the request's `noWait`). A tool that would answer with
+   * `wait` refuses with `TOOL_WAIT_UNSUPPORTED` before it starts anything, so nothing is left
+   * waiting for a caller that will never resume.
+   */
+  readonly noWait?: boolean;
 }
+
+/** A tool that would wait on a signal was called by a caller that cannot wait (`noWait`). */
+export const CODE_TOOL_WAIT_UNSUPPORTED = 'TOOL_WAIT_UNSUPPORTED' as const;
 
 export interface ToolProbeInput {
   readonly opKey: string;
@@ -591,6 +600,11 @@ export interface ToolInvocationRequest {
    * call's arguments may still come from tainted data (`tainted`).
    */
   modelFree?: boolean;
+  /**
+   * The caller cannot be parked on a signal (a command-line agent's run tool call): the tool reads it
+   * as `ToolInvokeEnv.noWait`, and one that would wait refuses before acting.
+   */
+  noWait?: boolean;
 }
 
 export type ToolInvocationStatus =
