@@ -248,6 +248,9 @@
       "path": "./contracts/approvals"
     },
     {
+      "path": "./contracts/choices"
+    },
+    {
       "path": "./drivers/notifier/cli"
     },
     {
@@ -288,6 +291,9 @@
     },
     {
       "path": "./kits/collaboration/delegation"
+    },
+    {
+      "path": "./kits/collaboration/choices"
     },
     {
       "path": "./kits/runtime/resilience"

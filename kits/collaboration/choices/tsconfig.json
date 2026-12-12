@@ -1,0 +1,104 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../../core/sdk"
+    },
+    {
+      "path": "../../../contracts/choices"
+    },
+    {
+      "path": "../../../contracts/notifier"
+    },
+    {
+      "path": "../../../contracts/scheduler"
+    },
+    {
+      "path": "../../../contracts/scopes"
+    },
+    {
+      "path": "../../../contracts/tasks"
+    },
+    {
+      "path": "../../../contracts/tools"
+    },
+    {
+      "path": "../../../core/testkit"
+    },
+    {
+      "path": "../../../drivers/store/memory"
+    },
+    {
+      "path": "../../../drivers/bus/inproc"
+    },
+    {
+      "path": "../../../drivers/blobs/memory"
+    },
+    {
+      "path": "../../../drivers/notifier/cli"
+    },
+    {
+      "path": "../../../drivers/model/scripted"
+    },
+    {
+      "path": "../../../drivers/runner/process"
+    },
+    {
+      "path": "../../../drivers/cli-harness/scripted"
+    },
+    {
+      "path": "../../../contracts/cli-harness"
+    },
+    {
+      "path": "../../../contracts/goals"
+    },
+    {
+      "path": "../../../contracts/planner"
+    },
+    {
+      "path": "../../../kits/collaboration/artifacts"
+    },
+    {
+      "path": "../../../kits/runtime/cli-executor"
+    },
+    {
+      "path": "../../../kits/tasks/goals"
+    },
+    {
+      "path": "../../../kits/runtime/harness"
+    },
+    {
+      "path": "../../../kits/tasks/planner"
+    },
+    {
+      "path": "../../../kits/runtime/procedure-executor"
+    },
+    {
+      "path": "../../../kits/runtime/scheduler"
+    },
+    {
+      "path": "../../../kits/tasks/tasks"
+    },
+    {
+      "path": "../../../kits/tools/tool-gateway"
+    },
+    {
+      "path": "../../../contracts/timers"
+    },
+    {
+      "path": "../../../drivers/queue/memory"
+    },
+    {
+      "path": "../../../kits/safety/budget"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "kit.json",
+    "test/**/*.ts"
+  ]
+}

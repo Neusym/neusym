@@ -1,0 +1,98 @@
+{
+  "id": "choices",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "draft"
+  },
+  "provides": [
+    "choices@1"
+  ],
+  "requires": [
+    "tasks@1"
+  ],
+  "optional": [
+    "tools@1",
+    "scheduler@1",
+    "notifier@1",
+    "scopes@1"
+  ],
+  "owns": [
+    "choice"
+  ],
+  "collections": [
+    {
+      "name": "choices",
+      "indexes": [
+        {
+          "name": "by_status",
+          "fields": [
+            "status"
+          ]
+        },
+        {
+          "name": "by_task",
+          "fields": [
+            "taskId"
+          ]
+        },
+        {
+          "name": "by_goal",
+          "fields": [
+            "goalId"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [
+      "choice.requested",
+      "choice.answered",
+      "choice.expired",
+      "signal.resolved"
+    ],
+    "listens": [
+      "signal.resolved"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "allowSelfAnswer": {
+        "description": "Lets the actor that asked answer its own question (default false).",
+        "type": "boolean",
+        "default": false
+      },
+      "defaultWaitMs": {
+        "description": "How long a request waits for an answer when it names no wait (0: no limit). Past it the request's default option is taken, or it expires. With scheduler@1 bound a timer settles it on time; without, it is settled when someone tries to answer it.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
+      "defaultAllowedRoles": {
+        "description": "The roles that may answer a request that names none (empty: any actor but the asker).",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default": []
+      },
+      "answererRolesByActor": {
+        "description": "The roles each actor holds for answering, by actor id (scopes@1, when bound, adds the actor's active scopes).",
+        "type": "object",
+        "additionalProperties": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "default": {}
+      }
+    }
+  }
+}

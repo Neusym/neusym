@@ -23,7 +23,9 @@ export type NoticeKind =
   | 'reconciliation_needed'
   | 'audit_witness'
   /** A stop or refusal an operator should know about (a spent budget, a failed plan step, a blocked write), forwarded by rule. */
-  | 'alert';
+  | 'alert'
+  /** A question with closed options awaits an answer (`choices@1`); the notice carries ids only. */
+  | 'choice_requested';
 
 /**
  * How soon a person should look: `urgent` pages someone, `normal` waits for the next look at the

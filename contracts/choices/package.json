@@ -1,0 +1,36 @@
+{
+  "name": "@neusym/contract-choices",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./contract.json": "./contract.json"
+  },
+  "description": "Choice requests: ask an actor to pick one of two to eight options, with a recommended option, an optional default after a wait, and a closed answer a clean caller can act on.",
+  "dependencies": {
+    "@neusym/sdk": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "contracts/choices"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/contracts/choices#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}
