@@ -6,8 +6,10 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
@@ -142,6 +144,55 @@ describe('CoW snapshot pool & optional jj workspace mode (PR 3.1)', () => {
       assert.equal(h2.claimEpoch, 2);
       assert.ok(calls.includes('jj op restore op_initial_123'), `expected jj op restore, got ${calls.join(', ')}`);
       assert.equal(readFileSync(join(sessionRoot, h2.sessionId, 'work', 'code.js'), 'utf8'), 'export const x = 1;\n');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a link named like an ignored folder (node_modules -> installed dependencies) out of the session tree, under every snapshot strategy', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-ignored-links-'));
+    try {
+      const baseDir = join(root, 'base');
+      mkdirSync(join(baseDir, 'src'), { recursive: true });
+      mkdirSync(join(baseDir, 'packages', 'app'), { recursive: true });
+      writeFileSync(join(baseDir, 'src', 'a.ts'), 'export const a = 1;\n', 'utf8');
+      // The usual way to point a tree at installed dependencies: a link in place of the folder.
+      symlinkSync('.deps/node_modules', join(baseDir, 'node_modules'));
+      symlinkSync('../../.deps/app', join(baseDir, 'packages', 'app', 'node_modules'));
+      const digests: string[] = [];
+      for (const snapshotStrategy of ['copy', 'auto'] as const) {
+        const sessionRoot = join(root, `sessions-${snapshotStrategy}`);
+        const mgr = createSessionManager(
+          {
+            sessionRootDir: sessionRoot,
+            sessionTtlMs: 60_000,
+            maxSessionArchiveBytes: 1 << 20,
+            maxSessionFiles: 1000,
+            defaultImage: 'node:22-alpine',
+            allowWritableMounts: false,
+            allowedMountRoots: [root],
+            snapshotStrategy,
+            workspaces: {},
+            clock: { nowMs: () => Date.now(), nowIso: () => new Date().toISOString() },
+          },
+          { stopSession: async () => {}, execCommand: async () => okResult() }
+        );
+        const ses = await mgr.openSession({ tenantId: 't1', sessionKey: `links-${snapshotStrategy}`, claimEpoch: 1, baseDir });
+        digests.push(ses.baseDigestSha256);
+        const work = join(sessionRoot, ses.sessionId, 'work');
+        // The session still has the links, so the agent's tools find the dependencies.
+        assert.equal(readlinkSync(join(work, 'node_modules')), '.deps/node_modules', snapshotStrategy);
+        writeFileSync(join(work, 'src', 'a.ts'), 'export const a = 2;\n', 'utf8');
+        // A link the agent makes itself during the run is left out the same way.
+        mkdirSync(join(work, 'tools'), { recursive: true });
+        symlinkSync('../.deps/tools', join(work, 'tools', 'node_modules'));
+        const archive = await mgr.exportSessionArchive({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+        assert.deepEqual(archive.entries.map((e) => `${e.kind} ${e.path}`), ['file src/a.ts'], snapshotStrategy);
+      }
+      // Both strategies describe the same base tree.
+      assert.equal(digests[0], digests[1]);
+      assert.equal(digests[0], computeTreeDigest(scanTree(baseDir)));
+      assert.deepEqual(scanTree(baseDir).map((e) => e.path), ['src/a.ts']);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
