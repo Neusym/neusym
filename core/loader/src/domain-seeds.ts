@@ -134,6 +134,18 @@ export interface DomainActorScopeSeed {
 }
 
 /**
+ * A credential ref for `secrets@1`: a lease for `target` leases `vaultKey`. It names where the secret
+ * is kept, never the secret itself.
+ */
+export interface DomainCredentialRefSeed {
+  readonly id: string;
+  readonly target: string;
+  readonly vaultKey: string;
+  readonly ttlSeconds?: number;
+  readonly dynamic?: boolean;
+}
+
+/**
  * One created case of a seeded trial suite. `name` is the case's key inside its suite: a case is
  * created once per name and never rewritten. `input` and `check` are passed to `evals@1`
  * `createTrialCase` as declared, and that port validates their contents.
@@ -164,6 +176,7 @@ export interface ResolvedDomainSeeds {
   readonly standingSeals: readonly DomainStandingSealSeed[];
   readonly grants: readonly DomainGrantSeed[];
   readonly actorScopes: readonly DomainActorScopeSeed[];
+  readonly credentialRefs: readonly DomainCredentialRefSeed[];
   readonly trialSuites: readonly DomainTrialSuiteSeed[];
 }
 
@@ -196,6 +209,7 @@ export function emptyResolvedDomainSeeds(): ResolvedDomainSeeds {
     standingSeals: [],
     grants: [],
     actorScopes: [],
+    credentialRefs: [],
     trialSuites: [],
   };
 }
@@ -566,6 +580,45 @@ export function validateActorScopeSeed(raw: Record<string, unknown>, label: stri
     id,
     actorId: raw.actorId.trim(),
     ...(allowedProducers !== undefined ? { allowedProducers } : {}),
+  };
+}
+
+const CREDENTIAL_REF_KEYS: ReadonlySet<string> = new Set(['id', 'target', 'vaultKey', 'ttlSeconds', 'dynamic']);
+
+/**
+ * Checks a credential ref seed. Its keys are exactly these five: a seed file is committed with the
+ * pack, so a key that might carry a secret value (`value`, `secret`, a typo) is refused, never
+ * stored. Which vault keys a ref may name is the secrets kit's `allowedVaultKeys`, checked when the
+ * seed is applied.
+ */
+export function validateCredentialRefSeed(raw: Record<string, unknown>, label: string): DomainCredentialRefSeed {
+  if (typeof raw.id !== 'string' || raw.id.trim().length === 0) {
+    throw new Error(`${label}: credentialRef seed requires an explicit non-empty string "id".`);
+  }
+  const id = raw.id.trim();
+  const unknownKeys = Object.keys(raw).filter((k) => !CREDENTIAL_REF_KEYS.has(k));
+  if (unknownKeys.length > 0) {
+    throw new Error(
+      `${label}: credentialRef "${id}" has unknown keys ${unknownKeys.map((k) => `"${k}"`).join(', ')}: a credential ref names a vault key (id, target, vaultKey, ttlSeconds, dynamic), never a secret value.`
+    );
+  }
+  for (const key of ['target', 'vaultKey'] as const) {
+    if (typeof raw[key] !== 'string' || (raw[key] as string).trim().length === 0) {
+      throw new Error(`${label}: credentialRef "${id}" requires non-empty string "${key}".`);
+    }
+  }
+  if (raw.ttlSeconds !== undefined && (typeof raw.ttlSeconds !== 'number' || !Number.isInteger(raw.ttlSeconds) || raw.ttlSeconds < 1)) {
+    throw new Error(`${label}: credentialRef "${id}" ttlSeconds must be a positive integer.`);
+  }
+  if (raw.dynamic !== undefined && typeof raw.dynamic !== 'boolean') {
+    throw new Error(`${label}: credentialRef "${id}" dynamic must be a boolean.`);
+  }
+  return {
+    id,
+    target: (raw.target as string).trim(),
+    vaultKey: (raw.vaultKey as string).trim(),
+    ...(raw.ttlSeconds !== undefined ? { ttlSeconds: raw.ttlSeconds as number } : {}),
+    ...(raw.dynamic !== undefined ? { dynamic: raw.dynamic as boolean } : {}),
   };
 }
 

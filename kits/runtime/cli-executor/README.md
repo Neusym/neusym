@@ -23,7 +23,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 
 ## Events
 
-- **Publishes:** `agent.tool_called`, `model.called`
+- **Publishes:** `agent.tool_called`, `model.called`, `model.limit_reached`
 - **Listens:** —
 
 ## Owned State & Collections
@@ -33,6 +33,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | Collection | Indexes |
 |---|---|
 | `agent_defs` | `by_name` (`name`), `by_kind` (`kind`) |
+| `provider_limits` | — |
 | `run_manifests` | `by_run` (`runId`) |
 
 ## Configuration (`configSchema`)
@@ -45,10 +46,14 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | `watchdogIntervalMs` | `integer` | `5000` | No | How often in milliseconds a running CLI agent is checked against kill switch, budget limits, and run claim epoch. *(min: 10)* |
 | `sessionTtlMs` | `integer` | `3600000` | No | Session time-to-live in milliseconds passed to runner.openSession. *(min: 1000)* |
 | `defaultSession` | `object` | — | No | Fallback session source when a task does not specify procedureInput.session. |
+| `sessionMounts` | `object[]` | `[]` | No | Read-only host folders mounted into every session; see Session mounts below. |
 | `billingMode` | `"local"` \| `"external-proxy"` | `"local"` | No | Controls whether usage observations charge the local budget kit ('local', where the step guard also reserves what the budget scope has left for the run until its usage settles) or delegate billing, and per-call reservations, to an external proxy ('external-proxy'). |
 | `relaySocketPath` | `string` | — | No | Optional host Unix relay socket path forwarded to runner.openSession. *(minLength: 1)* |
 | `maxRawStreamBytes` | `integer` | `1048576` | No | Maximum raw stream log bytes saved as a data artifact (0 disables saving raw stream). *(min: 0)* |
 | `maxTokenRequeues` | `integer` | `10` | No | Consecutive transient step refusals (TOKENS_RESERVED, GUARD_COMMIT_CONFLICT) allowed before halting with REQUEUE_LIMIT_EXCEEDED. *(min: 0)* |
+| `maxLimitRequeues` | `integer` | `10` | No | Times a run may wait in the queue for a model provider's limit before it halts with REQUEUE_LIMIT_EXCEEDED; see Provider limits below. *(min: 0)* |
+| `limitWaitMs` | `integer` | `900000` | No | How long runs for an adapter wait after it met a limit that came without a reset time. *(min: 1000)* |
+| `maxLimitWaitMs` | `integer` | `86400000` | No | The longest wait for a limit, whatever reset time the provider gave. *(min: 1000)* |
 | `requireBlackboardLease` | `boolean` | `false` | No | When true, fail closed at boot if blackboard@1 is unbound and refuse tasks lacking procedureInput.lease. |
 | `enforceLeasePaths` | `boolean` | `true` | No | Verify every mutated entry in the exported RunnerSessionArchive is covered by the held lease paths. |
 | `leaseConflictBehavior` | `"requeue"` \| `"fail"` | `"requeue"` | No | Action when blackboard.acquireLease returns RESOURCE_LOCK_CONFLICT. |
@@ -56,6 +61,18 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | `liveUpdateIntervalMs` | `integer` | `0` | No | How often new context is sent into the running turn (0: never); see Live updates below. *(min: 0)* |
 | `runTools` | `string[]` | `[]` | No | `tools@1` tools offered to the CLI agent while it runs; see Run tools below. |
 | `leaseTtlMs` | `integer` | `300000` | No | Default blackboard path lease TTL in milliseconds when procedureInput.lease.ttlMs is omitted; must be at least twice watchdogIntervalMs (the watchdog renews below half the TTL). *(min: 1000)* |
+
+### Session mounts (`sessionMounts`)
+
+Sessions have no network, so an agent cannot install what its tests depend on. `sessionMounts` lists host folders, `{ hostPath, target, strategy? }` as the sandbox kit's `verifyMounts`, that every session this executor opens holds read-only at `target`. The runner checks each `hostPath` against its `allowedMountRoots` (a refusal fails the task with `SESSION_SOURCE_INVALID`). Nothing under a mount target enters the exported archive, counts as a change for the lease check, or changes the session's base digest, so the archive applies over the same base with or without the mount. Only kit config mounts folders: a task whose `procedureInput.session` names `mounts` fails with `CLI_SESSION_MOUNTS_NOT_ALLOWED`. The mounts set the run manifest's id.
+
+A container runner bind-mounts the folder read-only, at no cost when the session opens. A runner whose command runs on the host (`runner-process`, `runner-firecracker`) puts a private copy in the work tree, so the agent cannot write through to the host folder; the copy follows the runner's `snapshotStrategy` (a copy-on-write clone per file with `cow` or `auto`) and costs one file creation per file: about 6–7 s for 20,000 files on an APFS laptop. Keep a large dependency folder on a container runner, or out of the session (Node, for one, also finds packages in a parent folder of the work tree).
+
+### Provider limits
+
+Many sessions can share one model provider account, and a usage or rate limit would otherwise fail them all at once and use up their plan steps' attempts. When the `cli-harness@1` driver reports that the provider refused the run for a limit (`errorCode` `CLI_PROVIDER_LIMIT`, with `providerLimit.resetsAtMs` when the provider said when it resets; the ACP driver recognises it from signals the operator configures per adapter), the run is not failed: its unfinished files are dropped (no archive is saved), the usage it reported so far stays charged, and the task goes back to `queued` with `haltCode` `CLI_PROVIDER_LIMIT` and `notBefore` set to the reset time (or `limitWaitMs` from now when there is none, never more than `maxLimitWaitMs`). It keeps its run, so the plan step's attempt does not rise, and the worker pool leases it no earlier, past its usual backoff ceiling.
+
+The limit is recorded per adapter (collection `provider_limits`): until it passes, every other run for that adapter goes back to the queue the same way before it opens a session, takes a path lease or reserves budget, so a limit costs one failed turn, not one per queued task. The first run to meet a limit publishes `model.limit_reached` (`adapter`, `resetsAt`, `waitUntil`, `code`, the task and run), once per limit, for `alerts` to forward by rule. Each such requeue counts toward `maxLimitRequeues`; past it the run halts with `REQUEUE_LIMIT_EXCEEDED`.
 
 ### Path leases (`procedureInput.lease`)
 
@@ -65,7 +82,7 @@ A task may carry `procedureInput.lease: { resourceScope, paths, mode?, ttlMs? }`
 
 A CLI agent works with its own tools (files, shell); it gets the platform's context once, in its prompt. `runTools` lists `tools@1` tools it may also call while it runs, such as `blackboard.note_put`, `blackboard.note_list`, `blackboard.contract_list` or `working_state.read`. A run offers those that are registered with a `read` or `draft` effect and are in the pinned agent definition's `toolAllowlist` when it has one; an `execute` or `commit` tool is never offered. The `cli-harness@1` driver hands them to the agent for that run only (the ACP driver as an MCP server; see its README).
 
-Every call acts as the run: `cli-executor` invokes `tools@1` with the run's own context (tenant, actor, task and run ids), never with anything the agent sends, and as tainted, since a CLI run reads files from its start. The gateway's guards decide each call as for a harness agent: with `injection-guard` (required at `review` and above), a `draft` tool runs only when its `taintedDraftAllowlist` names it. A call that would wait on a signal (an approval, another task) is refused with `RUN_TOOL_WAIT_UNSUPPORTED`, since a CLI session cannot be parked; the agent finishes its turn and says what it needs instead. A name the run does not offer gets `RUN_TOOL_NOT_OFFERED`. With `runTools` set, the kit refuses to start without `tools@1` or with a `cli-harness@1` driver that lacks the `run-tools` capability.
+Every call acts as the run: `cli-executor` invokes `tools@1` with the run's own context (tenant, actor, task and run ids), never with anything the agent sends, and as tainted, since a CLI run reads files from its start. The gateway's guards decide each call as for a harness agent: with `injection-guard` (required at `review` and above), a `draft` tool runs only when its `taintedDraftAllowlist` names it. A call that would wait on a signal (an approval, another task) is refused with `RUN_TOOL_WAIT_UNSUPPORTED`, since a CLI session cannot be parked; the agent finishes its turn and says what it needs instead. Each call says `noWait`, so a tool that would park (`review.request`, `choice.request`) refuses before it starts anything, and no reviewers or questions are left waiting for a run that cannot wait for them. A name the run does not offer gets `RUN_TOOL_NOT_OFFERED`. With `runTools` set, the kit refuses to start without `tools@1` or with a `cli-harness@1` driver that lacks the `run-tools` capability.
 
 ### Live updates (`liveUpdateIntervalMs`)
 
@@ -89,7 +106,7 @@ Retaining partial in-session work across takeovers requires `onTakeover: 'adopt'
 
 ## Session Source, Image and Refusals
 
-A task picks its session source with `procedureInput.session` (`workspace` or `baseDir`, plus `excludeDirs`, `replaceDefaultExcludes`, `excludePatterns`, `exportIgnoreDirs`); without one, the kit's `defaultSession` applies. The session can start from earlier runs' tree-delta archives with `applyArchiveArtifactId` or `applyArchiveArtifactIds` (merged per `archiveConflictStrategy`: `fail`, `text-merge-3way` or `ast-merge-3way`); a task that gives only these inherits `defaultSession`'s source, and a missing or malformed archive fails the task with `ARCHIVE_ARTIFACT_NOT_FOUND` or `INVALID_ARCHIVE_ARTIFACT`. The container image comes only from the kit's `image` config and is pinned in the run manifest. A task that sets `procedureInput.session.image` fails with `CLI_SESSION_IMAGE_NOT_ALLOWED` before any session opens.
+A task picks its session source with `procedureInput.session` (`workspace` or `baseDir`, plus `excludeDirs`, `replaceDefaultExcludes`, `excludePatterns`, `exportIgnoreDirs`); without one, the kit's `defaultSession` applies. The session can start from earlier runs' tree-delta archives with `applyArchiveArtifactId` or `applyArchiveArtifactIds` (merged per `archiveConflictStrategy`: `fail`, `text-merge-3way` or `ast-merge-3way`); a task that gives only these inherits `defaultSession`'s source. Each entry of `applyArchiveArtifactIds` is an id or a list of ids (what a plan gathers over a fan-out), flattened one level in order with an id named twice applied once, so a plan can join an archive it has one of with a gathered list; an empty list applies nothing (a fan-out with no items). A missing or malformed archive fails the task with `ARCHIVE_ARTIFACT_NOT_FOUND` or `INVALID_ARCHIVE_ARTIFACT`. The container image comes only from the kit's `image` config and is pinned in the run manifest. A task that sets `procedureInput.session.image` fails with `CLI_SESSION_IMAGE_NOT_ALLOWED` before any session opens.
 
 Refusals that a retry would repeat end the task `failed` with the refusal's code instead of throwing, so a worker pool does not rerun the whole agent for each retry: `SESSION_ARCHIVE_CONFLICT`, `SESSION_ARCHIVE_TOO_LARGE`, `SESSION_UNREPRESENTABLE_ENTRY`, `SESSION_UNSAFE_SYMLINK`, `SESSION_BASE_CHANGED`, `SESSION_EXPIRED`, `RELAY_SOCKET_NOT_ALLOWED`, `SESSION_SOURCE_INVALID`, `RUNNER_IMAGE_NOT_ALLOWED`, `UNKNOWN_RUNNER_WORKSPACE`, `CLI_ADAPTER_NOT_FOUND` and `INSTRUCTIONS_SHA256_MISMATCH`. Other errors (the runner being unavailable, `SESSION_BUSY`, `SESSION_NOT_FOUND`, uncoded I/O errors) still throw and are retried. A lost claim throws `LEASE_LOST`.
 

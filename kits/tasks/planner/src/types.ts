@@ -2,7 +2,7 @@ import type { BudgetPort } from '@neusym/contract-budget';
 import type { GoalsPort } from '@neusym/contract-goals';
 import type { PlanStep, PlanStepFailure, StepContextRef, StepForEachItem } from '@neusym/contract-planner';
 import type { SchedulerPort } from '@neusym/contract-scheduler';
-import type { TasksPort } from '@neusym/contract-tasks';
+import type { TasksPort, TaskUrgency } from '@neusym/contract-tasks';
 import type { RuntimeHandles } from '@neusym/sdk';
 
 export interface ClaimedTaskSpec {
@@ -17,6 +17,10 @@ export interface ClaimedTaskSpec {
   readonly acceptanceCriteria?: PlanStep['acceptanceCriteria'];
   readonly lastFailure?: PlanStepFailure;
   readonly forEachItem?: StepForEachItem;
+  /** The step's own priority and urgency, else the plan's. */
+  readonly priority?: number;
+  readonly urgency?: TaskUrgency;
+  readonly outputSchema?: PlanStep['outputSchema'];
 }
 
 export interface PlannerRuntime {
@@ -30,4 +34,6 @@ export interface PlannerRuntime {
   readonly defaultCheckIntervalMs: number;
   readonly maxParallelSteps: number;
   readonly allowModelProcedureInput: boolean;
+  /** Whether a planner tool call a model may have chosen can set priority or urgency (`allowModelPriority`). */
+  readonly allowModelPriority: boolean;
 }

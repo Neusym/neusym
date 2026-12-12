@@ -230,6 +230,13 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
         }
         allowed.requeues = n;
       }
+      if (Object.hasOwn(patch, 'notBefore') && patch.notBefore !== undefined) {
+        const at = patch.notBefore;
+        if (status !== 'queued' || typeof at !== 'string' || !Number.isFinite(Date.parse(at))) {
+          throw new Error(`Task "${taskId}": notBefore is an ISO-8601 time, given only when moving to "queued".`);
+        }
+        allowed.notBefore = new Date(Date.parse(at)).toISOString();
+      }
       // A park races a signal's resolution on the wait document: a conflict re-reads and decides again.
       return status === 'waiting'
         ? retryOnCasConflict(() => applyTransition(runtime, ctx, taskId, status, allowed))

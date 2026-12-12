@@ -137,7 +137,7 @@ export const claimAndExecute = async (
     // open: resuming that run makes it `running` again and clears any transient requeue reason.
     const resumedFrom = task.status;
     if (resumedFrom !== 'running') {
-      const { haltCode: _hc, haltReason: _hr, requeues: _rq, ...restTask } = task;
+      const { haltCode: _hc, haltReason: _hr, requeues: _rq, notBefore: _nb, ...restTask } = task;
       task = { ...restTask, status: 'running', updatedAt: nowIso };
       writes.push({
         kind: 'put',

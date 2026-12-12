@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   rmSync,
   symlinkSync,
@@ -223,6 +224,54 @@ describe('@neusym/driver-runner-process (runner@1 contract)', () => {
     const elapsed = Date.now() - started;
     assert.equal(res.timedOut, true);
     assert.ok(elapsed < 4000, `exec returned after ${elapsed}ms`);
+  });
+});
+
+describe('@neusym/driver-runner-process (closing a session whose files cannot be deleted yet)', () => {
+  it('closes the session anyway and leaves the folder to the reaper', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-proc-close-'));
+    const baseDir = join(root, 'base');
+    const sessionRootDir = join(root, 'sessions');
+    mkdirSync(baseDir, { recursive: true });
+    writeFileSync(join(baseDir, 'a.txt'), 'a');
+    let nowMs = 1_767_225_600_000;
+    const runner = createProcessRunnerDriver({
+      testOnly: true,
+      sessionRootDir,
+      allowedMountRoots: [root],
+      sessionTtlMs: 60_000,
+      clock: { nowMs: () => nowMs, nowIso: () => new Date(nowMs).toISOString() },
+    });
+    try {
+      const handle = await runner.openSession!({ tenantId: 't1', sessionKey: 'k', claimEpoch: 1, baseDir });
+      // A folder inside the session that cannot be emptied, as a bind mount a container runtime
+      // still holds: deleting the session folder fails for now.
+      await runner.execInSession!({
+        tenantId: 't1',
+        sessionId: handle.sessionId,
+        claimEpoch: 1,
+        command: process.execPath,
+        args: ['-e', 'const fs=require("fs"); fs.mkdirSync("held"); fs.writeFileSync("held/f","x"); fs.chmodSync("held", 0o500);'],
+      });
+      await runner.closeSession!({ tenantId: 't1', sessionId: handle.sessionId, claimEpoch: 1 });
+      await assert.rejects(
+        () => runner.execInSession!({ tenantId: 't1', sessionId: handle.sessionId, claimEpoch: 1, command: process.execPath, args: ['-e', '0'] }),
+        (err: unknown) => (err as { code?: unknown }).code === 'SESSION_NOT_FOUND'
+      );
+      const leftovers = readdirSync(sessionRootDir).filter((n) => n.startsWith('.closing-'));
+      assert.equal(leftovers.length, 1, 'the closed folder waits for the reaper');
+      // Once it can be deleted, the reaper removes it.
+      for (const name of leftovers) chmodSync(join(sessionRootDir, name, 'work', 'held'), 0o700);
+      nowMs += 120_000;
+      await runner.reapExpiredSessions!();
+      assert.deepEqual(readdirSync(sessionRootDir).filter((n) => n.startsWith('.closing-')), []);
+    } finally {
+      for (const name of existsSync(sessionRootDir) ? readdirSync(sessionRootDir) : []) {
+        const held = join(sessionRootDir, name, 'work', 'held');
+        if (existsSync(held)) chmodSync(held, 0o700);
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

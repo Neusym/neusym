@@ -56,13 +56,25 @@ export const contextForTask = (rt: WorkerPoolRuntime, tenantId: string, origin: 
   return contextFor(rt, tenantId, { ...rest, ...(task.actorId !== undefined ? { actorId: task.actorId } : {}) });
 };
 
-export const requeueDelay = (rt: WorkerPoolRuntime, task: TaskRecord): number => {
+/**
+ * How long a task its executor put back in the queue waits: a backoff that grows with its requeue
+ * count up to `maxRetryAfterMs`, and never less than the time left until its `notBefore` (a limit
+ * that resets in hours is waited out, not retried every few minutes).
+ */
+export const requeueDelay = (rt: WorkerPoolRuntime, task: TaskRecord, nowMs: number): number => {
   const { retryAfterMs, maxRetryAfterMs } = rt;
-  if (task.haltCode === undefined) return 0;
+  if (task.haltCode === undefined) return notBeforeDelay(task, nowMs);
   const n = Math.max(1, task.requeues ?? 1);
   const base = Math.min(maxRetryAfterMs, retryAfterMs * 2 ** Math.min(n - 1, MAX_BACKOFF_DOUBLINGS));
   const jitter = stableFraction([task.id, n]);
-  return Math.round(base / 2 + jitter * (base / 2));
+  return Math.max(Math.round(base / 2 + jitter * (base / 2)), notBeforeDelay(task, nowMs));
+};
+
+/** Milliseconds from `nowMs` until the task's `notBefore`; 0 when it has none or it has passed. */
+export const notBeforeDelay = (task: TaskRecord, nowMs: number): number => {
+  if (task.notBefore === undefined) return 0;
+  const at = Date.parse(task.notBefore);
+  return Number.isFinite(at) ? Math.max(0, at - nowMs) : 0;
 };
 
 export const settled = (task: TaskRecord | undefined): boolean =>
@@ -143,7 +155,7 @@ export const finish = async (rt: WorkerPoolRuntime, sweep: RuntimeContext, held:
   if (after?.status === 'queued') {
     await queue.fail(sweep, held, {
       error: `${REQUEUE_MARKER}${after.haltCode ?? 'woken while its job was leased'}`,
-      retryAfterMs: requeueDelay(rt, after),
+      retryAfterMs: requeueDelay(rt, after, ctx.nowMs()),
       requeue: true,
     });
     return;
@@ -159,7 +171,7 @@ export const finish = async (rt: WorkerPoolRuntime, sweep: RuntimeContext, held:
       key: taskId,
       payload: { taskId, origin },
       priority: resolveTaskPriority(rt, now),
-      ...(now.haltCode !== undefined ? { delayMs: requeueDelay(rt, now) } : {}),
+      ...(now.haltCode !== undefined || now.notBefore !== undefined ? { delayMs: requeueDelay(rt, now, ctx.nowMs()) } : {}),
       maxAttempts,
     });
   }
@@ -294,7 +306,7 @@ export const runJob = async (rt: WorkerPoolRuntime, sweep: RuntimeContext, lease
         sweep,
         held,
         queuedAgain
-          ? { error: `${REQUEUE_MARKER}${error}`, retryAfterMs: requeueDelay(rt, latest) }
+          ? { error: `${REQUEUE_MARKER}${error}`, retryAfterMs: requeueDelay(rt, latest, sweep.nowMs()) }
           : { error, retryAfterMs }
       );
     } catch (failErr) {

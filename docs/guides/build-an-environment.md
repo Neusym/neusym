@@ -89,7 +89,7 @@ Look for a kit by what you need, not by name. Each category covers one kind of j
 | `knowledge` | What the agent knows | documents, search, memory, a glossary, reusable playbooks | `ingestion`, `retrieval`, `search-keyword`, `search-vector`, `memory`, `ontology`, `skills` · EE: `knowledge-graph`, `search-graph`, `lineage`, `memory-consolidation`, `digital-twin` |
 | `reasoning` | Exact rules | business rules written as code, short constraints, dry runs | `rules`, `constraints` · EE: `simulation`, `reasoner`, `solver` |
 | `model` | Which model answers | routing between providers, a model registry | EE: `model-router`, `model-registry` |
-| `collaboration` | Working with others | saved drafts, several agents on one job without collisions, sub-agents | `artifacts`, `blackboard`, `delegation`, `workspace-ui` · EE: `a2a-bridge` |
+| `collaboration` | Working with others | saved drafts, several agents on one job without collisions, sub-agents, a question for a person with fixed options | `artifacts`, `blackboard`, `choices`, `delegation`, `workspace-ui` · EE: `a2a-bridge` |
 | `assurance` | Checking the work | traces, defect tags, evals, a tamper-evident log, a second reviewer | `observability`, `diagnostics`, `evals`, `audit-ledger`, `independent-review` · EE: `proposals`, `release-manager` |
 
 EE marks Enterprise Edition kits ([Open-Core Editions](./open-core-editions.md)). The [Kit Catalog](../../kits/README.md) lists the lowest level each kit runs at and what it provides.

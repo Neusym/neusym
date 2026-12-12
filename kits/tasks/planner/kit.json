@@ -108,6 +108,11 @@
         "description": "Whether model-invoked planner.create_plan and planner.revise_plan tool calls may supply step procedureInput.",
         "type": "boolean",
         "default": false
+      },
+      "allowModelPriority": {
+        "description": "Whether planner.create_plan and planner.revise_plan tool calls a model may have chosen can set a plan's or a step's priority or urgency (refused with PLAN_PRIORITY_FORBIDDEN otherwise). A call no model chose (a procedure step) always can.",
+        "type": "boolean",
+        "default": false
       }
     }
   }

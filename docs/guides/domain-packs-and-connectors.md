@@ -120,13 +120,14 @@ The context grew from one item to three: the glossary and the playbook (the prom
 
 ## Seeds: Records a Pack Starts With
 
-Seeds are records the pack writes into the environment's store at boot, for each tenant (the CLI's `--tenant`; the server's seed tenants). A seed never overwrites what is there: an agent definition someone promoted stays active, a spending cap keeps what was spent, a revoked grant stays revoked. Four kinds cover most packs:
+Seeds are records the pack writes into the environment's store at boot, for each tenant (the CLI's `--tenant`; the server's seed tenants). A seed never overwrites what is there (except a credential ref, below): an agent definition someone promoted stays active, a spending cap keeps what was spent, a revoked grant stays revoked. Five kinds cover most packs:
 
 | Seed | File key | What it is | Needs the kit |
 |---|---|---|---|
 | Agent definition | `agentDefFiles` | In Markdown, a header with `name` and optionally `model`, `maxSteps`, `temperature` and `toolAllowlist` (the only tools it may call); the body is the instructions. The one named `default` runs every task that asks for no other. | `harness` |
 | Budget scope | `budgetScopeFiles` | A spending cap: `scopeId` plus limits such as `maxCostUsd: 5` or `maxSteps: 200`. Use a goal's id, and every task for that goal draws from it. | `budget` |
 | Grant | `grantFiles` | An `id`, `tools` and `effects` (`read`, `draft` or `execute`), optionally `maxUses`. Never `commit`: that comes only from a person's approval. | `action-gate` (level `execute`) |
+| Credential ref | `credentialRefFiles` | An `id`, a `target` and the `vaultKey` a lease for that target reads, optionally `ttlSeconds` and `dynamic`. It names where the secret is kept, never the secret; one target per ref. Unlike the others, it is written again at every boot, so a changed `vaultKey` takes effect. | `secrets` |
 | Trial suite | `trialSuiteFiles` | Tasks with a check each (next section). | `evals` |
 
 If the needed kit is missing, plan refuses: `Declarative domain.seeds.trialSuites requires port "evals@1", which has no provider.` Names and ids must be unique across all packs. The schema lists the other seed kinds, such as versioned skills, rule tables and model routes for the learning loop. What grants and approvals allow is in [Authority and Safety](../concepts/authority-and-safety.md).
@@ -304,7 +305,7 @@ neusym lock ./my-env --write          # without --write it only prints
 export NEUSYM_PACKAGE_LOCK=./my-env/neusym.lock.json
 ```
 
-`neusym.lock.json` has two parts. `packages` holds every kit, driver, contract, connector and npm-installed pack by `name@version`, with a SHA-256 over every file in its folder (`node_modules` and `.git` skipped, symlinks refused). `domainFiles` holds the workspace file itself (`workspace.json` or `workspace.yaml`), each local pack manifest that has a `domain` section, and every file they name.
+`neusym.lock.json` has two parts. `packages` holds every kit, driver, contract, connector and npm-installed pack by `name@version`, with a SHA-256 over every file in its folder (`node_modules` and `.git` skipped, symlinks refused) and every file its code loads by a relative path from outside that folder: a connector that imports `../../shared/lib.js` changes its digest when that file changes. `domainFiles` holds the workspace file itself (`workspace.json` or `workspace.yaml`), the profile when the workspace names one by path (`profile: ./my.profile.json`), each local pack manifest that has a `domain` section, and every file they name, by its path from the workspace folder: a pack beside the workspace folder is pinned as `../packs/team/team.pack.yaml`. An npm-installed pack's files are not listed there; its package digest covers them.
 
 With `NEUSYM_PACKAGE_LOCK` set, a package that changed (`PACKAGE_DIGEST_MISMATCH`) or is missing from the lock (`PACKAGE_NOT_IN_LOCK`) is refused before its code is imported. Packages are checked as they load at boot (`run`, `work`, the server); `plan` checks the pack files. After one word changed in `rules.yaml`:
 

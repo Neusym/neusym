@@ -495,6 +495,12 @@ export interface TaskRecord {
    */
   requeues?: number;
   /**
+   * The earliest time (ISO-8601) the task should run again, when its executor put it back in the
+   * queue until then (a model provider's limit that resets at a known time). Set only while the task
+   * is queued that way; a worker pool leases it no earlier, however far off it is.
+   */
+  notBefore?: string;
+  /**
    * The actor the task was created for (from the creating context). Every run acts for this actor,
    * whoever resumes it: a worker running a task woken by someone else's `signal.resolved` acts for
    * the requester, never for the resolver, and `runTask` refuses a context for another actor
@@ -731,13 +737,14 @@ export interface TasksPort {
    * Moves a task along the task state machine. Illegal moves throw (terminal states never change),
    * and `completed` is not accepted here: completion goes through `completeTask` so the
    * `output.release` and `task.complete` guards always run. Output is never stored here either.
-   * `requeues` (a non-negative integer) is accepted only with `queued`.
+   * `requeues` (a non-negative integer) and `notBefore` (an ISO-8601 time) are accepted only with
+   * `queued`.
    */
   transitionTask(
     ctx: RuntimeContext,
     taskId: string,
     status: TaskStatus,
-    patch?: Partial<Pick<TaskRecord, 'haltReason' | 'haltCode' | 'waitingFor' | 'requeues'>>
+    patch?: Partial<Pick<TaskRecord, 'haltReason' | 'haltCode' | 'waitingFor' | 'requeues' | 'notBefore'>>
   ): Promise<TaskRecord>;
   /**
    * The only way to finish a task with an answer. Refuses an empty answer, structured output that

@@ -19,7 +19,8 @@
     "diagnostics@1",
     "convergence@1",
     "goals@1",
-    "scheduler@1"
+    "scheduler@1",
+    "redactor@1"
   ],
   "owns": [
     "review_request"
@@ -116,7 +117,7 @@
         "default": false
       },
       "requireDistinctModels": {
-        "description": "When true, refuses review requests unless every reviewer's agent definition names a model that no other reviewer and not the producer (the parent task's definition) uses; a definition without a model counts as the shared default model. Needs executor@1 with versioned agent definitions.",
+        "description": "When true, every reviewer must run on a model no other reviewer and not the producer (the parent task) uses. With executor@1 agent definitions in this workspace it is checked when the review is requested (REVIEW_DIVERSITY_UNSATISFIED; a definition without a model counts as the shared default model). Without them (a model-free workspace) it is checked when the review settles, from the models the runs used (RunCheckpoint.usage.modelIds): an approval that fails it, or whose reviewer recorded no model, settles disagreed for a person.",
         "type": "boolean",
         "default": false
       },

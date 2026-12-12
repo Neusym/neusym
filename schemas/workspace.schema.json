@@ -274,6 +274,19 @@
                 "type": "object"
               }
             },
+            "credentialRefFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "credentialRefs": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
             "trialSuiteFiles": {
               "type": "array",
               "items": {

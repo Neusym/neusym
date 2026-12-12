@@ -117,7 +117,7 @@ By default the gate reads evidence and check runs from the task making the call.
 
 A policy applies to every tool unless it lists the ones it covers in `appliesToTools` (exact names, or `prefix.*`). A policy that lists `[deploy.apply]` needs evidence before an apply, while the calls around it, such as a status check or a revert, are not gated by it.
 
-Rules match on tool name, effect, an argument value (`argEquals`), a minimum number (`argNumericMin`) or a changed path (`mutatedPathPrefixes`), and only ever raise the tier. Policies live in `workspace.yaml`, a pack, the kit's `staticPolicies` setting, or `neusym reversibility upsert ./my-env --file policy.yaml`. With this one, a refund of 250,000 cents waits for a person (`UNDO_TIER_NO_UNDO`), while a refund of 1,500 cents still goes through on its grant:
+Rules match on tool name, effect, an argument value (`argEquals`), a minimum number (`argNumericMin`) or the paths a call's archives change: one that starts with a prefix (`mutatedPathPrefixes`), one with a file or folder of a given name anywhere in the tree (`mutatedPathSegments`, such as `package.json`), or one outside a list of prefixes (`mutatedPathsOutsidePrefixes`). They only ever raise the tier; an archive whose changes cannot be read counts as `no_undo` whenever a rule looks at paths. Policies live in `workspace.yaml`, a pack, the kit's `staticPolicies` setting, or `neusym reversibility upsert ./my-env --file policy.yaml`. With this one, a refund of 250,000 cents waits for a person (`UNDO_TIER_NO_UNDO`), while a refund of 1,500 cents still goes through on its grant:
 
 ```yaml
 domain:
@@ -135,7 +135,7 @@ domain:
 
 `independent-review` (from `draft` up) has other agents check work before it counts. A review starts 1 to 5 reviewer tasks (default 2) that see only the subject: artifact digests, trusted evidence, a digest of the call's arguments and the instructions, never the conversation that produced it. Verdicts settle by `quorumMode`: `unanimous` (default), `majority` or `threshold`. If reviewers disagree or time out, a person decides with `neusym reviews resolve <dir> <reviewId> --decision approved|rejected --as <actorId>`; when the review names an arbiter, only that person may.
 
-`requireReviewForTools` holds the listed tools until an approved review is bound to the exact call (`INDEPENDENT_REVIEW_REQUIRED`); `enforceOnTaskComplete` holds a task's completion until its artifacts are reviewed. Agents ask for reviews with the `review.request` tool.
+`requireReviewForTools` holds the listed tools until an approved review is bound to the exact call (`INDEPENDENT_REVIEW_REQUIRED`); `enforceOnTaskComplete` holds a task's completion until its artifacts are reviewed. Agents ask for reviews with the `review.request` tool. Its result tells the caller only the verdicts and the severity of each finding, never the reviewers' words; when a review is not approved, the findings are saved as an untrusted artifact on the task that asked, so a plan step rerun after the rejection sees them. Who reviews (`reviewerRole`, `reviewerAgentDefIds`) can be chosen per request, but only by a call no model chose: the agent under review cannot pick its reviewers.
 
 ## Untrusted text
 

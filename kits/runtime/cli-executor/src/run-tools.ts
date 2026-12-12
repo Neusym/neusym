@@ -1,5 +1,5 @@
 import type { CliRunToolResult, CliRunTools } from '@neusym/contract-cli-harness';
-import { TOOLS_PORT, type ToolDescriptor, type ToolsPort } from '@neusym/contract-tools';
+import { CODE_TOOL_WAIT_UNSUPPORTED, TOOLS_PORT, type ToolDescriptor, type ToolsPort } from '@neusym/contract-tools';
 import type { CliRun } from './cli-run.js';
 import { CODE_RUN_TOOL_NOT_OFFERED, CODE_RUN_TOOL_WAIT_UNSUPPORTED, CODE_RUN_TOOLS_RUN_STOPPING } from './constants.js';
 
@@ -48,11 +48,14 @@ export function buildRunTools(cliRun: CliRun, signal: AbortSignal): CliRunTools 
         ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
         tainted: true,
         callId: ctx.nextId('runtool'),
+        // A tool that would park says so before acting (a review, a question for a person), so
+        // nothing is started for a run that can never wait for it.
+        noWait: true,
       });
-      if (res.wait !== undefined) {
+      if (res.wait !== undefined || res.code === CODE_TOOL_WAIT_UNSUPPORTED) {
         return refuse(
           CODE_RUN_TOOL_WAIT_UNSUPPORTED,
-          `Tool "${name}" would wait for "${res.wait.kind}", and a CLI run cannot wait. Finish your turn and say what you need instead.`
+          `Tool "${name}" would wait${res.wait !== undefined ? ` for "${res.wait.kind}"` : ''}, and a CLI run cannot wait. Finish your turn and say what you need instead.`
         );
       }
       if (res.status === 'ok') {

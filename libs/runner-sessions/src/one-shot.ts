@@ -10,10 +10,12 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   readSync,
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
   type Stats,
 } from 'node:fs';
@@ -31,10 +33,12 @@ import {
   type RunnerFilePatch,
   type RunnerMountSpec,
   type RunnerMountStrategy,
+  type RunnerSnapshotStrategy,
   type RunnerWorkspaceSpec,
 } from '@neusym/contract-runner';
 import type { CommandOutcome } from './commands.js';
-import { snapshotTree } from './session-tree.js';
+import { isRelativeSymlinkWithinTree, snapshotTree } from './session-tree.js';
+import { copyFileWithStrategy } from './snapshot-pool.js';
 
 /**
  * One-shot runs (`runner@1` `exec`) as every runner driver prepares them: check the request,
@@ -310,19 +314,55 @@ export function collectPatchDiff(options: {
  * may: a symlink to the host folder would let the command, running as a host user, write through it
  * into a mount that is read-only. 'copy' and 'link' alike keep the symlinks that stay inside the
  * mount.
+ *
+ * The files are those a base snapshot would take (no secret-named files, only symlinks that stay
+ * inside the mount), copied as the session's `snapshotStrategy` says: a copy-on-write clone where
+ * it asks for one, so a large mount (a dependency folder of tens of thousands of files) costs
+ * metadata, not its bytes. They are never hashed: a mount target is never part of the session's
+ * entries, its digest or its archive.
  */
-export function copyRelativeMounts(workDir: string, mounts: readonly RunnerMountSpec[]): void {
+export function copyRelativeMounts(
+  workDir: string,
+  mounts: readonly RunnerMountSpec[],
+  options: { readonly snapshotStrategy?: RunnerSnapshotStrategy } = {}
+): void {
+  const strategy = options.snapshotStrategy ?? 'copy';
   for (const mount of mounts) {
     if (mount.target.startsWith('/')) continue;
     const destRoot = join(workDir, mount.target);
     rmSync(destRoot, { recursive: true, force: true });
     mkdirSync(destRoot, { recursive: true });
-    snapshotTree(mount.hostPath, destRoot, {
-      excludeDirs: new Set(),
-      excludePatterns: [],
-      relativeMountTargets: new Set(),
-    });
+    copyMountTree(mount.hostPath, destRoot, strategy);
   }
+}
+
+/**
+ * `snapshotTree`'s walk for a mount: the same files and links, copied by `strategy`, nothing
+ * hashed. Each folder is made once, before its entries (an empty folder is kept, which a mount may
+ * as well show), so a file costs a stat and a copy: the cost of a large mount is per file.
+ */
+function copyMountTree(srcRoot: string, destRoot: string, strategy: RunnerSnapshotStrategy): void {
+  const walk = (srcDir: string, destDir: string, prefix: string): void => {
+    for (const entry of readdirSync(srcDir)) {
+      const rel = prefix ? `${prefix}/${entry}` : entry;
+      const srcFull = join(srcDir, entry);
+      const destFull = join(destDir, entry);
+      const st = lstatSync(srcFull);
+      if (st.isSymbolicLink()) {
+        if (isExcludedSecretFileName(rel)) continue;
+        const target = readlinkSync(srcFull);
+        if (!isRelativeSymlinkWithinTree(rel, target)) continue;
+        symlinkSync(target, destFull);
+      } else if (st.isDirectory()) {
+        mkdirSync(destFull);
+        walk(srcFull, destFull, rel);
+      } else if (st.isFile()) {
+        if (isExcludedSecretFileName(rel)) continue;
+        copyFileWithStrategy(srcFull, destFull, st.mode & 0o777, strategy);
+      }
+    }
+  };
+  if (existsSync(srcRoot)) walk(srcRoot, destRoot, '');
 }
 
 /** What a driver configures for its one-shot runs. */

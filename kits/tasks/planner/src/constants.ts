@@ -25,4 +25,4 @@ export const VALID_PLAN_STATUSES: readonly PlanStatus[] = ['active', 'completed'
 export const POLICY_SOURCE = 'policy' as const;
 export const PLAN_CONTEXT_KIND = 'plan' as const;
 
-export const STEP_OUTPUT_REF_FIELDS = new Set([STEP_OUTPUT_REF_KEY, 'select', 'contentType', 'kind', 'key', 'path']);
+export const STEP_OUTPUT_REF_FIELDS = new Set([STEP_OUTPUT_REF_KEY, 'select', 'contentType', 'kind', 'key', 'path', 'attempt', 'orElse']);

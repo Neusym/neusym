@@ -15,6 +15,7 @@ import {
 import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, HALT_TOKENS_RESERVED, type BudgetPort } from '@neusym/contract-budget';
 import {
   CODE_CLI_ADAPTER_NOT_FOUND,
+  CODE_CLI_PROVIDER_LIMIT,
   CODE_CLI_SESSION_SOURCE_MISSING,
   type CliHarnessDriver,
   type CliHarnessEvent,
@@ -24,11 +25,13 @@ import {
 import {
   buildExecutorContractCases,
   EVENT_MODEL_CALLED,
+  EVENT_MODEL_LIMIT_REACHED,
   EXECUTOR_PORT,
   HALT_LEASE_LOST,
   POINT_HARNESS_STEP,
   type ExecutorPort,
   type ModelCalledPayload,
+  type ModelLimitReachedPayload,
   type RedactedCliLiveUpdate,
 } from '@neusym/contract-executor';
 import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
@@ -64,7 +67,7 @@ import budgetKit from '@neusym/kit-budget';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
 import injectionGuardKit from '@neusym/kit-injection-guard';
-import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { CODE_TOOL_WAIT_UNSUPPORTED, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import cliExecutorKit, {
@@ -73,8 +76,10 @@ import cliExecutorKit, {
   CODE_CLI_LEASE_REQUIRED,
   CODE_CLI_LEASE_SCOPE_VIOLATION,
   CODE_CLI_SESSION_IMAGE_NOT_ALLOWED,
+  CODE_CLI_SESSION_MOUNTS_NOT_ALLOWED,
   CODE_INVALID_ARCHIVE_ARTIFACT,
   CODE_RUN_TOOL_NOT_OFFERED,
+  CODE_RUN_TOOL_WAIT_UNSUPPORTED,
 } from '../src/index.js';
 
 function createTempWorkspace() {
@@ -1913,6 +1918,8 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
                 schemaOrSignature: {},
               });
               await call('test.deploy', {});
+              await call('test.park', {});
+              await call('test.ask', {});
             }
             probes.set(request.taskId!, probe);
             return { result: { status: 'ok', output: 'done', exitCode: 0 } };
@@ -1923,7 +1930,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       kitConfigs: {
         'cli-executor': {
           defaultSession: { workspace: 'repo' },
-          runTools: ['blackboard.note_put', 'blackboard.note_list', 'blackboard.contract_publish', 'test.deploy', 'no.such_tool'],
+          runTools: ['blackboard.note_put', 'blackboard.note_list', 'blackboard.contract_publish', 'test.deploy', 'test.park', 'test.ask', 'no.such_tool'],
         },
         // A CLI run is tainted from its start: only the draft tools the operator lists may write.
         'injection-guard': { taintedDraftAllowlist: ['blackboard.note_put'] },
@@ -1945,12 +1952,40 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
         },
       });
 
+      // A tool that parks its caller: one answers `wait` (refused after it ran), one honours noWait
+      // (refused before it starts anything).
+      tools.registerTool({
+        name: 'test.park',
+        description: 'Waits for a signal.',
+        effect: 'read',
+        inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+        async execute() {
+          return { untrusted: false, data: { parked: true }, wait: { kind: 'test', ref: 'r1' } };
+        },
+      });
+      const asked: boolean[] = [];
+      tools.registerTool({
+        name: 'test.ask',
+        description: 'Asks a person, then waits.',
+        effect: 'read',
+        inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+        async execute(_args, env) {
+          if (env.noWait === true) throw Object.assign(new Error('cannot wait'), { code: CODE_TOOL_WAIT_UNSUPPORTED });
+          asked.push(true);
+          return { untrusted: false, data: {}, wait: { kind: 'test', ref: 'r2' } };
+        },
+      });
+
       const task = await tasks.createTask(ctx, { prompt: 'Work with the board' });
       const done = await tasks.runTask(ctx, task.id);
       assert.equal(done.status, 'completed', done.haltReason ?? '');
       const probe = probes.get(task.id)!;
       // Only registered read/draft tools are offered: not the execute tool, not an unknown name.
-      assert.deepEqual(probe.offered, ['blackboard.note_put', 'blackboard.note_list', 'blackboard.contract_publish']);
+      assert.deepEqual(probe.offered, ['blackboard.note_put', 'blackboard.note_list', 'blackboard.contract_publish', 'test.park', 'test.ask']);
+      for (const name of ['test.park', 'test.ask']) {
+        assert.equal((probe.results[name]!.content as { code?: string }).code, CODE_RUN_TOOL_WAIT_UNSUPPORTED, name);
+      }
+      assert.deepEqual(asked, [], 'a tool that honours noWait started nothing');
       assert.equal(probe.results['blackboard.note_put']!.isError, false, JSON.stringify(probe.results['blackboard.note_put']));
       const listed = probe.results['blackboard.note_list']!;
       assert.equal(listed.isError, false);
@@ -2565,6 +2600,428 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       const badDone = await tasks.runTask(ctx, badTask.id);
       assert.equal(badDone.status, 'failed');
       assert.equal(badDone.haltCode, CODE_CLI_LEASE_SCOPE_VIOLATION);
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('mounts the configured read-only folders into every session, and keeps them out of the archive, the lease check and the base digest', async () => {
+    const ws = createTempWorkspace();
+    fs.mkdirSync(path.join(ws.baseDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(ws.baseDir, 'src', 'app.js'), 'export const v = 1;\n');
+    const depsDir = path.join(ws.tmpDir, 'deps');
+    fs.mkdirSync(path.join(depsDir, 'lib-a', 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(depsDir, 'lib-a', 'index.js'), 'module.exports = "DEP_MARKER_42";\n');
+    fs.symlinkSync('../index.js', path.join(depsDir, 'lib-a', 'bin', 'entry.js'));
+    fs.writeFileSync(path.join(depsDir, '.env'), 'SECRET=1\n');
+
+    let runnerRef!: RunnerDriver;
+    const opened: RunnerOpenSessionRequest[] = [];
+    const digests: string[] = [];
+    type Mode = 'read-and-write' | 'plain';
+    let mode: Mode = 'read-and-write';
+    const boot = (kitConfig: Record<string, unknown>) =>
+      createBaseplateHarness({
+        level: 'draft',
+        levelRules: [],
+        driverDefinitions: new Map<string, DriverDefinition>([
+          ...makeDrivers(),
+          [
+            'runner',
+            wrapRunnerDriver((inner) => {
+              runnerRef = inner;
+              return {
+                ...inner,
+                async openSession(request: RunnerOpenSessionRequest) {
+                  opened.push(request);
+                  const handle = await inner.openSession!(request);
+                  digests.push(handle.baseDigestSha256);
+                  return handle;
+                },
+              };
+            }),
+          ],
+        ]),
+        bindingOverrides: {
+          runner: {
+            config: {
+              testOnly: true,
+              sessionRootDir: ws.sessionRootDir,
+              allowedMountRoots: [ws.tmpDir],
+              workspaces: { repo: { baseDir: ws.baseDir } },
+            },
+          },
+        },
+        runtimeOverrides: {
+          'cli-harness': {
+            defaultRun: async (req: { sessionId: string; claimEpoch: number }) => {
+              if (mode === 'plain') return { result: { status: 'ok', output: 'plain', exitCode: 0 } };
+              // The agent reads the mounted dependency (also through an in-mount link), writes
+              // its leased file, and also writes under the mount target: that last write is
+              // never part of its work.
+              const res = await runnerRef.execInSession!({
+                tenantId: 't1',
+                sessionId: req.sessionId,
+                claimEpoch: req.claimEpoch,
+                command: process.execPath,
+                args: [
+                  '-e',
+                  [
+                    'const fs = require("fs");',
+                    'const dep = require("./.deps/lib-a/index.js");',
+                    'const viaLink = fs.readFileSync(".deps/lib-a/bin/entry.js", "utf8");',
+                    'const secret = fs.existsSync(".deps/.env");',
+                    'fs.writeFileSync("src/app.js", "export const v = " + JSON.stringify(dep) + ";\\n");',
+                    'fs.writeFileSync(".deps/lib-a/index.js", "tampered\\n");',
+                    'fs.writeFileSync(".deps/new.js", "added\\n");',
+                    'console.log(JSON.stringify({ dep, viaLink: viaLink.includes("DEP_MARKER_42"), secret }));',
+                  ].join(' '),
+                ],
+              });
+              return { result: { status: 'ok', output: res.stdout.trim(), exitCode: res.exitCode ?? 1 } };
+            },
+          },
+        },
+        kits: [tasksKit, artifactsKit, blackboardKit, cliExecutorKit, makeTestAuthorityKit(false)],
+        kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' }, ...kitConfig } },
+      });
+
+    // A mount target the shared check refuses fails at boot, before any session.
+    await assert.rejects(() => boot({ sessionMounts: [{ hostPath: depsDir, target: '../escape' }] }), /mount target/i);
+
+    const h = await boot({ sessionMounts: [{ hostPath: depsDir, target: '.deps' }] });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+      // 1. The file under the mount is visible at the target; writes under it are not the agent's work.
+      const task = await tasks.createTask(ctx, {
+        prompt: 'Use the dependency',
+        procedureInput: { lease: { resourceScope: 'ws:repo', paths: ['src'] } },
+      });
+      const done = await tasks.runTask(ctx, task.id);
+      assert.equal(done.status, 'completed', done.haltReason ?? '');
+      assert.deepEqual(JSON.parse(done.output!), { dep: 'DEP_MARKER_42', viaLink: true, secret: false });
+      assert.deepEqual(opened[0]!.mounts, [{ hostPath: depsDir, target: '.deps', readOnly: true }]);
+      assert.equal(fs.readFileSync(path.join(depsDir, 'lib-a', 'index.js'), 'utf8'), 'module.exports = "DEP_MARKER_42";\n', 'the host folder is untouched');
+      assert.equal(fs.existsSync(path.join(depsDir, 'new.js')), false);
+
+      const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
+      const archiveArt = (await artifacts.getLatestByKey(ctx, `session/${run.id}`))!;
+      const archive = JSON.parse((await artifacts.getArtifactContent(ctx, archiveArt.id))!.text!) as RunnerSessionArchive;
+      assert.deepEqual(archive.entries.map((e) => e.path), ['src/app.js'], 'nothing under the mount target is exported');
+      assert.equal(archiveArt.metadata?.leaseViolationPaths, undefined);
+
+      // 2. The base digest is the one a session without the mount has.
+      await h.stop();
+      const plain = await boot({});
+      try {
+        mode = 'plain';
+        const pCtx = plain.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+        const pTasks = plain.kernel.requirePort<TasksPort>(TASKS_PORT);
+        const pTask = await pTasks.createTask(pCtx, { prompt: 'No mounts' });
+        assert.equal((await pTasks.runTask(pCtx, pTask.id)).status, 'completed');
+        assert.equal(opened.at(-1)!.mounts, undefined);
+        assert.equal(digests.at(-1), digests[0]);
+        assert.equal(archive.baseDigestSha256, digests[0]);
+
+        // 3. A task cannot add mounts through its input.
+        const sneaky = await pTasks.createTask(pCtx, {
+          prompt: 'Mount the home folder',
+          procedureInput: { session: { workspace: 'repo', mounts: [{ hostPath: ws.tmpDir, target: 'home' }] } },
+        });
+        const sneakyDone = await pTasks.runTask(pCtx, sneaky.id);
+        assert.equal(sneakyDone.status, 'failed');
+        assert.equal(sneakyDone.haltCode, CODE_CLI_SESSION_MOUNTS_NOT_ALLOWED);
+        assert.equal(opened.length, 2, 'no session was opened for it');
+      } finally {
+        await plain.stop();
+      }
+
+      // 4. A mount outside the runner's allowedMountRoots is the runner's refusal, and a retry would repeat it.
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'neusym-cli-exec-outside-'));
+      const refused = await boot({ sessionMounts: [{ hostPath: outside, target: '.deps' }] });
+      try {
+        const rCtx = refused.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+        const rTasks = refused.kernel.requirePort<TasksPort>(TASKS_PORT);
+        const rTask = await rTasks.createTask(rCtx, {
+          prompt: 'Outside mount',
+          procedureInput: { lease: { resourceScope: 'ws:repo', paths: ['src'] } },
+        });
+        const rDone = await rTasks.runTask(rCtx, rTask.id);
+        assert.equal(rDone.status, 'failed');
+        assert.equal(rDone.haltCode, 'SESSION_SOURCE_INVALID');
+      } finally {
+        await refused.stop();
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
+    } finally {
+      await h.stop().catch(() => undefined);
+      ws.cleanup();
+    }
+  });
+
+  it("puts a run its provider refused for a limit back in the queue until the reset, and holds the adapter's other runs back without a session", async () => {
+    const ws = createTempWorkspace();
+    const opened: string[] = [];
+    let harnessCalls = 0;
+    let mode: 'limit' | 'limit-no-reset' | 'ok' = 'limit';
+    let resetsAtMs = 0;
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ...makeDrivers(),
+        [
+          'runner',
+          wrapRunnerDriver((inner) => ({
+            ...inner,
+            async openSession(request: RunnerOpenSessionRequest) {
+              opened.push(request.taskId ?? '');
+              return inner.openSession!(request);
+            },
+          })),
+        ],
+      ]),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: () => {
+            harnessCalls++;
+            if (mode === 'ok') {
+              return {
+                commands: [{ command: process.execPath, args: ['-e', 'require("fs").writeFileSync("done.txt", "ok\\n")'] }],
+                result: { status: 'ok', output: 'finished', exitCode: 0 },
+              };
+            }
+            return {
+              // Half-written work the limit interrupted, and the usage of the turn so far.
+              commands: [{ command: process.execPath, args: ['-e', 'require("fs").writeFileSync("partial.txt", "half\\n")'] }],
+              events: [{ kind: 'usage_observation', seq: 1, modelId: 'm-1', inputTokens: 100, outputTokens: 10, costUsd: 0.01 }],
+              result: {
+                status: 'failed',
+                exitCode: 1,
+                output: 'limit reached',
+                errorCode: CODE_CLI_PROVIDER_LIMIT,
+                providerLimit: { signal: 'rpc-code:429', ...(mode === 'limit' ? { resetsAtMs } : {}) },
+              },
+            };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' }, maxLimitRequeues: 3, limitWaitMs: 600_000 } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      resetsAtMs = h.clock.nowMs() + 3 * 3_600_000;
+
+      // 1. The provider refuses the turn: the task waits in the queue until the reset, same run.
+      const first = await tasks.createTask(ctx, { prompt: 'Write done.txt' });
+      const limited = await tasks.runTask(ctx, first.id);
+      assert.equal(limited.status, 'queued');
+      assert.equal(limited.haltCode, CODE_CLI_PROVIDER_LIMIT);
+      assert.equal(limited.notBefore, new Date(resetsAtMs).toISOString());
+      assert.equal(limited.requeues, 1);
+      const run = (await tasks.getLatestRunForTask(ctx, first.id))!;
+      assert.equal(run.status, 'running', 'the run stays open');
+      assert.equal(run.checkpoint.step, 0, 'no step was taken');
+      assert.equal(run.checkpoint.usage?.costUsd, 0.01, 'usage so far is charged');
+      assert.equal(await artifacts.getLatestByKey(ctx, `session/${run.id}`), undefined, 'no archive of the unfinished files');
+      const limitEvents = await h.store.readEvents({ tenantId: 't1', types: [EVENT_MODEL_LIMIT_REACHED] });
+      assert.equal(limitEvents.length, 1);
+      const payload = limitEvents[0]!.payload as ModelLimitReachedPayload;
+      assert.deepEqual(
+        [payload.adapter, payload.code, payload.resetsAt, payload.waitUntil, payload.taskId],
+        ['default', CODE_CLI_PROVIDER_LIMIT, new Date(resetsAtMs).toISOString(), new Date(resetsAtMs).toISOString(), first.id]
+      );
+
+      // 2. Another task for the adapter opens no session while the limit holds.
+      const second = await tasks.createTask(ctx, { prompt: 'Another' });
+      const held = await tasks.runTask(ctx, second.id);
+      assert.equal(held.status, 'queued');
+      assert.equal(held.haltCode, CODE_CLI_PROVIDER_LIMIT);
+      assert.equal(held.notBefore, new Date(resetsAtMs).toISOString());
+      assert.equal(harnessCalls, 1);
+      assert.deepEqual(opened, [first.id]);
+      // The run that was refused also waits without a session if run before the reset.
+      assert.equal((await tasks.runTask(ctx, first.id)).status, 'queued');
+      assert.deepEqual(opened, [first.id]);
+      assert.equal((await h.store.readEvents({ tenantId: 't1', types: [EVENT_MODEL_LIMIT_REACHED] })).length, 1, 'one event per limit');
+
+      // 3. After the reset the same task runs and completes, from a fresh session.
+      h.clock.advance(3 * 3_600_000 + 1);
+      mode = 'ok';
+      const done = await tasks.runTask(ctx, first.id);
+      assert.equal(done.status, 'completed', done.haltReason ?? '');
+      assert.equal(done.notBefore, undefined);
+      const archiveArt = (await artifacts.getLatestByKey(ctx, `session/${run.id}`))!;
+      const archive = JSON.parse((await artifacts.getArtifactContent(ctx, archiveArt.id))!.text!) as RunnerSessionArchive;
+      assert.deepEqual(archive.entries.map((e) => e.path), ['done.txt'], 'the interrupted turn left nothing behind');
+      assert.equal((await tasks.getLatestRunForTask(ctx, first.id))!.id, run.id, 'the same run finished');
+
+      // 4. A limit without a reset time waits limitWaitMs, and is a new limit: one more event.
+      mode = 'limit-no-reset';
+      const third = await tasks.createTask(ctx, { prompt: 'Third' });
+      const noReset = await tasks.runTask(ctx, third.id);
+      assert.equal(noReset.notBefore, new Date(h.clock.nowMs() + 600_000).toISOString());
+      assert.equal((await h.store.readEvents({ tenantId: 't1', types: [EVENT_MODEL_LIMIT_REACHED] })).length, 2);
+
+      // 5. Past maxLimitRequeues (3) the run halts.
+      for (let i = 0; i < 2; i++) assert.equal((await tasks.runTask(ctx, third.id)).status, 'queued');
+      const halted = await tasks.runTask(ctx, third.id);
+      assert.equal(halted.status, 'halted');
+      assert.equal(halted.haltCode, 'REQUEUE_LIMIT_EXCEEDED');
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it("a session started from a previous attempt's archive exports the whole change against the base", async () => {
+    const ws = createTempWorkspace();
+    let runnerRef!: RunnerDriver;
+    const scripts: string[] = [];
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ...makeDrivers(),
+        ['runner', wrapRunnerDriver((inner) => (runnerRef = inner))],
+      ]),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: async (req: { sessionId: string; claimEpoch: number }) => {
+            const res = await runnerRef.execInSession!({ tenantId: 't1', sessionId: req.sessionId, claimEpoch: req.claimEpoch, command: process.execPath, args: ['-e', scripts.shift()!] });
+            return { result: { status: res.exitCode === 0 ? 'ok' : 'failed', output: res.stderr || 'done', exitCode: res.exitCode ?? 1 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const archiveOf = async (taskId: string) => {
+        const run = (await tasks.getLatestRunForTask(ctx, taskId))!;
+        const art = (await artifacts.getLatestByKey(ctx, `session/${run.id}`))!;
+        return { id: art.id, archive: JSON.parse((await artifacts.getArtifactContent(ctx, art.id))!.text!) as RunnerSessionArchive };
+      };
+
+      // Attempt 1 writes half the work.
+      scripts.push('const fs=require("fs"); fs.writeFileSync("a.txt","a1\\n"); fs.writeFileSync("README.md","changed\\n");');
+      const first = await tasks.createTask(ctx, { prompt: 'Attempt 1' });
+      assert.equal((await tasks.runTask(ctx, first.id)).status, 'completed');
+      const a1 = await archiveOf(first.id);
+
+      // Attempt 2 starts from it, changes one of its files and adds another.
+      scripts.push('const fs=require("fs"); if (fs.readFileSync("a.txt","utf8") !== "a1\\n") process.exit(3); fs.writeFileSync("a.txt","a2\\n"); fs.writeFileSync("b.txt","b2\\n");');
+      const second = await tasks.createTask(ctx, { prompt: 'Attempt 2', procedureInput: { session: { applyArchiveArtifactId: a1.id } } });
+      const done = await tasks.runTask(ctx, second.id);
+      assert.equal(done.status, 'completed', done.haltReason ?? '');
+      const a2 = await archiveOf(second.id);
+
+      // Its archive is against the base, not against attempt 1's tree: it holds the whole change.
+      assert.equal(a2.archive.baseDigestSha256, a1.archive.baseDigestSha256);
+      assert.deepEqual(a2.archive.entries.map((e) => e.path).sort(), ['README.md', 'a.txt', 'b.txt']);
+      const readmeMode = fs.statSync(path.join(ws.baseDir, 'README.md')).mode & 0o777;
+      const base: RunnerTreeEntry[] = [
+        { path: 'README.md', kind: 'file', mode: readmeMode, sha256: crypto.createHash('sha256').update('initial\n').digest('hex') },
+      ];
+      const applied = applyArchiveToTree(base, a2.archive);
+      assert.equal(computeTreeDigest(applied), a2.archive.resultDigestSha256);
+      const sha = (text: string) => crypto.createHash('sha256').update(text).digest('hex');
+      assert.deepEqual(
+        applied.map((e) => [e.path, e.sha256]),
+        [['README.md', sha('changed\n')], ['a.txt', sha('a2\n')], ['b.txt', sha('b2\n')]]
+      );
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('takes an empty archive list as nothing to apply, and joins ids with gathered lists in order, once each', async () => {
+    const ws = createTempWorkspace();
+    let runnerRef!: RunnerDriver;
+    const applied: (number | undefined)[] = [];
+    const scripts: string[] = [];
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ...makeDrivers(),
+        [
+          'runner',
+          wrapRunnerDriver((inner) => {
+            runnerRef = inner;
+            return {
+              ...inner,
+              async openSession(request: RunnerOpenSessionRequest) {
+                applied.push(request.applyArchives?.length ?? (request.applyArchive !== undefined ? 1 : undefined));
+                return inner.openSession!(request);
+              },
+            };
+          }),
+        ],
+      ]),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: async (req: { sessionId: string; claimEpoch: number }) => {
+            await runnerRef.execInSession!({ tenantId: 't1', sessionId: req.sessionId, claimEpoch: req.claimEpoch, command: process.execPath, args: ['-e', scripts.shift() ?? '0'] });
+            return { result: { status: 'ok', output: 'done', exitCode: 0 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const runWith = async (session: Record<string, unknown> | undefined, script?: string) => {
+        if (script !== undefined) scripts.push(script);
+        const task = await tasks.createTask(ctx, { prompt: 'p', ...(session !== undefined ? { procedureInput: { session } } : {}) });
+        return tasks.runTask(ctx, task.id);
+      };
+      const archiveIdOf = async (taskId: string) => {
+        const run = (await tasks.getLatestRunForTask(ctx, taskId))!;
+        return (await artifacts.getLatestByKey(ctx, `session/${run.id}`))!.id;
+      };
+
+      // An empty gathered list (a fan-out with no items) starts from the base.
+      assert.equal((await runWith({ applyArchiveArtifactIds: [] })).status, 'completed');
+      assert.equal(applied.at(-1), undefined);
+
+      const a = await runWith(undefined, 'require("fs").writeFileSync("a.txt","a")');
+      const b = await runWith(undefined, 'require("fs").writeFileSync("b.txt","b")');
+      const c = await runWith(undefined, 'require("fs").writeFileSync("c.txt","c")');
+      const [ida, idb, idc] = [await archiveIdOf(a.id), await archiveIdOf(b.id), await archiveIdOf(c.id)];
+      // One id joined with a gathered list (and an empty one), an id named twice applied once.
+      const joined = await runWith({ applyArchiveArtifactIds: [ida, [idb, idc], [], [ida]] }, 'const fs=require("fs"); for (const f of ["a.txt","b.txt","c.txt"]) if (!fs.existsSync(f)) process.exit(4);');
+      assert.equal(joined.status, 'completed', joined.haltReason ?? '');
+      assert.equal(applied.at(-1), 3);
+
+      for (const bad of [[ida, ['']], [ida, [3]], 'not-a-list']) {
+        const refused = await runWith({ applyArchiveArtifactIds: bad });
+        assert.equal(refused.status, 'failed');
+        assert.equal(refused.haltCode, CODE_INVALID_ARCHIVE_ARTIFACT, JSON.stringify(bad));
+      }
     } finally {
       await h.stop();
       ws.cleanup();

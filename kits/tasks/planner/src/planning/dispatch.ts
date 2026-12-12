@@ -113,6 +113,10 @@ export const spawnCheckOrStepTask = async (
           ...(s.acceptanceCriteria !== undefined ? { acceptanceCriteria: s.acceptanceCriteria } : {}),
           ...(s.lastFailure !== undefined ? { lastFailure: s.lastFailure } : {}),
           ...(s.forEachItem !== undefined ? { forEachItem: s.forEachItem } : {}),
+          // A step's own priority over the plan's: the order a worker pool takes the work in.
+          ...((s.priority ?? curr.priority) !== undefined ? { priority: (s.priority ?? curr.priority)! } : {}),
+          ...((s.urgency ?? curr.urgency) !== undefined ? { urgency: (s.urgency ?? curr.urgency)! } : {}),
+          ...(s.outputSchema !== undefined ? { outputSchema: s.outputSchema } : {}),
         });
         return {
           ...s,
@@ -222,6 +226,9 @@ export const spawnCheckOrStepTask = async (
           ...(procedureInput !== undefined ? { procedureInput } : {}),
           ...(mergedCriteria !== undefined && mergedCriteria.length > 0 ? { acceptanceCriteria: mergedCriteria } : {}),
           ...(stepContextItems.length > 0 ? { contextItems: stepContextItems } : {}),
+          ...(spec.priority !== undefined ? { priority: spec.priority } : {}),
+          ...(spec.urgency !== undefined ? { urgency: spec.urgency } : {}),
+          ...(spec.outputSchema !== undefined ? { outputSchema: spec.outputSchema } : {}),
         });
       } catch (err) {
         if (isCasConflict(err) && (await tasks.getTask(ctx, spec.taskId).catch(() => undefined)) !== undefined) {
@@ -307,7 +314,13 @@ export const spawnCheckOrStepTask = async (
   if (!claimed || claimed.activeTaskId !== taskId || taskId === '') return claimed ?? plan;
 
   try {
-    await tasks.createTask(ctx, { id: taskId, prompt, goalId: goal.id });
+    await tasks.createTask(ctx, {
+      id: taskId,
+      prompt,
+      goalId: goal.id,
+      ...(claimed.priority !== undefined ? { priority: claimed.priority } : {}),
+      ...(claimed.urgency !== undefined ? { urgency: claimed.urgency } : {}),
+    });
   } catch (err) {
     if (isCasConflict(err) && (await tasks.getTask(ctx, taskId).catch(() => undefined)) !== undefined) {
       return claimed;

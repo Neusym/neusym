@@ -82,8 +82,31 @@ export interface GoalRecord {
   readonly acceptanceCriteria: readonly GoalCriterion[];
   /** Whether tasks completing under this goal require verified computed evidence (default: true). */
   readonly requireEvidence: boolean;
+  /** Labels set when the goal was created (see `describeInvalidGoalLabels`); never revised. */
+  readonly labels?: Readonly<Record<string, string>>;
   readonly createdAt: string;
   readonly updatedAt: string;
+}
+
+/** At most this many labels on a goal. */
+export const MAX_GOAL_LABELS = 16;
+/** A label key: lower case, starting with a letter, at most 32 characters. */
+export const GOAL_LABEL_KEY_RE = /^[a-z][a-z0-9_.-]{0,31}$/;
+/** A label value: a short token, at most 64 characters. */
+export const GOAL_LABEL_VALUE_RE = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,63}$/;
+/** A goal input a provider refuses: a malformed title, kind or labels. */
+export const CODE_INVALID_GOAL = 'INVALID_GOAL' as const;
+
+/** Why `labels` is not a valid goal label map, or `undefined` when it is. */
+export function describeInvalidGoalLabels(labels: unknown): string | undefined {
+  if (labels === null || typeof labels !== 'object' || Array.isArray(labels)) return 'labels must be an object of key: value strings.';
+  const entries = Object.entries(labels as Record<string, unknown>);
+  if (entries.length > MAX_GOAL_LABELS) return `a goal has at most ${MAX_GOAL_LABELS} labels.`;
+  for (const [key, value] of entries) {
+    if (!GOAL_LABEL_KEY_RE.test(key)) return `label key "${key}" must match ${GOAL_LABEL_KEY_RE}.`;
+    if (typeof value !== 'string' || !GOAL_LABEL_VALUE_RE.test(value)) return `label "${key}" value must match ${GOAL_LABEL_VALUE_RE}.`;
+  }
+  return undefined;
 }
 
 export interface CreateGoalInput {
@@ -94,6 +117,18 @@ export interface CreateGoalInput {
   scope?: Readonly<Record<string, unknown>>;
   acceptanceCriteria?: readonly GoalCriterion[];
   requireEvidence?: boolean;
+  /**
+   * Labels to find the goal by (`listGoals` `labels`), set once here. Only trusted callers set
+   * them: no tool creates goals for a model.
+   */
+  labels?: Readonly<Record<string, string>>;
+}
+
+export interface ListGoalsFilter {
+  status?: GoalStatus;
+  limit?: number;
+  /** Only goals holding every one of these labels with that value. */
+  labels?: Readonly<Record<string, string>>;
 }
 
 export interface ReviseGoalInput {
@@ -123,7 +158,7 @@ export interface GoalStatusChangedPayload {
 export interface GoalsPort {
   createGoal(ctx: RuntimeContext, input: CreateGoalInput): Promise<GoalRecord>;
   getGoal(ctx: RuntimeContext, goalId: string): Promise<GoalRecord | undefined>;
-  listGoals(ctx: RuntimeContext, filter?: { status?: GoalStatus; limit?: number }): Promise<readonly GoalRecord[]>;
+  listGoals(ctx: RuntimeContext, filter?: ListGoalsFilter): Promise<readonly GoalRecord[]>;
   reviseGoal(ctx: RuntimeContext, goalId: string, patch: ReviseGoalInput): Promise<GoalRecord>;
   /**
    * Moves a goal along `GOAL_STATUS_TRANSITIONS`. A move it does not allow (reviving a cancelled
@@ -196,6 +231,40 @@ export function buildGoalsContractCases(
             () => fixture.goals.reviseGoal(fixture.ctx, created.id, { title: 'stale', expectedRevision: 1 }),
             /revision/i
           );
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: 'keeps the labels a goal was created with, filters listGoals by them, and refuses malformed ones',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          const g = await fixture.goals.createGoal(fixture.ctx, { title: 'Labelled', labels: { kind: 'feature', size: 'team' } });
+          assert.deepEqual(g.labels, { kind: 'feature', size: 'team' });
+          assert.deepEqual((await fixture.goals.getGoal(fixture.ctx, g.id))?.labels, { kind: 'feature', size: 'team' });
+          const other = await fixture.goals.createGoal(fixture.ctx, { title: 'Other', labels: { kind: 'fix' } });
+          await fixture.goals.createGoal(fixture.ctx, { title: 'Unlabelled' });
+          const ids = async (labels: Record<string, string>) =>
+            (await fixture.goals.listGoals(fixture.ctx, { labels })).map((x) => x.id).sort();
+          assert.deepEqual(await ids({ kind: 'feature' }), [g.id]);
+          assert.deepEqual(await ids({ kind: 'feature', size: 'solo' }), []);
+          assert.deepEqual(await ids({ kind: 'fix' }), [other.id]);
+          assert.equal((await fixture.goals.listGoals(fixture.ctx)).length, 3);
+          for (const labels of [
+            { Kind: 'x' },
+            { kind: 'has space' },
+            { kind: 'x'.repeat(65) },
+            { kind: 3 as unknown as string },
+            Object.fromEntries(Array.from({ length: MAX_GOAL_LABELS + 1 }, (_, i) => [`k${i}`, 'v'])),
+          ]) {
+            await assert.rejects(
+              () => fixture.goals.createGoal(fixture.ctx, { title: 'Bad labels', labels }),
+              (err: unknown) => (err as { code?: unknown }).code === CODE_INVALID_GOAL,
+              JSON.stringify(labels)
+            );
+          }
         } finally {
           await fixture.cleanup?.();
         }

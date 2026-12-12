@@ -341,6 +341,69 @@ describe('@neusym/kit-independent-review (contract suite + isolation + completio
     }
   });
 
+  it("requireDistinctModels without agent definitions: checked when the review settles, from the models each run used", async () => {
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      kits: [tasksKit, goalsKit, artifactsKit, completionGateKit, toolGatewayKit, independentReviewKit],
+      kitConfigs: { 'independent-review': { requireDistinctModels: true } },
+      driverDefinitions: drivers(),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const review = h.kernel.requirePort<ReviewPort>(REVIEW_PORT);
+      // Each run records the models it used, as an executor's checkpoint does; a verdict per task.
+      const modelsByTask = new Map<string, string[]>();
+      const verdictByTask = new Map<string, ReviewVerdictOutput>();
+      tasks.registerExecutor(async (runCtx, task) => {
+        const run = (await tasks.getLatestRunForTask(runCtx, task.id))!;
+        const models = modelsByTask.get(task.id) ?? [];
+        await tasks.saveCheckpoint(runCtx, run.id, {
+          step: 1,
+          tainted: false,
+          observations: [],
+          ...(models.length > 0 ? { usage: { inputTokens: 1, outputTokens: 1, costUsd: 0, modelCalls: 1, modelIds: models } } : {}),
+        });
+        const verdict = verdictByTask.get(task.id) ?? { verdict: 'approve', findings: [] };
+        return (await tasks.completeTask(runCtx, task.id, { output: 'verdict', structuredOutput: verdict })).task;
+      });
+      const producer = await tasks.createTask(ctx, { prompt: 'Write it' });
+      modelsByTask.set(producer.id, ['model-p']);
+      await tasks.runTask(ctx, producer.id);
+
+      const settleWith = async (models: (string[] | undefined)[], verdict: ReviewVerdictOutput['verdict'] = 'approve') => {
+        // A model-free workspace: the request is not refused up front.
+        const req = await review.requestReview(ctx, { subjectKind: 'task', subjectId: producer.id, reviewerCount: 2, parentTaskId: producer.id });
+        assert.deepEqual([req.requireDistinctModels, req.distinctModelsCheckedAt], [true, 'settle']);
+        req.reviewerTaskIds.forEach((id, i) => {
+          if (models[i] !== undefined) modelsByTask.set(id, models[i]!);
+          verdictByTask.set(id, { verdict, findings: verdict === 'reject' ? [{ severity: 'high', summary: 'no' }] : [] });
+        });
+        for (const id of req.reviewerTaskIds) await tasks.runTask(ctx, id);
+        await h.kernel.drainEvents('t1');
+        return (await review.getReview(ctx, req.id))!;
+      };
+
+      const distinct = await settleWith([['model-a'], ['model-b']]);
+      assert.deepEqual([distinct.status, distinct.distinctModelsViolation], ['approved', undefined]);
+      const shared = await settleWith([['model-a'], ['model-a', 'model-c']]);
+      assert.equal(shared.status, 'disagreed', 'two reviewers on one model need a person');
+      assert.match(shared.distinctModelsViolation ?? '', /both ran on model-a/);
+      const producers = await settleWith([['model-a'], ['model-p']]);
+      assert.equal(producers.status, 'disagreed');
+      assert.match(producers.distinctModelsViolation ?? '', /producer's model \(model-p\)/);
+      const unknown = await settleWith([['model-a'], undefined]);
+      assert.equal(unknown.status, 'disagreed');
+      assert.match(unknown.distinctModelsViolation ?? '', /recorded no model/);
+      // A rejection does not depend on who rejected.
+      const rejected = await settleWith([['model-a'], ['model-a']], 'reject');
+      assert.deepEqual([rejected.status, rejected.distinctModelsViolation], ['rejected', undefined]);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('review.request tool is idempotent across pendingTurn resumes and returns closed-vocabulary verdicts without duplicates', async () => {
     const h = await createBaseplateHarness({
       level: 'draft',

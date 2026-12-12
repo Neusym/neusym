@@ -94,6 +94,7 @@ export const executeTask = async (
     seenDeltaIds: [...(resumed.seenDeltaIds ?? [])],
     appliedSignalKey: resumed.appliedSignalKey,
     tokenRequeues: resumed.tokenRequeues,
+    limitRequeues: resumed.limitRequeues,
     completionRetries:
       typeof resumed.completionRetries === 'number' &&
       Number.isInteger(resumed.completionRetries) &&
