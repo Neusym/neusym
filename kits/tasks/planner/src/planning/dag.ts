@@ -26,6 +26,17 @@ export function resetStepToPending(step: PlanStep, decrementAttempt = false): Pl
   };
 }
 
+/** A `forEach` step whose array was empty: completed with no task and no shards. */
+export const isEmptyFanOut = (step: PlanStep): boolean =>
+  step.status === 'completed' && step.taskId === undefined && step.expandedFromStepId === undefined;
+
+/**
+ * The steps a failed step's retry resets: the failed step, each step its `retry.rerun` names, and
+ * every step on a path between them. A `forEach` step that was expanded is no longer in the plan, so
+ * a rerun naming it reruns its shards (all of them: the failure does not say which one is at fault),
+ * and the steps between them and the failed step, such as the one that gathered their outputs. An
+ * empty fan-out has nothing to rerun and stays completed (reset, it would run as a plain step).
+ */
 export function causalRerunSet(
   steps: readonly PlanStep[],
   failedStepId: string,
@@ -35,7 +46,13 @@ export function causalRerunSet(
   if (explicitRerun.length === 0) return result;
   const ancestors = ancestorIds(steps);
   const failedAncestors = ancestors.get(failedStepId) ?? new Set<string>();
-  for (const rootId of explicitRerun) {
+  const ids = new Set(steps.map((s) => s.id));
+  const roots = explicitRerun.flatMap((id) => {
+    if (ids.has(id)) return [id];
+    const shards = steps.filter((s) => s.expandedFromStepId === id).map((s) => s.id);
+    return shards.length > 0 ? shards : [id];
+  });
+  for (const rootId of roots) {
     result.add(rootId);
     // Every intermediate step B on any directed path rootId -> ... -> B -> ... -> failedStepId
     for (const candidateId of failedAncestors) {
@@ -43,6 +60,9 @@ export function causalRerunSet(
         result.add(candidateId);
       }
     }
+  }
+  for (const s of steps) {
+    if (s.id !== failedStepId && isEmptyFanOut(s)) result.delete(s.id);
   }
   return result;
 }

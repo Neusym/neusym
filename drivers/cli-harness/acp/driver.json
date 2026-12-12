@@ -62,6 +62,15 @@
               ],
               "default": "allow-workspace"
             },
+            "deniedToolKinds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "default": [],
+              "description": "ACP tool kinds refused under every permission policy, for example [\"fetch\"] (web fetch and search) for an agent that may run commands, or [\"execute\"] for one that must run none. The run's own platform tools are not affected."
+            },
             "staticEnv": {
               "type": "object",
               "additionalProperties": {

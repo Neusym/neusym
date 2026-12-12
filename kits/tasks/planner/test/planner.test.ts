@@ -943,6 +943,83 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     }
   });
 
+  it('a retry that reruns an expanded forEach step reruns every shard and the step that gathered them; an empty fan-out stays completed', async () => {
+    const h = await bootWithArtifacts();
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      let parts: string[] = ['alpha', 'beta'];
+      let verifyFailures = 1;
+      const ran: string[] = [];
+      tasks.registerExecutor(async (runCtx, task) => {
+        ran.push(task.id);
+        if (task.prompt === 'split') {
+          return (await tasks.completeTask(runCtx, task.id, { output: 'split', structuredOutput: { parts } })).task;
+        }
+        if (task.prompt === 'verify' && verifyFailures > 0) {
+          verifyFailures--;
+          return tasks.transitionTask(runCtx, task.id, 'failed', { haltCode: 'TESTS_FAILED', haltReason: 'beta broke alpha' });
+        }
+        return (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task;
+      });
+      const steps: PlanStepInput[] = [
+        { id: 'split', title: 'Split', prompt: 'split', dependsOn: [] },
+        { id: 'build', title: 'Build', prompt: 'build one', dependsOn: ['split'], forEach: { $fromStep: 'split', path: 'parts', itemVar: 'part' } },
+        { id: 'integrate', title: 'Integrate', prompt: 'integrate', dependsOn: ['build'] },
+        { id: 'verify', title: 'Verify', prompt: 'verify', dependsOn: ['integrate'], retry: { maxAttempts: 2, rerun: ['build'] } },
+      ];
+      const run = async (planId: string, ids: readonly string[]) => {
+        for (const id of ids) {
+          await tasks.runTask(ctx, `${planId}-s-${id}`);
+          await h.kernel.drainEvents('t1');
+        }
+      };
+
+      const g = await goals.createGoal(ctx, { title: 'Rebuild after a red verify', kind: 'finite', requireEvidence: false });
+      const p = await planner.createPlan(ctx, { goalId: g.id, steps });
+      await run(p.id, ['split-a1', 'build__item_0-a1', 'build__item_1-a1', 'integrate-a1', 'verify-a1']);
+      // The red verify reset both shards and the step that gathered them, not the split.
+      const afterFail = (await planner.getPlan(ctx, p.id))!;
+      assert.deepEqual(
+        afterFail.steps.map((s) => [s.id, s.status]),
+        [['split', 'completed'], ['build__item_0', 'running'], ['build__item_1', 'running'], ['integrate', 'pending'], ['verify', 'pending']]
+      );
+      const rebuilt = (await tasks.getTask(ctx, `${p.id}-s-build__item_1-a2`))!;
+      assert.equal(rebuilt.procedureInput?.part, 'beta', 'a shard reruns its own element');
+      assert.ok(rebuilt.contextItems.some((c) => c.kind === 'plan.retry'), 'and gets the failure as context');
+      await run(p.id, ['build__item_0-a2', 'build__item_1-a2', 'integrate-a2', 'verify-a2']);
+      const done = (await planner.getPlan(ctx, p.id))!;
+      assert.equal(done.status, 'completed');
+      assert.equal(ran.filter((id) => id.includes('-s-split-')).length, 1);
+
+      // An empty fan-out has nothing to rerun: it stays completed and never runs as a plain step.
+      parts = [];
+      verifyFailures = 1;
+      const g2 = await goals.createGoal(ctx, { title: 'Nothing to rebuild', kind: 'finite', requireEvidence: false });
+      const p2 = await planner.createPlan(ctx, { goalId: g2.id, steps });
+      await run(p2.id, ['split-a1', 'integrate-a1', 'verify-a1', 'integrate-a2', 'verify-a2']);
+      const empty = (await planner.getPlan(ctx, p2.id))!;
+      assert.equal(empty.status, 'completed');
+      assert.deepEqual(empty.steps.find((s) => s.id === 'build')?.status, 'completed');
+      assert.equal(ran.some((id) => id.startsWith(`${p2.id}-s-build`)), false);
+
+      // A retry that would rerun a forEach step together with the step it reads its list from is refused.
+      const g3 = await goals.createGoal(ctx, { title: 'Stale shards', kind: 'finite', requireEvidence: false });
+      await assert.rejects(
+        () =>
+          planner.createPlan(ctx, {
+            goalId: g3.id,
+            steps: steps.map((s) => (s.id === 'verify' ? { ...s, retry: { maxAttempts: 2, rerun: ['split'] } } : s)),
+          }),
+        (err: unknown) => (err as { code?: string }).code === CODE_INVALID_STEP_RETRY
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('continueOnStepFailure: a failed step blocks only its dependents, independent branches finish; without it they stop', async () => {
     for (const continueOnStepFailure of [true, false]) {
       const h = await bootWithArtifacts();

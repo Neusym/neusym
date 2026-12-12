@@ -32,6 +32,11 @@ export const CODE_INDEPENDENT_REVIEW_DISAGREED = 'INDEPENDENT_REVIEW_DISAGREED' 
 export const CODE_INDEPENDENT_REVIEW_TIMED_OUT = 'INDEPENDENT_REVIEW_TIMED_OUT' as const;
 export const CODE_REVIEW_DIVERSITY_UNSATISFIED = 'REVIEW_DIVERSITY_UNSATISFIED' as const;
 export const CODE_REVIEW_NOT_FOUND = 'REVIEW_NOT_FOUND' as const;
+/**
+ * `reviewerProcedureInput` came from a caller that may not choose what reviewers work on: a
+ * `review.request` call a model may have chosen, or one made from tainted context.
+ */
+export const CODE_REVIEWER_INPUT_FORBIDDEN = 'REVIEWER_INPUT_FORBIDDEN' as const;
 export const CODE_REVIEW_ALREADY_SETTLED = 'REVIEW_ALREADY_SETTLED' as const;
 /**
  * `resolveDisagreement` called by someone other than the review's arbiter (its `arbiterId`), or,
@@ -199,6 +204,16 @@ export interface RequestReviewInput {
   readonly requireDistinctModels?: boolean;
   readonly reviewTimeoutMs?: number;
   readonly arbiterId?: string;
+  /**
+   * Input for each reviewer task's executor (`procedureInput` of every reviewer task), for example a
+   * CLI executor's session source (`{ session: { baseDir, applyArchiveArtifactIds } }`) so a reviewer
+   * works in a checkout with the change under review applied, instead of reading the raw archive.
+   * It decides what the reviewers see, so only trusted code sets it: a port caller, or a
+   * `review.request` call no model chose (`ToolInvokeEnv.modelFree`) from clean context; any other
+   * tool call carrying it is refused (`REVIEWER_INPUT_FORBIDDEN`). It does not enter the binding: the
+   * review still approves only the bound subject, artifacts and arguments.
+   */
+  readonly reviewerProcedureInput?: Readonly<Record<string, unknown>>;
 }
 
 export interface ResolveReviewDisagreementInput {
