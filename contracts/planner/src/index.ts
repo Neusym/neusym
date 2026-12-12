@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import type { GoalKind, GoalsPort } from '@neusym/contract-goals';
 import type { TaskAcceptanceCriterion, TasksPort, TaskUrgency } from '@neusym/contract-tasks';
-import type { EventContract, PortContract, RuntimeContext } from '@neusym/sdk';
+import type { EventContract, JsonSchema, PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const PLANNER_PORT = 'planner@1' as const;
@@ -259,6 +259,8 @@ export interface PlanStep {
   /** Checks the step's task must pass to complete, besides the goal's (see `TaskAcceptanceCriterion`). */
   readonly acceptanceCriteria?: readonly TaskAcceptanceCriterion[];
   readonly retry?: PlanStepRetry;
+  /** The JSON Schema the step's task's structured output must match (see `PlanStepInput.outputSchema`). */
+  readonly outputSchema?: JsonSchema;
   /** This step's own task priority (`0..100`), over the plan's. */
   readonly priority?: number;
   /** This step's own task urgency, over the plan's. */
@@ -284,6 +286,13 @@ export interface PlanStepInput {
   readonly blackboardContractsScope?: string;
   readonly acceptanceCriteria?: readonly TaskAcceptanceCriterion[];
   readonly retry?: PlanStepRetry;
+  /**
+   * The JSON Schema the step's task's structured output must match (`TaskRecord.outputSchema`): its
+   * executor asks for it (a CLI agent ends its reply with the JSON value) and the task completes only
+   * with a matching value, which a later step reads with `select: "structuredField"`. Checked when the
+   * plan is created, as `createTask` checks it.
+   */
+  readonly outputSchema?: JsonSchema;
   /** Overrides the plan's priority for this step's tasks (`0..100`, higher runs first). */
   readonly priority?: number;
   /** Overrides the plan's urgency for this step's tasks. */

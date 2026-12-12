@@ -1489,6 +1489,89 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     }
   });
 
+  it("gives a step's task the step's outputSchema (fan-out shards too), so its completion must match it, and refuses a plan with one that cannot be enforced", async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      driverDefinitions: drivers(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const taskOf = async (planId: string, stepId: string) => {
+        const step = (await planner.getPlan(ctx, planId))!.steps.find((st) => st.id === stepId)!;
+        return (await tasks.getTask(ctx, step.taskId!))!;
+      };
+      const listSchema = {
+        type: 'object',
+        required: ['items'],
+        additionalProperties: false,
+        properties: { items: { type: 'array', items: { type: 'string' } } },
+      } as const;
+      const doneSchema = { type: 'object', required: ['done'], properties: { done: { type: 'boolean' } } } as const;
+
+      // The first answer of "split" leaves the structured output out; the task does not complete.
+      const refusals: string[] = [];
+      tasks.registerExecutor(async (runCtx, task) => {
+        if (task.prompt === 'split') {
+          const first = await tasks.completeTask(runCtx, task.id, { output: 'no json' });
+          if (first.completed) return first.task;
+          refusals.push(String(first.code));
+          return (await tasks.completeTask(runCtx, task.id, { output: 'split', structuredOutput: { items: ['x', 'y'] } })).task;
+        }
+        return (await tasks.completeTask(runCtx, task.id, { output: 'ok', structuredOutput: { done: true } })).task;
+      });
+
+      const plan = await planner.createPlan(ctx, {
+        goalId: (await goals.createGoal(ctx, { title: 'Typed', kind: 'finite', requireEvidence: false })).id,
+        steps: [
+          { id: 'split', title: 'Split', prompt: 'split', outputSchema: listSchema },
+          {
+            id: 'each',
+            title: 'Each',
+            prompt: 'each',
+            dependsOn: ['split'],
+            outputSchema: doneSchema,
+            forEach: { $fromStep: 'split', path: 'items', itemVar: 'item' },
+          },
+        ],
+      });
+      assert.deepEqual(plan.steps.find((st) => st.id === 'split')?.outputSchema, listSchema);
+      const split = await taskOf(plan.id, 'split');
+      assert.deepEqual(split.outputSchema, listSchema);
+
+      await tasks.runTask(ctx, split.id);
+      await h.kernel.drainEvents('t1');
+      assert.deepEqual(refusals, ['OUTPUT_SCHEMA_INVALID'], 'a completion without the structured output is refused');
+      assert.deepEqual((await tasks.getTask(ctx, split.id))?.structuredOutput, { items: ['x', 'y'] });
+      const shards = (await planner.getPlan(ctx, plan.id))!.steps.filter((st) => st.expandedFromStepId === 'each');
+      assert.equal(shards.length, 2);
+      for (const shard of shards) {
+        assert.deepEqual(shard.outputSchema, doneSchema, shard.id);
+        if (shard.taskId !== undefined) assert.deepEqual((await tasks.getTask(ctx, shard.taskId))?.outputSchema, doneSchema, shard.id);
+      }
+
+      const badGoal = await goals.createGoal(ctx, { title: 'Bad', kind: 'finite', requireEvidence: false });
+      for (const bad of [[], 'object', { type: 'object', patternProperties: { x: { type: 'string' } } }]) {
+        await assert.rejects(
+          () =>
+            planner.createPlan(ctx, {
+              goalId: badGoal.id,
+              steps: [{ id: 'a', title: 'A', prompt: 'a', outputSchema: bad as never }],
+            }),
+          (e: { code?: string }) => e.code === 'INVALID_PLAN',
+          JSON.stringify(bad)
+        );
+      }
+      assert.equal((await planner.listPlans(ctx)).filter((p) => p.goalId === badGoal.id).length, 0, 'nothing was created');
+    } finally {
+      await h.stop();
+    }
+  });
+
   it("gives every task of a plan the plan's priority and urgency, a step's own over it, and takes them from a model's tool call only when allowed", async () => {
     const boot = (config: Record<string, unknown> = {}) =>
       bootKitInIsolation(plannerKit, {
