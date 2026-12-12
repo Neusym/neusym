@@ -33,8 +33,9 @@ export interface PlanBudgetExhaustedPayload {
   readonly subtasksCreated: number;
   readonly maxSubtasksPerGoal: number;
   /**
-   * Which limit paused the plan: `PLAN_BUDGET_LIMIT_EXCEEDED` (its subtask allowance) or
-   * `PLAN_BUDGET_BLOCKED` (the goal's budget or the tenant kill switch).
+   * Which limit paused the plan: `PLAN_BUDGET_LIMIT_EXCEEDED` (its subtask allowance),
+   * `PLAN_BUDGET_BLOCKED` (the goal's budget or the tenant kill switch) or
+   * `PLAN_EVENT_DEPTH_EXCEEDED` (the kernel's event depth limit).
    */
   readonly haltCode?: string;
 }
@@ -60,6 +61,14 @@ export const PLAN_BUDGET_LIMIT_EXCEEDED = 'MAX_SUBTASKS_EXCEEDED' as const;
  * or with `setPlanStatus(..., 'active')` once the budget allows; still blocked, it pauses again.
  */
 export const PLAN_BUDGET_BLOCKED = 'PLAN_BUDGET_BLOCKED' as const;
+/**
+ * The plan's work reached the kernel's event depth limit (`EVENT_DEPTH_EXCEEDED`): it is paused with
+ * this `haltCode` (and `plan.budget_exhausted` is published when the kernel lets that event through)
+ * instead of its delivery failing on every retry. A plan dispatches its steps from its own place in
+ * its event chain, so this comes from a step whose own work runs deeper than the limit, or from a
+ * plan made before plans kept that place.
+ */
+export const PLAN_EVENT_DEPTH_EXCEEDED = 'PLAN_EVENT_DEPTH_EXCEEDED' as const;
 /**
  * A finite plan's step failed: its task did not complete, or the tasks kit refused to create it
  * (the step's `failureCode` says why). The plan is paused with this `haltCode`.
@@ -334,6 +343,12 @@ export interface PlanRecord {
   readonly checkPrompt?: string;
   readonly checksCompleted: number;
   readonly subtasksCreated: number;
+  /**
+   * A finite plan's place in its event chain (`handles.eventChains`): its step and replan tasks are
+   * created from one hop below it, so a plan of any length stays within the kernel's event depth
+   * limit. Absent on a plan made before plans kept it, or by a planner without `eventChains`.
+   */
+  readonly chainAnchorId?: string;
   readonly lastCheckOutcome?: 'action_taken' | 'no_action';
   readonly lastCheckAt?: string;
   readonly activeTaskId?: string;
