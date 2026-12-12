@@ -9,6 +9,7 @@ import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   buildCliHarnessContractCases,
   CODE_CLI_MODEL_NOT_SELECTABLE,
+  CODE_CLI_PROVIDER_LIMIT,
   CODE_CLI_RUN_TOOLS_UNSUPPORTED,
   type CliHarnessEvent,
 } from '@neusym/contract-cli-harness';
@@ -245,6 +246,83 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         );
         assert.notEqual(refused.status, 'ok');
         assert.ok(!(refused.output ?? '').includes('perm='), 'the prompt was never sent');
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a provider limit only from the agent's error answer to the prompt, as the operator's signals say, with its reset time", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-limit-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({ testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), allowedMountRoots: [tmpRoot] });
+      try {
+        // The signals an operator sets for Claude Code's adapter (0.113 and 0.117).
+        const limitSignals = {
+          errorCodes: [-32003],
+          errorDataFields: [{ path: 'errorKind', values: ['rate_limit', 'overloaded'] }],
+          errorMessages: ["You've hit your"],
+          resetTimeFields: ['resetsAt', 'rateLimit.resetsAt'],
+        };
+        const driver = createAcpCliHarness({
+          runner,
+          adapters: {
+            limited: { command: process.execPath, args: [MOCK_AGENT_PATH], limitSignals },
+            unconfigured: { command: process.execPath, args: [MOCK_AGENT_PATH] },
+          },
+        });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-limit', claimEpoch: 1, baseDir });
+        const instructions = 'Limits.';
+        const run = (adapter: string, env: Record<string, string>, onEvent?: (ev: CliHarnessEvent) => void) =>
+          driver.run({
+            tenantId: 't1',
+            adapter,
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+            prompt: 'work',
+            instructions,
+            instructionsSha256: sha256Hex(instructions),
+            timeoutMs: 10_000,
+            env,
+            ...(onEvent ? { onEvent } : {}),
+          });
+        const banner = "You've hit your 5-hour limit · resets 3pm";
+        const errorEnv = (error: unknown) => ({ MOCK_ACP_PROMPT_ERROR: JSON.stringify(error), MOCK_ACP_LIMIT_BANNER: banner });
+
+        // 0.117: -32003 with an ISO reset time; the usage before the refusal is still reported.
+        const events: CliHarnessEvent[] = [];
+        const quota = await run(
+          'limited',
+          errorEnv({ code: -32003, message: 'Quota exceeded', data: { errorKind: 'rate_limit', resetsAt: '2026-12-12T15:00:00.000Z', rateLimit: { resetsAt: 1 } } }),
+          (ev) => events.push(ev)
+        );
+        assert.deepEqual([quota.status, quota.errorCode], ['failed', CODE_CLI_PROVIDER_LIMIT]);
+        assert.deepEqual(quota.providerLimit, { signal: 'rpc-code:-32003', resetsAtMs: Date.parse('2026-12-12T15:00:00.000Z') });
+        assert.ok(events.some((e) => e.kind === 'usage_observation' && e.costUsd === 0.0002));
+
+        // 0.113: -32603 with data.errorKind and the reset in epoch seconds.
+        const internal = await run('limited', errorEnv({ code: -32603, message: `Internal error: ${banner}`, data: { errorKind: 'rate_limit', rateLimit: { status: 'rejected', resetsAt: 1_765_551_600 } } }));
+        assert.deepEqual(internal.providerLimit, { signal: 'error-data:errorKind=rate_limit', resetsAtMs: 1_765_551_600_000 });
+
+        // A message match without a reset time.
+        const byText = await run('limited', errorEnv({ code: -32603, message: `Internal error: ${banner}` }));
+        assert.deepEqual(byText.providerLimit, { signal: 'error-message' });
+
+        // Another error, or no signals configured: an ordinary failure.
+        const auth = await run('limited', errorEnv({ code: -32000, message: 'Authentication required' }));
+        assert.deepEqual([auth.status, auth.errorCode, auth.providerLimit], ['failed', 'CLI_HARNESS_FAILED', undefined]);
+        const unconfigured = await run('unconfigured', errorEnv({ code: -32003, message: 'Quota exceeded' }));
+        assert.deepEqual([unconfigured.errorCode, unconfigured.providerLimit], ['CLI_HARNESS_FAILED', undefined]);
+
+        // The agent writing the banner in a turn that ends normally is no limit.
+        const spoof = await run('limited', { MOCK_ACP_LIMIT_BANNER: banner });
+        assert.deepEqual([spoof.status, spoof.errorCode, spoof.providerLimit], ['ok', undefined, undefined]);
+        assert.ok(spoof.output?.includes(banner));
         await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
       } finally {
         await runner.close?.();

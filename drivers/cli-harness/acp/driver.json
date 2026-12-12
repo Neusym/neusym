@@ -135,6 +135,29 @@
               "pattern": "^[A-Za-z0-9._-]{1,64}$",
               "description": "The agent's session mode to set right after session/new (ACP session/set_mode); the run fails if the agent refuses it. Set it to the mode in which the agent asks before every change (Claude Code: \"default\"), or permissionPolicy only applies to the requests the agent chooses to send."
             },
+            "limitSignals": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "How this agent reports that its model provider refused the turn for a usage or rate limit; only its error answer to session/prompt is looked at, never its message text. A match ends the run with CLI_PROVIDER_LIMIT (and the reset time, when found) so the executor waits instead of failing the task. For Claude Code's adapter: {\"errorCodes\": [-32003], \"errorDataFields\": [{\"path\": \"errorKind\", \"values\": [\"rate_limit\", \"overloaded\"]}], \"resetTimeFields\": [\"resetsAt\", \"rateLimit.resetsAt\"]}.",
+              "properties": {
+                "errorCodes": { "type": "array", "items": { "type": "integer" }, "description": "JSON-RPC error codes that mean a limit." },
+                "errorDataFields": {
+                  "type": "array",
+                  "description": "A field of the error's data (dotted path) equal to one of the values.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["path", "values"],
+                    "properties": {
+                      "path": { "type": "string", "minLength": 1 },
+                      "values": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+                    }
+                  }
+                },
+                "errorMessages": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Case-insensitive substrings of the error's message." },
+                "resetTimeFields": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Dotted paths in the error's data holding the reset time, tried in order: ISO-8601, or epoch seconds (below 10^11) or milliseconds." }
+              }
+            },
             "maxLineBytes": {
               "type": "integer",
               "minimum": 65536,
