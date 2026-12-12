@@ -24,7 +24,8 @@
     "@neusym/contract-diagnostics": "^0.1.0",
     "@neusym/contract-convergence": "^0.1.0",
     "@neusym/contract-goals": "^0.1.0",
-    "@neusym/contract-scheduler": "^0.1.0"
+    "@neusym/contract-scheduler": "^0.1.0",
+    "@neusym/contract-redactor": "^0.1.0"
   },
   "devDependencies": {
     "@neusym/testkit": "^0.1.0",

@@ -19,7 +19,8 @@
     "diagnostics@1",
     "convergence@1",
     "goals@1",
-    "scheduler@1"
+    "scheduler@1",
+    "redactor@1"
   ],
   "owns": [
     "review_request"

@@ -7,10 +7,12 @@ import {
   type ReviewSubjectKind,
 } from '@neusym/contract-review';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import type { RuntimeContext } from '@neusym/sdk';
+import { ensureFindingsArtifact } from './findings.js';
 import { codedError } from './helpers.js';
 import type { IndependentReviewRuntime } from './types.js';
 
-function formatReviewToolResult(review: ReviewRequestRecord) {
+function formatReviewToolResult(review: ReviewRequestRecord, findingsArtifactId?: string) {
   if (review.status === 'pending') {
     return {
       untrusted: false,
@@ -38,8 +40,15 @@ function formatReviewToolResult(review: ReviewRequestRecord) {
         findingSeverities: v.findings.map((f) => f.severity),
       })),
       ...(review.settledAt !== undefined ? { settledAt: review.settledAt } : {}),
+      // Where the reviewers' own words are, for whoever must fix the work: an id, never the text.
+      ...(findingsArtifactId !== undefined ? { findingsArtifactId } : {}),
     },
   };
+}
+
+/** The tool's result for `review`, with its findings artifact saved first when it was not approved. */
+async function reviewToolResult(rt: IndependentReviewRuntime, ctx: RuntimeContext, review: ReviewRequestRecord) {
+  return formatReviewToolResult(review, await ensureFindingsArtifact(rt, ctx, review));
 }
 
 export function registerIndependentReviewTools(rt: IndependentReviewRuntime, reviewPort: ReviewPort): void {
@@ -96,7 +105,7 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
             (env.ctx.taskId === undefined || r.parentTaskId === env.ctx.taskId)
         );
         if (existing) {
-          return formatReviewToolResult(existing);
+          return reviewToolResult(rt, env.ctx, existing);
         }
       }
       const review = await reviewPort.requestReview(env.ctx, {
@@ -121,7 +130,7 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
         ...(env.callId !== undefined ? { callId: env.callId } : {}),
         ...(reviewerProcedureInput !== undefined ? { reviewerProcedureInput } : {}),
       });
-      return formatReviewToolResult(review);
+      return reviewToolResult(rt, env.ctx, review);
     },
   });
 }
