@@ -1,4 +1,5 @@
 import {
+  CODE_REVIEWER_INPUT_FORBIDDEN,
   REVIEW_REQUEST_TOOL,
   REVIEW_SIGNAL_KIND,
   type ReviewPort,
@@ -6,6 +7,7 @@ import {
   type ReviewSubjectKind,
 } from '@neusym/contract-review';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { codedError } from './helpers.js';
 import type { IndependentReviewRuntime } from './types.js';
 
 function formatReviewToolResult(review: ReviewRequestRecord) {
@@ -61,6 +63,7 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
         args: { type: 'object' },
         instructions: { type: 'string' },
         reviewerCount: { type: 'integer', minimum: 1, maximum: 5 },
+        reviewerProcedureInput: { type: 'object' },
       },
     },
     async execute(args, env) {
@@ -68,6 +71,21 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
         return { untrusted: false, data: { status: 'skipped' } };
       }
       const subjectId = typeof args.subjectId === 'string' ? args.subjectId.trim() : '';
+      // What the reviewers work on is chosen by trusted code only: a call no model chose (a procedure
+      // step, `modelFree`), from clean context. An agent under review must not pick the checkout its
+      // reviewers judge.
+      const reviewerProcedureInput =
+        args.reviewerProcedureInput !== null && typeof args.reviewerProcedureInput === 'object' && !Array.isArray(args.reviewerProcedureInput)
+          ? (args.reviewerProcedureInput as Record<string, unknown>)
+          : undefined;
+      if (args.reviewerProcedureInput !== undefined && (env.modelFree !== true || env.tainted === true)) {
+        throw codedError(
+          CODE_REVIEWER_INPUT_FORBIDDEN,
+          env.modelFree !== true
+            ? 'reviewerProcedureInput is taken only from a call no model chose (a procedure step).'
+            : 'reviewerProcedureInput is not taken from a call made from tainted context.'
+        );
+      }
       // Harness resumes a parked tool call by re-invoking it with the same (runId, callId):
       // return the existing review (still waiting, or settled) instead of spawning a duplicate.
       if (env.callId !== undefined && env.ctx.runId !== undefined) {
@@ -101,6 +119,7 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
         ...(env.ctx.taskId !== undefined ? { parentTaskId: env.ctx.taskId } : {}),
         ...(env.ctx.runId !== undefined ? { parentRunId: env.ctx.runId } : {}),
         ...(env.callId !== undefined ? { callId: env.callId } : {}),
+        ...(reviewerProcedureInput !== undefined ? { reviewerProcedureInput } : {}),
       });
       return formatReviewToolResult(review);
     },

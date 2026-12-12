@@ -27,6 +27,7 @@ import {
   MAX_CAS_ATTEMPTS,
   MAX_REF_SUMMARY_CHARS,
   MAX_REQUESTER_NOTES_CHARS,
+  MAX_REVIEWER_PROCEDURE_INPUT_BYTES,
   MAX_SUBJECT_REFS,
   REVIEW_READ_INSTRUCTIONS,
   REVIEW_TIMEOUT_TIMER_PREFIX,
@@ -69,6 +70,15 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         );
       }
       const assignedDefs = requireDistinct ? distinctDefs.slice(0, reviewerCount) : candidateDefs;
+      const reviewerProcedureInput = input.reviewerProcedureInput;
+      if (reviewerProcedureInput !== undefined) {
+        if (reviewerProcedureInput === null || typeof reviewerProcedureInput !== 'object' || Array.isArray(reviewerProcedureInput)) {
+          throw codedError('INVALID_REVIEW_REQUEST', 'reviewerProcedureInput must be a plain object.');
+        }
+        if (Buffer.byteLength(JSON.stringify(reviewerProcedureInput), 'utf8') > MAX_REVIEWER_PROCEDURE_INPUT_BYTES) {
+          throw codedError('INVALID_REVIEW_REQUEST', `reviewerProcedureInput exceeds ${MAX_REVIEWER_PROCEDURE_INPUT_BYTES} bytes as JSON.`);
+        }
+      }
 
       const artifacts = handles.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
       const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
@@ -284,6 +294,8 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
             prompt: `${basePrompt}\nYou are independent reviewer #${idx + 1} of ${reviewerCount}.`,
             contextItems: reviewContextItems,
             outputSchema: REVIEW_VERDICT_OUTPUT_SCHEMA,
+            // What the reviewer works on (a session with the change applied), set by trusted code only.
+            ...(reviewerProcedureInput !== undefined ? { procedureInput: { ...reviewerProcedureInput } } : {}),
             ...(reviewGoalId !== undefined ? { goalId: reviewGoalId } : {}),
             ...(reviewerRole !== undefined ? { workerRole: reviewerRole } : {}),
             ...(spec.agentDefId !== undefined ? { agentDefId: spec.agentDefId } : {}),
