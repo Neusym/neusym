@@ -614,7 +614,8 @@ function isEntryPoint(): boolean {
 }
 
 if (isEntryPoint()) {
-  runCli(process.argv.slice(2), defaultFallbackRoot()).then(
+  // Notices go to stderr as they come (`neusym work` runs for a while), so stdout keeps only the result.
+  runCli(process.argv.slice(2), defaultFallbackRoot(), { onNoticeLine: (line) => console.error(`notice ${line}`) }).then(
     (result) => {
       // A run that did not complete still printed its trace: it goes to stdout like any result.
       console.log(result.stdout);
