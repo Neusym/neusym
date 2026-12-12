@@ -419,6 +419,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
             instructions,
             instructionsSha256,
             ...(pinnedAgentDef?.model !== undefined ? { model: pinnedAgentDef.model } : {}),
+            ...(pinnedAgentDef?.effort !== undefined ? { effort: pinnedAgentDef.effort } : {}),
             timeoutMs: runTimeoutMs,
             ...(maxRawStreamBytes > 0 ? { maxOutputBytes: maxRawStreamBytes } : {}),
             signal: watchdog.signal,
