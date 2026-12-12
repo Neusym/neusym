@@ -1,4 +1,5 @@
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { EXECUTOR_PORT, type ExecutorPort } from '@neusym/contract-executor';
 import {
   actionArchiveArtifactIds,
   CODE_REVIEW_ALREADY_SETTLED,
@@ -59,6 +60,9 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
       const minApproveCount = input.minApproveCount ?? rt.minApproveCount;
       const requireDistinct = input.requireDistinctAgentDefs ?? rt.requireDistinctAgentDefs;
       const requireDistinctModels = input.requireDistinctModels ?? rt.requireDistinctModels;
+      // Where agent definitions can be read, the models are checked now; in a workspace without them
+      // (a model-free one) they are checked when the review settles, from what the runs used.
+      const checkModelsAtRequest = handles.getPort<ExecutorPort>(EXECUTOR_PORT)?.getAgentDef !== undefined;
       if (
         input.reviewerAgentDefIds !== undefined &&
         (!Array.isArray(input.reviewerAgentDefIds) || input.reviewerAgentDefIds.some((d) => typeof d !== 'string'))
@@ -273,7 +277,7 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         quorumMode,
         ...(minApproveCount !== undefined ? { minApproveCount } : {}),
         ...(requireDistinct ? { requireDistinctAgentDefs: true } : {}),
-        ...(requireDistinctModels ? { requireDistinctModels: true } : {}),
+        ...(requireDistinctModels ? { requireDistinctModels: true, distinctModelsCheckedAt: checkModelsAtRequest ? ('request' as const) : ('settle' as const) } : {}),
         ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
         reviewerVerdicts: [],
         status: 'pending',
@@ -281,7 +285,7 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         updatedAt: now,
       };
 
-      if (requireDistinctModels) {
+      if (requireDistinctModels && checkModelsAtRequest) {
         await assertDistinctReviewerModels(rt, ctx, reviewerSpecs.map((r) => r.agentDefId), parentTaskId);
       }
       const store = handles.storeFor(ctx);
