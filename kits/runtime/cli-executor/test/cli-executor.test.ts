@@ -15,6 +15,7 @@ import {
 import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, HALT_TOKENS_RESERVED, type BudgetPort } from '@neusym/contract-budget';
 import {
   CODE_CLI_ADAPTER_NOT_FOUND,
+  CODE_CLI_PROVIDER_LIMIT,
   CODE_CLI_SESSION_SOURCE_MISSING,
   type CliHarnessDriver,
   type CliHarnessEvent,
@@ -24,11 +25,13 @@ import {
 import {
   buildExecutorContractCases,
   EVENT_MODEL_CALLED,
+  EVENT_MODEL_LIMIT_REACHED,
   EXECUTOR_PORT,
   HALT_LEASE_LOST,
   POINT_HARNESS_STEP,
   type ExecutorPort,
   type ModelCalledPayload,
+  type ModelLimitReachedPayload,
   type RedactedCliLiveUpdate,
 } from '@neusym/contract-executor';
 import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
@@ -2725,6 +2728,127 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       }
     } finally {
       await h.stop().catch(() => undefined);
+      ws.cleanup();
+    }
+  });
+
+  it("puts a run its provider refused for a limit back in the queue until the reset, and holds the adapter's other runs back without a session", async () => {
+    const ws = createTempWorkspace();
+    const opened: string[] = [];
+    let harnessCalls = 0;
+    let mode: 'limit' | 'limit-no-reset' | 'ok' = 'limit';
+    let resetsAtMs = 0;
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ...makeDrivers(),
+        [
+          'runner',
+          wrapRunnerDriver((inner) => ({
+            ...inner,
+            async openSession(request: RunnerOpenSessionRequest) {
+              opened.push(request.taskId ?? '');
+              return inner.openSession!(request);
+            },
+          })),
+        ],
+      ]),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: () => {
+            harnessCalls++;
+            if (mode === 'ok') {
+              return {
+                commands: [{ command: process.execPath, args: ['-e', 'require("fs").writeFileSync("done.txt", "ok\\n")'] }],
+                result: { status: 'ok', output: 'finished', exitCode: 0 },
+              };
+            }
+            return {
+              // Half-written work the limit interrupted, and the usage of the turn so far.
+              commands: [{ command: process.execPath, args: ['-e', 'require("fs").writeFileSync("partial.txt", "half\\n")'] }],
+              events: [{ kind: 'usage_observation', seq: 1, modelId: 'm-1', inputTokens: 100, outputTokens: 10, costUsd: 0.01 }],
+              result: {
+                status: 'failed',
+                exitCode: 1,
+                output: 'limit reached',
+                errorCode: CODE_CLI_PROVIDER_LIMIT,
+                providerLimit: { signal: 'rpc-code:429', ...(mode === 'limit' ? { resetsAtMs } : {}) },
+              },
+            };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' }, maxLimitRequeues: 3, limitWaitMs: 600_000 } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      resetsAtMs = h.clock.nowMs() + 3 * 3_600_000;
+
+      // 1. The provider refuses the turn: the task waits in the queue until the reset, same run.
+      const first = await tasks.createTask(ctx, { prompt: 'Write done.txt' });
+      const limited = await tasks.runTask(ctx, first.id);
+      assert.equal(limited.status, 'queued');
+      assert.equal(limited.haltCode, CODE_CLI_PROVIDER_LIMIT);
+      assert.equal(limited.notBefore, new Date(resetsAtMs).toISOString());
+      assert.equal(limited.requeues, 1);
+      const run = (await tasks.getLatestRunForTask(ctx, first.id))!;
+      assert.equal(run.status, 'running', 'the run stays open');
+      assert.equal(run.checkpoint.step, 0, 'no step was taken');
+      assert.equal(run.checkpoint.usage?.costUsd, 0.01, 'usage so far is charged');
+      assert.equal(await artifacts.getLatestByKey(ctx, `session/${run.id}`), undefined, 'no archive of the unfinished files');
+      const limitEvents = await h.store.readEvents({ tenantId: 't1', types: [EVENT_MODEL_LIMIT_REACHED] });
+      assert.equal(limitEvents.length, 1);
+      const payload = limitEvents[0]!.payload as ModelLimitReachedPayload;
+      assert.deepEqual(
+        [payload.adapter, payload.code, payload.resetsAt, payload.waitUntil, payload.taskId],
+        ['default', CODE_CLI_PROVIDER_LIMIT, new Date(resetsAtMs).toISOString(), new Date(resetsAtMs).toISOString(), first.id]
+      );
+
+      // 2. Another task for the adapter opens no session while the limit holds.
+      const second = await tasks.createTask(ctx, { prompt: 'Another' });
+      const held = await tasks.runTask(ctx, second.id);
+      assert.equal(held.status, 'queued');
+      assert.equal(held.haltCode, CODE_CLI_PROVIDER_LIMIT);
+      assert.equal(held.notBefore, new Date(resetsAtMs).toISOString());
+      assert.equal(harnessCalls, 1);
+      assert.deepEqual(opened, [first.id]);
+      // The run that was refused also waits without a session if run before the reset.
+      assert.equal((await tasks.runTask(ctx, first.id)).status, 'queued');
+      assert.deepEqual(opened, [first.id]);
+      assert.equal((await h.store.readEvents({ tenantId: 't1', types: [EVENT_MODEL_LIMIT_REACHED] })).length, 1, 'one event per limit');
+
+      // 3. After the reset the same task runs and completes, from a fresh session.
+      h.clock.advance(3 * 3_600_000 + 1);
+      mode = 'ok';
+      const done = await tasks.runTask(ctx, first.id);
+      assert.equal(done.status, 'completed', done.haltReason ?? '');
+      assert.equal(done.notBefore, undefined);
+      const archiveArt = (await artifacts.getLatestByKey(ctx, `session/${run.id}`))!;
+      const archive = JSON.parse((await artifacts.getArtifactContent(ctx, archiveArt.id))!.text!) as RunnerSessionArchive;
+      assert.deepEqual(archive.entries.map((e) => e.path), ['done.txt'], 'the interrupted turn left nothing behind');
+      assert.equal((await tasks.getLatestRunForTask(ctx, first.id))!.id, run.id, 'the same run finished');
+
+      // 4. A limit without a reset time waits limitWaitMs, and is a new limit: one more event.
+      mode = 'limit-no-reset';
+      const third = await tasks.createTask(ctx, { prompt: 'Third' });
+      const noReset = await tasks.runTask(ctx, third.id);
+      assert.equal(noReset.notBefore, new Date(h.clock.nowMs() + 600_000).toISOString());
+      assert.equal((await h.store.readEvents({ tenantId: 't1', types: [EVENT_MODEL_LIMIT_REACHED] })).length, 2);
+
+      // 5. Past maxLimitRequeues (3) the run halts.
+      for (let i = 0; i < 2; i++) assert.equal((await tasks.runTask(ctx, third.id)).status, 'queued');
+      const halted = await tasks.runTask(ctx, third.id);
+      assert.equal(halted.status, 'halted');
+      assert.equal(halted.haltCode, 'REQUEUE_LIMIT_EXCEEDED');
+    } finally {
+      await h.stop();
       ws.cleanup();
     }
   });

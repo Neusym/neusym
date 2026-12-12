@@ -27,6 +27,11 @@ export const CLI_HARNESS_CAPABILITY_STEERING = 'steering' as const;
 export const CLI_HARNESS_CAPABILITY_RUN_TOOLS = 'run-tools' as const;
 /** The agent could not be set to the run's `model` (it offers no way to choose one, or refused the id). */
 export const CODE_CLI_MODEL_NOT_SELECTABLE = 'CLI_MODEL_NOT_SELECTABLE' as const;
+/**
+ * The model provider refused the run for a usage or rate limit (`CliHarnessRunResult.providerLimit`
+ * says when it resets, when the provider said). Not a fault of the run: waiting is the remedy.
+ */
+export const CODE_CLI_PROVIDER_LIMIT = 'CLI_PROVIDER_LIMIT' as const;
 
 export type CliHarnessEvent =
   | {
@@ -118,7 +123,19 @@ export interface CliHarnessRunRequest {
   readonly onSteerReady?: (steer: (text: string) => Promise<boolean>) => void;
 }
 
+/** A usage or rate limit the agent's model provider reported (see `CODE_CLI_PROVIDER_LIMIT`). */
+export interface CliProviderLimit {
+  /** When the provider said the limit resets (epoch milliseconds); absent when it did not say. */
+  readonly resetsAtMs?: number;
+  /** Which of the operator's configured signals matched (`rpc-code:<n>`, `error-message`, `notice`, ...). */
+  readonly signal: string;
+}
+
 export interface CliHarnessRunResult {
+  /**
+   * A run its provider refused for a limit ends `failed` with `errorCode` `CLI_PROVIDER_LIMIT` and
+   * `providerLimit` set, so a caller that does not know the code still treats it as a failure.
+   */
   readonly status: 'ok' | 'failed' | 'aborted' | 'timed_out';
   readonly adapter: string;
   readonly adapterVersion: string;
@@ -127,6 +144,8 @@ export interface CliHarnessRunResult {
   readonly exitCode: number | null;
   readonly output?: string;
   readonly errorCode?: string;
+  /** Set with `errorCode` `CLI_PROVIDER_LIMIT`. */
+  readonly providerLimit?: CliProviderLimit;
   readonly rawStreamLog?: string;
   readonly eventCount: number;
 }
