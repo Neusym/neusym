@@ -132,8 +132,11 @@ export const handleTaskCompletedOrEnded = async (
     task?.haltReason !== undefined
       ? (secrets ? secrets.redactText(ctx, task.haltReason) : task.haltReason).slice(0, MAX_RETRY_REASON_CHARS)
       : undefined;
+  // A failure the environment caused (`noRetryCodes`): retrying or replanning would only repeat it.
+  const noRetryCode =
+    payload.status !== 'completed' && task?.haltCode !== undefined && rt.noRetryCodes.has(task.haltCode) ? task.haltCode : undefined;
   const failedStepForRetry =
-    matched.goalKind === 'finite' && payload.status !== 'completed'
+    noRetryCode === undefined && matched.goalKind === 'finite' && payload.status !== 'completed'
       ? matched.steps.find(
           (s) => s.taskId === payload.taskId && s.retry !== undefined && (s.attempt ?? 1) < s.retry.maxAttempts
         )
@@ -197,6 +200,7 @@ export const handleTaskCompletedOrEnded = async (
       const attemptNo = step.attempt ?? 1;
       const retrying =
         !stalledByConvergence &&
+        noRetryCode === undefined &&
         payload.status !== 'completed' &&
         step.retry !== undefined &&
         attemptNo < step.retry.maxAttempts;
@@ -222,6 +226,7 @@ export const handleTaskCompletedOrEnded = async (
               ...s,
               status: (payload.status === 'completed' ? 'completed' : 'failed') as 'completed' | 'failed',
               ...(payload.status === 'completed' ? { completedAt: now, frozen: true } : {}),
+              ...(noRetryCode !== undefined ? { failureCode: noRetryCode } : {}),
             }
           : s;
       });
@@ -243,6 +248,7 @@ export const handleTaskCompletedOrEnded = async (
       if (anyFailed && remainingActive.length === 0 && !moreCanRun) {
         if (
           payload.status !== 'completed' &&
+          noRetryCode === undefined &&
           exhaustedAction === 'replan' &&
           usedReplans < maxReplans &&
           curr.subtasksCreated < maxSubtasksPerGoal
