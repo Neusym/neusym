@@ -8,7 +8,17 @@ export interface ProcedureState {
   readonly opKey: string;
 }
 
+/**
+ * A run put back in the queue because its runner was unavailable: it starts afresh, and the count
+ * stays on the run (the task's own `requeues` is cleared when the run resumes).
+ */
+export interface RequeuedProcedureState {
+  readonly format: typeof STATE_FORMAT;
+  readonly phase: 'requeued';
+  readonly runnerUnavailableRequeues: number;
+}
+
 export type ParsedProcedureState =
-  | { readonly kind: 'fresh' }
+  | { readonly kind: 'fresh'; readonly runnerUnavailableRequeues?: number }
   | { readonly kind: 'resumed'; readonly state: ProcedureState }
   | { readonly kind: 'unrecognized' };

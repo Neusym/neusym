@@ -55,16 +55,20 @@ import {
   MAX_GUARD_CONFLICT_RETRIES,
   MAX_TOKEN_REQUEUES,
   PROCEDURE_EXECUTOR_KIT,
+  RUNNER_UNAVAILABLE_CODE,
+  RUNNER_UNAVAILABLE_FIRST_WAIT_MS,
+  RUNNER_UNAVAILABLE_MAX_WAIT_MS,
   STATE_FORMAT,
 } from './constants.js';
 import { extractConfirmedOutcome, guardConflictPauseMs, marksInputTainted, paramsHashOf, parseState } from './helpers.js';
-import type { ProcedureState } from './types.js';
+import type { ProcedureState, RequeuedProcedureState } from './types.js';
 
 export {
   CODE_PROCEDURE_INVALID_ARGS,
   CODE_PROCEDURE_NOT_CONFIGURED,
   CODE_PROCEDURE_TOOL_NOT_FOUND,
   PROCEDURE_EXECUTOR_KIT,
+  RUNNER_UNAVAILABLE_CODE,
 } from './constants.js';
 
 export const procedureExecutorKit: KitDefinition = {
@@ -416,6 +420,35 @@ export const procedureExecutorKit: KitDefinition = {
           if (op?.status === 'CONFIRMED') {
             return finishWithEvidence(extractConfirmedOutcome(op));
           }
+        }
+        // The runner could not start the step's command (its Docker daemon is down): nothing ran, so
+        // there is no outcome to record. The step waits in the queue and runs again, with a growing
+        // pause, instead of failing as if its command had (a verify step's retry would rerun the
+        // build it judges). Past MAX_TOKEN_REQUEUES it halts. A journaled effect keeps the
+        // journal's say (above). The count stays on the run: the task's `requeues` is cleared when
+        // the run resumes.
+        if (result.code === RUNNER_UNAVAILABLE_CODE && !isJournaledEffect) {
+          const requeues = (parsedState.kind === 'fresh' ? (parsedState.runnerUnavailableRequeues ?? 0) : 0) + 1;
+          const requeuedState: RequeuedProcedureState = { format: STATE_FORMAT, phase: 'requeued', runnerUnavailableRequeues: requeues };
+          await tasks.saveCheckpoint(ctx, run.id, {
+            step: 0,
+            tainted,
+            observations: priorObservations,
+            executorState: requeuedState as unknown as Readonly<Record<string, unknown>>,
+          });
+          if (requeues > MAX_TOKEN_REQUEUES) {
+            return tasks.transitionTask(ctx, task.id, 'halted', {
+              haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
+              haltReason: `Tool "${toolName}" found its runner unavailable ${requeues} times in a row (limit ${MAX_TOKEN_REQUEUES}): ${result.reason ?? RUNNER_UNAVAILABLE_CODE}`,
+            });
+          }
+          const waitMs = Math.min(RUNNER_UNAVAILABLE_MAX_WAIT_MS, RUNNER_UNAVAILABLE_FIRST_WAIT_MS * 2 ** (requeues - 1));
+          return tasks.transitionTask(ctx, task.id, 'queued', {
+            haltCode: RUNNER_UNAVAILABLE_CODE,
+            ...(result.reason !== undefined ? { haltReason: result.reason } : {}),
+            requeues,
+            notBefore: new Date(ctx.nowMs() + waitMs).toISOString(),
+          });
         }
         return tasks.transitionTask(ctx, task.id, 'failed', {
           haltCode: result.code ?? CODE_TOOL_EXECUTION_ERROR,

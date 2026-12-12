@@ -13,6 +13,7 @@ import {
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
 import { operationParamsHash, OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
+import { CODE_RUNNER_UNAVAILABLE } from '@neusym/contract-runner';
 import {
   TASKS_PORT,
   type CompleteTaskPayload,
@@ -44,7 +45,7 @@ import toolGatewayKit from '@neusym/kit-tool-gateway';
 import validatorsKit from '@neusym/kit-validators';
 import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type WorkspaceLevel } from '@neusym/sdk';
 import { createBaseplateHarness, FakeClock } from '@neusym/testkit';
-import procedureExecutorKit, { CODE_PROCEDURE_NOT_CONFIGURED } from '../src/index.js';
+import procedureExecutorKit, { CODE_PROCEDURE_NOT_CONFIGURED, RUNNER_UNAVAILABLE_CODE } from '../src/index.js';
 
 /** Note: ZERO model driver bound in any of these tests. */
 function makeNoModelDrivers(): Map<string, DriverDefinition> {
@@ -388,6 +389,62 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
       const done = await tasks.runTask(ctx, task.id);
       assert.equal(done.status, 'completed');
       assert.equal(runs, 2);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it("a tool whose runner was unavailable requeues its step with a growing pause, records nothing, and halts past the limit", async () => {
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      driverDefinitions: makeNoModelDrivers(),
+      kits: makeFullCommitKits('draft'),
+      grants: { systemStore: ['tenancy'] },
+      kitConfigs: { 'procedure-executor': { defaultTool: 'tool.verify' } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      let daemonUp = false;
+      h.kernel.requirePort<ToolsPort>(TOOLS_PORT).registerTool({
+        name: 'tool.verify',
+        description: 'Runs the tests in a container',
+        effect: 'read',
+        inputSchema: { type: 'object', properties: {} },
+        async execute() {
+          if (!daemonUp) throw Object.assign(new Error('The Docker daemon is not reachable'), { code: CODE_RUNNER_UNAVAILABLE });
+          return { data: { passed: true }, untrusted: false };
+        },
+      });
+
+      assert.equal(RUNNER_UNAVAILABLE_CODE, CODE_RUNNER_UNAVAILABLE, 'the text this kit matches is the runner contract code');
+      const task = await tasks.createTask(ctx, { prompt: 'verify' });
+      const first = await tasks.runTask(ctx, task.id);
+      assert.equal(first.status, 'queued', 'not failed: nothing ran');
+      assert.equal(first.haltCode, 'RUNNER_UNAVAILABLE');
+      assert.equal(first.requeues, 1);
+      assert.equal(Date.parse(first.notBefore!) - ctx.nowMs(), 30_000);
+      h.clock.advance(30_000);
+      const second = await tasks.runTask(ctx, task.id);
+      assert.equal(Date.parse(second.notBefore!) - ctx.nowMs(), 60_000, 'the pause doubles');
+      const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
+      assert.equal(await artifacts.getLatestByKey(ctx, `procedure/${run.id}`), undefined, 'no evidence was recorded');
+
+      daemonUp = true;
+      h.clock.advance(60_000);
+      assert.equal((await tasks.runTask(ctx, task.id)).status, 'completed');
+
+      // A runner that stays down: halted once the requeues run out.
+      daemonUp = false;
+      const stuck = await tasks.createTask(ctx, { prompt: 'verify again' });
+      let last = await tasks.runTask(ctx, stuck.id);
+      for (let i = 0; i < 20 && last.status === 'queued'; i++) {
+        h.clock.advance(10 * 60_000);
+        last = await tasks.runTask(ctx, stuck.id);
+      }
+      assert.equal(last.status, 'halted');
+      assert.equal(last.haltCode, 'REQUEUE_LIMIT_EXCEEDED');
     } finally {
       await h.stop();
     }
