@@ -51,6 +51,7 @@ export interface RunLoop {
   readonly seenDeltaIds: string[];
   appliedSignalKey: string | undefined;
   tokenRequeues: HarnessState['tokenRequeues'];
+  limitRequeues: HarnessState['limitRequeues'];
   completionRetries: number;
   pendingTurn: PendingTurn | undefined;
   tainted: boolean;
@@ -92,6 +93,7 @@ export const snapshot = (loop: RunLoop, finalAnswer?: string): RunCheckpoint => 
     seenDeltaIds,
     appliedSignalKey,
     tokenRequeues,
+    limitRequeues,
     completionRetries,
     pendingTurn,
   } = loop;
@@ -105,6 +107,7 @@ export const snapshot = (loop: RunLoop, finalAnswer?: string): RunCheckpoint => 
     ...(seenDeltaIds.length > 0 ? { seenDeltaIds: [...seenDeltaIds] } : {}),
     ...(appliedSignalKey !== undefined ? { appliedSignalKey } : {}),
     ...(tokenRequeues !== undefined ? { tokenRequeues } : {}),
+    ...(limitRequeues !== undefined ? { limitRequeues } : {}),
     ...(completionRetries > 0 ? { completionRetries } : {}),
     ...(pendingTurn !== undefined ? { pendingTurn } : {}),
   };

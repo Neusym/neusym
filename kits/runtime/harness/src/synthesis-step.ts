@@ -16,6 +16,7 @@ import {
   unmetReason,
 } from './step-model.js';
 import { buildSynthesisMessages } from './synthesis.js';
+import { requeueForModelLimit, waitForKnownModelLimit } from './provider-limit.js';
 
 /**
  * The one tools-off step a run takes after reaching its step limit when `synthesizeOnMaxSteps` is
@@ -55,6 +56,9 @@ export const synthesizeAnswer = async (loop: RunLoop, span: ActiveSpan): Promise
   }
   const synthPrices = await pricingForStep(loop, stepCtx, synthRoute);
   // review #48: the synthesis step is a step: token contention requeues it like any other.
+  // A provider limit another run met on this model driver still holds: wait it out, call nothing.
+  const heldBack = await waitForKnownModelLimit(loop, span);
+  if (heldBack) return heldBack;
   const refused = await checkStep(loop, span, synthEstimate, synthPrices);
   if (refused) return refused;
   const maxTokens = await remainingTokenAllowance(loop, stepCtx);
@@ -75,6 +79,9 @@ export const synthesizeAnswer = async (loop: RunLoop, span: ActiveSpan): Promise
         code: HALT_LEASE_LOST,
       });
     }
+    // A provider's limit: the run waits in the queue for the reset instead of failing.
+    const limited = await requeueForModelLimit(loop, span, err);
+    if (limited) return limited;
     if (wKind === 'kill_switch' || wKind === 'budget') {
       const haltCode = (err as { code?: string }).code ?? 'WATCHDOG_ABORT';
       const haltReason = err instanceof Error ? err.message : String(err);
