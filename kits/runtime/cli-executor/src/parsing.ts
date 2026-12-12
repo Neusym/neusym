@@ -106,14 +106,23 @@ export function parseSessionSource(raw: unknown): { readonly spec?: SessionSourc
     applyArchiveArtifactId = obj.applyArchiveArtifactId.trim();
   }
   if (obj.applyArchiveArtifactIds !== undefined) {
-    if (
-      !Array.isArray(obj.applyArchiveArtifactIds) ||
-      obj.applyArchiveArtifactIds.length === 0 ||
-      obj.applyArchiveArtifactIds.some((x) => typeof x !== 'string' || x.trim().length === 0)
-    ) {
-      return { error: 'procedureInput.session.applyArchiveArtifactIds must be a non-empty array of non-empty strings.' };
+    // A plan joins ids it has one of with lists it gathered (a fan-in over shards, maybe empty):
+    // each entry is an id or a list of ids, flattened one level in order. An id named twice is
+    // applied once. An empty list applies nothing: the session starts from its base.
+    const flat: string[] = [];
+    const entries = Array.isArray(obj.applyArchiveArtifactIds) ? (obj.applyArchiveArtifactIds as unknown[]) : undefined;
+    for (const entry of entries ?? []) {
+      for (const id of Array.isArray(entry) ? entry : [entry]) {
+        if (typeof id !== 'string' || id.trim().length === 0) {
+          return { error: 'procedureInput.session.applyArchiveArtifactIds must hold non-empty strings, or lists of them.' };
+        }
+        if (!flat.includes(id.trim())) flat.push(id.trim());
+      }
     }
-    applyArchiveArtifactIds = (obj.applyArchiveArtifactIds as readonly string[]).map((x) => x.trim());
+    if (entries === undefined) {
+      return { error: 'procedureInput.session.applyArchiveArtifactIds must be an array.' };
+    }
+    if (flat.length > 0) applyArchiveArtifactIds = flat;
   }
   let archiveConflictStrategy: ArchiveConflictStrategy | undefined;
   if (obj.archiveConflictStrategy !== undefined) {
