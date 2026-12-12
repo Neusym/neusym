@@ -2,7 +2,7 @@ import { EVENT_TASK_CHANGED, type TaskChangedPayload } from '@neusym/contract-ta
 import { taskQueueForRole, type TaskJobPayload } from '@neusym/contract-workers';
 import type { KitInstance } from '@neusym/sdk';
 import { originOf, resolveTaskPriority } from './helpers.js';
-import { saveWakeOrigin, tasks } from './job-runner.js';
+import { notBeforeDelay, saveWakeOrigin, tasks } from './job-runner.js';
 import type { WorkerPoolRuntime } from './types.js';
 
 export function createWorkerPoolEvents(rt: WorkerPoolRuntime): NonNullable<KitInstance['events']> {
@@ -26,7 +26,9 @@ export function createWorkerPoolEvents(rt: WorkerPoolRuntime): NonNullable<KitIn
         key: task.id,
         payload,
         priority,
-        ...(changed.haltCode !== undefined ? { delayMs: retryAfterMs } : {}),
+        ...(changed.haltCode !== undefined || task.notBefore !== undefined
+          ? { delayMs: Math.max(changed.haltCode !== undefined ? retryAfterMs : 0, notBeforeDelay(task, ctx.nowMs())) }
+          : {}),
         maxAttempts,
       });
       if (enq.deduplicated) {
