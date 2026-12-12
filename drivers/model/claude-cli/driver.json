@@ -40,7 +40,7 @@
       "effort": {
         "type": "string",
         "enum": ["low", "medium", "high", "xhigh", "max"],
-        "description": "Passed to --effort; otherwise the request's reasoningEffort, else the CLI's default."
+        "description": "Passed to --effort when the request names no reasoningEffort (an agent definition's effort wins); else the CLI's default."
       },
       "maxBudgetUsdPerCall": {
         "type": "number",

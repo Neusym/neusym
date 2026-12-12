@@ -89,6 +89,15 @@ export function modelMessageText(msg: ModelMessage): string {
   return textParts.length > 0 ? textParts.map((p) => p.text).join('') : msg.content;
 }
 
+/**
+ * How hard a model thinks before it answers, lowest first. A driver passes it on as its provider
+ * names it (Claude: `output_config.effort`; the Claude CLI: `--effort`; OpenAI-compatible:
+ * `reasoning_effort`), and a model that does not take a level refuses the request: a call never runs
+ * at an effort other than the one asked for.
+ */
+export const MODEL_REASONING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type ModelReasoningEffort = (typeof MODEL_REASONING_EFFORTS)[number];
+
 export interface ModelToolSpec {
   name: string;
   description: string;
@@ -104,7 +113,8 @@ export interface ModelRequest {
   responseSchemaStrict?: boolean;
   maxTokens?: number;
   temperature?: number;
-  reasoningEffort?: 'low' | 'medium' | 'high';
+  /** How hard the model thinks before it answers (see `MODEL_REASONING_EFFORTS`). */
+  reasoningEffort?: ModelReasoningEffort;
   /** Caller cancellation signal (runtime-only; never persisted in checkpoints). */
   signal?: AbortSignal;
   /**
