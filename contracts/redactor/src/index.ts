@@ -5,6 +5,14 @@ import contractJson from '../contract.json' with { type: 'json' };
 export const REDACTOR_PORT = 'redactor@1' as const;
 
 /**
+ * The `output.release` refusal of a provider whose cache of the tenant's secret values is out of
+ * date on this process (never warmed, expired, or another process changed the tenant's refs since).
+ * It says nothing about the output, only that it could not be checked yet: `tasks@1` warms up again
+ * and runs the release guards again before it blocks the output.
+ */
+export const CODE_SECRETS_NOT_WARMED = 'SECRETS_NOT_WARMED' as const;
+
+/**
  * The redaction half of `secrets@1`, on a port of its own: a kit that only scrubs or checks text
  * asks for this one and never gets the members that lease, release or register credentials. The
  * `secrets@1` provider (`secrets`) provides both ports over the same values.

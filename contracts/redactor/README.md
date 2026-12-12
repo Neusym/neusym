@@ -26,3 +26,7 @@ Read-only secret redaction: scrubs and detects a tenant's secret values in text 
 | `redactText` | Yes |
 | `redactValue` | Yes |
 | `containsSecret` | Yes |
+
+## Not Warmed
+
+`CODE_SECRETS_NOT_WARMED` (`SECRETS_NOT_WARMED`) is the `output.release` refusal of a provider whose cache of the tenant's secret values is out of date on this process: never warmed, expired, or another process changed the tenant's refs since. It says nothing about the output itself, so `tasks@1` warms up again and runs the release guards again (twice at most) before it blocks the output.

@@ -1,5 +1,5 @@
 import { EXECUTOR_POINTS } from '@neusym/contract-executor';
-import { REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
+import { CODE_SECRETS_NOT_WARMED, REDACTOR_CONTRACT, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
   SECRETS_CONTRACT,
   SECRETS_PORT,
@@ -474,7 +474,7 @@ export const secretsKit: KitDefinition = {
             if (hasStaticRefs) {
               return {
                 decision: 'deny',
-                code: 'SECRETS_NOT_WARMED',
+                code: CODE_SECRETS_NOT_WARMED,
                 reason: 'Output blocked: tenant static secrets have not been warmed on this process.',
               };
             }
