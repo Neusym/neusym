@@ -69,6 +69,15 @@ export function sessionSourceNamesImage(raw: unknown): boolean {
   return raw !== null && typeof raw === 'object' && !Array.isArray(raw) && 'image' in raw;
 }
 
+/**
+ * True when a task's `procedureInput.session` names mounts. Only kit config mounts host folders
+ * (`sessionMounts`): a task's input may come from a model or another agent, and a mount reads a
+ * host folder into the agent's session.
+ */
+export function sessionSourceNamesMounts(raw: unknown): boolean {
+  return raw !== null && typeof raw === 'object' && !Array.isArray(raw) && 'mounts' in raw;
+}
+
 export function sameArchiveEntry(a: RunnerArchiveEntry, b: RunnerArchiveEntry): boolean {
   return (
     a.path === b.path &&

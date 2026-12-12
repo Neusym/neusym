@@ -33,6 +33,8 @@ export const MAX_FAILURE_DETAIL_BYTES = 1_000;
 export const HALT_REQUEUE_LIMIT_EXCEEDED = 'REQUEUE_LIMIT_EXCEEDED';
 /** A task named its own session image; the image is the kit's `image` config and is pinned in the run manifest. */
 export const CODE_CLI_SESSION_IMAGE_NOT_ALLOWED = 'CLI_SESSION_IMAGE_NOT_ALLOWED' as const;
+/** A task named its own session mounts; mounts are the kit's `sessionMounts` config only. */
+export const CODE_CLI_SESSION_MOUNTS_NOT_ALLOWED = 'CLI_SESSION_MOUNTS_NOT_ALLOWED' as const;
 export const CODE_CLI_LEASE_REQUIRED = 'CLI_LEASE_REQUIRED' as const;
 export const CODE_CLI_LEASE_INVALID = 'CLI_LEASE_INVALID' as const;
 export const CODE_CLI_LEASE_SCOPE_VIOLATION = 'CLI_LEASE_SCOPE_VIOLATION' as const;

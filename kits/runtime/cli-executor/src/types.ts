@@ -1,5 +1,5 @@
 import type { HarnessArtifactRef, RedactedCliLiveUpdate, RedactedCliToolCall } from '@neusym/contract-executor';
-import type { ArchiveConflictStrategy } from '@neusym/contract-runner';
+import type { ArchiveConflictStrategy, RunnerMountSpec } from '@neusym/contract-runner';
 import type { RuntimeHandles } from '@neusym/sdk';
 import type { STATE_FORMAT } from './constants.js';
 
@@ -68,4 +68,6 @@ export interface CliExecutorRuntime {
   readonly runTools: readonly string[];
   /** How often new context is sent into the running turn (`liveUpdateIntervalMs`); 0: never. */
   readonly liveUpdateIntervalMs: number;
+  /** Read-only host folders mounted into every session (`sessionMounts` config); empty: none. */
+  readonly sessionMounts: readonly RunnerMountSpec[];
 }

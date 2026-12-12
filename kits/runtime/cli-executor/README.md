@@ -45,6 +45,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | `watchdogIntervalMs` | `integer` | `5000` | No | How often in milliseconds a running CLI agent is checked against kill switch, budget limits, and run claim epoch. *(min: 10)* |
 | `sessionTtlMs` | `integer` | `3600000` | No | Session time-to-live in milliseconds passed to runner.openSession. *(min: 1000)* |
 | `defaultSession` | `object` | — | No | Fallback session source when a task does not specify procedureInput.session. |
+| `sessionMounts` | `object[]` | `[]` | No | Read-only host folders mounted into every session; see Session mounts below. |
 | `billingMode` | `"local"` \| `"external-proxy"` | `"local"` | No | Controls whether usage observations charge the local budget kit ('local', where the step guard also reserves what the budget scope has left for the run until its usage settles) or delegate billing, and per-call reservations, to an external proxy ('external-proxy'). |
 | `relaySocketPath` | `string` | — | No | Optional host Unix relay socket path forwarded to runner.openSession. *(minLength: 1)* |
 | `maxRawStreamBytes` | `integer` | `1048576` | No | Maximum raw stream log bytes saved as a data artifact (0 disables saving raw stream). *(min: 0)* |
@@ -56,6 +57,12 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | `liveUpdateIntervalMs` | `integer` | `0` | No | How often new context is sent into the running turn (0: never); see Live updates below. *(min: 0)* |
 | `runTools` | `string[]` | `[]` | No | `tools@1` tools offered to the CLI agent while it runs; see Run tools below. |
 | `leaseTtlMs` | `integer` | `300000` | No | Default blackboard path lease TTL in milliseconds when procedureInput.lease.ttlMs is omitted; must be at least twice watchdogIntervalMs (the watchdog renews below half the TTL). *(min: 1000)* |
+
+### Session mounts (`sessionMounts`)
+
+Sessions have no network, so an agent cannot install what its tests depend on. `sessionMounts` lists host folders, `{ hostPath, target, strategy? }` as the sandbox kit's `verifyMounts`, that every session this executor opens holds read-only at `target`. The runner checks each `hostPath` against its `allowedMountRoots` (a refusal fails the task with `SESSION_SOURCE_INVALID`). Nothing under a mount target enters the exported archive, counts as a change for the lease check, or changes the session's base digest, so the archive applies over the same base with or without the mount. Only kit config mounts folders: a task whose `procedureInput.session` names `mounts` fails with `CLI_SESSION_MOUNTS_NOT_ALLOWED`. The mounts set the run manifest's id.
+
+A container runner bind-mounts the folder read-only, at no cost when the session opens. A runner whose command runs on the host (`runner-process`, `runner-firecracker`) puts a private copy in the work tree, so the agent cannot write through to the host folder; the copy follows the runner's `snapshotStrategy` (a copy-on-write clone per file with `cow` or `auto`) and costs one file creation per file: about 6–7 s for 20,000 files on an APFS laptop. Keep a large dependency folder on a container runner, or out of the session (Node, for one, also finds packages in a parent folder of the work tree).
 
 ### Path leases (`procedureInput.lease`)
 
