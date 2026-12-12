@@ -73,6 +73,7 @@ import cliExecutorKit, {
   CODE_CLI_LEASE_REQUIRED,
   CODE_CLI_LEASE_SCOPE_VIOLATION,
   CODE_CLI_SESSION_IMAGE_NOT_ALLOWED,
+  CODE_CLI_SESSION_MOUNTS_NOT_ALLOWED,
   CODE_INVALID_ARCHIVE_ARTIFACT,
   CODE_RUN_TOOL_NOT_OFFERED,
 } from '../src/index.js';
@@ -2567,6 +2568,163 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       assert.equal(badDone.haltCode, CODE_CLI_LEASE_SCOPE_VIOLATION);
     } finally {
       await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('mounts the configured read-only folders into every session, and keeps them out of the archive, the lease check and the base digest', async () => {
+    const ws = createTempWorkspace();
+    fs.mkdirSync(path.join(ws.baseDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(ws.baseDir, 'src', 'app.js'), 'export const v = 1;\n');
+    const depsDir = path.join(ws.tmpDir, 'deps');
+    fs.mkdirSync(path.join(depsDir, 'lib-a', 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(depsDir, 'lib-a', 'index.js'), 'module.exports = "DEP_MARKER_42";\n');
+    fs.symlinkSync('../index.js', path.join(depsDir, 'lib-a', 'bin', 'entry.js'));
+    fs.writeFileSync(path.join(depsDir, '.env'), 'SECRET=1\n');
+
+    let runnerRef!: RunnerDriver;
+    const opened: RunnerOpenSessionRequest[] = [];
+    const digests: string[] = [];
+    type Mode = 'read-and-write' | 'plain';
+    let mode: Mode = 'read-and-write';
+    const boot = (kitConfig: Record<string, unknown>) =>
+      createBaseplateHarness({
+        level: 'draft',
+        levelRules: [],
+        driverDefinitions: new Map<string, DriverDefinition>([
+          ...makeDrivers(),
+          [
+            'runner',
+            wrapRunnerDriver((inner) => {
+              runnerRef = inner;
+              return {
+                ...inner,
+                async openSession(request: RunnerOpenSessionRequest) {
+                  opened.push(request);
+                  const handle = await inner.openSession!(request);
+                  digests.push(handle.baseDigestSha256);
+                  return handle;
+                },
+              };
+            }),
+          ],
+        ]),
+        bindingOverrides: {
+          runner: {
+            config: {
+              testOnly: true,
+              sessionRootDir: ws.sessionRootDir,
+              allowedMountRoots: [ws.tmpDir],
+              workspaces: { repo: { baseDir: ws.baseDir } },
+            },
+          },
+        },
+        runtimeOverrides: {
+          'cli-harness': {
+            defaultRun: async (req: { sessionId: string; claimEpoch: number }) => {
+              if (mode === 'plain') return { result: { status: 'ok', output: 'plain', exitCode: 0 } };
+              // The agent reads the mounted dependency (also through an in-mount link), writes
+              // its leased file, and also writes under the mount target: that last write is
+              // never part of its work.
+              const res = await runnerRef.execInSession!({
+                tenantId: 't1',
+                sessionId: req.sessionId,
+                claimEpoch: req.claimEpoch,
+                command: process.execPath,
+                args: [
+                  '-e',
+                  [
+                    'const fs = require("fs");',
+                    'const dep = require("./.deps/lib-a/index.js");',
+                    'const viaLink = fs.readFileSync(".deps/lib-a/bin/entry.js", "utf8");',
+                    'const secret = fs.existsSync(".deps/.env");',
+                    'fs.writeFileSync("src/app.js", "export const v = " + JSON.stringify(dep) + ";\\n");',
+                    'fs.writeFileSync(".deps/lib-a/index.js", "tampered\\n");',
+                    'fs.writeFileSync(".deps/new.js", "added\\n");',
+                    'console.log(JSON.stringify({ dep, viaLink: viaLink.includes("DEP_MARKER_42"), secret }));',
+                  ].join(' '),
+                ],
+              });
+              return { result: { status: 'ok', output: res.stdout.trim(), exitCode: res.exitCode ?? 1 } };
+            },
+          },
+        },
+        kits: [tasksKit, artifactsKit, blackboardKit, cliExecutorKit, makeTestAuthorityKit(false)],
+        kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' }, ...kitConfig } },
+      });
+
+    // A mount target the shared check refuses fails at boot, before any session.
+    await assert.rejects(() => boot({ sessionMounts: [{ hostPath: depsDir, target: '../escape' }] }), /mount target/i);
+
+    const h = await boot({ sessionMounts: [{ hostPath: depsDir, target: '.deps' }] });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+      // 1. The file under the mount is visible at the target; writes under it are not the agent's work.
+      const task = await tasks.createTask(ctx, {
+        prompt: 'Use the dependency',
+        procedureInput: { lease: { resourceScope: 'ws:repo', paths: ['src'] } },
+      });
+      const done = await tasks.runTask(ctx, task.id);
+      assert.equal(done.status, 'completed', done.haltReason ?? '');
+      assert.deepEqual(JSON.parse(done.output!), { dep: 'DEP_MARKER_42', viaLink: true, secret: false });
+      assert.deepEqual(opened[0]!.mounts, [{ hostPath: depsDir, target: '.deps', readOnly: true }]);
+      assert.equal(fs.readFileSync(path.join(depsDir, 'lib-a', 'index.js'), 'utf8'), 'module.exports = "DEP_MARKER_42";\n', 'the host folder is untouched');
+      assert.equal(fs.existsSync(path.join(depsDir, 'new.js')), false);
+
+      const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
+      const archiveArt = (await artifacts.getLatestByKey(ctx, `session/${run.id}`))!;
+      const archive = JSON.parse((await artifacts.getArtifactContent(ctx, archiveArt.id))!.text!) as RunnerSessionArchive;
+      assert.deepEqual(archive.entries.map((e) => e.path), ['src/app.js'], 'nothing under the mount target is exported');
+      assert.equal(archiveArt.metadata?.leaseViolationPaths, undefined);
+
+      // 2. The base digest is the one a session without the mount has.
+      await h.stop();
+      const plain = await boot({});
+      try {
+        mode = 'plain';
+        const pCtx = plain.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+        const pTasks = plain.kernel.requirePort<TasksPort>(TASKS_PORT);
+        const pTask = await pTasks.createTask(pCtx, { prompt: 'No mounts' });
+        assert.equal((await pTasks.runTask(pCtx, pTask.id)).status, 'completed');
+        assert.equal(opened.at(-1)!.mounts, undefined);
+        assert.equal(digests.at(-1), digests[0]);
+        assert.equal(archive.baseDigestSha256, digests[0]);
+
+        // 3. A task cannot add mounts through its input.
+        const sneaky = await pTasks.createTask(pCtx, {
+          prompt: 'Mount the home folder',
+          procedureInput: { session: { workspace: 'repo', mounts: [{ hostPath: ws.tmpDir, target: 'home' }] } },
+        });
+        const sneakyDone = await pTasks.runTask(pCtx, sneaky.id);
+        assert.equal(sneakyDone.status, 'failed');
+        assert.equal(sneakyDone.haltCode, CODE_CLI_SESSION_MOUNTS_NOT_ALLOWED);
+        assert.equal(opened.length, 2, 'no session was opened for it');
+      } finally {
+        await plain.stop();
+      }
+
+      // 4. A mount outside the runner's allowedMountRoots is the runner's refusal, and a retry would repeat it.
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'neusym-cli-exec-outside-'));
+      const refused = await boot({ sessionMounts: [{ hostPath: outside, target: '.deps' }] });
+      try {
+        const rCtx = refused.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+        const rTasks = refused.kernel.requirePort<TasksPort>(TASKS_PORT);
+        const rTask = await rTasks.createTask(rCtx, {
+          prompt: 'Outside mount',
+          procedureInput: { lease: { resourceScope: 'ws:repo', paths: ['src'] } },
+        });
+        const rDone = await rTasks.runTask(rCtx, rTask.id);
+        assert.equal(rDone.status, 'failed');
+        assert.equal(rDone.haltCode, 'SESSION_SOURCE_INVALID');
+      } finally {
+        await refused.stop();
+        fs.rmSync(outside, { recursive: true, force: true });
+      }
+    } finally {
+      await h.stop().catch(() => undefined);
       ws.cleanup();
     }
   });

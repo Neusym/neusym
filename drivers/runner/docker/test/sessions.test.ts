@@ -696,5 +696,74 @@ describe(
         rmSync(root, { recursive: true, force: true });
       }
     });
+
+    it('bind-mounts a relative read-only mount into a session: visible, not writable, and outside the archive and the base digest', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'neusym-docker-ses-mount-'));
+      try {
+        const baseDir = join(root, 'base');
+        const depsDir = join(root, 'deps');
+        mkdirSync(baseDir, { recursive: true });
+        mkdirSync(join(depsDir, 'lib'), { recursive: true });
+        writeFileSync(join(baseDir, 'app.txt'), 'v0', 'utf8');
+        writeFileSync(join(depsDir, 'lib', 'dep.txt'), 'DEP_MARKER', 'utf8');
+        const runner = withLoadTolerantTimeouts(
+          createDockerRunnerDriver({
+            network: 'none',
+            defaultImage: 'node:22-alpine',
+            allowedImages: ['node:22-alpine'],
+            allowedMountRoots: [root],
+            sessionRootDir: join(root, 'sessions'),
+          })
+        );
+
+        const plain = await runner.openSession!({ tenantId: 't1', sessionKey: 'no-mount', claimEpoch: 1, baseDir });
+        const mounted = await runner.openSession!({
+          tenantId: 't1',
+          sessionKey: 'with-mount',
+          claimEpoch: 1,
+          baseDir,
+          mounts: [{ hostPath: depsDir, target: '.deps', readOnly: true }],
+        });
+        assert.equal(mounted.baseDigestSha256, plain.baseDigestSha256, 'the mount does not change the base digest');
+
+        const res = await runner.execInSession!({
+          tenantId: 't1',
+          sessionId: mounted.sessionId,
+          claimEpoch: 1,
+          command: 'node',
+          args: [
+            '-e',
+            [
+              'const fs = require("fs");',
+              'const dep = fs.readFileSync(".deps/lib/dep.txt", "utf8");',
+              'let writeCode = "written";',
+              'try { fs.writeFileSync(".deps/lib/dep.txt", "tampered"); } catch (e) { writeCode = e.code; }',
+              'fs.writeFileSync("app.txt", dep);',
+              'console.log(JSON.stringify({ dep, writeCode }));',
+            ].join(' '),
+          ],
+        });
+        assert.equal(res.exitCode, 0, res.stderr);
+        assert.deepEqual(JSON.parse(res.stdout.trim()), { dep: 'DEP_MARKER', writeCode: 'EROFS' });
+        assert.equal(readFileSync(join(depsDir, 'lib', 'dep.txt'), 'utf8'), 'DEP_MARKER');
+
+        const archive = await runner.exportSessionArchive!({ tenantId: 't1', sessionId: mounted.sessionId, claimEpoch: 1 });
+        assert.deepEqual(archive.entries.map((e) => e.path), ['app.txt']);
+        assert.equal(archive.baseDigestSha256, plain.baseDigestSha256);
+        await runner.closeSession!({ tenantId: 't1', sessionId: mounted.sessionId, claimEpoch: 1 });
+        await runner.closeSession!({ tenantId: 't1', sessionId: plain.sessionId, claimEpoch: 1 });
+      } finally {
+        // Docker may still be releasing the bind mount for a moment after the container exits.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            rmSync(root, { recursive: true, force: true });
+            break;
+          } catch (err) {
+            if (attempt >= 20) throw err;
+            await new Promise((r) => setTimeout(r, 250));
+          }
+        }
+      }
+    });
   }
 );

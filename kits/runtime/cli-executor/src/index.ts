@@ -9,7 +9,7 @@ import {
 } from '@neusym/contract-cli-harness';
 import { EXECUTOR_CONTRACT, EXECUTOR_EVENTS, EXECUTOR_POINTS, EXECUTOR_PORT } from '@neusym/contract-executor';
 import { RELEASES_CONTRACT } from '@neusym/contract-releases';
-import { RUNNER_CONTRACT } from '@neusym/contract-runner';
+import { assertSafeMountTarget, RUNNER_CONTRACT, type RunnerMountSpec, type RunnerMountStrategy } from '@neusym/contract-runner';
 import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { TASKS_CONTRACT } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
@@ -26,6 +26,7 @@ export {
   CODE_CLI_LEASE_REQUIRED,
   CODE_CLI_LEASE_SCOPE_VIOLATION,
   CODE_CLI_SESSION_IMAGE_NOT_ALLOWED,
+  CODE_CLI_SESSION_MOUNTS_NOT_ALLOWED,
   CODE_INVALID_ARCHIVE_ARTIFACT,
   CODE_RUN_TOOL_NOT_OFFERED,
   CODE_RUN_TOOL_WAIT_UNSUPPORTED,
@@ -70,6 +71,19 @@ export const cliExecutorKit: KitDefinition = {
     const leaseTtlMs = (config.leaseTtlMs as number | undefined) ?? 300_000;
     const runTools = [...new Set((config.runTools as readonly string[] | undefined) ?? [])];
     const liveUpdateIntervalMs = (config.liveUpdateIntervalMs as number | undefined) ?? 0;
+    // Always read-only, whatever a runner allows: what the agent writes under a mount is never part
+    // of its work (the archive, lease checks and base digest leave mount targets out).
+    const sessionMounts: readonly RunnerMountSpec[] = (
+      (config.sessionMounts as readonly { hostPath: string; target: string; strategy?: RunnerMountStrategy }[] | undefined) ?? []
+    ).map((m) => {
+      assertSafeMountTarget(m.target);
+      return {
+        hostPath: m.hostPath,
+        target: m.target,
+        readOnly: true as const,
+        ...(m.strategy !== undefined ? { strategy: m.strategy } : {}),
+      };
+    });
     // The watchdog renews a held lease once less than half its TTL is left, so a TTL shorter than two
     // watchdog intervals could lapse between ticks.
     if (leaseTtlMs < 2 * watchdogIntervalMs) {
@@ -98,6 +112,7 @@ export const cliExecutorKit: KitDefinition = {
       leaseTtlMs,
       runTools,
       liveUpdateIntervalMs,
+      sessionMounts,
     };
     const executorPort = createExecutorPort(rt);
 

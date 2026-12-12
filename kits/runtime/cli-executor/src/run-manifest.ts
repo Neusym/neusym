@@ -41,7 +41,9 @@ export const pinRunManifest = async (
     runId: run.id,
     taskId: task.id,
     setup,
-    alsoHashed: { billingMode, timeoutMs },
+    // Mounts change what the agent sees (the dependency versions it runs against), so they set the
+    // id; left out when none, so a manifest without mounts keeps the id it always had.
+    alsoHashed: { billingMode, timeoutMs, ...(rt.sessionMounts.length > 0 ? { sessionMounts: rt.sessionMounts } : {}) },
     ...(releaseId !== undefined ? { releaseId } : {}),
   });
 };

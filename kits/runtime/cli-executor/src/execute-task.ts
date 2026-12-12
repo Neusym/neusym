@@ -54,6 +54,7 @@ import {
   CODE_CLI_LEASE_REQUIRED,
   CODE_CLI_LEASE_SCOPE_VIOLATION,
   CODE_CLI_SESSION_IMAGE_NOT_ALLOWED,
+  CODE_CLI_SESSION_MOUNTS_NOT_ALLOWED,
   CODE_INVALID_ARCHIVE_ARTIFACT,
   MAX_FAILURE_DETAIL_BYTES,
   RAW_STREAM_CONTENT_TYPE,
@@ -68,6 +69,7 @@ import {
   parseSessionSource,
   readState,
   sessionSourceNamesImage,
+  sessionSourceNamesMounts,
   structuredOutputOf,
   truncateUtf8Bytes,
 } from './parsing.js';
@@ -112,6 +114,14 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     return tasks.transitionTask(ctx, task.id, 'failed', {
       haltCode: CODE_CLI_SESSION_IMAGE_NOT_ALLOWED,
       haltReason: `Task "${task.id}" sets procedureInput.session.image; "${CLI_EXECUTOR_KIT.id}" takes the session image from its kit config only.`,
+    });
+  }
+
+  // 1b'. Only kit config mounts host folders (see `sessionSourceNamesMounts`).
+  if (sessionSourceNamesMounts(task.procedureInput?.session)) {
+    return tasks.transitionTask(ctx, task.id, 'failed', {
+      haltCode: CODE_CLI_SESSION_MOUNTS_NOT_ALLOWED,
+      haltReason: `Task "${task.id}" sets procedureInput.session.mounts; "${CLI_EXECUTOR_KIT.id}" takes session mounts from its sessionMounts config only.`,
     });
   }
 
@@ -275,6 +285,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
         ? { archiveConflictStrategy: sessionSource.archiveConflictStrategy }
         : {}),
       ...(configuredImage !== undefined ? { image: configuredImage } : {}),
+      ...(rt.sessionMounts.length > 0 ? { mounts: rt.sessionMounts } : {}),
       onTakeover: 'reset',
       ...(cliRun.baseDigestSha256 !== undefined ? { expectedBaseDigestSha256: cliRun.baseDigestSha256 } : {}),
       ...(relaySocketPath !== undefined ? { relaySocketPath } : {}),
