@@ -31,8 +31,6 @@ export const MAX_SPAN_TEXT_CHARS = 500;
 /** Most of a failed CLI's own output kept in the task's halt reason. */
 export const MAX_FAILURE_DETAIL_BYTES = 1_000;
 export const HALT_REQUEUE_LIMIT_EXCEEDED = 'REQUEUE_LIMIT_EXCEEDED';
-/** Per tenant, the provider limit each adapter met, while it holds (see `provider-limit.ts`). */
-export const PROVIDER_LIMITS_COLLECTION = 'provider_limits';
 /** A task named its own session image; the image is the kit's `image` config and is pinned in the run manifest. */
 export const CODE_CLI_SESSION_IMAGE_NOT_ALLOWED = 'CLI_SESSION_IMAGE_NOT_ALLOWED' as const;
 /** A task named its own session mounts; mounts are the kit's `sessionMounts` config only. */

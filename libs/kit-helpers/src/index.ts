@@ -28,6 +28,15 @@ export {
 } from './agent-defs.js';
 export { casRetryDelay, casRetryDelayMs, isCasConflict, withCasRetry, type CasRetryOptions } from './cas.js';
 export {
+  activeProviderLimit,
+  MIN_PROVIDER_LIMIT_WAIT_MS,
+  PROVIDER_LIMITS_COLLECTION,
+  recordProviderLimit,
+  type ProviderLimitStore,
+  type RecordProviderLimitInput,
+  type StoredProviderLimit,
+} from './provider-limits.js';
+export {
   composeAgentInstructions,
   extractHarnessArtifactRefs,
   mergeHarnessArtifactRefs,
