@@ -106,6 +106,17 @@ export interface StepOutputRef {
   readonly key?: string;
   /** Dotted own-property path inside the referenced step task's `structuredOutput` (only for `select: 'structuredField'`). */
   readonly path?: string;
+  /**
+   * `previous`: read the step's own previous attempt instead of another step (`$fromStep` then
+   * names the step itself; for a fan-out shard, the same shard). A rerun step can start from its
+   * last attempt's work rather than from scratch. Requires `orElse`.
+   */
+  readonly attempt?: 'previous';
+  /**
+   * What the reference resolves to on the first attempt, or when the previous attempt's task left
+   * nothing that matches: a plain value, or a reference to a step this one depends on.
+   */
+  readonly orElse?: unknown;
 }
 
 export interface StepCondition {

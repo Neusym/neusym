@@ -689,6 +689,146 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     }
   });
 
+  it("a rerun step starts from its own previous attempt's archive, or the fallback when there is none; only that self-reference is accepted", async () => {
+    const h = await bootWithArtifacts();
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const TREE = 'application/vnd.neusym.tree-delta+json';
+      const archiveOf: Record<string, string> = {};
+      const finishSaves = new Map<string, boolean>();
+      const verifyRuns = new Map<string, number>();
+      tasks.registerExecutor(async (runCtx, task) => {
+        const plan = task.id.slice(0, task.id.indexOf('-s-'));
+        const save = async () => {
+          archiveOf[task.id] = (
+            await artifacts.saveArtifact(runCtx, { key: `session/${task.id}`, kind: 'evidence', content: `{"from":"${task.id}"}`, contentType: TREE, taskId: task.id })
+          ).artifact.id;
+        };
+        if (task.prompt === 'base') await save();
+        if (task.prompt === 'finish' && finishSaves.get(plan) !== false) await save();
+        if (task.prompt === 'verify') {
+          const n = (verifyRuns.get(plan) ?? 0) + 1;
+          verifyRuns.set(plan, n);
+          if (n === 1) return tasks.transitionTask(runCtx, task.id, 'failed', { haltCode: 'TESTS_FAILED', haltReason: 'red' });
+        }
+        return (await tasks.completeTask(runCtx, task.id, { output: task.prompt })).task;
+      });
+      const startFrom = {
+        $fromStep: 'finish',
+        attempt: 'previous',
+        select: 'artifactId',
+        contentType: TREE,
+        orElse: { $fromStep: 'base', select: 'artifactId', contentType: TREE },
+      };
+      const steps = (finishInput: Record<string, unknown>) => [
+        { id: 'base', title: 'Base', prompt: 'base' },
+        { id: 'finish', title: 'Finish', prompt: 'finish', dependsOn: ['base'], procedureInput: finishInput },
+        { id: 'verify', title: 'Verify', prompt: 'verify', dependsOn: ['finish'], retry: { maxAttempts: 2, rerun: ['finish'] } },
+      ];
+      const runPlan = async (saveOnFinish: boolean) => {
+        const g = await goals.createGoal(ctx, { title: `Finish ${saveOnFinish}`, kind: 'finite', requireEvidence: false });
+        const p = await planner.createPlan(ctx, { goalId: g.id, steps: steps({ session: { applyArchiveArtifactId: startFrom } }) });
+        finishSaves.set(p.id, saveOnFinish);
+        for (const id of ['base-a1', 'finish-a1', 'verify-a1', 'finish-a2', 'verify-a2']) {
+          await tasks.runTask(ctx, `${p.id}-s-${id}`);
+          await h.kernel.drainEvents('t1');
+        }
+        assert.equal((await planner.getPlan(ctx, p.id))?.status, 'completed');
+        const inputOf = async (id: string) =>
+          ((await tasks.getTask(ctx, `${p.id}-s-${id}`))!.procedureInput as { session: { applyArchiveArtifactId: string } }).session.applyArchiveArtifactId;
+        return { base: archiveOf[`${p.id}-s-base-a1`], first: await inputOf('finish-a1'), second: await inputOf('finish-a2'), finish1: archiveOf[`${p.id}-s-finish-a1`] };
+      };
+
+      // Attempt 1 gets the fallback; the rerun gets attempt 1's archive.
+      const saved = await runPlan(true);
+      assert.equal(saved.first, saved.base);
+      assert.ok(saved.finish1);
+      assert.equal(saved.second, saved.finish1);
+      // Attempt 1 saved nothing: the rerun gets the fallback again.
+      const none = await runPlan(false);
+      assert.equal(none.first, none.base);
+      assert.equal(none.second, none.base);
+
+      // Only this form names the step itself; a fallback is required and names a dependency.
+      const g = await goals.createGoal(ctx, { title: 'Bad refs', kind: 'finite', requireEvidence: false });
+      const { orElse: _o, ...noFallback } = startFrom;
+      for (const bad of [
+        noFallback,
+        { ...startFrom, attempt: 'latest' },
+        { ...startFrom, $fromStep: 'base' },
+        { $fromStep: 'finish', select: 'artifactId' },
+        { ...startFrom, orElse: { $fromStep: 'verify', select: 'taskId' } },
+        { ...startFrom, orElse: { ...startFrom } },
+        { $fromStep: 'base', select: 'taskId', orElse: 'x' },
+      ]) {
+        await assert.rejects(
+          () => planner.createPlan(ctx, { goalId: g.id, steps: steps({ ref: bad }) }),
+          (e: { code?: string }) => e.code === CODE_INVALID_STEP_REFERENCE,
+          JSON.stringify(bad)
+        );
+      }
+      // A plain fallback value is fine.
+      const plainFallback = await planner.createPlan(ctx, { goalId: g.id, startImmediately: false, steps: steps({ ref: { ...startFrom, orElse: null } }) });
+      assert.ok(plainFallback.id);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it("a fan-out shard's previous attempt is the same shard's", async () => {
+    const h = await bootWithArtifacts();
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      let verifyRuns = 0;
+      tasks.registerExecutor(async (runCtx, task) => {
+        if (task.prompt === 'split') return (await tasks.completeTask(runCtx, task.id, { output: 'split', structuredOutput: { items: ['x', 'y'] } })).task;
+        if (task.prompt.startsWith('verify') && ++verifyRuns === 1) {
+          return tasks.transitionTask(runCtx, task.id, 'failed', { haltCode: 'TESTS_FAILED', haltReason: 'red' });
+        }
+        return (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task;
+      });
+      const g = await goals.createGoal(ctx, { title: 'Shards', kind: 'finite', requireEvidence: false });
+      const p = await planner.createPlan(ctx, {
+        goalId: g.id,
+        steps: [
+          { id: 'split', title: 'Split', prompt: 'split' },
+          {
+            id: 'build',
+            title: 'Build',
+            prompt: 'build',
+            dependsOn: ['split'],
+            forEach: { $fromStep: 'split', path: 'items', itemVar: 'item' },
+            procedureInput: { startFrom: { $fromStep: 'build', attempt: 'previous', select: 'taskId', orElse: 'fresh' } },
+          },
+          { id: 'verify', title: 'Verify', prompt: 'verify', dependsOn: ['build'], retry: { maxAttempts: 2, rerun: ['build'] } },
+        ],
+      });
+      const run = async (id: string) => {
+        await tasks.runTask(ctx, `${p.id}-s-${id}`);
+        await h.kernel.drainEvents('t1');
+      };
+      await run('split-a1');
+      await run('build__item_0-a1');
+      await run('build__item_1-a1');
+      await run('verify-a1');
+      await run('build__item_0-a2');
+      await run('build__item_1-a2');
+      const startOf = async (id: string) => (await tasks.getTask(ctx, `${p.id}-s-${id}`))!.procedureInput?.startFrom;
+      assert.equal(await startOf('build__item_0-a1'), 'fresh');
+      assert.equal(await startOf('build__item_0-a2'), `${p.id}-s-build__item_0-a1`);
+      assert.equal(await startOf('build__item_1-a2'), `${p.id}-s-build__item_1-a1`);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('fingerprints a failed step without its incidental detail, and marks the goal converged when the plan completes', async () => {
     const attempts: RecordConvergenceAttemptInput[] = [];
     const converged: string[] = [];

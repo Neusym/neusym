@@ -165,6 +165,7 @@ export const resolveStepOutputRefs = async (
     if (run?.checkpoint.tainted !== false) taintedFrom.add(fromId);
   };
   const resolveOne = async (ref: Record<string, unknown>): Promise<unknown> => {
+    if (ref.attempt === 'previous') return resolvePrevious(ref);
     const fromId = ref[STEP_OUTPUT_REF_KEY] as string;
     // Fan-in: a reference to an expanded forEach step gathers one value per shard, in order.
     const shards = forEachShardsOf(plan, fromId);
@@ -208,6 +209,31 @@ export const resolveStepOutputRefs = async (
       )
       .sort((a, b) => compareText(b.createdAt, a.createdAt) || b.version - a.version || compareText(b.id, a.id));
     return matches[0]?.id ?? unresolved(`step "${fromId}" task "${from.taskId}" has no matching artifact.`);
+  };
+  /**
+   * The step's own previous attempt (for a fan-out shard, the same shard): its task is the one
+   * numbered one below the attempt being started. The first attempt, or a previous task that left
+   * nothing matching, resolves to `orElse` (a plain value, or a reference to a dependency).
+   */
+  const resolvePrevious = async (ref: Record<string, unknown>): Promise<unknown> => {
+    const fallback = (): Promise<unknown> => {
+      const orElse = ref.orElse;
+      if (orElse !== null && typeof orElse === 'object' && !Array.isArray(orElse) && Object.prototype.hasOwnProperty.call(orElse, STEP_OUTPUT_REF_KEY)) {
+        return resolveOne(orElse as Record<string, unknown>);
+      }
+      return Promise.resolve(structuredClone(orElse));
+    };
+    const current = plan.steps.find((s) => s.id === stepId);
+    const previousAttempt = (current?.attempt ?? 1) - 1;
+    if (previousAttempt < 1) return fallback();
+    const previousTaskId = `${plan.id}-s-${stepId}-a${previousAttempt}`;
+    if ((await tasks.getTask(ctx, previousTaskId)) === undefined) return fallback();
+    try {
+      return await resolveFrom(stepId, { ...current!, status: 'completed', taskId: previousTaskId }, ref);
+    } catch (err) {
+      if ((err as { code?: unknown }).code === CODE_STEP_REFERENCE_UNRESOLVED) return fallback();
+      throw err;
+    }
   };
   const walk = async (value: unknown): Promise<unknown> => {
     if (value === null || typeof value !== 'object') return value;

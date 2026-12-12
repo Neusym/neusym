@@ -2883,4 +2883,72 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       ws.cleanup();
     }
   });
+
+  it("a session started from a previous attempt's archive exports the whole change against the base", async () => {
+    const ws = createTempWorkspace();
+    let runnerRef!: RunnerDriver;
+    const scripts: string[] = [];
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ...makeDrivers(),
+        ['runner', wrapRunnerDriver((inner) => (runnerRef = inner))],
+      ]),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: async (req: { sessionId: string; claimEpoch: number }) => {
+            const res = await runnerRef.execInSession!({ tenantId: 't1', sessionId: req.sessionId, claimEpoch: req.claimEpoch, command: process.execPath, args: ['-e', scripts.shift()!] });
+            return { result: { status: res.exitCode === 0 ? 'ok' : 'failed', output: res.stderr || 'done', exitCode: res.exitCode ?? 1 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const archiveOf = async (taskId: string) => {
+        const run = (await tasks.getLatestRunForTask(ctx, taskId))!;
+        const art = (await artifacts.getLatestByKey(ctx, `session/${run.id}`))!;
+        return { id: art.id, archive: JSON.parse((await artifacts.getArtifactContent(ctx, art.id))!.text!) as RunnerSessionArchive };
+      };
+
+      // Attempt 1 writes half the work.
+      scripts.push('const fs=require("fs"); fs.writeFileSync("a.txt","a1\\n"); fs.writeFileSync("README.md","changed\\n");');
+      const first = await tasks.createTask(ctx, { prompt: 'Attempt 1' });
+      assert.equal((await tasks.runTask(ctx, first.id)).status, 'completed');
+      const a1 = await archiveOf(first.id);
+
+      // Attempt 2 starts from it, changes one of its files and adds another.
+      scripts.push('const fs=require("fs"); if (fs.readFileSync("a.txt","utf8") !== "a1\\n") process.exit(3); fs.writeFileSync("a.txt","a2\\n"); fs.writeFileSync("b.txt","b2\\n");');
+      const second = await tasks.createTask(ctx, { prompt: 'Attempt 2', procedureInput: { session: { applyArchiveArtifactId: a1.id } } });
+      const done = await tasks.runTask(ctx, second.id);
+      assert.equal(done.status, 'completed', done.haltReason ?? '');
+      const a2 = await archiveOf(second.id);
+
+      // Its archive is against the base, not against attempt 1's tree: it holds the whole change.
+      assert.equal(a2.archive.baseDigestSha256, a1.archive.baseDigestSha256);
+      assert.deepEqual(a2.archive.entries.map((e) => e.path).sort(), ['README.md', 'a.txt', 'b.txt']);
+      const readmeMode = fs.statSync(path.join(ws.baseDir, 'README.md')).mode & 0o777;
+      const base: RunnerTreeEntry[] = [
+        { path: 'README.md', kind: 'file', mode: readmeMode, sha256: crypto.createHash('sha256').update('initial\n').digest('hex') },
+      ];
+      const applied = applyArchiveToTree(base, a2.archive);
+      assert.equal(computeTreeDigest(applied), a2.archive.resultDigestSha256);
+      const sha = (text: string) => crypto.createHash('sha256').update(text).digest('hex');
+      assert.deepEqual(
+        applied.map((e) => [e.path, e.sha256]),
+        [['README.md', sha('changed\n')], ['a.txt', sha('a2\n')], ['b.txt', sha('b2\n')]]
+      );
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
 });
