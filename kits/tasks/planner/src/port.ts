@@ -17,7 +17,7 @@ import { codedError, isCasConflict, isSubtaskAllowanceExhausted } from './helper
 import { checkStepsCreatable } from './planning/context-refs.js';
 import { activeIdsOf, resetStepToPending, usedStepAttempts, withActiveIds } from './planning/dag.js';
 import { spawnCheckOrStepTask } from './planning/dispatch.js';
-import { normalizeSteps } from './planning/validation.js';
+import { normalizeSteps, validatePriority } from './planning/validation.js';
 import {
   assertNotTrialContext,
   cancelPendingTimer,
@@ -84,6 +84,7 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         throw codedError('INVALID_PLAN', `maxReplans must be an integer from 0 to ${MAX_PLAN_REPLANS}.`);
       }
 
+      const planPriority = validatePriority('The plan', input);
       const now = ctx.nowIso();
       const plan: PlanRecord = {
         id: ctx.nextId('plan'),
@@ -95,6 +96,7 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         status: 'active',
         steps,
         ...(input.continueOnStepFailure === true && goal.kind === 'finite' ? { continueOnStepFailure: true } : {}),
+        ...planPriority,
         ...(input.maxReplans !== undefined ? { maxReplans: input.maxReplans } : {}),
         ...(input.replanAgentDefId !== undefined ? { replanAgentDefId: input.replanAgentDefId.trim() } : {}),
         ...(input.replanWorkerRole !== undefined ? { replanWorkerRole: input.replanWorkerRole.trim() } : {}),

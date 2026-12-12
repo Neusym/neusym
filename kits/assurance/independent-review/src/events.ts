@@ -33,6 +33,7 @@ import {
 } from './constants.js';
 import { isCasConflict } from './helpers.js';
 import type { IndependentReviewRuntime } from './types.js';
+import { distinctModelsViolationAtSettle } from './reviews.js';
 
 function settleVerdictQuorum(
   verdicts: readonly ReviewerVerdictRecord[],
@@ -269,13 +270,19 @@ export function createIndependentReviewEvents(rt: IndependentReviewRuntime): Non
         let nextStatus: ReviewStatus = 'pending';
         const events: Array<{ type: string; source: string; traceId: string; payload: unknown }> = [];
 
+        let distinctModelsViolation: string | undefined;
         if (verdicts.length === curr.reviewerCount) {
-          const outcome = settleVerdictQuorum(
+          let outcome = settleVerdictQuorum(
             verdicts,
             curr.reviewerCount,
             curr.quorumMode ?? rt.quorumMode,
             curr.minApproveCount ?? rt.minApproveCount
           );
+          // Models not checkable at request: an approval stands only if the runs each used their own.
+          if (outcome === 'approved' && curr.requireDistinctModels === true && curr.distinctModelsCheckedAt === 'settle') {
+            distinctModelsViolation = await distinctModelsViolationAtSettle(rt, ctx, curr.reviewerTaskIds, curr.parentTaskId);
+            if (distinctModelsViolation !== undefined) outcome = 'disagreed';
+          }
           if (outcome === 'approved') {
             nextStatus = 'approved';
             events.push(
@@ -357,6 +364,7 @@ export function createIndependentReviewEvents(rt: IndependentReviewRuntime): Non
           ...curr,
           reviewerVerdicts: verdicts,
           status: nextStatus,
+          ...(distinctModelsViolation !== undefined ? { distinctModelsViolation } : {}),
           ...(nextStatus === 'approved' || nextStatus === 'rejected' ? { settledAt: now } : {}),
           updatedAt: now,
         };

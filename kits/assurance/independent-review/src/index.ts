@@ -5,6 +5,7 @@ import { DIAGNOSTICS_CONTRACT } from '@neusym/contract-diagnostics';
 import { EXECUTOR_CONTRACT } from '@neusym/contract-executor';
 import { GOALS_CONTRACT } from '@neusym/contract-goals';
 import { NOTIFIER_CONTRACT } from '@neusym/contract-notifier';
+import { REDACTOR_CONTRACT } from '@neusym/contract-redactor';
 import { REVIEW_CONTRACT, REVIEW_EVENTS, REVIEW_PORT, type ReviewQuorumMode } from '@neusym/contract-review';
 import { SCHEDULER_CONTRACT } from '@neusym/contract-scheduler';
 import { TASKS_CONTRACT, TASKS_EVENTS, TASKS_POINTS } from '@neusym/contract-tasks';
@@ -34,6 +35,7 @@ export const independentReviewKit: KitDefinition = {
       CONVERGENCE_CONTRACT,
       GOALS_CONTRACT,
       SCHEDULER_CONTRACT,
+      REDACTOR_CONTRACT,
     ],
     points: [...TASKS_POINTS, ...TOOLS_POINTS],
     events: [...REVIEW_EVENTS, ...TASKS_EVENTS],

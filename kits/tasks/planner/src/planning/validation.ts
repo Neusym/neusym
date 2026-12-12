@@ -5,8 +5,11 @@ import {
   CODE_INVALID_STEP_FOREACH,
   CODE_INVALID_STEP_REFERENCE,
   CODE_INVALID_STEP_RETRY,
+  CODE_PLAN_PRIORITY_FORBIDDEN,
   CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN,
   MAX_FOREACH_ITEMS,
+  MAX_STEP_CONTEXT_CHARS,
+  MIN_STEP_CONTEXT_CHARS,
   STEP_OUTPUT_REF_KEY,
   type PlanStep,
   type PlanStepInput,
@@ -16,8 +19,8 @@ import {
   type StepExhaustedAction,
   type StepForEachSpec,
 } from '@neusym/contract-planner';
-import { CODE_INVALID_PROCEDURE_INPUT, describeInvalidTaskCriteria } from '@neusym/contract-tasks';
-import { EVIDENCE_FIELD_PATH_RE } from '@neusym/sdk';
+import { CODE_INVALID_PROCEDURE_INPUT, describeInvalidTaskCriteria, TASK_URGENCIES, type TaskUrgency } from '@neusym/contract-tasks';
+import { EVIDENCE_FIELD_PATH_RE, findUnsupportedJsonSchema, type JsonSchema } from '@neusym/sdk';
 import { MAX_STEP_ATTEMPTS, STEP_OUTPUT_REF_FIELDS, TREE_DELTA_CONTENT_TYPE } from '../constants.js';
 import { codedError } from '../helpers.js';
 import { ancestorIds, causalRerunSet } from './dag.js';
@@ -57,6 +60,42 @@ export function boundRetryPayload(text: string, contentType: string, maxChars: n
   } catch {
     return boundRetryDetail(trimmed, maxChars);
   }
+}
+
+/**
+ * A plan's or a step's priority and urgency, checked (`INVALID_PLAN`): a priority is an integer
+ * `0..100`, an urgency one of the task urgencies. `what` names the owner in the message.
+ */
+export function validatePriority(
+  what: string,
+  input: { readonly priority?: unknown; readonly urgency?: unknown }
+): { readonly priority?: number; readonly urgency?: TaskUrgency } {
+  const { priority, urgency } = input;
+  if (priority !== undefined && (typeof priority !== 'number' || !Number.isInteger(priority) || priority < 0 || priority > 100)) {
+    throw codedError('INVALID_PLAN', `${what} priority must be an integer from 0 to 100.`);
+  }
+  if (urgency !== undefined && !TASK_URGENCIES.includes(urgency as TaskUrgency)) {
+    throw codedError('INVALID_PLAN', `${what} urgency must be one of ${TASK_URGENCIES.join(', ')}.`);
+  }
+  return {
+    ...(priority !== undefined ? { priority: priority as number } : {}),
+    ...(urgency !== undefined ? { urgency: urgency as TaskUrgency } : {}),
+  };
+}
+
+/**
+ * A step's `outputSchema`: a JSON Schema object the tasks kit can enforce on a completion, checked as
+ * `createTask` checks it, so a plan with one it cannot enforce is refused whole when it is created.
+ */
+function validateOutputSchema(stepId: string, schema: unknown): JsonSchema {
+  if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) {
+    throw codedError('INVALID_PLAN', `Plan step "${stepId}" outputSchema must be a JSON Schema object.`);
+  }
+  const issues = findUnsupportedJsonSchema(schema);
+  if (issues.length > 0) {
+    throw codedError('INVALID_PLAN', `Plan step "${stepId}" outputSchema cannot be enforced: ${issues.join(' ')}`);
+  }
+  return structuredClone(schema) as JsonSchema;
 }
 
 export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): PlanStep[] {
@@ -283,7 +322,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
           );
         }
         for (const k of Object.keys(r)) {
-          if (!['$fromStep', 'select', 'path', 'label', 'contentType', 'kind', 'key'].includes(k)) {
+          if (!['$fromStep', 'select', 'path', 'label', 'contentType', 'kind', 'key', 'maxChars'].includes(k)) {
             throw codedError(
               CODE_INVALID_STEP_REFERENCE,
               `Plan step "${id}" contextFromSteps[${cIdx}] has unknown field "${k}".`
@@ -342,6 +381,18 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
             `Plan step "${id}" contextFromSteps[${cIdx}].label must be a non-empty string.`
           );
         }
+        if (
+          r.maxChars !== undefined &&
+          (typeof r.maxChars !== 'number' ||
+            !Number.isInteger(r.maxChars) ||
+            r.maxChars < MIN_STEP_CONTEXT_CHARS ||
+            r.maxChars > MAX_STEP_CONTEXT_CHARS)
+        ) {
+          throw codedError(
+            CODE_INVALID_STEP_REFERENCE,
+            `Plan step "${id}" contextFromSteps[${cIdx}].maxChars must be an integer from ${MIN_STEP_CONTEXT_CHARS} to ${MAX_STEP_CONTEXT_CHARS}.`
+          );
+        }
         return {
           $fromStep: r.$fromStep.trim(),
           select: r.select,
@@ -350,6 +401,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
           ...(typeof r.contentType === 'string' ? { contentType: r.contentType } : {}),
           ...(typeof r.kind === 'string' ? { kind: r.kind } : {}),
           ...(typeof r.key === 'string' ? { key: r.key } : {}),
+          ...(typeof r.maxChars === 'number' ? { maxChars: r.maxChars } : {}),
         };
       });
     }
@@ -379,6 +431,8 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
       ...(blackboardContractsScope !== undefined ? { blackboardContractsScope } : {}),
       ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
       ...(retry !== undefined ? { retry } : {}),
+      ...validatePriority(`Plan step "${id}"`, s),
+      ...(s.outputSchema !== undefined ? { outputSchema: validateOutputSchema(id, s.outputSchema) } : {}),
     };
   });
 
@@ -423,15 +477,35 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
   for (const step of steps) {
     const mine = ancestors.get(step.id)!;
     for (const ref of collectStepOutputRefs(step.procedureInput)) {
-      if (typeof ref.value[STEP_OUTPUT_REF_KEY] !== 'string' || !mine.has(ref.value[STEP_OUTPUT_REF_KEY] as string)) {
+      // The one reference to a step that is not a dependency: a step's own previous attempt, with a
+      // fallback (`orElse`), itself a plain value or a reference to a dependency.
+      const own = ref.value.attempt !== undefined;
+      const named = ref.value[STEP_OUTPUT_REF_KEY];
+      if (typeof named !== 'string' || (own ? named !== step.id : !mine.has(named))) {
         throw codedError(
           CODE_INVALID_STEP_REFERENCE,
-          `Plan step "${step.id}" refers to step "${String(ref.value[STEP_OUTPUT_REF_KEY])}" at procedureInput.${ref.path}, which it does not depend on.`
+          own
+            ? `Plan step "${step.id}" procedureInput.${ref.path}: attempt "previous" names the step itself, not "${String(named)}".`
+            : `Plan step "${step.id}" refers to step "${String(named)}" at procedureInput.${ref.path}, which it does not depend on.`
         );
       }
       const invalid = describeInvalidStepOutputRef(ref.value);
       if (invalid !== undefined) {
         throw codedError(CODE_INVALID_STEP_REFERENCE, `Plan step "${step.id}" procedureInput.${ref.path}: ${invalid}`);
+      }
+      if (own) {
+        for (const fallback of collectStepOutputRefs(ref.value.orElse, `${ref.path}.orElse`)) {
+          const fallbackNamed = fallback.value[STEP_OUTPUT_REF_KEY];
+          const fallbackInvalid =
+            fallback.value.attempt !== undefined
+              ? 'orElse cannot itself read a previous attempt.'
+              : typeof fallbackNamed !== 'string' || !mine.has(fallbackNamed)
+                ? `orElse refers to step "${String(fallbackNamed)}", which this step does not depend on.`
+                : describeInvalidStepOutputRef(fallback.value);
+          if (fallbackInvalid !== undefined) {
+            throw codedError(CODE_INVALID_STEP_REFERENCE, `Plan step "${step.id}" procedureInput.${fallback.path}: ${fallbackInvalid}`);
+          }
+        }
       }
     }
     for (const rerunId of step.retry?.rerun ?? []) {
@@ -517,6 +591,15 @@ export function describeInvalidStepOutputRef(ref: Record<string, unknown>): stri
   } else if (ref.path !== undefined) {
     return 'path only applies to select "structuredField".';
   }
+  if (ref.attempt !== undefined && ref.attempt !== 'previous') {
+    return 'attempt must be "previous".';
+  }
+  if (ref.attempt === 'previous' && !Object.prototype.hasOwnProperty.call(ref, 'orElse')) {
+    return 'attempt "previous" requires orElse: what the first attempt gets.';
+  }
+  if (ref.attempt === undefined && Object.prototype.hasOwnProperty.call(ref, 'orElse')) {
+    return 'orElse only applies with attempt "previous".';
+  }
   return undefined;
 }
 
@@ -526,10 +609,28 @@ export function isNoActionOutput(structured: unknown): boolean {
   return obj.noAction === true || obj.silent === true;
 }
 
-export function parseStepsFromToolArg(raw: unknown, allowModelProcedureInput: boolean): PlanStepInput[] | undefined {
+export function parseStepsFromToolArg(
+  raw: unknown,
+  allowModelProcedureInput: boolean,
+  allowPriority: boolean
+): PlanStepInput[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw)) {
     throw codedError('INVALID_PLAN', 'steps must be an array.');
+  }
+  // Which work runs first is the operator's call: a model's plan cannot move its steps ahead.
+  if (!allowPriority) {
+    for (const item of raw) {
+      if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+        const rec = item as Record<string, unknown>;
+        if (rec.priority !== undefined || rec.urgency !== undefined) {
+          throw codedError(
+            CODE_PLAN_PRIORITY_FORBIDDEN,
+            'A planner tool call a model may have chosen cannot set a step priority or urgency unless allowModelPriority is enabled.'
+          );
+        }
+      }
+    }
   }
   if (!allowModelProcedureInput) {
     for (const item of raw) {

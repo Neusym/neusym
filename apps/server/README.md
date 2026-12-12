@@ -26,7 +26,7 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 
 ### Artifacts & Goals
 - `GET /artifacts` · `GET /artifacts/:id` · `GET /artifacts/:id/content` — bounded artifact listing (`taskId`, `goalId`, or `key` required), metadata lookup, and size-capped attachment downloads with cold-start secret redaction and safe content types
-- `GET /goals` · `POST /goals` · `GET /goals/:id` — bounded goal listing (`status`, `limit`), goal creation, and lookup
+- `GET /goals` · `POST /goals` · `GET /goals/:id` — bounded goal listing (`status`, `limit`, repeatable `label=key=value`), goal creation (with optional `labels`, `400 INVALID_GOAL` when malformed), and lookup
 
 ### Approvals, Operations & Audit
 - `GET /approvals` · `GET /approvals/:id` · `GET /approvals/:id/target-state` · `POST /approvals/:id/decide` — human approval inbox, live target-state hash lookup (`readTargetState`), and bound decision API (`403` on self-approval or insufficient role, `409` on stale/expired/target-state-changed approvals). For an approval bound to its target's state, `decide` reads the target itself and approves only for the live state: a `currentTargetStateHash` the client sends must be that state's (else `409 APPROVAL_TARGET_STATE_CHANGED`, request untouched), and a live state that moved since the request marks it stale (`409`)
@@ -66,7 +66,7 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 - `POST /budget/attempts/reserve` · `POST /budget/attempts/:attemptId/settle` · `POST /budget/attempts/:attemptId/uncertain` · `POST /budget/attempts/:attemptId/release` — reserve, settle, park, or release one model attempt for a relay proxy running outside the worker process. A refused reservation is a `409` with a closed code (`TOKENS_RESERVED`, `BUDGET_TOKENS_EXCEEDED`, `BUDGET_COST_EXCEEDED`, `BUDGET_COST_UNPRICED`, `BUDGET_VELOCITY_EXCEEDED`, `BUDGET_SCOPE_NOT_FOUND`, `KILL_SWITCH_ACTIVE`, `FENCE_STALE`, `FENCE_UNVERIFIABLE`, else `BUDGET_RESERVATION_REFUSED`); `uncertain` on an attempt holding nothing is `404 ATTEMPT_NOT_FOUND`; `release` is idempotent (`released: false` when nothing was held)
 
 ### Planner & Delegation
-- `GET /plans` · `POST /plans` · `GET /plans/:id` · `POST /plans/:id/revise` · `POST /plans/:id/status` — goal plans whose steps may carry operator-supplied `procedureInput`; parallelism and subtask limits are planner kit config, not plan fields (`400 INVALID_PLAN`), and step prompts obey the task prompt cap
+- `GET /plans` · `POST /plans` · `GET /plans/:id` · `POST /plans/:id/revise` · `POST /plans/:id/status` — goal plans whose steps may carry operator-supplied `procedureInput`, with an optional `priority` (0..100) and `urgency` for every task the plan creates (a step's own override them); parallelism and subtask limits are planner kit config, not plan fields (`400 INVALID_PLAN`), and step prompts obey the task prompt cap
 - `GET /delegations` · `POST /delegations/batches` · `GET /delegations/disputes` · `POST /delegations/disputes/:id/resolve` — fan-out batches (`403 STANDING_SEAL_REQUIRED` / `DELEGATION_DENIED` when the delegation guard refuses) and named-arbiter dispute resolution (`403 ARBITER_MISMATCH`)
 
 ### Versioned Targets
@@ -77,6 +77,7 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 - `GET /convergence/:scopeId` · `POST /convergence/:scopeId/reset` — inspect or reset stage-aware convergence stagnation state (`convergence@1`)
 - `GET /constraints` · `POST /constraints` · `POST /constraints/activate` — list, register, and activate (body `constraintSetVersionId`, optional `releaseId`) versioned deterministic constraint sets (`constraints@1`)
 - `GET /reviews` · `POST /reviews` · `GET /reviews/:id` · `POST /reviews/:id/resolve` — list, initiate, inspect, and resolve context-isolated independent reviews (`review@1`)
+- `GET /choices` · `GET /choices/:id` · `POST /choices/:id/answer` — list (`status`, `taskId`, `goalId`), inspect, and answer choice requests (`choices@1`) with the approval roles (`approver`, `operator`): the answer (`{ optionId, note? }`) is the principal's own (`403` for the actor that asked or one without an allowed role, `400` for an unknown option, `409` once settled)
 - `GET /reversibility/policies` · `POST /reversibility/policies` — list and upsert 3-tier undo-price reversibility policies (`reversibility@1`)
 - `GET /sagas` · `GET /sagas/:id` · `POST /sagas/:id/compensate` · `POST /sagas/resume-stalled` — inspect and trigger reverse-order compensation on durable sagas, and (operator-only, optional `{ "limit": n }`) take over `compensating` sagas whose lease expired (`saga@1` `resumeStalledCompensations`, Enterprise)
 - `GET /.well-known/agent-card.json` · `POST /a2a/v1/rpc` — Bearer-authenticated A2A v1.0 Agent Card discovery (served without a token only when `exposePublicAgentCard: true`, as the card of the tenant `publicAgentCardTenantId` names, which it then requires) and JSON-RPC 2.0 endpoint (`message/send`, `tasks/get`, `tasks/cancel`; `a2a@1`, Enterprise)

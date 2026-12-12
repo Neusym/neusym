@@ -4,7 +4,15 @@ import type { RuntimeHandles } from '@neusym/sdk';
 export type TaskPatch = Partial<
   Pick<
     TaskRecord,
-    'output' | 'structuredOutput' | 'evidenceIds' | 'haltReason' | 'haltCode' | 'waitingFor' | 'signal' | 'requeues'
+    | 'output'
+    | 'structuredOutput'
+    | 'evidenceIds'
+    | 'haltReason'
+    | 'haltCode'
+    | 'waitingFor'
+    | 'signal'
+    | 'requeues'
+    | 'notBefore'
   >
 >;
 

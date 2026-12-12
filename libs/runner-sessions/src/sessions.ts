@@ -275,7 +275,12 @@ export interface SessionExecutionHooks {
     request: RunnerSessionSpawnRequest,
     assertStillHeld: () => void
   ) => Promise<RunnerSessionProcess>;
-  readonly prepareRelativeMounts?: (workDir: string, mounts: readonly RunnerMountSpec[]) => void;
+  /** Lays out the relative mounts in a new work tree; `snapshotStrategy` is the session's (`'copy'` when unset). */
+  readonly prepareRelativeMounts?: (
+    workDir: string,
+    mounts: readonly RunnerMountSpec[],
+    options: { readonly snapshotStrategy: RunnerSnapshotStrategy }
+  ) => void;
 }
 
 function finiteOr(value: number | undefined, fallback: number): number {
@@ -598,7 +603,13 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
       }
     );
     if (renamed.tomb === undefined) return renamed;
-    rmSync(renamed.tomb, { recursive: true, force: true });
+    try {
+      rmSync(renamed.tomb, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    } catch {
+      // The session is closed already: its folder was renamed away. A delete that fails now (a
+      // container runtime still releasing a bind mount inside it, EACCES or EBUSY) is left to the
+      // reaper, which removes tombstones; failing the close would report a closed session as open.
+    }
     return { removed: true };
   };
 
@@ -1105,7 +1116,9 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
           mkdirSync(join(paths.workDir, relTarget), { recursive: true });
         }
         if (hooks.prepareRelativeMounts) {
-          hooks.prepareRelativeMounts(paths.workDir, validatedMounts);
+          hooks.prepareRelativeMounts(paths.workDir, validatedMounts, {
+            snapshotStrategy: config.snapshotStrategy ?? 'copy',
+          });
         }
         const exportIgnoreSet = new Set(exportIgnoreDirs);
         let baseEntries: readonly RunnerTreeEntry[];

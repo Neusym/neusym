@@ -15,7 +15,7 @@ export const OUTPUT_FIELDS = ['output', 'structuredOutput', 'evidenceIds'] as co
  * The only fields `transitionTask` may change. Everything else on a task (its prompt, context,
  * actor, session, capture, the signal that woke it) is set by `tasks` itself, never by a caller.
  */
-export const TRANSITION_PATCH_FIELDS: ReadonlySet<string> = new Set(['haltReason', 'haltCode', 'waitingFor', 'requeues']);
+export const TRANSITION_PATCH_FIELDS: ReadonlySet<string> = new Set(['haltReason', 'haltCode', 'waitingFor', 'requeues', 'notBefore']);
 
 /** Error code of a transition refused because the task is no longer in a status the caller expected. */
 export const TASK_STATUS_CHANGED = 'TASK_STATUS_CHANGED';

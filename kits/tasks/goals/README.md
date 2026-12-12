@@ -35,6 +35,10 @@ Finite and continuous goal lifecycle kit (`goals@1`) emitting `goal.revised` to 
 |---|---|
 | `goals` | `by_status` (`status`), `by_tenant` (`tenantId`) |
 
+## Labels
+
+A goal may carry labels, set when it is created and never revised: at most 16 `key: value` pairs, a key lower case and starting with a letter (`[a-z][a-z0-9_.-]`, at most 32 characters), a value a short token (`[A-Za-z0-9][A-Za-z0-9_.:/-]`, at most 64). Malformed ones are refused with `INVALID_GOAL`. `listGoals({ labels })` returns the goals holding every label given. Only trusted callers set them (the host, a kit's own code): no tool creates goals for a model.
+
 ## Status Lifecycle
 
 `setGoalStatus` moves a goal only along `GOAL_STATUS_TRANSITIONS` (`@neusym/contract-goals`): `active` and `paused` may move to any other status, an `achieved` goal may only be reopened to `active`, and `cancelled` is final (like `reviseGoal`, which refuses a cancelled goal). Any other move is refused with `GOAL_STATUS_TRANSITION_FORBIDDEN` and leaves the goal as it is; setting the status a goal already has returns it unchanged. Every change publishes `goal.status_changed` (`{ goalId, status, previousStatus, revision }`) in the same commit; a no-op set publishes nothing.

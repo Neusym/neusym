@@ -11,6 +11,7 @@ import {
   type AuditPort,
 } from '@neusym/contract-audit';
 import { BUDGET_PORT, type BudgetLimits, type BudgetPort } from '@neusym/contract-budget';
+import { CHOICES_PORT, type ChoiceRecord, type ChoicesPort, type ChoiceStatus } from '@neusym/contract-choices';
 import {
   REVERSIBILITY_PORT,
   type ReversibilityPort,
@@ -689,6 +690,75 @@ export async function reviewsCommand(
     return { exitCode: 0, stdout: `review ${resolved.id} [${resolved.status}]` };
   }
   throw new Error('Usage: neusym reviews list|request|resolve <dir> ...');
+}
+
+/** One choice for a person: the question, each option (the recommended one marked), and the answer. */
+function renderChoice(c: ChoiceRecord): string {
+  const lines = [
+    `${c.id}  [${c.status}]${c.authorKind === 'agent' ? '  (written by an agent)' : ''}`,
+    `  ${c.question}`,
+    ...c.options.map(
+      (o) =>
+        `  - ${o.id}: ${o.label}${o.id === c.recommendedOptionId ? '  (recommended)' : ''}${o.id === c.defaultOptionId ? '  (default)' : ''}${o.description ? `\n      ${o.description}` : ''}`
+    ),
+  ];
+  if (c.deadlineAtMs !== undefined && c.status === 'pending') lines.push(`  waits until ${new Date(c.deadlineAtMs).toISOString()}`);
+  if (c.status === 'answered') {
+    lines.push(`  answer: ${c.chosenOptionId}${c.usedDefault ? ' (the default, nobody answered)' : ` by ${c.answeredBy}`}`);
+  }
+  return lines.join('\n');
+}
+
+/** `neusym choices list|show|answer <dir> ...` */
+export async function choicesCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  const choices = requirePort<ChoicesPort>(session, CHOICES_PORT);
+  if (sub === 'list') {
+    const status = one(args, 'status')?.trim();
+    if (status !== undefined && status !== 'pending' && status !== 'answered' && status !== 'expired' && status !== 'cancelled') {
+      throw new Error('--status must be pending, answered, expired, or cancelled.');
+    }
+    const taskId = one(args, 'task')?.trim();
+    const goalId = one(args, 'goal')?.trim();
+    const list = await choices.listChoices(session.newContext({}), {
+      ...(status !== undefined ? { status: status as ChoiceStatus } : {}),
+      ...(taskId ? { taskId } : {}),
+      ...(goalId ? { goalId } : {}),
+    });
+    if (args.switches.has('json')) return json(list);
+    return {
+      exitCode: 0,
+      stdout:
+        list.length === 0
+          ? 'No choices recorded.'
+          : list.map((c) => `${c.id}  [${c.status}]  ${c.options.length} options${c.chosenOptionId ? `  -> ${c.chosenOptionId}` : ''}`).join('\n'),
+    };
+  }
+  if (sub === 'show') {
+    const [choiceId, ...extra] = args.positionals;
+    if (!choiceId || extra.length > 0) throw new Error('Usage: neusym choices show <dir> <choiceId> [--json]');
+    const found = await choices.getChoice(session.newContext({}), choiceId);
+    if (!found) throw new Error(`Choice "${choiceId}" was not found.`);
+    if (args.switches.has('json')) return json(found);
+    return { exitCode: 0, stdout: renderChoice(found) };
+  }
+  if (sub === 'answer') {
+    const usage = 'Usage: neusym choices answer <dir> <choiceId> --option <optionId> --as <actorId> [--note text] [--json]';
+    const [choiceId, ...extra] = args.positionals;
+    const optionId = one(args, 'option')?.trim();
+    if (!choiceId || extra.length > 0 || !optionId) throw new Error(usage);
+    // The answer is the --as actor's own, as with approvals.
+    const ctx = session.newContext({ actorId: decider(args, usage) });
+    const note = one(args, 'note');
+    const answered = await choices.answerChoice(ctx, choiceId, { optionId, ...(note !== undefined ? { note } : {}) });
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(answered);
+    return { exitCode: 0, stdout: `choice ${answered.id} [${answered.status}] -> ${answered.chosenOptionId}` };
+  }
+  throw new Error('Usage: neusym choices list|show|answer <dir> ...');
 }
 
 /** `neusym reversibility list|upsert <dir> ...` */

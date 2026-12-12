@@ -25,11 +25,22 @@ describe('@neusym/kit-worker-pool retry backoff jitter', () => {
   it('spreads a halted task requeue over [base/2, base]', () => {
     for (const [requeues, base] of [[1, 1000], [4, 8000]] as const) {
       const delays = Array.from({ length: 2000 }, (_, i) =>
-        requeueDelay(rt, { id: `task-${i}`, haltCode: 'RATE_LIMITED', requeues } as unknown as TaskRecord)
+        requeueDelay(rt, { id: `task-${i}`, haltCode: 'RATE_LIMITED', requeues } as unknown as TaskRecord, 0)
       );
       assertSpread(delays, base);
     }
-    assert.equal(requeueDelay(rt, { id: 'task-1' } as unknown as TaskRecord), 0);
+    assert.equal(requeueDelay(rt, { id: 'task-1' } as unknown as TaskRecord, 0), 0);
+  });
+
+  it("waits at least until a requeued task's notBefore, past the backoff ceiling", () => {
+    const now = Date.parse('2026-12-12T10:00:00.000Z');
+    const inThreeHours = new Date(now + 3 * 3_600_000).toISOString();
+    const limited = { id: 'task-l', haltCode: 'CLI_PROVIDER_LIMIT', requeues: 1, notBefore: inThreeHours } as unknown as TaskRecord;
+    assert.equal(requeueDelay(rt, limited, now), 3 * 3_600_000, 'not capped at maxRetryAfterMs');
+    // Past it, the usual backoff applies again.
+    const later = requeueDelay(rt, limited, now + 4 * 3_600_000);
+    assert.ok(later >= 500 && later <= 1000, String(later));
+    assert.equal(requeueDelay(rt, { id: 'task-q', notBefore: inThreeHours } as unknown as TaskRecord, now), 3 * 3_600_000);
   });
 
   it('spreads a failed job retry over [base/2, base]', () => {

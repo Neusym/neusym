@@ -42,6 +42,9 @@
       "path": "../../contracts/tools"
     },
     {
+      "path": "../../contracts/choices"
+    },
+    {
       "path": "../../contracts/approvals"
     },
     {

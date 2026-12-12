@@ -48,6 +48,10 @@
       ]
     },
     {
+      "name": "provider_limits",
+      "indexes": []
+    },
+    {
       "name": "run_manifests",
       "indexes": [
         {
@@ -68,7 +72,8 @@
   "events": {
     "publishes": [
       "agent.tool_called",
-      "model.called"
+      "model.called",
+      "model.limit_reached"
     ],
     "listens": []
   },
@@ -128,6 +133,21 @@
           }
         }
       },
+      "sessionMounts": {
+        "description": "Operator-configured read-only host folders mounted into every session this executor opens (for example the dependencies the agent's tests need, since sessions have no network). Same shape as the sandbox kit's verifyMounts; each hostPath must lie under the runner driver's allowedMountRoots. Nothing under a mount target enters the exported archive, counts as a change for lease checks, or changes the session's base digest. A task cannot add mounts through procedureInput.session (refused with CLI_SESSION_MOUNTS_NOT_ALLOWED).",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["hostPath", "target"],
+          "additionalProperties": false,
+          "properties": {
+            "hostPath": { "type": "string", "minLength": 1 },
+            "target": { "type": "string", "minLength": 1 },
+            "strategy": { "type": "string", "enum": ["copy", "link"] }
+          }
+        },
+        "default": []
+      },
       "billingMode": {
         "description": "Controls whether usage observations charge the local budget kit ('local', where the step guard also reserves what the budget scope has left for the run until its usage settles) or delegate billing, and per-call reservations, to an external proxy ('external-proxy').",
         "type": "string",
@@ -153,6 +173,24 @@
         "type": "integer",
         "minimum": 0,
         "default": 10
+      },
+      "maxLimitRequeues": {
+        "description": "Times a run may be put back in the queue for a model provider's limit (its own turn refused with CLI_PROVIDER_LIMIT, or held back by a limit another run met) before it halts with REQUEUE_LIMIT_EXCEEDED.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 10
+      },
+      "limitWaitMs": {
+        "description": "How long, in milliseconds, runs for an adapter wait after it met a provider limit that came without a reset time.",
+        "type": "integer",
+        "minimum": 1000,
+        "default": 900000
+      },
+      "maxLimitWaitMs": {
+        "description": "The longest wait, in milliseconds, for a provider limit, whatever reset time the provider gave (a guard against a reset time read wrong).",
+        "type": "integer",
+        "minimum": 1000,
+        "default": 86400000
       },
       "requireBlackboardLease": {
         "description": "When true, fail closed at boot if blackboard@1 is unbound and refuse tasks lacking procedureInput.lease.",

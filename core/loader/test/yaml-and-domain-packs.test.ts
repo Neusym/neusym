@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -366,6 +366,104 @@ Check mutual obligations and survival term.
       // Ambiguous workspace.json + workspace.yaml fails closed
       writeFileSync(join(wsDir, 'workspace.json'), '{"level":"empty","profile":"test","kits":[]}', 'utf8');
       assert.throws(() => loadWorkspaceConfig(wsDir), /multiple workspace config files/i);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("pins a path pack's files outside the workspace folder, and leaves an npm pack's files to its package digest wherever it is installed", () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-outside-pack-lock-'));
+    try {
+      const repo = join(tmp, 'repo');
+      const wsDir = join(repo, 'workspaces', 'team');
+      const teamPack = join(repo, 'packs', 'dev');
+      const npmPack = join(repo, 'packs', 'acme');
+      for (const d of [wsDir, join(teamPack, 'skills'), join(npmPack, 'skills'), join(repo, 'node_modules', '@acme')]) {
+        mkdirSync(d, { recursive: true });
+      }
+      writeFileSync(
+        join(teamPack, 'team.pack.yaml'),
+        'id: team\nversion: 0.1.0\nconnectors: {}\ndomain:\n  skillFiles:\n    - ./skills/team.md\n',
+        'utf8'
+      );
+      writeFileSync(join(teamPack, 'skills', 'team.md'), '---\nid: team-way\ntriggers: [team]\n---\nWork the team way.\n', 'utf8');
+      // An npm pack linked from a folder outside node_modules, as a monorepo installs its own packages.
+      writeFileSync(
+        join(npmPack, 'package.json'),
+        JSON.stringify({ name: '@acme/pack-x', version: '1.0.0', type: 'module', exports: { './pack.yaml': './pack.yaml' } }),
+        'utf8'
+      );
+      writeFileSync(
+        join(npmPack, 'pack.yaml'),
+        'id: acme-x\nversion: 1.0.0\nconnectors: {}\ndomain:\n  skillFiles:\n    - ./skills/acme.md\n',
+        'utf8'
+      );
+      writeFileSync(join(npmPack, 'skills', 'acme.md'), '---\nid: acme-way\ntriggers: [acme]\n---\nWork the acme way.\n', 'utf8');
+      symlinkSync(npmPack, join(repo, 'node_modules', '@acme', 'pack-x'), 'dir');
+      writeFileSync(
+        join(wsDir, 'workspace.yaml'),
+        'level: review\nprofile: test\npacks:\n  - ../../packs/dev/team.pack.yaml\n  - "@acme/pack-x@1.0.0"\nkits:\n  - "@neusym/kit-skills"\n',
+        'utf8'
+      );
+
+      const repoRoot = join(import.meta.dirname, '../../../..');
+      const lock = computeWorkspaceDigestLock({ workspaceDir: wsDir, levelPolicy: PLATFORM_LEVEL_POLICY, fallbackDirs: [repoRoot] });
+      assert.deepEqual(Object.keys(lock.domainFiles ?? {}), [
+        '../../packs/dev/skills/team.md',
+        '../../packs/dev/team.pack.yaml',
+        'workspace.yaml',
+      ]);
+      assert.ok(lock.packages['@acme/pack-x@1.0.0'], "the npm pack's files are pinned by its package digest");
+
+      const ws = loadWorkspaceConfig(wsDir);
+      const packs = loadWorkspacePackManifests(wsDir, ws.packs, [repoRoot]);
+      const resolved = resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: ws, packs, kits: repoKits('skills') });
+      const lockFiles = () => collectWorkspaceDomainLockFiles(wsDir, ws, packs, resolved.files);
+      verifyWorkspaceDomainLock(lock, wsDir, lockFiles());
+      writeFileSync(join(teamPack, 'skills', 'team.md'), '---\nid: team-way\ntriggers: [team]\n---\nTAMPERED.\n', 'utf8');
+      assert.throws(
+        () => verifyWorkspaceDomainLock(lock, wsDir, lockFiles()),
+        (err: unknown) =>
+          (err as { code?: unknown; path?: unknown }).code === CODE_DOMAIN_FILE_DIGEST_MISMATCH &&
+          (err as { path?: unknown }).path === '../../packs/dev/skills/team.md'
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('pins a profile given by path, inside or outside the workspace folder', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-path-profile-lock-'));
+    try {
+      const repoRoot = join(import.meta.dirname, '../../../..');
+      const wsDir = join(tmp, 'workspaces', 'team');
+      mkdirSync(join(tmp, 'profiles'), { recursive: true });
+      mkdirSync(wsDir, { recursive: true });
+      const profileText = readFileSync(join(repoRoot, 'profiles', 'test.profile.json'), 'utf8');
+      writeFileSync(join(tmp, 'profiles', 'team.profile.json'), profileText, 'utf8');
+      writeFileSync(join(wsDir, 'own.profile.json'), profileText, 'utf8');
+      const lockWith = (profile: string) => {
+        writeFileSync(join(wsDir, 'workspace.yaml'), `level: review\nprofile: ${profile}\nkits:\n  - "@neusym/kit-skills"\n`, 'utf8');
+        return computeWorkspaceDigestLock({ workspaceDir: wsDir, levelPolicy: PLATFORM_LEVEL_POLICY, fallbackDirs: [repoRoot] });
+      };
+
+      assert.deepEqual(Object.keys(lockWith('../../profiles/team.profile.json').domainFiles ?? {}), [
+        '../../profiles/team.profile.json',
+        'workspace.yaml',
+      ]);
+      assert.deepEqual(Object.keys(lockWith('./own.profile.json').domainFiles ?? {}), ['own.profile.json', 'workspace.yaml']);
+      // A named profile is a platform package, not a workspace file.
+      assert.deepEqual(Object.keys(lockWith('test').domainFiles ?? {}), ['workspace.yaml']);
+
+      const lock = lockWith('../../profiles/team.profile.json');
+      const ws = loadWorkspaceConfig(wsDir);
+      const files = () => collectWorkspaceDomainLockFiles(wsDir, ws, [], []);
+      verifyWorkspaceDomainLock(lock, wsDir, files());
+      writeFileSync(join(tmp, 'profiles', 'team.profile.json'), profileText.replace('"test"', '"test" '), 'utf8');
+      assert.throws(
+        () => verifyWorkspaceDomainLock(lock, wsDir, files()),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_DOMAIN_FILE_DIGEST_MISMATCH
+      );
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -744,6 +842,75 @@ domain:
           }),
         /Duplicate seeded trialSuite "basics"/
       );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('reads credential ref seeds from files and inline, pins the files, and refuses a ref that could carry a secret or share a target', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-credential-ref-seeds-'));
+    try {
+      const wsDir = join(tmp, 'ws');
+      mkdirSync(join(wsDir, 'seeds'), { recursive: true });
+      writeFileSync(
+        join(wsDir, 'seeds', 'refs.yaml'),
+        `credentialRefs:
+  - id: " ticketing-token "
+    target: ticketing
+    vaultKey: TICKETING_TOKEN
+    ttlSeconds: 900
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(wsDir, 'workspace.yaml'),
+        `level: review
+profile: test
+kits:
+  - "@neusym/kit-secrets"
+domain:
+  seeds:
+    credentialRefFiles:
+      - ./seeds/refs.yaml
+    credentialRefs:
+      - id: db
+        target: reports-db
+        vaultKey: database/creds/reports
+        dynamic: true
+`,
+        'utf8'
+      );
+
+      const ws = loadWorkspaceConfig(wsDir);
+      const resolved = resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: ws, kits: [] });
+      assert.deepEqual(resolved.seeds.credentialRefs, [
+        { id: 'ticketing-token', target: 'ticketing', vaultKey: 'TICKETING_TOKEN', ttlSeconds: 900 },
+        { id: 'db', target: 'reports-db', vaultKey: 'database/creds/reports', dynamic: true },
+      ]);
+      const lockFiles = collectWorkspaceDomainLockFiles(wsDir, ws, [], resolved.files);
+      assert.ok(
+        lockFiles.some((f) => f.endsWith(join('seeds', 'refs.yaml'))),
+        'credentialRefFiles must be pinned by the workspace lock'
+      );
+
+      const good = { id: 'r', target: 't', vaultKey: 'K' };
+      const refuses = (credentialRefs: readonly Record<string, unknown>[], pattern: RegExp): void => {
+        assert.throws(
+          () =>
+            resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: { ...ws, domain: { seeds: { credentialRefs } } }, kits: [] }),
+          pattern
+        );
+      };
+      // A seed names where a secret is kept, never the secret.
+      refuses([{ ...good, value: 'hunter2' }], /unknown keys "value".*never a secret value/);
+      refuses([{ ...good, id: ' ' }], /non-empty string "id"/);
+      refuses([{ id: 'r', target: 't' }], /requires non-empty string "vaultKey"/);
+      refuses([{ ...good, target: '' }], /requires non-empty string "target"/);
+      refuses([{ ...good, ttlSeconds: 0 }], /ttlSeconds must be a positive integer/);
+      refuses([{ ...good, dynamic: 'yes' }], /dynamic must be a boolean/);
+      refuses([good, { ...good, target: 'other' }], /Duplicate seeded credentialRef id "r"/);
+      // One target leases one vault key.
+      refuses([good, { ...good, id: 'r2', vaultKey: 'K2' }], /credentialRefs "r" and "r2" .*both name target "t"/);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

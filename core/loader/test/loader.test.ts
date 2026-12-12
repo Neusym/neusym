@@ -909,6 +909,55 @@ export default {
     }
   });
 
+  it('covers the files a package loads by a relative path from outside its folder, followed through each other', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-outside-imports-'));
+    try {
+      const shared = join(dir, 'shared');
+      const pkgDir = join(dir, 'pkg');
+      mkdirSync(shared, { recursive: true });
+      mkdirSync(pkgDir, { recursive: true });
+      const files: Record<string, string> = {
+        'shared/lib.js': "import { deep } from './deep.js';\nimport inner from '../pkg/inner.js';\nexport const lib = deep + inner;\n",
+        'shared/deep.js': 'export const deep = 1;\n',
+        'shared/reexport.js': 'export const re = 1;\n',
+        'shared/data.json': '{"a":1}\n',
+        'shared/dyn.js': 'export const dyn = 1;\n',
+        'shared/req.cjs': 'module.exports = 1;\n',
+        'shared/unused.js': 'export const unused = 1;\n',
+        'pkg/inner.js': 'export default 2;\n',
+        'pkg/legacy.cjs': "const r = require('../shared/req');\nmodule.exports = r;\n",
+        'pkg/index.js': [
+          'import {',
+          '  lib,',
+          "} from '../shared/lib.js';",
+          "export * from '../shared/reexport.js';",
+          "import data from '../shared/data.json' with { type: 'json' };",
+          "const later = () => import('../shared/dyn.js');",
+          "// import gone from '../shared/missing.js';",
+          'export default { lib, data, later };',
+          '',
+        ].join('\n'),
+      };
+      for (const [rel, text] of Object.entries(files)) writeFileSync(join(dir, rel), text);
+      const entry = join(pkgDir, 'index.js');
+      const base = computePackageDigest(pkgDir, entry);
+
+      // Each file the package loads from outside, directly, through another such file, by
+      // re-export, as JSON, by import() or by require() without an extension, is in the digest.
+      for (const rel of ['shared/lib.js', 'shared/deep.js', 'shared/reexport.js', 'shared/data.json', 'shared/dyn.js', 'shared/req.cjs']) {
+        writeFileSync(join(dir, rel), `${files[rel]}// changed\n`);
+        assert.notEqual(computePackageDigest(pkgDir, entry), base, `changing ${rel} must change the digest`);
+        writeFileSync(join(dir, rel), files[rel]!);
+        assert.equal(computePackageDigest(pkgDir, entry), base);
+      }
+      // A file outside that nothing loads is not.
+      writeFileSync(join(shared, 'unused.js'), 'export const unused = 2;\n');
+      assert.equal(computePackageDigest(pkgDir, entry), base);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('kits loading in parallel over one verified set wait for a contract check in progress, and share its refusal', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-parallel-contract-'));
     try {

@@ -22,6 +22,7 @@ const NO_SEEDS: ResolvedDomainSeeds = {
   standingSeals: [],
   grants: [],
   actorScopes: [],
+  credentialRefs: [],
   trialSuites: [],
 };
 const SEEDS: ResolvedDomainSeeds = { ...NO_SEEDS, budgetScopes: [{ scopeId: 'ops', maxSteps: 7 }] };

@@ -17,7 +17,7 @@ import {
   type ReviewVerdictOutput,
 } from '@neusym/contract-review';
 import { POINT_TASK_COMPLETE, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { CODE_TOOL_WAIT_UNSUPPORTED, POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import memoryBlobsDriver from '@neusym/driver-blobs-memory';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import memoryStoreDriver from '@neusym/driver-store-memory';
@@ -51,7 +51,7 @@ async function boot(config: Record<string, unknown> = {}, gate: Record<string, u
     kitConfigs: {
       'completion-gate': gate,
       'independent-review': config,
-      tasks: { allowedCreateRoles: ['reviewers'] },
+      tasks: { allowedCreateRoles: ['reviewers', 'doc-reviewers', 'change-reviewers'] },
     },
     driverDefinitions: drivers(),
   });
@@ -349,10 +349,67 @@ describe('@neusym/kit-independent-review characterization: guards and tool', () 
         assert.notEqual(refused.status, 'ok');
         assert.equal(refused.code, CODE_REVIEWER_INPUT_FORBIDDEN, JSON.stringify(refused));
       }
+      // A caller that cannot wait (a command-line agent's run tool) starts no reviewers.
+      const before = (await review.listReviews(ctx, { subjectId: 'subject-c' })).length;
+      const noWait = await tools.invoke(ctx, { toolName: REVIEW_REQUEST_TOOL, args: { subjectKind: 'task', subjectId: 'subject-c' }, noWait: true });
+      assert.equal(noWait.code, CODE_TOOL_WAIT_UNSUPPORTED, JSON.stringify(noWait));
+      assert.equal((await review.listReviews(ctx, { subjectId: 'subject-c' })).length, before);
       const fromProcedure = await call({ modelFree: true, tainted: false });
       assert.equal(fromProcedure.status, 'ok', JSON.stringify(fromProcedure));
       const ids = (fromProcedure.data as { reviewerTaskIds: string[] }).reviewerTaskIds;
       assert.deepEqual((await tasks.getTask(ctx, ids[0]!))!.procedureInput, session);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe('@neusym/kit-independent-review: reviewers chosen per request', () => {
+  it('creates each request\'s reviewer tasks with its own role and definitions, outside the binding, and refuses them from a call a model may have chosen', async () => {
+    const { h, ctx, review, tasks } = await boot({ reviewerRole: 'reviewers', reviewerAgentDefIds: ['def-default'] });
+    try {
+      const docs = await review.requestReview(ctx, {
+        subjectKind: 'task',
+        subjectId: 'subject-a',
+        reviewerRole: 'doc-reviewers',
+        reviewerAgentDefIds: ['def-doc-1', 'def-doc-2'],
+      });
+      const change = await review.requestReview(ctx, {
+        subjectKind: 'task',
+        subjectId: 'subject-a',
+        reviewerRole: ' change-reviewers ',
+        reviewerAgentDefIds: ['def-change'],
+      });
+      const configured = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 'subject-a' });
+      const shapeOf = async (ids: readonly string[]) =>
+        Promise.all(ids.map(async (id) => {
+          const t = (await tasks.getTask(ctx, id))!;
+          return [t.workerRole, t.agentDefId];
+        }));
+      assert.deepEqual(await shapeOf(docs.reviewerTaskIds), [['doc-reviewers', 'def-doc-1'], ['doc-reviewers', 'def-doc-2']]);
+      assert.deepEqual(await shapeOf(change.reviewerTaskIds), [['change-reviewers', 'def-change'], ['change-reviewers', 'def-change']]);
+      assert.deepEqual(await shapeOf(configured.reviewerTaskIds), [['reviewers', 'def-default'], ['reviewers', 'def-default']]);
+      assert.deepEqual([docs.reviewerRole, change.reviewerRole, configured.reviewerRole], ['doc-reviewers', 'change-reviewers', 'reviewers']);
+      assert.equal(docs.bindingHash, configured.bindingHash, 'who reviews is not part of what is reviewed');
+      assert.equal(change.bindingHash, configured.bindingHash);
+      for (const bad of [{ reviewerRole: '  ' }, { reviewerAgentDefIds: 'def' as never }]) {
+        await assert.rejects(() => review.requestReview(ctx, { subjectKind: 'task', subjectId: 'x', ...bad }), (e: { code?: string }) => e.code === 'INVALID_REVIEW_REQUEST');
+      }
+
+      // Through the tool: only from a call no model chose, from clean context.
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const call = (args: Record<string, unknown>, extra: { modelFree?: boolean; tainted?: boolean }) =>
+        tools.invoke(ctx, { toolName: REVIEW_REQUEST_TOOL, args: { subjectKind: 'task', subjectId: 'subject-c', ...args }, ...extra });
+      for (const args of [{ reviewerRole: 'doc-reviewers' }, { reviewerAgentDefIds: ['def-friendly'] }]) {
+        for (const extra of [{}, { modelFree: true, tainted: true }]) {
+          const refused = await call(args, extra);
+          assert.equal(refused.code, CODE_REVIEWER_INPUT_FORBIDDEN, JSON.stringify([args, extra, refused]));
+        }
+      }
+      const fromProcedure = await call({ reviewerRole: 'doc-reviewers', reviewerAgentDefIds: ['def-doc-1'] }, { modelFree: true, tainted: false });
+      assert.equal(fromProcedure.status, 'ok', JSON.stringify(fromProcedure));
+      const ids = (fromProcedure.data as { reviewerTaskIds: string[] }).reviewerTaskIds;
+      assert.deepEqual(await shapeOf(ids), [['doc-reviewers', 'def-doc-1'], ['doc-reviewers', 'def-doc-1']]);
     } finally {
       await h.stop();
     }

@@ -32,6 +32,9 @@ export interface ServerRoutePolicy {
     | 'approvals.get'
     | 'approvals.target_state'
     | 'approvals.decide'
+    | 'choices.list'
+    | 'choices.get'
+    | 'choices.answer'
     | 'operations.list'
     | 'operations.sweep_unknown'
     | 'operations.reconcile'
@@ -315,6 +318,34 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     roles: ['approver', 'operator'],
     access: 'write',
     port: 'approvals@1',
+  },
+  // choices@1
+  {
+    id: 'choices.list',
+    method: 'GET',
+    segments: ['choices'],
+    auth: 'bearer',
+    roles: ['approver', 'operator'],
+    access: 'read',
+    port: 'choices@1',
+  },
+  {
+    id: 'choices.get',
+    method: 'GET',
+    segments: ['choices', ':id'],
+    auth: 'bearer',
+    roles: ['approver', 'operator'],
+    access: 'read',
+    port: 'choices@1',
+  },
+  {
+    id: 'choices.answer',
+    method: 'POST',
+    segments: ['choices', ':id', 'answer'],
+    auth: 'bearer',
+    roles: ['approver', 'operator'],
+    access: 'write',
+    port: 'choices@1',
   },
   {
     id: 'operations.list',

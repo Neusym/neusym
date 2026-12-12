@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { sha256Hex, stableJson } from '@neusym/sdk';
+import { isScriptFile, outsideRelativeImports } from './package-imports.js';
 import type { WorkerKitIsolateOptions } from './worker-kit-host.js';
 
 // Checking a package before its code is imported: the digest of its files, the verifiers a host
@@ -70,7 +71,10 @@ const PACKAGE_DIGEST_SKIP_DIRS = new Set(['node_modules', '.git']);
 
 /**
  * Computes a deterministic `sha256:<64 hex>` digest over every regular file inside a resolved
- * package folder (skipping only `node_modules` and `.git`) BEFORE any code is imported.
+ * package folder (skipping only `node_modules` and `.git`) BEFORE any code is imported, and over
+ * every file its scripts load by a relative path from outside that folder (a path connector that
+ * imports `../../shared/lib.js`), keyed by its path from the folder (`../../shared/lib.js`). A
+ * package that loads nothing from outside keeps the digest it had before those were counted.
  * Refuses any symlink (`PACKAGE_SYMLINK_FORBIDDEN`), special file (`PACKAGE_UNSUPPORTED_FILE_TYPE`),
  * or entry file outside the package directory (`PACKAGE_ENTRY_OUTSIDE`).
  */
@@ -138,8 +142,26 @@ export function computePackageDigest(packageDir: string, entryPath: string): str
     );
   }
 
+  // Scripts are read twice (scanned for imports, then hashed): kept from the first read.
+  const scripts = new Map<string, Buffer>();
+  const read = (full: string): Buffer => {
+    let data = scripts.get(full);
+    if (data === undefined) {
+      data = readFileSync(full);
+      if (isScriptFile(full)) scripts.set(full, data);
+    }
+    return data;
+  };
+  for (const full of outsideRelativeImports(
+    files.filter((f) => isScriptFile(f.full)).map((f) => f.full),
+    (realPath) => seen.has(realPath),
+    (realPath) => read(realPath).toString('utf8')
+  )) {
+    files.push({ rel: relative(root, full).split('\\').join('/'), full });
+  }
+
   files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
-  const lines = files.map((f) => `${f.rel}\u0000${sha256Hex(readFileSync(f.full).toString('base64'))}`);
+  const lines = files.map((f) => `${f.rel}\u0000${sha256Hex(read(f.full).toString('base64'))}`);
   return `sha256:${sha256Hex(lines.join('\n'))}`;
 }
 

@@ -1166,9 +1166,16 @@ describe('@neusym/server extended routes (proposals, releases, evals, diagnostic
         title: 'Quarterly filing batch',
         kind: 'finite',
         requireEvidence: false,
+        labels: { batch: 'q4' },
       });
       assert.equal(goalRes.status, 201);
       const goalId = (goalRes.body.goal as { id: string }).id;
+      assert.deepEqual((goalRes.body.goal as { labels?: unknown }).labels, { batch: 'q4' });
+      const badLabels = await reqJson(url, 'POST', '/goals', opToken, { title: 'Bad', labels: { batch: 'has space' } });
+      assert.deepEqual([badLabels.status, badLabels.body.error], [400, 'INVALID_GOAL']);
+      const byLabel = await reqJson(url, 'GET', '/goals?label=batch=q4', opToken);
+      assert.deepEqual((byLabel.body.goals as { id: string }[]).map((g) => g.id), [goalId]);
+      assert.deepEqual((await reqJson(url, 'GET', '/goals?label=batch=q1', opToken)).body.goals, []);
 
       const badRef = await reqJson(url, 'POST', '/plans', opToken, {
         goalId,
@@ -1187,13 +1194,21 @@ describe('@neusym/server extended routes (proposals, releases, evals, diagnostic
       assert.equal(badRetry.status, 400);
       assert.equal(badRetry.body.error, 'INVALID_STEP_RETRY');
 
+      const badPriority = await reqJson(url, 'POST', '/plans', opToken, { goalId, priority: 500, steps: [{ id: 's1', title: 'S1', prompt: 'p1' }] });
+      assert.deepEqual([badPriority.status, badPriority.body.error], [400, 'INVALID_PLAN']);
       const goodPlan = await reqJson(url, 'POST', '/plans', opToken, {
         goalId,
         continueOnStepFailure: true,
+        priority: 75,
+        urgency: 'high',
         steps: [{ id: 's1', title: 'S1', prompt: 'p1' }],
       });
       assert.equal(goodPlan.status, 201);
       assert.equal((goodPlan.body.plan as { continueOnStepFailure?: boolean }).continueOnStepFailure, true);
+      assert.deepEqual(
+        [(goodPlan.body.plan as { priority?: number }).priority, (goodPlan.body.plan as { urgency?: string }).urgency],
+        [75, 'high']
+      );
     } finally {
       await handle.close();
       await booted.close();

@@ -26,7 +26,7 @@ export interface ScriptedCliCommand {
 export interface ScriptedCliRun {
   readonly commands?: readonly ScriptedCliCommand[];
   readonly events?: readonly CliHarnessEvent[];
-  readonly result: Pick<CliHarnessRunResult, 'status' | 'output' | 'exitCode' | 'errorCode'>;
+  readonly result: Pick<CliHarnessRunResult, 'status' | 'output' | 'exitCode' | 'errorCode' | 'providerLimit'>;
   readonly effectiveModel?: string;
   readonly delayMs?: number;
 }
@@ -307,6 +307,7 @@ export class ScriptedCliHarness implements CliHarnessDriver {
         exitCode: spec.result.exitCode,
         ...(spec.result.output !== undefined ? { output: spec.result.output } : {}),
         ...(spec.result.errorCode !== undefined ? { errorCode: spec.result.errorCode } : {}),
+        ...(spec.result.providerLimit !== undefined ? { providerLimit: spec.result.providerLimit } : {}),
         ...(rawLines.length > 0 ? { rawStreamLog: rawLines.join('\n') } : {}),
         eventCount,
       });

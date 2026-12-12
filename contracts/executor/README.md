@@ -27,4 +27,5 @@ The loop that runs or resumes one task run (model proposals, tool calls, checkpo
 | Event Type | Publisher | Description |
 |---|---|---|
 | `model.called` | Kit provider | Emitted after each model proposal call, successful or failed, with token, cost, latency, finish reason and run manifest. |
+| `model.limit_reached` | Kit provider | Emitted once when a model provider refuses an executor's run for a usage or rate limit: which adapter, when the limit resets (when the provider said), the code, and the run that met it. Runs for that adapter wait until then instead of failing. |
 | `agent.tool_called` | Kit provider | Emitted for each tool call an executor observed inside an external agent it ran (a CLI agent's own Read, Edit or Bash), which did not go through tools@1: tool name, outcome and duration, for diagnostics. Untrusted: the agent reported it. |

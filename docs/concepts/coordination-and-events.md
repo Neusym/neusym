@@ -82,6 +82,8 @@ When an event needs a judgment call, a router (`event-router`, Enterprise) picks
 
 A goal (`goals`) records what the work is for, `finite` or `continuous`. The planner (`planner`) turns a goal into steps with dependencies, run up to `maxParallelSteps` at a time (default 1), with outputs passed between steps (`$fromStep`), fan-out (`forEach`), retries and up to two replans. A continuous goal gets a check task every `checkIntervalMs` (default one minute). Revising a goal stops plans made for the old version. CLI: `neusym goals create <dir> --title <text> --kind continuous`, then `neusym plans create <dir> --goal <goalId>`.
 
+A plan can carry a `priority` (0 to 100) and an `urgency` that every task it creates inherits, so a worker pool takes a more urgent plan's waiting work first; a model's `planner.create_plan` call cannot set them unless `allowModelPriority` is on. A step that a later step's retry reruns can start from its own previous attempt: a `$fromStep` that names the step itself with `attempt: "previous"`, and an `orElse` for the first attempt (for example the archive it would otherwise start from). Goals can carry labels, set once when they are created (`neusym goals create ... --label kind=feature`), and be listed by them.
+
 Timers (`scheduler`) are durable, one-shot or repeating: plan checks, approval expiry, and, with `waitTool` on, an agent pausing its own run (`scheduler.wait`). Like `worker-pool`, `scheduler` acts for every tenant, so it needs the `contextIssuer` grant.
 
 ## How work runs
@@ -95,6 +97,10 @@ A task runs on the environment's one executor (port `executor@1`; [swapping it](
 | `procedure-executor` | No model: one registered tool per task, chosen by worker role, with the task's `procedureInput` as arguments. |
 
 A task may name a `workerRole` (one that `tasks` lists in `allowedCreateRoles`) and then waits in the queue `tasks:<role>`. `worker-pool` serves the roles in its `allowedRoles`; `neusym work` runs due timers, queued tasks and the jobs kits deferred until none are left, and sweeps what a crash left open (`UNKNOWN` operations it can probe, stalled saga compensations), as the server's worker loop does. A run that throws is retried from its checkpoint up to `maxAttempts` (default 3), then fails with `RETRIES_EXHAUSTED`. If a worker loses its job lease, another takes the job over and the old run stops with `LEASE_LOST` (`resilience` also checks this before every step). Environment folders that share one store can serve different roles, each with its own level and kits.
+
+A run that its model provider refuses for a usage or rate limit is not retried that way. It waits in the queue until the provider's reset time (the task's `notBefore`), keeping its run, and while the limit holds, other runs on the same model driver (`harness`) or CLI adapter (`cli-executor`) wait without calling it. `model.limit_reached` announces each limit once, for `alerts` to forward. A CLI adapter's limit is recognised from signals the operator sets on the ACP driver (`limitSignals`).
+
+A run can also ask a person to choose (`choices`): a question with two to eight options, one marked recommended, optionally a default taken after a wait. The asking task waits; a person answers with `neusym choices answer <dir> <id> --option <id> --as <actorId>` or `POST /choices/:id/answer`, and the run gets back only the chosen option's id, which a later plan step can branch on (`when`). Only a call no model chose may set the default and the wait, so an agent cannot answer its own question.
 
 ## Several agents on one job
 

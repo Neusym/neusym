@@ -9,6 +9,7 @@ import {
   CODE_INVALID_PLAN_DEPENDENCY,
   CODE_INVALID_STEP_REFERENCE,
   CODE_INVALID_STEP_RETRY,
+  CODE_PLAN_PRIORITY_FORBIDDEN,
   CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN,
   HALT_PLAN_CANCELLED,
   PLAN_RETRY_CONTEXT_KIND,
@@ -18,6 +19,7 @@ import {
   PLAN_BUDGET_LIMIT_EXCEEDED,
   PLAN_INACTIVE,
   PLAN_STALE_GOAL_REVISION,
+  PLAN_STEP_CONTEXT_KIND,
   PLAN_STEP_FAILED,
   PLANNER_CREATE_PLAN_TOOL,
   PLANNER_PORT,
@@ -688,6 +690,146 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     }
   });
 
+  it("a rerun step starts from its own previous attempt's archive, or the fallback when there is none; only that self-reference is accepted", async () => {
+    const h = await bootWithArtifacts();
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const TREE = 'application/vnd.neusym.tree-delta+json';
+      const archiveOf: Record<string, string> = {};
+      const finishSaves = new Map<string, boolean>();
+      const verifyRuns = new Map<string, number>();
+      tasks.registerExecutor(async (runCtx, task) => {
+        const plan = task.id.slice(0, task.id.indexOf('-s-'));
+        const save = async () => {
+          archiveOf[task.id] = (
+            await artifacts.saveArtifact(runCtx, { key: `session/${task.id}`, kind: 'evidence', content: `{"from":"${task.id}"}`, contentType: TREE, taskId: task.id })
+          ).artifact.id;
+        };
+        if (task.prompt === 'base') await save();
+        if (task.prompt === 'finish' && finishSaves.get(plan) !== false) await save();
+        if (task.prompt === 'verify') {
+          const n = (verifyRuns.get(plan) ?? 0) + 1;
+          verifyRuns.set(plan, n);
+          if (n === 1) return tasks.transitionTask(runCtx, task.id, 'failed', { haltCode: 'TESTS_FAILED', haltReason: 'red' });
+        }
+        return (await tasks.completeTask(runCtx, task.id, { output: task.prompt })).task;
+      });
+      const startFrom = {
+        $fromStep: 'finish',
+        attempt: 'previous',
+        select: 'artifactId',
+        contentType: TREE,
+        orElse: { $fromStep: 'base', select: 'artifactId', contentType: TREE },
+      };
+      const steps = (finishInput: Record<string, unknown>) => [
+        { id: 'base', title: 'Base', prompt: 'base' },
+        { id: 'finish', title: 'Finish', prompt: 'finish', dependsOn: ['base'], procedureInput: finishInput },
+        { id: 'verify', title: 'Verify', prompt: 'verify', dependsOn: ['finish'], retry: { maxAttempts: 2, rerun: ['finish'] } },
+      ];
+      const runPlan = async (saveOnFinish: boolean) => {
+        const g = await goals.createGoal(ctx, { title: `Finish ${saveOnFinish}`, kind: 'finite', requireEvidence: false });
+        const p = await planner.createPlan(ctx, { goalId: g.id, steps: steps({ session: { applyArchiveArtifactId: startFrom } }) });
+        finishSaves.set(p.id, saveOnFinish);
+        for (const id of ['base-a1', 'finish-a1', 'verify-a1', 'finish-a2', 'verify-a2']) {
+          await tasks.runTask(ctx, `${p.id}-s-${id}`);
+          await h.kernel.drainEvents('t1');
+        }
+        assert.equal((await planner.getPlan(ctx, p.id))?.status, 'completed');
+        const inputOf = async (id: string) =>
+          ((await tasks.getTask(ctx, `${p.id}-s-${id}`))!.procedureInput as { session: { applyArchiveArtifactId: string } }).session.applyArchiveArtifactId;
+        return { base: archiveOf[`${p.id}-s-base-a1`], first: await inputOf('finish-a1'), second: await inputOf('finish-a2'), finish1: archiveOf[`${p.id}-s-finish-a1`] };
+      };
+
+      // Attempt 1 gets the fallback; the rerun gets attempt 1's archive.
+      const saved = await runPlan(true);
+      assert.equal(saved.first, saved.base);
+      assert.ok(saved.finish1);
+      assert.equal(saved.second, saved.finish1);
+      // Attempt 1 saved nothing: the rerun gets the fallback again.
+      const none = await runPlan(false);
+      assert.equal(none.first, none.base);
+      assert.equal(none.second, none.base);
+
+      // Only this form names the step itself; a fallback is required and names a dependency.
+      const g = await goals.createGoal(ctx, { title: 'Bad refs', kind: 'finite', requireEvidence: false });
+      const { orElse: _o, ...noFallback } = startFrom;
+      for (const bad of [
+        noFallback,
+        { ...startFrom, attempt: 'latest' },
+        { ...startFrom, $fromStep: 'base' },
+        { $fromStep: 'finish', select: 'artifactId' },
+        { ...startFrom, orElse: { $fromStep: 'verify', select: 'taskId' } },
+        { ...startFrom, orElse: { ...startFrom } },
+        { $fromStep: 'base', select: 'taskId', orElse: 'x' },
+      ]) {
+        await assert.rejects(
+          () => planner.createPlan(ctx, { goalId: g.id, steps: steps({ ref: bad }) }),
+          (e: { code?: string }) => e.code === CODE_INVALID_STEP_REFERENCE,
+          JSON.stringify(bad)
+        );
+      }
+      // A plain fallback value is fine.
+      const plainFallback = await planner.createPlan(ctx, { goalId: g.id, startImmediately: false, steps: steps({ ref: { ...startFrom, orElse: null } }) });
+      assert.ok(plainFallback.id);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it("a fan-out shard's previous attempt is the same shard's", async () => {
+    const h = await bootWithArtifacts();
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      let verifyRuns = 0;
+      tasks.registerExecutor(async (runCtx, task) => {
+        if (task.prompt === 'split') return (await tasks.completeTask(runCtx, task.id, { output: 'split', structuredOutput: { items: ['x', 'y'] } })).task;
+        if (task.prompt.startsWith('verify') && ++verifyRuns === 1) {
+          return tasks.transitionTask(runCtx, task.id, 'failed', { haltCode: 'TESTS_FAILED', haltReason: 'red' });
+        }
+        return (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task;
+      });
+      const g = await goals.createGoal(ctx, { title: 'Shards', kind: 'finite', requireEvidence: false });
+      const p = await planner.createPlan(ctx, {
+        goalId: g.id,
+        steps: [
+          { id: 'split', title: 'Split', prompt: 'split' },
+          {
+            id: 'build',
+            title: 'Build',
+            prompt: 'build',
+            dependsOn: ['split'],
+            forEach: { $fromStep: 'split', path: 'items', itemVar: 'item' },
+            procedureInput: { startFrom: { $fromStep: 'build', attempt: 'previous', select: 'taskId', orElse: 'fresh' } },
+          },
+          { id: 'verify', title: 'Verify', prompt: 'verify', dependsOn: ['build'], retry: { maxAttempts: 2, rerun: ['build'] } },
+        ],
+      });
+      const run = async (id: string) => {
+        await tasks.runTask(ctx, `${p.id}-s-${id}`);
+        await h.kernel.drainEvents('t1');
+      };
+      await run('split-a1');
+      await run('build__item_0-a1');
+      await run('build__item_1-a1');
+      await run('verify-a1');
+      await run('build__item_0-a2');
+      await run('build__item_1-a2');
+      const startOf = async (id: string) => (await tasks.getTask(ctx, `${p.id}-s-${id}`))!.procedureInput?.startFrom;
+      assert.equal(await startOf('build__item_0-a1'), 'fresh');
+      assert.equal(await startOf('build__item_0-a2'), `${p.id}-s-build__item_0-a1`);
+      assert.equal(await startOf('build__item_1-a2'), `${p.id}-s-build__item_1-a1`);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('fingerprints a failed step without its incidental detail, and marks the goal converged when the plan completes', async () => {
     const attempts: RecordConvergenceAttemptInput[] = [];
     const converged: string[] = [];
@@ -1345,6 +1487,290 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
       assert.equal(resumed.steps[0]!.taskId, 'legacy-pub-s-draft-a2');
     } finally {
       await h.stop();
+    }
+  });
+
+  it('bounds each contextFromSteps item by its maxChars (4,000 when unset), within fixed bounds', async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      driverDefinitions: drivers(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+      kitConfig: { maxParallelSteps: 4 },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const long = 'word '.repeat(2_000).trim(); // 9,999 characters
+      tasks.registerExecutor(async (runCtx, task) =>
+        (
+          await tasks.completeTask(runCtx, task.id, {
+            output: task.prompt === 'write' ? long : 'ok',
+            ...(task.prompt === 'write' ? { structuredOutput: { notes: long } } : {}),
+          })
+        ).task
+      );
+      const plan = await planner.createPlan(ctx, {
+        goalId: (await goals.createGoal(ctx, { title: 'Read long', kind: 'finite', requireEvidence: false })).id,
+        steps: [
+          { id: 'write', title: 'Write', prompt: 'write' },
+          { id: 'skim', title: 'Skim', prompt: 'skim', dependsOn: ['write'], contextFromSteps: [{ $fromStep: 'write', select: 'output' }] },
+          {
+            id: 'read',
+            title: 'Read',
+            prompt: 'read',
+            dependsOn: ['write'],
+            contextFromSteps: [
+              { $fromStep: 'write', select: 'output', maxChars: 12_000 },
+              { $fromStep: 'write', select: 'structuredOutput', maxChars: 300 },
+            ],
+          },
+        ],
+      });
+      const write = (await planner.getPlan(ctx, plan.id))!.steps.find((st) => st.id === 'write')!;
+      await tasks.runTask(ctx, write.taskId!);
+      await h.kernel.drainEvents('t1');
+      const itemsOf = async (stepId: string) => {
+        const step = (await planner.getPlan(ctx, plan.id))!.steps.find((st) => st.id === stepId)!;
+        const task = (await tasks.getTask(ctx, step.taskId!))!;
+        return task.contextItems
+          .filter((c) => c.kind === PLAN_STEP_CONTEXT_KIND)
+          .map((c) => String((c.content as { value: unknown }).value));
+      };
+      const [skimmed] = await itemsOf('skim');
+      assert.ok(skimmed!.length <= 4_000 && skimmed!.length > 3_000, `default cap: ${skimmed!.length}`);
+      const [whole, preview] = await itemsOf('read');
+      assert.equal(whole, long, 'a raised cap keeps the whole output');
+      assert.ok(preview!.length <= 300, `lowered cap: ${preview!.length}`);
+      assert.equal((JSON.parse(preview!) as { _truncated?: boolean })._truncated, true, 'JSON is cut to a preview');
+
+      const badGoal = await goals.createGoal(ctx, { title: 'Bad', kind: 'finite', requireEvidence: false });
+      for (const maxChars of [255, 32_001, 1_000.5, '4000']) {
+        await assert.rejects(
+          () =>
+            planner.createPlan(ctx, {
+              goalId: badGoal.id,
+              steps: [
+                { id: 'a', title: 'A', prompt: 'a' },
+                { id: 'b', title: 'B', prompt: 'b', dependsOn: ['a'], contextFromSteps: [{ $fromStep: 'a', select: 'output', maxChars: maxChars as number }] },
+              ],
+            }),
+          (e: { code?: string }) => e.code === 'INVALID_STEP_REFERENCE',
+          String(maxChars)
+        );
+      }
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it("gives a step's task the step's outputSchema (fan-out shards too), so its completion must match it, and refuses a plan with one that cannot be enforced", async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      driverDefinitions: drivers(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const taskOf = async (planId: string, stepId: string) => {
+        const step = (await planner.getPlan(ctx, planId))!.steps.find((st) => st.id === stepId)!;
+        return (await tasks.getTask(ctx, step.taskId!))!;
+      };
+      const listSchema = {
+        type: 'object',
+        required: ['items'],
+        additionalProperties: false,
+        properties: { items: { type: 'array', items: { type: 'string' } } },
+      } as const;
+      const doneSchema = { type: 'object', required: ['done'], properties: { done: { type: 'boolean' } } } as const;
+
+      // The first answer of "split" leaves the structured output out; the task does not complete.
+      const refusals: string[] = [];
+      tasks.registerExecutor(async (runCtx, task) => {
+        if (task.prompt === 'split') {
+          const first = await tasks.completeTask(runCtx, task.id, { output: 'no json' });
+          if (first.completed) return first.task;
+          refusals.push(String(first.code));
+          return (await tasks.completeTask(runCtx, task.id, { output: 'split', structuredOutput: { items: ['x', 'y'] } })).task;
+        }
+        return (await tasks.completeTask(runCtx, task.id, { output: 'ok', structuredOutput: { done: true } })).task;
+      });
+
+      const plan = await planner.createPlan(ctx, {
+        goalId: (await goals.createGoal(ctx, { title: 'Typed', kind: 'finite', requireEvidence: false })).id,
+        steps: [
+          { id: 'split', title: 'Split', prompt: 'split', outputSchema: listSchema },
+          {
+            id: 'each',
+            title: 'Each',
+            prompt: 'each',
+            dependsOn: ['split'],
+            outputSchema: doneSchema,
+            forEach: { $fromStep: 'split', path: 'items', itemVar: 'item' },
+          },
+        ],
+      });
+      assert.deepEqual(plan.steps.find((st) => st.id === 'split')?.outputSchema, listSchema);
+      const split = await taskOf(plan.id, 'split');
+      assert.deepEqual(split.outputSchema, listSchema);
+
+      await tasks.runTask(ctx, split.id);
+      await h.kernel.drainEvents('t1');
+      assert.deepEqual(refusals, ['OUTPUT_SCHEMA_INVALID'], 'a completion without the structured output is refused');
+      assert.deepEqual((await tasks.getTask(ctx, split.id))?.structuredOutput, { items: ['x', 'y'] });
+      const shards = (await planner.getPlan(ctx, plan.id))!.steps.filter((st) => st.expandedFromStepId === 'each');
+      assert.equal(shards.length, 2);
+      for (const shard of shards) {
+        assert.deepEqual(shard.outputSchema, doneSchema, shard.id);
+        if (shard.taskId !== undefined) assert.deepEqual((await tasks.getTask(ctx, shard.taskId))?.outputSchema, doneSchema, shard.id);
+      }
+
+      const badGoal = await goals.createGoal(ctx, { title: 'Bad', kind: 'finite', requireEvidence: false });
+      for (const bad of [[], 'object', { type: 'object', patternProperties: { x: { type: 'string' } } }]) {
+        await assert.rejects(
+          () =>
+            planner.createPlan(ctx, {
+              goalId: badGoal.id,
+              steps: [{ id: 'a', title: 'A', prompt: 'a', outputSchema: bad as never }],
+            }),
+          (e: { code?: string }) => e.code === 'INVALID_PLAN',
+          JSON.stringify(bad)
+        );
+      }
+      assert.equal((await planner.listPlans(ctx)).filter((p) => p.goalId === badGoal.id).length, 0, 'nothing was created');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it("gives every task of a plan the plan's priority and urgency, a step's own over it, and takes them from a model's tool call only when allowed", async () => {
+    const boot = (config: Record<string, unknown> = {}) =>
+      bootKitInIsolation(plannerKit, {
+        level: 'draft',
+        driverDefinitions: drivers(),
+        extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+        grants: { contextIssuer: ['scheduler'] },
+        kitConfig: config,
+      });
+    const h = await boot();
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const taskOf = async (planId: string, stepId: string) => {
+        const step = (await planner.getPlan(ctx, planId))!.steps.find((st) => st.id === stepId)!;
+        return (await tasks.getTask(ctx, step.taskId!))!;
+      };
+
+      tasks.registerExecutor(async (runCtx, task) =>
+        (
+          await tasks.completeTask(runCtx, task.id, {
+            output: 'ok',
+            ...(task.prompt === 'split' ? { structuredOutput: { items: ['x', 'y'] } } : {}),
+          })
+        ).task
+      );
+
+      const plain = await planner.createPlan(ctx, {
+        goalId: (await goals.createGoal(ctx, { title: 'Plain', kind: 'finite', requireEvidence: false })).id,
+        steps: [{ id: 'a', title: 'A', prompt: 'a' }],
+      });
+      const plainTask = await taskOf(plain.id, 'a');
+      assert.deepEqual([plainTask.priority, plainTask.urgency], [undefined, undefined], 'no priority: as before');
+
+      const urgent = await planner.createPlan(ctx, {
+        goalId: (await goals.createGoal(ctx, { title: 'Urgent', kind: 'finite', requireEvidence: false })).id,
+        priority: 90,
+        urgency: 'high',
+        steps: [
+          { id: 'a', title: 'A', prompt: 'a' },
+          { id: 'b', title: 'B', prompt: 'b', dependsOn: ['a'], priority: 10, urgency: 'low' },
+        ],
+      });
+      assert.deepEqual([urgent.priority, urgent.urgency], [90, 'high']);
+      const a = await taskOf(urgent.id, 'a');
+      assert.deepEqual([a.priority, a.urgency], [90, 'high']);
+      await tasks.runTask(ctx, a.id);
+      await h.kernel.drainEvents('t1');
+      const b = await taskOf(urgent.id, 'b');
+      assert.deepEqual([b.priority, b.urgency], [10, 'low'], "a step's own priority over the plan's");
+
+      // Fan-out shards carry it too.
+      const fan = await planner.createPlan(ctx, {
+        goalId: (await goals.createGoal(ctx, { title: 'Fan', kind: 'finite', requireEvidence: false })).id,
+        priority: 70,
+        steps: [
+          { id: 'split', title: 'Split', prompt: 'split' },
+          { id: 'each', title: 'Each', prompt: 'each', dependsOn: ['split'], forEach: { $fromStep: 'split', path: 'items', itemVar: 'item' } },
+        ],
+      });
+      await tasks.runTask(ctx, (await taskOf(fan.id, 'split')).id);
+      await h.kernel.drainEvents('t1');
+      const shards = (await planner.getPlan(ctx, fan.id))!.steps.filter((st) => st.expandedFromStepId === 'each' && st.taskId !== undefined);
+      assert.ok(shards.length >= 1, JSON.stringify((await planner.getPlan(ctx, fan.id))!.steps.map((st) => [st.id, st.status])));
+      for (const shard of shards) assert.equal((await tasks.getTask(ctx, shard.taskId!))?.priority, 70, shard.id);
+
+      const badGoal = await goals.createGoal(ctx, { title: 'Bad', kind: 'finite', requireEvidence: false });
+      for (const bad of [{ priority: 101 }, { priority: 1.5 }, { urgency: 'now' }]) {
+        await assert.rejects(
+          () => planner.createPlan(ctx, { goalId: badGoal.id, steps: [{ id: 'a', title: 'A', prompt: 'a' }], ...(bad as object) }),
+          (e: { code?: string }) => e.code === 'INVALID_PLAN',
+          JSON.stringify(bad)
+        );
+        await assert.rejects(
+          () => planner.createPlan(ctx, { goalId: badGoal.id, steps: [{ id: 'a', title: 'A', prompt: 'a', ...(bad as object) }] }),
+          (e: { code?: string }) => e.code === 'INVALID_PLAN',
+          `step ${JSON.stringify(bad)}`
+        );
+      }
+
+      // A model's planner tool call cannot set it, for the plan or a step; trusted code can.
+      const g1 = await goals.createGoal(ctx, { title: 'Model plan', kind: 'finite', requireEvidence: false });
+      for (const args of [
+        { goalId: g1.id, priority: 99, steps: [{ id: 'a', title: 'A', prompt: 'a' }] },
+        { goalId: g1.id, steps: [{ id: 'a', title: 'A', prompt: 'a', urgency: 'critical' }] },
+      ]) {
+        const refused = await tools.invoke(ctx, { toolName: PLANNER_CREATE_PLAN_TOOL, args });
+        assert.equal(refused.code, CODE_PLAN_PRIORITY_FORBIDDEN, JSON.stringify(refused));
+      }
+      assert.equal(await planner.getPlanForGoal(ctx, g1.id), undefined);
+      const trusted = await tools.invoke(ctx, {
+        toolName: PLANNER_CREATE_PLAN_TOOL,
+        args: { goalId: g1.id, priority: 60, startImmediately: false, steps: [{ id: 'a', title: 'A', prompt: 'a' }] },
+        modelFree: true,
+      });
+      assert.equal(trusted.status, 'ok', JSON.stringify(trusted));
+      assert.equal((await planner.getPlanForGoal(ctx, g1.id))?.priority, 60);
+      const revised = await tools.invoke(ctx, {
+        toolName: PLANNER_REVISE_PLAN_TOOL,
+        args: { planId: (trusted.data as { planId: string }).planId, steps: [{ id: 'a', title: 'A', prompt: 'a', priority: 5 }] },
+      });
+      assert.equal(revised.code, CODE_PLAN_PRIORITY_FORBIDDEN);
+    } finally {
+      await h.stop();
+    }
+
+    const allowed = await boot({ allowModelPriority: true });
+    try {
+      const ctx = allowed.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goal = await allowed.kernel.requirePort<GoalsPort>(GOALS_PORT).createGoal(ctx, { title: 'Allowed', kind: 'finite', requireEvidence: false });
+      const res = await allowed.kernel.requirePort<ToolsPort>(TOOLS_PORT).invoke(ctx, {
+        toolName: PLANNER_CREATE_PLAN_TOOL,
+        args: { goalId: goal.id, urgency: 'critical', startImmediately: false, steps: [{ id: 'a', title: 'A', prompt: 'a', priority: 40 }] },
+      });
+      assert.equal(res.status, 'ok', JSON.stringify(res));
+      const plan = (await allowed.kernel.requirePort<PlannerPort>(PLANNER_PORT).getPlanForGoal(ctx, goal.id))!;
+      assert.deepEqual([plan.urgency, plan.steps[0]!.priority], ['critical', 40]);
+    } finally {
+      await allowed.stop();
     }
   });
 

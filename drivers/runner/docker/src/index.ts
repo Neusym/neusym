@@ -368,12 +368,8 @@ export function selectSessionContainersUpToEpoch(psOutput: string, maxEpoch: num
   return ids;
 }
 
-/**
- * Removes the session's containers started at `maxEpoch` or an older epoch (labels `neusym.session` and
- * `neusym.epoch`). Matching on the session label alone let a stale holder's close remove the container
- * a newer holder had started in the meantime.
- */
-export const stopDockerSessionContainers = (sessionId: string, maxEpoch: number): Promise<void> =>
+/** The ids of the session's containers started at `maxEpoch` or an older epoch; undefined when `docker ps` fails or hangs. */
+const listSessionContainersUpToEpoch = (sessionId: string, maxEpoch: number): Promise<readonly string[] | undefined> =>
   new Promise((resolvePromise) => {
     let out = '';
     const ps = spawn(
@@ -383,7 +379,7 @@ export const stopDockerSessionContainers = (sessionId: string, maxEpoch: number)
     );
     const timer = setTimeout(() => {
       ps.kill('SIGKILL');
-      resolvePromise();
+      resolvePromise(undefined);
     }, 10_000);
     timer.unref?.();
     ps.stdout.on('data', (chunk: Buffer) => {
@@ -391,31 +387,56 @@ export const stopDockerSessionContainers = (sessionId: string, maxEpoch: number)
     });
     ps.on('error', () => {
       clearTimeout(timer);
-      resolvePromise();
+      resolvePromise(undefined);
     });
-    ps.on('close', () => {
+    ps.on('close', (code) => {
       clearTimeout(timer);
-      const ids = selectSessionContainersUpToEpoch(out, maxEpoch);
-      if (ids.length === 0) {
-        resolvePromise();
-        return;
-      }
-      const rm = spawn('docker', ['rm', '-f', ...ids], { shell: false, stdio: 'ignore' });
-      const rmTimer = setTimeout(() => {
-        rm.kill('SIGKILL');
-        resolvePromise();
-      }, CONTAINER_REMOVAL_WAIT_MS);
-      rmTimer.unref?.();
-      rm.once('error', () => {
-        clearTimeout(rmTimer);
-        resolvePromise();
-      });
-      rm.once('close', () => {
-        clearTimeout(rmTimer);
-        resolvePromise();
-      });
+      resolvePromise(code === 0 ? selectSessionContainersUpToEpoch(out, maxEpoch) : undefined);
     });
   });
+
+/** `docker rm -f` of `ids`, settled when it exits or after `waitMs`. */
+const forceRemoveContainers = (ids: readonly string[], waitMs: number): Promise<void> =>
+  new Promise((resolvePromise) => {
+    const rm = spawn('docker', ['rm', '-f', ...ids], { shell: false, stdio: 'ignore' });
+    const rmTimer = setTimeout(() => {
+      rm.kill('SIGKILL');
+      resolvePromise();
+    }, waitMs);
+    rmTimer.unref?.();
+    rm.once('error', () => {
+      clearTimeout(rmTimer);
+      resolvePromise();
+    });
+    rm.once('close', () => {
+      clearTimeout(rmTimer);
+      resolvePromise();
+    });
+  });
+
+/**
+ * Removes the session's containers started at `maxEpoch` or an older epoch (labels `neusym.session` and
+ * `neusym.epoch`). Matching on the session label alone let a stale holder's close remove the container
+ * a newer holder had started in the meantime.
+ *
+ * Returns once none of them is listed any more, or after `CONTAINER_REMOVAL_WAIT_MS`. A command's
+ * container runs with `--rm`, so the daemon may still be removing it when its command has returned,
+ * and `docker rm -f` of a container whose removal is under way returns at once. Until it is gone it
+ * holds its bind mounts: a session folder renamed for closing then keeps the mountpoint a mount made
+ * inside it, which Docker Desktop marks "deny delete" until it releases it, and nobody can delete
+ * that folder afterwards.
+ */
+export const stopDockerSessionContainers = async (sessionId: string, maxEpoch: number): Promise<void> => {
+  const deadline = Date.now() + CONTAINER_REMOVAL_WAIT_MS;
+  for (let round = 0; ; round++) {
+    const ids = await listSessionContainersUpToEpoch(sessionId, maxEpoch);
+    if (ids === undefined || ids.length === 0) return;
+    if (round > 0) await new Promise((r) => setTimeout(r, Math.min(250, Math.max(0, deadline - Date.now()))));
+    const left = deadline - Date.now();
+    if (left <= 0) return;
+    await forceRemoveContainers(ids, left);
+  }
+};
 
 const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes, signal, onStdout }) =>
   new Promise((resolvePromise, reject) => {

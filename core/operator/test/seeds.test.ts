@@ -16,6 +16,7 @@ const NO_SEEDS: ResolvedDomainSeeds = {
   standingSeals: [],
   grants: [],
   actorScopes: [],
+  credentialRefs: [],
   trialSuites: [],
 };
 

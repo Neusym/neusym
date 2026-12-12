@@ -328,9 +328,17 @@ export const secretsKit: KitDefinition = {
 
     const secretsPort: SecretsPort = {
       async registerRef(ctx, ref) {
-        assertVaultKeyAllowed(handles.storeFor(ctx).tenantId, ref.vaultKey);
-        await handles.storeFor(ctx).commit({
+        const store = handles.storeFor(ctx);
+        assertVaultKeyAllowed(store.tenantId, ref.vaultKey);
+        // The ref is registered for its target: a ref under another id for the same target (a ref a
+        // host renamed) is replaced, so a lease never picks between two by index order. Each delete
+        // is against the version read, so a concurrent change fails this commit instead.
+        const sameTarget = await store.query<StoredCredentialRef>('credential_refs', { index: 'by_target', values: [ref.target] });
+        await store.commit({
           writes: [
+            ...sameTarget
+              .filter((doc) => doc.id !== ref.id)
+              .map((doc) => ({ kind: 'delete' as const, collection: 'credential_refs', id: doc.id, expectedVersion: doc.version })),
             {
               kind: 'put',
               collection: 'credential_refs',

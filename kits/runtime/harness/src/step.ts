@@ -39,6 +39,7 @@ import {
 import { answerCalls } from './tool-calls.js';
 import { compactMessagesForBudget } from './trim.js';
 import type { TurnCall } from './types.js';
+import { requeueForModelLimit, waitForKnownModelLimit } from './provider-limit.js';
 
 /**
  * Runs one step inside `span`. Returns the task when the run ended in this step, or nothing
@@ -164,6 +165,9 @@ export const runStep = async (
     ...(activeIds.length > 0 ? { harnessRefIds: activeIds.slice(0, 32).join(',') } : {}),
   });
   const stepPrices = await pricingForStep(loop, stepCtx, stepRoute);
+  // A provider limit another run met on this model driver still holds: wait it out, call nothing.
+  const heldBack = await waitForKnownModelLimit(loop, span);
+  if (heldBack) return heldBack;
   const refused = await checkStep(loop, span, estimatedInputTokens, stepPrices);
   if (refused) return refused;
 
@@ -182,6 +186,9 @@ export const runStep = async (
         code: HALT_LEASE_LOST,
       });
     }
+    // A provider's limit: the run waits in the queue for the reset instead of failing.
+    const limited = await requeueForModelLimit(loop, span, err);
+    if (limited) return limited;
     if (wKind === 'kill_switch' || wKind === 'budget') {
       const haltCode = (err as { code?: string }).code ?? 'WATCHDOG_ABORT';
       const haltReason = err instanceof Error ? err.message : String(err);

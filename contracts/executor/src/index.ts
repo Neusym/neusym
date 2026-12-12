@@ -33,6 +33,8 @@ export const POINT_HARNESS_STEP = 'harness.step' as const;
 export const EVENT_MODEL_CALLED = 'model.called' as const;
 /** A tool call inside an external agent an executor ran (not a tools@1 call): see `AgentToolCalledPayload`. */
 export const EVENT_AGENT_TOOL_CALLED = 'agent.tool_called' as const;
+/** A model provider refused a run for a usage or rate limit: see `ModelLimitReachedPayload`. */
+export const EVENT_MODEL_LIMIT_REACHED = 'model.limit_reached' as const;
 
 /** The extension points this contract owns. */
 export const EXECUTOR_POINTS: readonly ExtensionPointContract[] =
@@ -241,6 +243,25 @@ export interface AgentToolCalledPayload {
   readonly exitCode?: number;
   readonly durationMs?: number;
   readonly step: number;
+}
+
+/**
+ * A model provider's usage or rate limit, met by a run. Published once per limit: runs that meet the
+ * same limit while it holds, or are held back by it, publish nothing more.
+ */
+export interface ModelLimitReachedPayload {
+  readonly taskId?: string;
+  readonly runId?: string;
+  readonly goalId?: string;
+  readonly scopeId?: string;
+  /** Which agent or model route met it (the cli-harness adapter). */
+  readonly adapter: string;
+  /** The halt code the run was requeued with. */
+  readonly code: string;
+  /** When the provider said the limit resets (ISO-8601); absent when it did not say. */
+  readonly resetsAt?: string;
+  /** Until when runs for `adapter` wait (ISO-8601): `resetsAt`, or the executor's own wait when there is none. */
+  readonly waitUntil: string;
 }
 
 export interface ModelCalledPayload {

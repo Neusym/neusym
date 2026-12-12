@@ -22,6 +22,7 @@ import {
 import { REVIEW_PORT, type ReviewPort, type ReviewStatus, type ReviewSubjectKind } from '@neusym/contract-review';
 import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
 import { type TargetStateReading, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { CHOICES_PORT, type ChoicesPort, type ChoiceStatus } from '@neusym/contract-choices';
 import type { ApprovalListResponse, KillSwitchResponse, LedgerResponse, TargetStateResponse } from '@neusym/lib-server-protocol';
 import type { ActionEffectKind, RuntimeContext } from '@neusym/sdk';
 import { HttpError, parseJsonBody, readRawBody, sendJson } from '../http.js';
@@ -161,6 +162,54 @@ export function createGovernanceRoutes(scope: RouteScope) {
       const approval = await approvals.decideApproval(ctx, params.id!, input);
       await kernel.settleEvents();
       sendJson(res, 200, { approval });
+      return;
+    },
+
+    // choices@1: a question with closed options, answered as the caller's own actor.
+    'choices.list': async ({ principal, req, res, parsedUrl }) => {
+      const choices = kernel.getPort<ChoicesPort>(CHOICES_PORT);
+      if (!choices) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${CHOICES_PORT}" is not loaded.`);
+      const status = parsedUrl.searchParams.get('status')?.trim() || undefined;
+      if (status !== undefined && status !== 'pending' && status !== 'answered' && status !== 'expired' && status !== 'cancelled') {
+        throw new HttpError(400, 'INVALID_CHOICE_REQUEST', `Invalid choice status "${status}".`);
+      }
+      const taskId = parsedUrl.searchParams.get('taskId')?.trim() || undefined;
+      const goalId = parsedUrl.searchParams.get('goalId')?.trim() || undefined;
+      const list = await choices.listChoices(makeContext(principal, req), {
+        ...(status !== undefined ? { status: status as ChoiceStatus } : {}),
+        ...(taskId !== undefined ? { taskId } : {}),
+        ...(goalId !== undefined ? { goalId } : {}),
+      });
+      sendJson(res, 200, { choices: list });
+      return;
+    },
+
+    'choices.get': async ({ principal, req, res, params }) => {
+      const choices = kernel.getPort<ChoicesPort>(CHOICES_PORT);
+      if (!choices) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${CHOICES_PORT}" is not loaded.`);
+      const choice = await choices.getChoice(makeContext(principal, req), params.id!);
+      if (!choice) throw new HttpError(404, 'CHOICE_NOT_FOUND', `Choice "${params.id}" was not found.`);
+      sendJson(res, 200, { choice });
+      return;
+    },
+
+    'choices.answer': async ({ principal, req, res, params }) => {
+      const choices = kernel.getPort<ChoicesPort>(CHOICES_PORT);
+      if (!choices) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${CHOICES_PORT}" is not loaded.`);
+      const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+      if (typeof body.optionId !== 'string' || body.optionId.trim().length === 0) {
+        throw new HttpError(400, 'INVALID_CHOICE_REQUEST', 'Field "optionId" must be a non-empty string.');
+      }
+      if (body.note !== undefined && typeof body.note !== 'string') {
+        throw new HttpError(400, 'INVALID_CHOICE_REQUEST', 'Field "note" must be a string.');
+      }
+      // The answer is the principal's own: no field of the body names who answers.
+      const choice = await choices.answerChoice(makeContext(principal, req), params.id!, {
+        optionId: body.optionId.trim(),
+        ...(typeof body.note === 'string' ? { note: body.note } : {}),
+      });
+      await kernel.settleEvents();
+      sendJson(res, 200, { choice });
       return;
     },
 

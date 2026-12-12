@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import type { GoalKind, GoalsPort } from '@neusym/contract-goals';
-import type { TaskAcceptanceCriterion, TasksPort } from '@neusym/contract-tasks';
-import type { EventContract, PortContract, RuntimeContext } from '@neusym/sdk';
+import type { TaskAcceptanceCriterion, TasksPort, TaskUrgency } from '@neusym/contract-tasks';
+import type { EventContract, JsonSchema, PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const PLANNER_PORT = 'planner@1' as const;
@@ -81,6 +81,8 @@ export const CODE_PLAN_SPLIT_RULE_VIOLATION = 'PLAN_SPLIT_RULE_VIOLATION' as con
 export const CODE_PLAN_TRIAL_DENIED = 'PLAN_TRIAL_DENIED' as const;
 /** Refused when a model tool call supplies `procedureInput` on a plan step without `allowModelProcedureInput: true`. */
 export const CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN = 'PLAN_PROCEDURE_INPUT_FORBIDDEN' as const;
+/** A model's planner tool call set a plan's or a step's priority or urgency (`allowModelPriority` is off). */
+export const CODE_PLAN_PRIORITY_FORBIDDEN = 'PLAN_PRIORITY_FORBIDDEN' as const;
 export const HALT_PLAN_REVISED = 'PLAN_REVISED' as const;
 export const HALT_PLAN_CANCELLED = 'PLAN_CANCELLED' as const;
 export const PLANNER_CREATE_PLAN_TOOL = 'planner.create_plan' as const;
@@ -104,6 +106,17 @@ export interface StepOutputRef {
   readonly key?: string;
   /** Dotted own-property path inside the referenced step task's `structuredOutput` (only for `select: 'structuredField'`). */
   readonly path?: string;
+  /**
+   * `previous`: read the step's own previous attempt instead of another step (`$fromStep` then
+   * names the step itself; for a fan-out shard, the same shard). A rerun step can start from its
+   * last attempt's work rather than from scratch. Requires `orElse`.
+   */
+  readonly attempt?: 'previous';
+  /**
+   * What the reference resolves to on the first attempt, or when the previous attempt's task left
+   * nothing that matches: a plain value, or a reference to a step this one depends on.
+   */
+  readonly orElse?: unknown;
 }
 
 export interface StepCondition {
@@ -123,7 +136,19 @@ export interface StepContextRef {
   readonly contentType?: string;
   readonly kind?: string;
   readonly key?: string;
+  /**
+   * How many characters each item this reference brings may hold (every shard's, for a fan-in),
+   * `MIN_STEP_CONTEXT_CHARS..MAX_STEP_CONTEXT_CHARS`; `DEFAULT_STEP_CONTEXT_CHARS` when unset. A longer
+   * value is cut (JSON becomes a `_truncated` preview).
+   */
+  readonly maxChars?: number;
 }
+
+/** The characters a `contextFromSteps` item holds when its reference sets no `maxChars`. */
+export const DEFAULT_STEP_CONTEXT_CHARS = 4_000 as const;
+/** The bounds of `StepContextRef.maxChars`. */
+export const MIN_STEP_CONTEXT_CHARS = 256 as const;
+export const MAX_STEP_CONTEXT_CHARS = 32_000 as const;
 
 export const STEP_OUTPUT_REF_KEY = '$fromStep' as const;
 export const CODE_INVALID_STEP_REFERENCE = 'INVALID_STEP_REFERENCE' as const;
@@ -246,6 +271,12 @@ export interface PlanStep {
   /** Checks the step's task must pass to complete, besides the goal's (see `TaskAcceptanceCriterion`). */
   readonly acceptanceCriteria?: readonly TaskAcceptanceCriterion[];
   readonly retry?: PlanStepRetry;
+  /** The JSON Schema the step's task's structured output must match (see `PlanStepInput.outputSchema`). */
+  readonly outputSchema?: JsonSchema;
+  /** This step's own task priority (`0..100`), over the plan's. */
+  readonly priority?: number;
+  /** This step's own task urgency, over the plan's. */
+  readonly urgency?: TaskUrgency;
   /** The failure that sent this step back to `pending` (its own, or a later step's that reran it). */
   readonly lastFailure?: PlanStepFailure;
 }
@@ -267,11 +298,26 @@ export interface PlanStepInput {
   readonly blackboardContractsScope?: string;
   readonly acceptanceCriteria?: readonly TaskAcceptanceCriterion[];
   readonly retry?: PlanStepRetry;
+  /**
+   * The JSON Schema the step's task's structured output must match (`TaskRecord.outputSchema`): its
+   * executor asks for it (a CLI agent ends its reply with the JSON value) and the task completes only
+   * with a matching value, which a later step reads with `select: "structuredField"`. Checked when the
+   * plan is created, as `createTask` checks it.
+   */
+  readonly outputSchema?: JsonSchema;
+  /** Overrides the plan's priority for this step's tasks (`0..100`, higher runs first). */
+  readonly priority?: number;
+  /** Overrides the plan's urgency for this step's tasks. */
+  readonly urgency?: TaskUrgency;
 }
 
 export interface PlanRecord {
   /** See `CreatePlanInput.continueOnStepFailure`; kept across revisions. */
   readonly continueOnStepFailure?: boolean;
+  /** See `CreatePlanInput.priority`; kept across revisions. */
+  readonly priority?: number;
+  /** See `CreatePlanInput.urgency`; kept across revisions. */
+  readonly urgency?: TaskUrgency;
   readonly id: string;
   readonly tenantId: string;
   readonly goalId: string;
@@ -340,6 +386,15 @@ export interface CreatePlanInput {
   readonly maxReplans?: number;
   readonly replanAgentDefId?: string;
   readonly replanWorkerRole?: string;
+  /**
+   * The priority (`0..100`, higher runs first) of every task the planner creates for this plan:
+   * its steps, fan-out shards, replan and check tasks; a step's own `priority` overrides it. A
+   * worker pool leases by priority, then age, so a more urgent plan's waiting work goes first.
+   * Without it planned work keeps first-in, first-out order.
+   */
+  readonly priority?: number;
+  /** The urgency of every task the plan creates (a worker pool maps it to a priority); a step's own overrides it. */
+  readonly urgency?: TaskUrgency;
 }
 
 /**

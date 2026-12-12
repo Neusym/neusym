@@ -135,7 +135,7 @@
         "default": 5000
       },
       "maxRetryAfterMs": {
-        "description": "Ceiling on the wait before a task requeued on a transient refusal (TOKENS_RESERVED) is leased again; the wait starts at retryAfterMs and doubles with each requeue in a row, with jitter.",
+        "description": "Ceiling on the wait before a task requeued on a transient refusal (TOKENS_RESERVED) is leased again; the wait starts at retryAfterMs and doubles with each requeue in a row, with jitter. A task requeued with a notBefore time (a model provider's limit that resets later) is never leased before it, however far past this ceiling.",
         "type": "integer",
         "minimum": 0,
         "default": 300000

@@ -54,6 +54,7 @@ export const plannerKit: KitDefinition = {
       typeof config.defaultCheckIntervalMs === 'number' ? config.defaultCheckIntervalMs : 60_000;
     const maxParallelSteps = typeof config.maxParallelSteps === 'number' ? config.maxParallelSteps : 1;
     const allowModelProcedureInput = config.allowModelProcedureInput === true;
+    const allowModelPriority = config.allowModelPriority === true;
 
     const rt: PlannerRuntime = {
       handles,
@@ -66,6 +67,7 @@ export const plannerKit: KitDefinition = {
       defaultCheckIntervalMs,
       maxParallelSteps,
       allowModelProcedureInput,
+      allowModelPriority,
     };
     const plannerPort = createPlannerPort(rt);
 

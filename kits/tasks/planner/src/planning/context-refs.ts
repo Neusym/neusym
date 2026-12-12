@@ -4,6 +4,7 @@ import { CONTEXT_KIND_INPUT_TAINT } from '@neusym/contract-executor';
 import {
   CODE_PLAN_SPLIT_RULE_VIOLATION,
   CODE_STEP_REFERENCE_UNRESOLVED,
+  DEFAULT_STEP_CONTEXT_CHARS,
   PLAN_RETRY_CONTEXT_KIND,
   PLAN_STEP_CONTEXT_KIND,
   STEP_OUTPUT_REF_KEY,
@@ -107,6 +108,9 @@ export const checkStepsCreatable = async (rt: PlannerRuntime, ctx: RuntimeContex
       ...(s.workerRole !== undefined ? { workerRole: s.workerRole } : {}),
       ...(s.agentDefId !== undefined ? { agentDefId: s.agentDefId } : {}),
       ...(s.procedureInput !== undefined ? { procedureInput: s.procedureInput } : {}),
+      ...(s.priority !== undefined ? { priority: s.priority } : {}),
+      ...(s.urgency !== undefined ? { urgency: s.urgency } : {}),
+      ...(s.outputSchema !== undefined ? { outputSchema: s.outputSchema } : {}),
     });
   }
 };
@@ -163,6 +167,7 @@ export const resolveStepOutputRefs = async (
     if (run?.checkpoint.tainted !== false) taintedFrom.add(fromId);
   };
   const resolveOne = async (ref: Record<string, unknown>): Promise<unknown> => {
+    if (ref.attempt === 'previous') return resolvePrevious(ref);
     const fromId = ref[STEP_OUTPUT_REF_KEY] as string;
     // Fan-in: a reference to an expanded forEach step gathers one value per shard, in order.
     const shards = forEachShardsOf(plan, fromId);
@@ -206,6 +211,31 @@ export const resolveStepOutputRefs = async (
       )
       .sort((a, b) => compareText(b.createdAt, a.createdAt) || b.version - a.version || compareText(b.id, a.id));
     return matches[0]?.id ?? unresolved(`step "${fromId}" task "${from.taskId}" has no matching artifact.`);
+  };
+  /**
+   * The step's own previous attempt (for a fan-out shard, the same shard): its task is the one
+   * numbered one below the attempt being started. The first attempt, or a previous task that left
+   * nothing matching, resolves to `orElse` (a plain value, or a reference to a dependency).
+   */
+  const resolvePrevious = async (ref: Record<string, unknown>): Promise<unknown> => {
+    const fallback = (): Promise<unknown> => {
+      const orElse = ref.orElse;
+      if (orElse !== null && typeof orElse === 'object' && !Array.isArray(orElse) && Object.prototype.hasOwnProperty.call(orElse, STEP_OUTPUT_REF_KEY)) {
+        return resolveOne(orElse as Record<string, unknown>);
+      }
+      return Promise.resolve(structuredClone(orElse));
+    };
+    const current = plan.steps.find((s) => s.id === stepId);
+    const previousAttempt = (current?.attempt ?? 1) - 1;
+    if (previousAttempt < 1) return fallback();
+    const previousTaskId = `${plan.id}-s-${stepId}-a${previousAttempt}`;
+    if ((await tasks.getTask(ctx, previousTaskId)) === undefined) return fallback();
+    try {
+      return await resolveFrom(stepId, { ...current!, status: 'completed', taskId: previousTaskId }, ref);
+    } catch (err) {
+      if ((err as { code?: unknown }).code === CODE_STEP_REFERENCE_UNRESOLVED) return fallback();
+      throw err;
+    }
   };
   const walk = async (value: unknown): Promise<unknown> => {
     if (value === null || typeof value !== 'object') return value;
@@ -310,7 +340,7 @@ export const resolveStepContextItems = async (
       }
       rawText = matches[0].id;
     }
-    const bounded = boundRetryPayload(redact(rawText), contentType, MAX_RETRY_DETAIL_CHARS);
+    const bounded = boundRetryPayload(redact(rawText), contentType, ref.maxChars ?? DEFAULT_STEP_CONTEXT_CHARS);
     const fromStep = from.id;
     return {
       id: `plan-ctx:${stepId}:${fromStep}:${idx}`,

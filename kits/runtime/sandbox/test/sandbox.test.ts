@@ -1367,4 +1367,169 @@ console.log('ext mounted check passed');
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('verifies an archive from a cli-executor session with sessionMounts over the same base, with or without the mount', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-sbx-mounted-'));
+    try {
+      const baseDir = join(tmpRoot, 'repo');
+      const depsDir = join(tmpRoot, 'deps');
+      mkdirSync(baseDir, { recursive: true });
+      mkdirSync(join(depsDir, 'calc'), { recursive: true });
+      writeFileSync(join(depsDir, 'calc', 'index.cjs'), 'module.exports = { twice: (n) => n * 2 };\n');
+      writeFileSync(join(baseDir, 'app.cjs'), 'module.exports = () => 0;\n');
+      // The check uses the dependency when it is mounted, and only the app otherwise.
+      writeFileSync(
+        join(baseDir, 'check.cjs'),
+        [
+          "const fs = require('node:fs');",
+          "const app = require('./app.cjs');",
+          "if (app() !== 42) { console.error('bad app'); process.exit(1); }",
+          "if (fs.existsSync('.deps/calc/index.cjs') && require('./.deps/calc/index.cjs').twice(21) !== app()) process.exit(1);",
+          "console.log('ok');",
+        ].join('\n') + '\n'
+      );
+
+      let storeInst: Awaited<ReturnType<typeof memoryStoreDriver.create>> | undefined;
+      let blobsInst: Awaited<ReturnType<typeof memoryBlobsDriver.create>> | undefined;
+      const sharedStore: DriverDefinition = {
+        ...memoryStoreDriver,
+        create: async (env, cfg) => (storeInst ??= await memoryStoreDriver.create(env, cfg)),
+      };
+      const sharedBlobs: DriverDefinition = {
+        ...memoryBlobsDriver,
+        create: async (env, cfg) => ({ ...(blobsInst ??= await memoryBlobsDriver.create(env, cfg)), close: async () => {} }),
+      };
+      let runnerRef!: RunnerDriver;
+      const wrappedRunner: DriverDefinition<RunnerDriver> = {
+        ...processRunnerDriver,
+        async create(env, cfg) {
+          runnerRef = await processRunnerDriver.create(env, cfg);
+          return runnerRef;
+        },
+      };
+      const allowComplete: KitDefinition = {
+        manifest: {
+          id: 'allow-complete-mounted',
+          version: '0.1.0',
+          needs: { minLevel: 'draft' },
+          provides: [],
+          requires: [],
+          optional: [],
+          owns: [],
+          collections: [],
+          runs: [],
+          authorityFor: [POINT_TASK_COMPLETE],
+          contributes: [{ point: POINT_TASK_COMPLETE, kind: 'guard', stage: 'allow', phase: 'authority' }],
+          events: { publishes: [], listens: [] },
+          configSchema: EMPTY_CONFIG_SCHEMA,
+        },
+        contracts: { points: TASKS_POINTS },
+        create: () => ({ guards: { allow: () => ({ decision: 'allow' as const }) } }),
+      };
+
+      // The agent's session holds the dependency at .deps; it writes app.cjs using it.
+      const hBuilder = await createBaseplateHarness({
+        ids: new SeqIdGenerator({ namespace: 'builder' }),
+        level: 'draft',
+        levelRules: [],
+        driverDefinitions: new Map<string, DriverDefinition>([
+          ['store', sharedStore],
+          ['bus', inprocBusDriver],
+          ['blobs', sharedBlobs],
+          ['runner', wrappedRunner],
+          ['cli-harness', scriptedCliHarnessDriver],
+        ]),
+        bindingOverrides: {
+          runner: {
+            config: {
+              testOnly: true,
+              sessionRootDir: join(tmpRoot, 'sessions-b'),
+              allowedMountRoots: [tmpRoot],
+              workspaces: { main: { baseDir } },
+            },
+          },
+        },
+        runtimeOverrides: {
+          'cli-harness': {
+            defaultRun: async (req: { sessionId: string; claimEpoch: number }) => {
+              const res = await runnerRef.execInSession!({
+                tenantId: 't1',
+                sessionId: req.sessionId,
+                claimEpoch: req.claimEpoch,
+                command: process.execPath,
+                args: [
+                  '-e',
+                  'const { twice } = require("./.deps/calc/index.cjs"); require("fs").writeFileSync("app.cjs", "module.exports = () => " + twice(21) + ";\\n");',
+                ],
+              });
+              return { result: { status: res.exitCode === 0 ? 'ok' : 'failed', output: res.stderr || 'wrote app.cjs', exitCode: res.exitCode ?? 1 } };
+            },
+          },
+        },
+        kits: [tasksKit, artifactsKit, cliExecutorKit, allowComplete],
+        kitConfigs: {
+          'cli-executor': { defaultSession: { workspace: 'main' }, sessionMounts: [{ hostPath: depsDir, target: '.deps' }] },
+        },
+      });
+      let archiveArtifactId = '';
+      try {
+        const bCtx = hBuilder.kernel.createContext({ tenantId: 't1', actorId: 'builder-1' });
+        const bTasks = hBuilder.kernel.requirePort<TasksPort>(TASKS_PORT);
+        const bArtifacts = hBuilder.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+        const built = await bTasks.runTask(bCtx, (await bTasks.createTask(bCtx, { prompt: 'Make app return 42' })).id);
+        assert.equal(built.status, 'completed', built.haltReason ?? '');
+        const archiveArt = (await bArtifacts.listArtifacts(bCtx, { taskId: built.id })).find(
+          (a) => a.contentType === 'application/vnd.neusym.tree-delta+json'
+        );
+        assert.ok(archiveArt);
+        archiveArtifactId = archiveArt.id;
+      } finally {
+        await hBuilder.stop();
+      }
+
+      // The verifier applies it over the same base: without the mount, and with it as verifyMounts.
+      for (const verifyMounts of [[], [{ hostPath: depsDir, target: '.deps' }]]) {
+        const hVerify = await bootKitInIsolation(sandboxKit, {
+          level: 'draft',
+          driverDefinitions: new Map<string, DriverDefinition>([
+            ['store', sharedStore],
+            ['bus', inprocBusDriver],
+            ['blobs', sharedBlobs],
+            ['runner', processRunnerDriver],
+          ]),
+          bindingOverrides: {
+            runner: {
+              config: {
+                testOnly: true,
+                sessionRootDir: join(tmpRoot, `sessions-v${verifyMounts.length}`),
+                allowedMountRoots: [tmpRoot],
+                workspaces: { main: { baseDir } },
+              },
+            },
+          },
+          extraKits: [toolGatewayKit, artifactsKit],
+          kitConfig: {
+            defaultWorkspace: 'main',
+            allowedWorkspaces: ['main'],
+            enableArchiveVerify: true,
+            verifyMounts,
+            allowedVerifyCommands: [{ command: process.execPath, args: ['check.cjs'] }],
+          },
+        });
+        try {
+          const vCtx = hVerify.kernel.createContext({ tenantId: 't1', actorId: 'verifier-1', taskId: `task-v${verifyMounts.length}` });
+          const res = await hVerify.kernel.requirePort<ToolsPort>(TOOLS_PORT).invoke(vCtx, {
+            toolName: SANDBOX_VERIFY_ARCHIVE_TOOL,
+            args: { archiveArtifactId, command: process.execPath, args: ['check.cjs'] },
+          });
+          assert.equal(res.status, 'ok', `${verifyMounts.length} mounts: ${res.reason ?? ''}`);
+          assert.equal((res.data as Record<string, unknown>).passed, true, `${verifyMounts.length} mounts`);
+        } finally {
+          await hVerify.stop();
+        }
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

@@ -72,6 +72,9 @@
       "path": "../../contracts/scopes"
     },
     {
+      "path": "../../contracts/secrets"
+    },
+    {
       "path": "../../contracts/skills"
     },
     {

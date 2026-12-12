@@ -45,6 +45,7 @@ Multi-step finite DAG and continuous monitoring plan coordinator (`planner@1`) s
 | `defaultCheckIntervalMs` | `integer` | `60000` | No | *(min: 1000)* |
 | `maxParallelSteps` | `integer` | `1` | No | Maximum number of independent DAG steps a finite plan may run concurrently. *(min: 1)* |
 | `allowModelProcedureInput` | `boolean` | `false` | No | Whether model-invoked planner.create_plan and planner.revise_plan tool calls may supply step procedureInput. |
+| `allowModelPriority` | `boolean` | `false` | No | Whether planner tool calls a model may have chosen can set a plan's or a step's priority or urgency (refused with PLAN_PRIORITY_FORBIDDEN otherwise); a call no model chose always can. |
 
 ## Step Outputs, Step Criteria and Retries
 
@@ -66,6 +67,13 @@ A finite plan can run a build → verify → retry loop by itself:
   A `structuredField` copied from a step whose run was tainted gives the new task an `input_taint` marker, so its
   executor runs it tainted (a model-free tool call included). `taskId`, `runId` and `artifactId` are platform ids
   and carry no taint: a tool that opens the artifact sees that artifact's own trust flag.
+- **A step's own previous attempt.** `{ "$fromStep": "<this step's id>", "attempt": "previous", "select", ...,
+  "orElse": ... }` reads the step's own previous attempt instead of another step: a step rerun by a later step's retry
+  can start from its last attempt's work (`select: "artifactId"` of its session archive) rather than from scratch. The
+  first attempt, or a previous task that left nothing matching, gets `orElse`: a plain value, or a reference to a step
+  this one depends on. For a fan-out shard the previous attempt is the same shard's. It is the only reference that may
+  name the step itself; `orElse` is required with it and allowed nowhere else, and cannot itself read a previous
+  attempt. Taint follows the `select` as above.
 - **Step criteria.** `acceptanceCriteria` go onto the step's task (`tasks@1` `TaskAcceptanceCriterion`) and are checked
   on top of the goal's, so a verification step can require trusted evidence its build step does not have.
 - **Retries.** When a step with `retry` does not complete and has attempts left, it and the steps in `rerun` (which it
@@ -109,6 +117,22 @@ A finite plan can run a build → verify → retry loop by itself:
   plan is running, the plan pauses with `PLAN_BUDGET_BLOCKED` and publishes `plan.budget_exhausted` (with that
   `haltCode`) rather than waiting unseen. Turning the kill switch off resumes such plans whose budget allows;
   otherwise resume one with `setPlanStatus(..., 'active')` after raising its budget.
+- **Priority.** `createPlan({ priority, urgency })` (`0..100`; `low`, `normal`, `high`, `critical`) gives every task the
+  planner creates for the plan (its steps, fan-out shards, replan and check tasks) that priority and urgency; a step's
+  own `priority` and `urgency` override them. A worker pool leases by priority, then age, so a more urgent plan's
+  waiting work goes first; a plan without them keeps first-in, first-out order. Which work runs first is the
+  operator's call: a `planner.create_plan` or `planner.revise_plan` call a model may have chosen (and a replan's
+  steps) cannot set them unless `allowModelPriority` is on (`PLAN_PRIORITY_FORBIDDEN`).
+- **Step context.** A step's `contextFromSteps` entries (`{ "$fromStep", "select", "path"?, "label"?, "maxChars"? }`)
+  give its task untrusted `plan.step_context` items from completed steps: the output, the structured output, one field
+  of it, or an artifact id. Each item holds at most `maxChars` characters (256 to 32,000; 4,000 when unset); a longer
+  value is cut, and JSON becomes a `_truncated` preview. A fan-in brings one such item per shard.
+- **Typed step output.** A step's `outputSchema` (a JSON Schema the tasks kit can enforce) becomes its task's
+  `outputSchema`, and its fan-out shards' too: the executor asks for a structured output of that shape (a CLI agent
+  ends its reply with the JSON value), the task completes only with a matching one (`OUTPUT_SCHEMA_INVALID`
+  otherwise), and a later step reads its fields with `select: "structuredField"`. A schema the tasks kit could not
+  enforce is refused with the plan (`INVALID_PLAN`). A model's planner tool call may set it: it only narrows what
+  the step's task can complete with.
 - **Independent branches.** `createPlan({ continueOnStepFailure: true })`: a failed step blocks only the steps that
   depend on it; the rest of the plan keeps running, and it pauses with `PLAN_STEP_FAILED` once nothing else can run.
   Without it, a failed step stops every new dispatch.
