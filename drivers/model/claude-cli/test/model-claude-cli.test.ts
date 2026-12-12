@@ -177,6 +177,12 @@ describe('@neusym/driver-model-claude-cli', () => {
     assert.equal(argv[argv.indexOf('--effort') + 1], 'high');
     assert.equal(argv[argv.indexOf('--max-budget-usd') + 1], '0.5');
     assert.equal(env.ANTHROPIC_API_KEY, 'sk-x');
+    // The request's effort (an agent definition's) wins over the driver's default, up to max.
+    for (const reasoningEffort of ['xhigh', 'max'] as const) {
+      await m.propose({ messages: [{ role: 'user', content: 'hi' }], reasoningEffort }, ctx());
+      const asked = (JSON.parse(readFileSync(record, 'utf8')) as { argv: string[] }).argv;
+      assert.equal(asked[asked.indexOf('--effort') + 1], reasoningEffort);
+    }
     assert.deepEqual(cliEnv({ PATH: '/bin', A: '1', CLAUDE_X: '2', ANTHROPIC_API_KEY: 'k' }, false), { PATH: '/bin', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' });
   });
 
