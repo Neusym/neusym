@@ -1099,6 +1099,60 @@ console.log('ext mounted check passed');
         assert.equal(typeof resDrift.data?.logArtifactId, 'string');
         const findings = resDrift.data?.symbolDriftFindings as Array<{ symbolName: string; consumerPath: string }>;
         assert.ok(findings.some((f) => f.symbolName === 'calculateDiscount' && f.consumerPath === 'src/consumer.mjs'));
+
+        // 5. Parallel archives that each carry the same earlier change (builders that start from the
+        //    base plus a shared groundwork archive): the new file it adds and its changed export merge
+        //    as one change, and a builder written against the changed export is no drift.
+        const groundwork = [
+          'const fs = require("fs");',
+          `fs.writeFileSync("src/types.mjs", ${JSON.stringify('export const DISCOUNT_FIELDS = ["discountTotal"];\n')}, "utf8");`,
+          `fs.writeFileSync("src/discount.mjs", ${JSON.stringify(
+            [
+              'export function calculateDiscount(subtotal, pct) {',
+              '  const discountTotal = subtotal * (pct / 100);',
+              '  return { effectivePct: pct, discountTotal };',
+              '}',
+              '',
+            ].join('\n')
+          )}, "utf8");`,
+        ].join(' ');
+        const teamA = await produceArchive(
+          'team-a',
+          `${groundwork} fs.writeFileSync("src/report.mjs", "export const report = () => 'r';\\n", "utf8");`
+        );
+        const teamB = await produceArchive(
+          'team-b',
+          `${groundwork} fs.writeFileSync("src/consumer.mjs", ${JSON.stringify(
+            [
+              "import { calculateDiscount } from './discount.mjs';",
+              'export function preview(subtotal, pct) {',
+              '  const d = calculateDiscount(subtotal, pct);',
+              '  return { amount: d.discountTotal };',
+              '}',
+              '',
+            ].join('\n')
+          )}, "utf8");`
+        );
+        const resTeam = await tools.invoke(ctx, {
+          toolName: SANDBOX_INTEGRATE_ARCHIVES_TOOL,
+          args: {
+            archiveArtifactIds: [teamA, teamB],
+            command: process.execPath,
+            args: ['verify.mjs'],
+          },
+        });
+        assert.equal(resTeam.status, 'ok', resTeam.reason ?? '');
+        assert.equal(resTeam.data?.status, 'integrated', JSON.stringify(resTeam.data));
+        assert.equal(resTeam.data?.passed, true);
+        assert.equal(resTeam.data?.symbolDriftDetected, false);
+        assert.equal(resTeam.untrusted, false);
+        const teamMerged = JSON.parse(
+          (await artifacts.getArtifactContent(ctx, resTeam.data?.mergedArchiveArtifactId as string))!.text!
+        ) as { entries: Array<{ path: string }> };
+        assert.deepEqual(
+          teamMerged.entries.map((e) => e.path).sort(),
+          ['src/consumer.mjs', 'src/discount.mjs', 'src/report.mjs', 'src/types.mjs']
+        );
       } finally {
         await h.stop();
       }
