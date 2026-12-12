@@ -1629,7 +1629,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
       assert.equal((JSON.parse(preview!) as { _truncated?: boolean })._truncated, true, 'JSON is cut to a preview');
 
       const badGoal = await goals.createGoal(ctx, { title: 'Bad', kind: 'finite', requireEvidence: false });
-      for (const maxChars of [255, 32_001, 1_000.5, '4000']) {
+      for (const maxChars of [255, 320_001, 1_000.5, '4000']) {
         await assert.rejects(
           () =>
             planner.createPlan(ctx, {
@@ -1643,6 +1643,16 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
           String(maxChars)
         );
       }
+      // Up to 320,000 characters: a long spec or plan reaches the steps after it whole.
+      const longGoal = await goals.createGoal(ctx, { title: 'Long', kind: 'finite', requireEvidence: false });
+      const longPlan = await planner.createPlan(ctx, {
+        goalId: longGoal.id,
+        steps: [
+          { id: 'a', title: 'A', prompt: 'a' },
+          { id: 'b', title: 'B', prompt: 'b', dependsOn: ['a'], contextFromSteps: [{ $fromStep: 'a', select: 'output', maxChars: 320_000 }] },
+        ],
+      });
+      assert.equal(longPlan.steps[1]!.contextFromSteps?.[0]?.maxChars, 320_000);
     } finally {
       await h.stop();
     }

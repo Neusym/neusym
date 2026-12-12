@@ -157,7 +157,7 @@ export interface StepContextRef {
 export const DEFAULT_STEP_CONTEXT_CHARS = 4_000 as const;
 /** The bounds of `StepContextRef.maxChars`. */
 export const MIN_STEP_CONTEXT_CHARS = 256 as const;
-export const MAX_STEP_CONTEXT_CHARS = 32_000 as const;
+export const MAX_STEP_CONTEXT_CHARS = 320_000 as const;
 
 export const STEP_OUTPUT_REF_KEY = '$fromStep' as const;
 export const CODE_INVALID_STEP_REFERENCE = 'INVALID_STEP_REFERENCE' as const;
