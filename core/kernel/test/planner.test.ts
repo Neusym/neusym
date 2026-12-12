@@ -369,6 +369,11 @@ describe('@neusym/kernel planner (Rules 1-11) and package manifest loaders', () 
       () => plan([makeKit({ id: 'k-qcol', collections: [{ name: '__queue_jobs', indexes: [] }] })]),
       failsWith('Z2', '__queue_jobs')
     );
+    // The kernel's event chain anchors: a kit writing them could forge its event depth.
+    assert.throws(
+      () => plan([makeKit({ id: 'k-ecol', collections: [{ name: '__event_chain_anchors', indexes: [] }] })]),
+      failsWith('Z2', '__event_chain_anchors')
+    );
     // Kernel slots are refused in optional too, and bus@1 like store@1.
     assert.throws(() => plan([makeKit({ id: 'k-opt', optional: ['bus@1'] })]), failsWith('Z1'));
     assert.throws(() => plan([makeKit({ id: 'k-busreq', requires: ['bus@1'] })]), failsWith('Z1'));

@@ -24,6 +24,7 @@ import {
 import { hasBudgetCapacity, mutatePlan, planTransitionEvents } from '../store.js';
 import type { PlannerRuntime } from '../types.js';
 import { loadRetryFailureDetail } from './context-refs.js';
+import { withPlanChain } from './chain.js';
 import { activeIdsOf, causalRerunSet, readyStepIndices, resetStepToPending, withActiveIds } from './dag.js';
 import { pauseWhenBudgetBlocked, spawnCheckOrStepTask } from './dispatch.js';
 import { isNoActionOutput, parseStepsFromToolArg } from './validation.js';
@@ -351,7 +352,8 @@ export const handleTaskCompletedOrEnded = async (
     const mandatoryIds = transitioned.steps.filter((s) => s.mandatory).map((s) => s.id);
     const failureExcerpt = await loadRetryFailureDetail(rt, ctx, payload.taskId);
     try {
-      await tasks.createTask(ctx, {
+      // From the plan's place in its event chain, as its steps are (`chain.ts`).
+      await withPlanChain(rt, ctx, transitioned, (ctx) => tasks.createTask(ctx, {
         id: claimedReplanSpec.replanTaskId,
         goalId: transitioned.goalId,
         prompt: `Replan goal "${transitioned.goalId}" (plan "${transitioned.id}") after step "${claimedReplanSpec.failedStep.id}" exhausted attempts. Preserve frozen steps [${frozenIds.join(', ')}] and mandatory steps [${mandatoryIds.join(', ')}].`,
@@ -378,7 +380,7 @@ export const handleTaskCompletedOrEnded = async (
             },
           },
         ],
-      });
+      }));
     } catch {
       await mutatePlan(rt, ctx, transitioned.id, (curr) => {
         if (curr.activeReplanTaskId !== claimedReplanSpec!.replanTaskId) return undefined;

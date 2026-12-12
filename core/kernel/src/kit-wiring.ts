@@ -19,6 +19,7 @@ import type { ContextIssuer } from './context-binding.js';
 import { runInDelivery } from './delivery-depth.js';
 import type { ExtensionExecutor } from './executor.js';
 import { currentPortCaller, type PortRegistry } from './facades.js';
+import { createEventChains } from './event-chains.js';
 import { CODE_KIT_CIRCUIT_OPEN, type KitResilienceController } from './resilience.js';
 import { createKitDataScope, createSystemStoreView, createTenantStoreView } from './tenant-store.js';
 import type { Tracer } from './tracer.js';
@@ -104,6 +105,8 @@ export function createKitHandles(def: KitDefinition, w: KitWiring): RuntimeHandl
     },
     // Set by the facade the calling kit got for this kit's port, never by the caller.
     callerKitId: () => currentPortCaller(kitId),
+    // Anchors are the kernel's, per tenant and kit; their budget bounds how often a chain restarts.
+    eventChains: createEventChains({ store: w.store, contexts: w.contexts, ids: w.options.ids }, kitId),
     // Every runner checks the context: guards read and commit for `ctx.tenantId`, so a forged
     // context would let a kit run them against another tenant's data.
     runGuards: async <TInput>(point: string, ctx: RuntimeContext, input: TInput, options?: RunGuardsOptions) => {

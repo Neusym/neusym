@@ -10,3 +10,4 @@ export * from './kernel.js';
 // worker isolate): capture the frame and depth when the call goes out, re-enter them for the reply.
 export * from './guard-phase.js';
 export * from './delivery-depth.js';
+export { EVENT_CHAIN_ANCHORS_COLLECTION, EVENT_CHAIN_ANCHORS_SPEC } from './event-chains.js';

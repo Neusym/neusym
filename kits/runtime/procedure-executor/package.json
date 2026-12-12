@@ -22,16 +22,16 @@
     "@neusym/contract-tools": "^0.1.0"
   },
   "devDependencies": {
-    "@neusym/testkit": "^0.1.0",
     "@neusym/contract-approvals": "^0.1.0",
     "@neusym/contract-budget": "^0.1.0",
     "@neusym/contract-goals": "^0.1.0",
     "@neusym/contract-grants": "^0.1.0",
-    "@neusym/driver-store-memory": "^0.1.0",
-    "@neusym/driver-bus-inproc": "^0.1.0",
+    "@neusym/contract-runner": "^0.1.0",
     "@neusym/driver-blobs-memory": "^0.1.0",
-    "@neusym/driver-vault-env": "^0.1.0",
+    "@neusym/driver-bus-inproc": "^0.1.0",
     "@neusym/driver-notifier-cli": "^0.1.0",
+    "@neusym/driver-store-memory": "^0.1.0",
+    "@neusym/driver-vault-env": "^0.1.0",
     "@neusym/kit-action-gate": "^0.1.0",
     "@neusym/kit-approvals": "^0.1.0",
     "@neusym/kit-artifacts": "^0.1.0",
@@ -45,7 +45,8 @@
     "@neusym/kit-tasks": "^0.1.0",
     "@neusym/kit-tenancy": "^0.1.0",
     "@neusym/kit-tool-gateway": "^0.1.0",
-    "@neusym/kit-validators": "^0.1.0"
+    "@neusym/kit-validators": "^0.1.0",
+    "@neusym/testkit": "^0.1.0"
   },
   "license": "Apache-2.0",
   "repository": {

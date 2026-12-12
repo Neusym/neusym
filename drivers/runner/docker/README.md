@@ -80,6 +80,23 @@ lock); a held busy lock is touched every 5 s.
 
 Each host snapshots its own base folder, so two hosts agree only when their folders hold the same tree. Nothing can go wrong silently when they do not: a session's base digest covers each path, its content, its permission bits and each symlink's target (never file times or the folder's location), an archive records the digest of the base it was made from, and applying it to a session whose base has another digest is refused (`SESSION_BASE_CHANGED`), as is opening a session whose base does not match `expectedBaseDigestSha256`. To share work across hosts, give every host the same tree for each base, for example a checkout of the same revision made under the same `umask` (permission bits count), and pass the digest along.
 
+## When Docker itself fails
+
+`docker run` exits 125 when the docker CLI or daemon failed before the command ran. The driver does
+not return that as the command's result, which would read as the command failing (a verify step's
+tests "failed"):
+
+- The daemon is not reachable ("Cannot connect to the Docker daemon", "error during connect"): the
+  call throws `RUNNER_UNAVAILABLE`, and a later attempt can succeed. `procedure-executor` requeues the
+  step with a growing pause.
+- The image is not present and could not be pulled ("Unable to find image", "No such image", "pull
+  access denied"): the call throws `RUNNER_IMAGE_UNAVAILABLE`. A sandbox without network pulls
+  nothing, so pull the image before running; waiting does not fix it.
+
+A command that exits 125 itself, without such a message, is its own result. Closing a session waits
+until its containers are gone (a command's container runs with `--rm`, which the daemon finishes after
+the command returns), so its folder is never renamed while a container still holds a mount in it.
+
 ## Relay socket
 
 A session's containers have no network. The relay socket is their one way out: a Unix socket on

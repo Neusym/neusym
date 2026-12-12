@@ -19,6 +19,12 @@ export function parseState(checkpoint: RunCheckpoint): ParsedProcedureState {
   if (raw === undefined) {
     return checkpoint.step === 0 ? { kind: 'fresh' } : { kind: 'unrecognized' };
   }
+  if (raw.format === STATE_FORMAT && raw.phase === 'requeued') {
+    const n = raw.runnerUnavailableRequeues;
+    return checkpoint.step === 0 && typeof n === 'number' && Number.isInteger(n) && n >= 1
+      ? { kind: 'fresh', runnerUnavailableRequeues: n }
+      : { kind: 'unrecognized' };
+  }
   if (
     raw.format !== STATE_FORMAT ||
     (raw.phase !== 'invoked' && raw.phase !== 'parked') ||

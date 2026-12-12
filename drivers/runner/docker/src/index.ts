@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import {
   DEFAULT_EXCLUDE_DIRS,
   DEFAULT_PATCH_IGNORE_DIRS,
+  CODE_RUNNER_IMAGE_UNAVAILABLE,
+  CODE_RUNNER_UNAVAILABLE,
   RUNNER_CONTRACT,
   RUNNER_RELAY_SOCKET_TARGET,
   assertSafeImageRef,
@@ -368,6 +370,36 @@ export function selectSessionContainersUpToEpoch(psOutput: string, maxEpoch: num
   return ids;
 }
 
+/** `docker run`'s own exit code when the docker CLI or daemon failed, before any command ran. */
+const DOCKER_RUN_FAILED_EXIT = 125;
+/** The daemon is not reachable (stopped, or its socket is gone). */
+const DOCKER_DAEMON_DOWN_RE =
+  /Cannot connect to the Docker daemon|Is the docker daemon running|error during connect|docker daemon is not running|docker\.sock: connect:/i;
+/** The image is not here and the daemon could not pull it. */
+const DOCKER_IMAGE_MISSING_RE = /Unable to find image|No such image|pull access denied|manifest unknown|failed to resolve reference/i;
+
+/**
+ * Refuses a `docker run` that never ran its command: exit 125 with the daemon's own message that it
+ * is down (`RUNNER_UNAVAILABLE`, retryable) or that the image is missing (`RUNNER_IMAGE_UNAVAILABLE`).
+ * Returned as a result, it read as the command failing (a verify step's "tests failed"). A command
+ * that itself exits 125 without such a message is left as its result.
+ */
+export function refuseDockerStartFailure(outcome: Pick<RunnerExecResult, 'exitCode' | 'stderr'>): void {
+  if (outcome.exitCode !== DOCKER_RUN_FAILED_EXIT) return;
+  const stderr = outcome.stderr.slice(0, 4096);
+  const firstLine = stderr.trim().split('\n', 1)[0]?.slice(0, 300) ?? '';
+  if (DOCKER_DAEMON_DOWN_RE.test(stderr)) {
+    throw Object.assign(new Error(`The Docker daemon is not reachable, so the command did not run: ${firstLine}`), {
+      code: CODE_RUNNER_UNAVAILABLE,
+    });
+  }
+  if (DOCKER_IMAGE_MISSING_RE.test(stderr)) {
+    throw Object.assign(new Error(`The command's image is not available to the Docker daemon, so the command did not run: ${firstLine}`), {
+      code: CODE_RUNNER_IMAGE_UNAVAILABLE,
+    });
+  }
+}
+
 /** The ids of the session's containers started at `maxEpoch` or an older epoch; undefined when `docker ps` fails or hangs. */
 const listSessionContainersUpToEpoch = (sessionId: string, maxEpoch: number): Promise<readonly string[] | undefined> =>
   new Promise((resolvePromise) => {
@@ -673,6 +705,7 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
               ...(request.onStdout !== undefined ? { onStdout: request.onStdout } : {}),
             })
           );
+          refuseDockerStartFailure(outcome);
           return {
             ...outcome,
             durationMs: Math.max(0, Date.now() - startedMs),
@@ -924,6 +957,7 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
         } finally {
           envFile.cleanup();
         }
+        refuseDockerStartFailure(outcome);
         return work.finish(outcome, { stopped: stopRun.signal.aborted });
       } finally {
         plan.signal?.removeEventListener('abort', onCallerAbort);
