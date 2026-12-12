@@ -44,7 +44,7 @@ Durable queued-task runner (`workers@1`, requiring `contextIssuer` grant) servin
 | `leaseMs` | `integer` | `60000` | No | How long a worker holds a job before another may take it over; renewed while the run goes on. *(min: 1)* |
 | `maxAttempts` | `integer` | `3` | No | Runs that throw before the task is marked failed (RETRIES_EXHAUSTED). *(min: 1)* |
 | `retryAfterMs` | `integer` | `5000` | No | Wait before a run that threw is tried again (it resumes from its checkpoint). *(min: 0)* |
-| `maxRetryAfterMs` | `integer` | `300000` | No | Ceiling on the wait before a task requeued on a transient refusal (TOKENS_RESERVED) is leased again; the wait starts at retryAfterMs and doubles with each requeue in a row, with jitter. *(min: 0)* |
+| `maxRetryAfterMs` | `integer` | `300000` | No | Ceiling on the wait before a task requeued on a transient refusal (TOKENS_RESERVED) is leased again; the wait starts at retryAfterMs and doubles with each requeue in a row, with jitter. A task requeued with a notBefore time (a model provider's limit that resets later) is never leased before it, however far past this ceiling. *(min: 0)* |
 | `allowedRoles` | `string[]` | `[]` | No | Worker roles whose per-role queues this pool leases. When empty, serves the default tasks queue only. |
 | `serveDefaultQueue` | `boolean` | — | No | Whether this pool leases unroled tasks from the default queue (defaults to true only when allowedRoles is empty). |
 | `jobMaxAttempts` | `integer` | `8` | No | Runs of a deferred kit job (jobs@1) that throw before the job is dead. *(min: 1, max: 50)* |

@@ -89,7 +89,7 @@ export const failAbandoned = async (
                 key: taskId,
                 payload: { taskId, origin },
                 priority: resolveTaskPriority(rt, task),
-                delayMs: task.status === 'queued' ? requeueDelay(rt, task) : retryAfterMs,
+                delayMs: task.status === 'queued' ? requeueDelay(rt, task, lookup.nowMs()) : retryAfterMs,
                 maxAttempts,
               });
             } else if (!(await movedOnSince(rt, lookup, task, job))) {

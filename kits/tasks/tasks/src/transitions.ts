@@ -105,6 +105,8 @@ export const applyTransition = async (
   };
   // The requeue count describes only a task put back in the queue by its executor.
   if (target !== 'queued' || effectivePatch.requeues === undefined) delete updated.requeues;
+  // So does the time it waits for: a task queued again without one runs as soon as a worker is free.
+  if (target !== 'queued' || effectivePatch.notBefore === undefined) delete updated.notBefore;
   // Clear stale haltCode/haltReason when resuming, completing, or waking back to queued without a new haltCode.
   if (
     target === 'completed' ||
