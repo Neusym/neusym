@@ -19,6 +19,7 @@ import {
   PLAN_BUDGET_LIMIT_EXCEEDED,
   PLAN_INACTIVE,
   PLAN_STALE_GOAL_REVISION,
+  PLAN_STEP_CONTEXT_KIND,
   PLAN_STEP_FAILED,
   PLANNER_CREATE_PLAN_TOOL,
   PLANNER_PORT,
@@ -1484,6 +1485,82 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
       });
       const resumed = await planner.setPlanStatus(ctx, legacy.id, 'active');
       assert.equal(resumed.steps[0]!.taskId, 'legacy-pub-s-draft-a2');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('bounds each contextFromSteps item by its maxChars (4,000 when unset), within fixed bounds', async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      driverDefinitions: drivers(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+      kitConfig: { maxParallelSteps: 4 },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const long = 'word '.repeat(2_000).trim(); // 9,999 characters
+      tasks.registerExecutor(async (runCtx, task) =>
+        (
+          await tasks.completeTask(runCtx, task.id, {
+            output: task.prompt === 'write' ? long : 'ok',
+            ...(task.prompt === 'write' ? { structuredOutput: { notes: long } } : {}),
+          })
+        ).task
+      );
+      const plan = await planner.createPlan(ctx, {
+        goalId: (await goals.createGoal(ctx, { title: 'Read long', kind: 'finite', requireEvidence: false })).id,
+        steps: [
+          { id: 'write', title: 'Write', prompt: 'write' },
+          { id: 'skim', title: 'Skim', prompt: 'skim', dependsOn: ['write'], contextFromSteps: [{ $fromStep: 'write', select: 'output' }] },
+          {
+            id: 'read',
+            title: 'Read',
+            prompt: 'read',
+            dependsOn: ['write'],
+            contextFromSteps: [
+              { $fromStep: 'write', select: 'output', maxChars: 12_000 },
+              { $fromStep: 'write', select: 'structuredOutput', maxChars: 300 },
+            ],
+          },
+        ],
+      });
+      const write = (await planner.getPlan(ctx, plan.id))!.steps.find((st) => st.id === 'write')!;
+      await tasks.runTask(ctx, write.taskId!);
+      await h.kernel.drainEvents('t1');
+      const itemsOf = async (stepId: string) => {
+        const step = (await planner.getPlan(ctx, plan.id))!.steps.find((st) => st.id === stepId)!;
+        const task = (await tasks.getTask(ctx, step.taskId!))!;
+        return task.contextItems
+          .filter((c) => c.kind === PLAN_STEP_CONTEXT_KIND)
+          .map((c) => String((c.content as { value: unknown }).value));
+      };
+      const [skimmed] = await itemsOf('skim');
+      assert.ok(skimmed!.length <= 4_000 && skimmed!.length > 3_000, `default cap: ${skimmed!.length}`);
+      const [whole, preview] = await itemsOf('read');
+      assert.equal(whole, long, 'a raised cap keeps the whole output');
+      assert.ok(preview!.length <= 300, `lowered cap: ${preview!.length}`);
+      assert.equal((JSON.parse(preview!) as { _truncated?: boolean })._truncated, true, 'JSON is cut to a preview');
+
+      const badGoal = await goals.createGoal(ctx, { title: 'Bad', kind: 'finite', requireEvidence: false });
+      for (const maxChars of [255, 32_001, 1_000.5, '4000']) {
+        await assert.rejects(
+          () =>
+            planner.createPlan(ctx, {
+              goalId: badGoal.id,
+              steps: [
+                { id: 'a', title: 'A', prompt: 'a' },
+                { id: 'b', title: 'B', prompt: 'b', dependsOn: ['a'], contextFromSteps: [{ $fromStep: 'a', select: 'output', maxChars: maxChars as number }] },
+              ],
+            }),
+          (e: { code?: string }) => e.code === 'INVALID_STEP_REFERENCE',
+          String(maxChars)
+        );
+      }
     } finally {
       await h.stop();
     }

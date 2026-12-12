@@ -123,6 +123,10 @@ A finite plan can run a build → verify → retry loop by itself:
   waiting work goes first; a plan without them keeps first-in, first-out order. Which work runs first is the
   operator's call: a `planner.create_plan` or `planner.revise_plan` call a model may have chosen (and a replan's
   steps) cannot set them unless `allowModelPriority` is on (`PLAN_PRIORITY_FORBIDDEN`).
+- **Step context.** A step's `contextFromSteps` entries (`{ "$fromStep", "select", "path"?, "label"?, "maxChars"? }`)
+  give its task untrusted `plan.step_context` items from completed steps: the output, the structured output, one field
+  of it, or an artifact id. Each item holds at most `maxChars` characters (256 to 32,000; 4,000 when unset); a longer
+  value is cut, and JSON becomes a `_truncated` preview. A fan-in brings one such item per shard.
 - **Typed step output.** A step's `outputSchema` (a JSON Schema the tasks kit can enforce) becomes its task's
   `outputSchema`, and its fan-out shards' too: the executor asks for a structured output of that shape (a CLI agent
   ends its reply with the JSON value), the task completes only with a matching one (`OUTPUT_SCHEMA_INVALID`

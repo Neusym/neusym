@@ -8,6 +8,8 @@ import {
   CODE_PLAN_PRIORITY_FORBIDDEN,
   CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN,
   MAX_FOREACH_ITEMS,
+  MAX_STEP_CONTEXT_CHARS,
+  MIN_STEP_CONTEXT_CHARS,
   STEP_OUTPUT_REF_KEY,
   type PlanStep,
   type PlanStepInput,
@@ -320,7 +322,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
           );
         }
         for (const k of Object.keys(r)) {
-          if (!['$fromStep', 'select', 'path', 'label', 'contentType', 'kind', 'key'].includes(k)) {
+          if (!['$fromStep', 'select', 'path', 'label', 'contentType', 'kind', 'key', 'maxChars'].includes(k)) {
             throw codedError(
               CODE_INVALID_STEP_REFERENCE,
               `Plan step "${id}" contextFromSteps[${cIdx}] has unknown field "${k}".`
@@ -379,6 +381,18 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
             `Plan step "${id}" contextFromSteps[${cIdx}].label must be a non-empty string.`
           );
         }
+        if (
+          r.maxChars !== undefined &&
+          (typeof r.maxChars !== 'number' ||
+            !Number.isInteger(r.maxChars) ||
+            r.maxChars < MIN_STEP_CONTEXT_CHARS ||
+            r.maxChars > MAX_STEP_CONTEXT_CHARS)
+        ) {
+          throw codedError(
+            CODE_INVALID_STEP_REFERENCE,
+            `Plan step "${id}" contextFromSteps[${cIdx}].maxChars must be an integer from ${MIN_STEP_CONTEXT_CHARS} to ${MAX_STEP_CONTEXT_CHARS}.`
+          );
+        }
         return {
           $fromStep: r.$fromStep.trim(),
           select: r.select,
@@ -387,6 +401,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
           ...(typeof r.contentType === 'string' ? { contentType: r.contentType } : {}),
           ...(typeof r.kind === 'string' ? { kind: r.kind } : {}),
           ...(typeof r.key === 'string' ? { key: r.key } : {}),
+          ...(typeof r.maxChars === 'number' ? { maxChars: r.maxChars } : {}),
         };
       });
     }
