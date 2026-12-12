@@ -8,22 +8,31 @@ import { REVIEW_GOAL_ID } from './constants.js';
 import { codedError } from './helpers.js';
 import type { IndependentReviewRuntime } from './types.js';
 
-export const ensureReviewGoal = async (rt: IndependentReviewRuntime, ctx: RuntimeContext): Promise<string | undefined> => {
+/**
+ * The reviewer goal `goalId` (`reviewerGoalIdFor`), created on first use: continuous, asking no
+ * evidence of its tasks (a verdict is their output). Its id is the budget scope the reviewers spend on.
+ */
+export const ensureReviewGoal = async (
+  rt: IndependentReviewRuntime,
+  ctx: RuntimeContext,
+  goalId: string = REVIEW_GOAL_ID
+): Promise<string | undefined> => {
   const { handles } = rt;
   const goals = handles.getPort<GoalsPort>(GOALS_PORT);
   if (!goals) return undefined;
-  const existing = await goals.getGoal(ctx, REVIEW_GOAL_ID);
+  const existing = await goals.getGoal(ctx, goalId);
   if (existing) return existing.id;
+  const scope = goalId === REVIEW_GOAL_ID ? undefined : goalId.slice(REVIEW_GOAL_ID.length + 1);
   try {
     const created = await goals.createGoal(ctx, {
-      id: REVIEW_GOAL_ID,
-      title: 'Independent review verdicts',
+      id: goalId,
+      title: scope === undefined ? 'Independent review verdicts' : `Independent review verdicts for ${scope}`,
       kind: 'continuous',
       requireEvidence: false,
     });
     return created.id;
   } catch {
-    const retry = await goals.getGoal(ctx, REVIEW_GOAL_ID);
+    const retry = await goals.getGoal(ctx, goalId);
     return retry?.id;
   }
 };

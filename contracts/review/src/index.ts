@@ -24,6 +24,31 @@ export const EVENT_REVIEW_DISAGREED = 'review.disagreed' as const;
 export const REVIEW_EVENTS: readonly EventContract[] = contractJson.events as readonly EventContract[];
 
 export const REVIEW_SIGNAL_KIND = 'review' as const;
+
+/**
+ * The goal reviewer tasks run under when a review has no parent task: a goal that asks no evidence
+ * of its tasks (a verdict is their output), and the budget scope their spend is charged to.
+ */
+export const INDEPENDENT_REVIEW_GOAL_ID = '__independent_review__' as const;
+
+/**
+ * The goal (and so the budget scope) the reviewers of a piece of work run under: one per budget scope
+ * of the work they review (`budgetScopeFor` of the parent task: its goal, else its scope, else the
+ * task), so a host can cap and read review spend per goal, for example per idea, before any review
+ * runs (`setScopeBudget` on this id). Without a scope, the shared `INDEPENDENT_REVIEW_GOAL_ID`. A
+ * scope that already is a review goal (a review of a reviewer's work) stays as it is.
+ */
+export function reviewerGoalIdFor(parentBudgetScope?: string): string {
+  const scope = parentBudgetScope?.trim();
+  if (scope === undefined || scope.length === 0) return INDEPENDENT_REVIEW_GOAL_ID;
+  if (isReviewerGoalId(scope)) return scope;
+  return `${INDEPENDENT_REVIEW_GOAL_ID}:${scope}`;
+}
+
+/** Whether a goal id is one reviewer tasks run under (`reviewerGoalIdFor`). */
+export function isReviewerGoalId(goalId: string | undefined): boolean {
+  return goalId === INDEPENDENT_REVIEW_GOAL_ID || (goalId?.startsWith(`${INDEPENDENT_REVIEW_GOAL_ID}:`) ?? false);
+}
 export const REVIEW_REQUEST_TOOL = 'review.request' as const;
 
 export const CODE_INDEPENDENT_REVIEW_REQUIRED = 'INDEPENDENT_REVIEW_REQUIRED' as const;
@@ -150,6 +175,8 @@ export interface ReviewRequestRecord {
   readonly instructions?: string;
   readonly reviewerCount: number;
   readonly reviewerTaskIds: readonly string[];
+  /** The goal the reviewer tasks run under, and so the budget scope they spend on (`reviewerGoalIdFor`). */
+  readonly reviewerGoalId?: string;
   readonly reviewerAgentDefIds?: readonly string[];
   /** The worker role the reviewer tasks were created with, when they had one. */
   readonly reviewerRole?: string;
