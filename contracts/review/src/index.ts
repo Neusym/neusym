@@ -151,6 +151,8 @@ export interface ReviewRequestRecord {
   readonly reviewerCount: number;
   readonly reviewerTaskIds: readonly string[];
   readonly reviewerAgentDefIds?: readonly string[];
+  /** The worker role the reviewer tasks were created with, when they had one. */
+  readonly reviewerRole?: string;
   readonly quorumMode?: ReviewQuorumMode;
   readonly minApproveCount?: number;
   readonly requireDistinctAgentDefs?: boolean;
@@ -192,7 +194,18 @@ export interface RequestReviewInput {
    */
   readonly requesterNotes?: string;
   readonly reviewerCount?: number;
+  /**
+   * The agent definitions the reviewer tasks run as, for this request (else the kit's configured
+   * ones). Like `reviewerRole` and `reviewerProcedureInput`, only trusted code sets it: the
+   * `review.request` tool takes it only from a call no model chose, from clean context.
+   */
   readonly reviewerAgentDefIds?: readonly string[];
+  /**
+   * The worker role of the reviewer tasks, for this request (else the kit's `reviewerRole`): one kit
+   * can ask one set of reviewers to judge a document and another a change. Stored on the review,
+   * never part of its binding.
+   */
+  readonly reviewerRole?: string;
   readonly quorumMode?: ReviewQuorumMode;
   readonly minApproveCount?: number;
   readonly requireDistinctAgentDefs?: boolean;
