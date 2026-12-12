@@ -113,6 +113,25 @@
         "description": "Whether planner.create_plan and planner.revise_plan tool calls a model may have chosen can set a plan's or a step's priority or urgency (refused with PLAN_PRIORITY_FORBIDDEN otherwise). A call no model chose (a procedure step) always can.",
         "type": "boolean",
         "default": false
+      },
+      "noRetryCodes": {
+        "description": "Failure codes no retry can fix: they come from how the environment is set up, not from the step's work (an image that is missing or not allowed, a session source or runner workspace that is wrong, an unknown CLI adapter, mounts a task may not ask for, a procedure tool that is not configured, a step requeued to its limit). A step whose task fails with one is neither retried nor replanned (its retry would rerun the steps before it for nothing): it fails with that code as its failureCode, and the plan pauses with PLAN_STEP_FAILED for a person to fix the cause.",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default": [
+          "RUNNER_IMAGE_UNAVAILABLE",
+          "RUNNER_IMAGE_NOT_ALLOWED",
+          "SESSION_SOURCE_INVALID",
+          "UNKNOWN_RUNNER_WORKSPACE",
+          "CLI_ADAPTER_NOT_FOUND",
+          "CLI_SESSION_MOUNTS_NOT_ALLOWED",
+          "PROCEDURE_NOT_CONFIGURED",
+          "PROCEDURE_TOOL_NOT_FOUND",
+          "REQUEUE_LIMIT_EXCEEDED"
+        ]
       }
     }
   }

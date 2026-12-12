@@ -36,4 +36,6 @@ export interface PlannerRuntime {
   readonly allowModelProcedureInput: boolean;
   /** Whether a planner tool call a model may have chosen can set priority or urgency (`allowModelPriority`). */
   readonly allowModelPriority: boolean;
+  /** Task failure codes a step is neither retried nor replanned for (`noRetryCodes`). */
+  readonly noRetryCodes: ReadonlySet<string>;
 }

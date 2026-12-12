@@ -427,6 +427,74 @@ const listSessionContainersUpToEpoch = (sessionId: string, maxEpoch: number): Pr
     });
   });
 
+/** How long a stopped command's removal keeps watching for a container whose creation was under way. */
+const LATE_CONTAINER_WATCH_MS = 5_000;
+
+/** Runs the docker CLI with `args`; its exit code, or undefined when it failed to start or ran past `waitMs`. */
+const runDockerCli = (args: readonly string[], waitMs: number): Promise<{ readonly code: number | undefined; readonly out: string }> =>
+  new Promise((resolvePromise) => {
+    let out = '';
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn('docker', [...args], { shell: false, stdio: ['ignore', 'pipe', 'ignore'] });
+    } catch {
+      resolvePromise({ code: undefined, out });
+      return;
+    }
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      resolvePromise({ code: undefined, out });
+    }, Math.max(1, waitMs));
+    timer.unref?.();
+    child.stdout?.on('data', (chunk: Buffer) => {
+      out += chunk.toString('utf8');
+    });
+    child.once('error', () => {
+      clearTimeout(timer);
+      resolvePromise({ code: undefined, out });
+    });
+    child.once('close', (code) => {
+      clearTimeout(timer);
+      resolvePromise({ code: code ?? undefined, out });
+    });
+  });
+
+/**
+ * Removes the container a stopped command ran (or was about to run) in, by name. When it is listed
+ * before the removal, its creation was over, so once removed it is gone for good. When it is not,
+ * the stop may have come while `docker run` was still creating it: the CLI is killed, and the daemon
+ * finishes the creation after the removal. That container would stay behind, created and never
+ * started, so the removal keeps looking for it for a few seconds and removes it if it appears.
+ * (`docker rm -f` exits 0 for a name it does not find, so its exit code cannot tell.) Bounded by
+ * `CONTAINER_REMOVAL_WAIT_MS` in all.
+ */
+export const removeStoppedContainer = async (containerName: string): Promise<void> => {
+  const deadline = Date.now() + CONTAINER_REMOVAL_WAIT_MS;
+  const left = (): number => Math.max(0, deadline - Date.now());
+  /** Whether the container is listed; undefined when `docker ps` fails or hangs (the daemon is down). */
+  const listed = async (): Promise<boolean | undefined> => {
+    // Bounded on its own, so a hung `ps` never takes the removal's time.
+    const ps = await runDockerCli(
+      ['ps', '-a', '--filter', `name=^/${containerName}$`, '--format', '{{.ID}}'],
+      Math.min(LATE_CONTAINER_WATCH_MS, left())
+    );
+    return ps.code === 0 ? ps.out.trim().length > 0 : undefined;
+  };
+  const existed = await listed();
+  await runDockerCli(['rm', '-f', containerName], left());
+  if (existed !== false) return;
+  const watchUntil = Math.min(deadline, Date.now() + LATE_CONTAINER_WATCH_MS);
+  while (Date.now() < watchUntil) {
+    await new Promise((r) => setTimeout(r, 250));
+    const now = await listed();
+    if (now === undefined) return;
+    if (now) {
+      await runDockerCli(['rm', '-f', containerName], left());
+      return;
+    }
+  }
+};
+
 /** `docker rm -f` of `ids`, settled when it exits or after `waitMs`. */
 const forceRemoveContainers = (ids: readonly string[], waitMs: number): Promise<void> =>
   new Promise((resolvePromise) => {
@@ -504,25 +572,7 @@ const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes
     const stopContainer = (): void => {
       if (killStarted) return;
       killStarted = true;
-      if (containerName) {
-        containerGone = new Promise<void>((done) => {
-          const bound = setTimeout(done, CONTAINER_REMOVAL_WAIT_MS);
-          const finish = (): void => {
-            clearTimeout(bound);
-            done();
-          };
-          try {
-            const killer = spawn('docker', ['rm', '-f', containerName], {
-              shell: false,
-              stdio: 'ignore',
-            });
-            killer.once('error', finish);
-            killer.once('close', finish);
-          } catch {
-            finish();
-          }
-        });
-      }
+      if (containerName) containerGone = removeStoppedContainer(containerName);
       child.kill('SIGKILL');
     };
 
@@ -784,20 +834,7 @@ export function createDockerRunnerDriver(options: DockerRunnerOptions = {}): Run
           } catch {
             // ignore
           }
-          containerGone = new Promise<void>((gone) => {
-            const bound = setTimeout(gone, CONTAINER_REMOVAL_WAIT_MS);
-            const finish = (): void => {
-              clearTimeout(bound);
-              gone();
-            };
-            try {
-              const rmChild = spawn('docker', ['rm', '-f', containerName], { shell: false, stdio: 'ignore' });
-              rmChild.once('error', finish);
-              rmChild.once('close', finish);
-            } catch {
-              finish();
-            }
-          });
+          containerGone = removeStoppedContainer(containerName);
         };
 
         const timer = setTimeout(() => {

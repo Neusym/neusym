@@ -430,10 +430,11 @@ describe('@neusym/driver-runner-docker (hardened offline container flags & patch
     const binDir = mkdtempSync(join(tmpdir(), 'neusym-fake-docker-'));
     const marker = join(binDir, 'removed');
     const savedPath = process.env.PATH;
-    // `run` hangs until killed; `rm -f` takes a moment, then records that the container is gone.
+    // `run` hangs until killed; `ps` lists its container; `rm -f` takes a moment, then records that
+    // the container is gone.
     writeFileSync(
       join(binDir, 'docker'),
-      `#!/bin/sh\nif [ "$1" = "rm" ]; then sleep 0.4; touch "${marker}"; exit 0; fi\nexec sleep 30\n`,
+      `#!/bin/sh\nif [ "$1" = "ps" ]; then echo abc123; exit 0; fi\nif [ "$1" = "rm" ]; then sleep 0.4; touch "${marker}"; exit 0; fi\nexec sleep 30\n`,
       { mode: 0o755 }
     );
     try {
@@ -605,6 +606,45 @@ describe('@neusym/driver-runner-docker (hardened offline container flags & patch
       assert.equal((await oneShot).exitCode, null);
       assert.equal((await sessionCommand).exitCode, null);
       assert.equal((await proc.done).timedOut, false);
+    } finally {
+      process.env.PATH = savedPath;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('removes a container whose creation finished after its command was stopped', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-fake-docker-late-'));
+    const binDir = join(root, 'bin');
+    const log = join(root, 'docker.log');
+    const created = join(root, 'created');
+    mkdirSync(binDir);
+    writeFileSync(log, '', 'utf8');
+    const savedPath = process.env.PATH;
+    // `run` hangs until killed. When the stop comes, `ps` does not list the container yet (the daemon
+    // is still creating it) and `rm -f` finds nothing (exiting 0, as Docker does); then the container
+    // exists, `ps` lists it, and the next `rm -f` removes it.
+    writeFileSync(
+      join(binDir, 'docker'),
+      [
+        '#!/bin/sh',
+        `printf '%s\\n' "$1" >> "${log}"`,
+        'case "$1" in',
+        `  info) echo '{}'; exit 0 ;;`,
+        `  ps) if [ -f "${created}" ]; then echo abc123; fi; exit 0 ;;`,
+        `  rm) if [ -f "${created}" ]; then printf 'removed\\n' >> "${log}"; exit 0; fi; : > "${created}"; exit 0 ;;`,
+        'esac',
+        'exec sleep 30',
+        '',
+      ].join('\n'),
+      { mode: 0o755 }
+    );
+    try {
+      process.env.PATH = `${binDir}:${savedPath ?? ''}`;
+      const runner = createDockerRunnerDriver({});
+      const res = await runner.exec({ command: 'node', timeoutMs: 200 });
+      assert.equal(res.timedOut, true);
+      const calls = readFileSync(log, 'utf8').split('\n').filter((l) => l.length > 0 && l !== 'info' && l !== 'run');
+      assert.deepEqual(calls, ['ps', 'rm', 'ps', 'rm', 'removed']);
     } finally {
       process.env.PATH = savedPath;
       rmSync(root, { recursive: true, force: true });
