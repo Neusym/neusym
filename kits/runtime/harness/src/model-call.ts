@@ -47,6 +47,9 @@ const invokeSingleModelCall = (
         ...(pinnedAgentDef?.temperature !== undefined && request.temperature === undefined
           ? { temperature: pinnedAgentDef.temperature }
           : {}),
+        ...(pinnedAgentDef?.effort !== undefined && request.reasoningEffort === undefined
+          ? { reasoningEffort: pinnedAgentDef.effort }
+          : {}),
       };
       // Some providers/models cannot combine `tools` and `responseSchema` in one request.
       if (

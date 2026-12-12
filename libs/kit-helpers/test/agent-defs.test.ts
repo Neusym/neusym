@@ -129,6 +129,16 @@ describe('@neusym/lib-kit-helpers agent definitions', () => {
     await assert.rejects(registerAgentDef(store, ctx, { name: 'bad name', instructions: 'x' }), /must match/);
     await assert.rejects(registerAgentDef(store, ctx, { instructions: 'x', maxSteps: 0 }), /maxSteps/);
     await assert.rejects(registerAgentDef(store, ctx, { instructions: 'x', temperature: 3 }), /temperature/);
+    await assert.rejects(registerAgentDef(store, ctx, { instructions: 'x', effort: 'extreme' as never }), /effort must be one of low, medium, high, xhigh, max/);
+    // The effort is part of the spec: another effort is another version with another hash.
+    const deep = await registerAgentDef(store, ctx, { name: 'reviewer', instructions: 'Review.', effort: 'xhigh' });
+    const quick = await registerAgentDef(store, ctx, { name: 'reviewer', instructions: 'Review.', effort: 'low' });
+    assert.deepEqual([deep.effort, quick.effort], ['xhigh', 'low']);
+    assert.notEqual(deep.specHash, quick.specHash);
+    assert.equal((await getAgentDef(store, deep.id))?.effort, 'xhigh');
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+      assert.equal((await registerAgentDef(store, ctx, { name: 'levels', instructions: 'x', effort })).effort, effort);
+    }
     await assert.rejects(registerAgentDef(store, ctx, { instructions: 'x', toolAllowlist: [''] }), /toolAllowlist/);
   });
 

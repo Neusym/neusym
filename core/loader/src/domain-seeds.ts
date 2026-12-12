@@ -7,6 +7,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/**
+ * The efforts an agent definition seed may name: `executor@1`'s `AGENT_DEF_EFFORTS` (the model
+ * contract's levels). The loader depends on no contract, so the list is repeated here and a test
+ * checks the two agree.
+ */
+export const AGENT_DEF_SEED_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+
 export interface DomainAgentDefSeed {
   readonly name: string;
   readonly instructions: string;
@@ -14,6 +21,8 @@ export interface DomainAgentDefSeed {
   readonly toolAllowlist?: readonly string[];
   readonly maxSteps?: number;
   readonly temperature?: number;
+  /** How hard the agent thinks, one of `AGENT_DEF_SEED_EFFORTS`: every run of the definition asks for it. */
+  readonly effort?: (typeof AGENT_DEF_SEED_EFFORTS)[number];
   /** When true (default), activate this agent definition if no active version exists yet for `name`. */
   readonly activate?: boolean;
 }
@@ -244,6 +253,9 @@ export function validateAgentDefSeed(raw: Record<string, unknown>, label: string
   ) {
     throw new Error(`${label}: agentDef "${name}" temperature must be a number in [0, 2].`);
   }
+  if (raw.effort !== undefined && !(AGENT_DEF_SEED_EFFORTS as readonly unknown[]).includes(raw.effort)) {
+    throw new Error(`${label}: agentDef "${name}" effort must be one of ${AGENT_DEF_SEED_EFFORTS.join(', ')}.`);
+  }
   if (raw.activate !== undefined && typeof raw.activate !== 'boolean') {
     throw new Error(`${label}: agentDef "${name}" activate must be a boolean.`);
   }
@@ -254,6 +266,7 @@ export function validateAgentDefSeed(raw: Record<string, unknown>, label: string
     ...(toolAllowlist !== undefined ? { toolAllowlist } : {}),
     ...(raw.maxSteps !== undefined ? { maxSteps: raw.maxSteps as number } : {}),
     ...(raw.temperature !== undefined ? { temperature: raw.temperature as number } : {}),
+    ...(raw.effort !== undefined ? { effort: raw.effort as NonNullable<DomainAgentDefSeed['effort']> } : {}),
     ...(raw.activate !== undefined ? { activate: raw.activate as boolean } : {}),
   };
 }
