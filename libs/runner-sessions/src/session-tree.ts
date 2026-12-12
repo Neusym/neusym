@@ -156,7 +156,22 @@ function diskTreeNode(rootDir: string, relPath: string): TreeNode {
   return { kind: 'dir' };
 }
 
-/** Relative paths of the symlinks under `rootDir`, not descending into `ignoreDirs` or relative mounts. */
+/**
+ * Whether a session tree leaves out a link named `name`: one named like an ignored folder
+ * (`node_modules`, `.git`, `dist`, ...). Such a link stands in for the folder (`node_modules` pointing
+ * at installed dependencies is the usual case) and is no more the tree's own content than the folder
+ * would be: it stays on disk for the agent's tools, but is never in a digest, a diff, an archive or a
+ * lease check. An ignored folder is left out by the walks themselves.
+ */
+export function isIgnoredSymlinkName(name: string, ignoreDirs: ReadonlySet<string>): boolean {
+  return ignoreDirs.has(name);
+}
+
+/**
+ * Relative paths of the symlinks under `rootDir`, not descending into `ignoreDirs` or relative
+ * mounts. A link named like an ignored folder is listed too: this list is for the escape check, and a
+ * link the tree leaves out must still not be sent outside the directory.
+ */
 function listSymlinks(
   rootDir: string,
   ignoreDirs: ReadonlySet<string>,
@@ -339,6 +354,7 @@ export function scanTree(root: string, options: ScanTreeOptions = {}): readonly 
       const full = join(dir, entry);
       const st = lstatSync(full);
       if (st.isSymbolicLink()) {
+        if (isIgnoredSymlinkName(entry, ignoreDirs)) continue;
         if (maxFiles !== undefined && entries.length >= maxFiles) {
           throw Object.assign(new Error(`Session tree exceeds maxSessionFiles (${maxFiles}).`), {
             code: CODE_SESSION_ARCHIVE_TOO_LARGE,
