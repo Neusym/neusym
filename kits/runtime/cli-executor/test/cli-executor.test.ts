@@ -2951,4 +2951,80 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       ws.cleanup();
     }
   });
+
+  it('takes an empty archive list as nothing to apply, and joins ids with gathered lists in order, once each', async () => {
+    const ws = createTempWorkspace();
+    let runnerRef!: RunnerDriver;
+    const applied: (number | undefined)[] = [];
+    const scripts: string[] = [];
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ...makeDrivers(),
+        [
+          'runner',
+          wrapRunnerDriver((inner) => {
+            runnerRef = inner;
+            return {
+              ...inner,
+              async openSession(request: RunnerOpenSessionRequest) {
+                applied.push(request.applyArchives?.length ?? (request.applyArchive !== undefined ? 1 : undefined));
+                return inner.openSession!(request);
+              },
+            };
+          }),
+        ],
+      ]),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: async (req: { sessionId: string; claimEpoch: number }) => {
+            await runnerRef.execInSession!({ tenantId: 't1', sessionId: req.sessionId, claimEpoch: req.claimEpoch, command: process.execPath, args: ['-e', scripts.shift() ?? '0'] });
+            return { result: { status: 'ok', output: 'done', exitCode: 0 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const runWith = async (session: Record<string, unknown> | undefined, script?: string) => {
+        if (script !== undefined) scripts.push(script);
+        const task = await tasks.createTask(ctx, { prompt: 'p', ...(session !== undefined ? { procedureInput: { session } } : {}) });
+        return tasks.runTask(ctx, task.id);
+      };
+      const archiveIdOf = async (taskId: string) => {
+        const run = (await tasks.getLatestRunForTask(ctx, taskId))!;
+        return (await artifacts.getLatestByKey(ctx, `session/${run.id}`))!.id;
+      };
+
+      // An empty gathered list (a fan-out with no items) starts from the base.
+      assert.equal((await runWith({ applyArchiveArtifactIds: [] })).status, 'completed');
+      assert.equal(applied.at(-1), undefined);
+
+      const a = await runWith(undefined, 'require("fs").writeFileSync("a.txt","a")');
+      const b = await runWith(undefined, 'require("fs").writeFileSync("b.txt","b")');
+      const c = await runWith(undefined, 'require("fs").writeFileSync("c.txt","c")');
+      const [ida, idb, idc] = [await archiveIdOf(a.id), await archiveIdOf(b.id), await archiveIdOf(c.id)];
+      // One id joined with a gathered list (and an empty one), an id named twice applied once.
+      const joined = await runWith({ applyArchiveArtifactIds: [ida, [idb, idc], [], [ida]] }, 'const fs=require("fs"); for (const f of ["a.txt","b.txt","c.txt"]) if (!fs.existsSync(f)) process.exit(4);');
+      assert.equal(joined.status, 'completed', joined.haltReason ?? '');
+      assert.equal(applied.at(-1), 3);
+
+      for (const bad of [[ida, ['']], [ida, [3]], 'not-a-list']) {
+        const refused = await runWith({ applyArchiveArtifactIds: bad });
+        assert.equal(refused.status, 'failed');
+        assert.equal(refused.haltCode, CODE_INVALID_ARCHIVE_ARTIFACT, JSON.stringify(bad));
+      }
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
 });
