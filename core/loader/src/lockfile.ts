@@ -47,7 +47,10 @@ export const CODE_DOMAIN_FILE_DIGEST_MISMATCH = 'DOMAIN_FILE_DIGEST_MISMATCH' as
 
 export interface PackageDigestLock {
   readonly packages: Readonly<Record<string, string>>;
-  /** Optional SHA-256 digests of local declarative domain asset files (relative to workspaceDir). */
+  /**
+   * Optional SHA-256 digests of local declarative domain asset files, by path relative to
+   * workspaceDir (`../../packs/...` for a path pack outside it).
+   */
   readonly domainFiles?: Readonly<Record<string, string>>;
   /** Optional Ed25519 cryptographic signature over the canonical `{ packages, domainFiles }` payload. */
   readonly signature?: PackageDigestLockSignature;
@@ -110,8 +113,11 @@ export function readPackageDigestLock(lockPath: string): PackageDigestLock {
 }
 
 /**
- * Computes deterministic `sha256:<64 hex>` digests for local declarative domain files residing
- * inside `workspaceDir` (files belonging to npm-installed packs are covered by `packages`).
+ * Computes deterministic `sha256:<64 hex>` digests for local declarative domain files, keyed by
+ * their path relative to `workspaceDir`: a path pack outside it (`../../packs/dev/team.pack.yaml`)
+ * is pinned like one inside. A file under a `node_modules` folder is left out: files of
+ * npm-installed packs are covered by `packages` (`collectWorkspaceDomainLockFiles` leaves them out
+ * wherever they are installed).
  */
 export function computeLocalDomainFileDigests(
   workspaceDir: string,
@@ -121,9 +127,8 @@ export function computeLocalDomainFileDigests(
   const pairs: Array<[string, string]> = [];
   for (const fullPath of files) {
     const realFile = realpathSync(resolve(fullPath));
-    if (!isInsideDir(realWs, realFile)) continue;
     const rel = relative(realWs, realFile).split('\\').join('/');
-    if (rel === 'node_modules' || rel.startsWith('node_modules/')) continue;
+    if (rel.split('/').includes('node_modules')) continue;
     pairs.push([rel, `sha256:${sha256Hex(readFileSync(realFile).toString('base64'))}`]);
   }
   pairs.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
@@ -136,7 +141,8 @@ export function computeLocalDomainFileDigests(
  * Collects every local declarative domain file: external domain assets, local pack manifests that
  * declare `domain`, and the workspace config file itself, always. The config says which kits load,
  * at what level, with which grants, driver overrides and isolation; a lock that pins the packages
- * but not the file that chooses among them would let that file change unnoticed.
+ * but not the file that chooses among them would let that file change unnoticed. Files of an
+ * npm-installed pack are left out: its package digest covers its folder.
  */
 export function collectWorkspaceDomainLockFiles(
   workspaceDir: string,
@@ -144,7 +150,12 @@ export function collectWorkspaceDomainLockFiles(
   packs: readonly LoadedWorkspacePackManifest[],
   resolvedFiles: readonly string[]
 ): readonly string[] {
-  const out = new Set<string>(resolvedFiles);
+  const packageDirs = packs.filter((p) => !p.isPath).map((p) => realpathSync(p.packDir));
+  const inPackagePack = (file: string): boolean => {
+    const real = realpathSync(resolve(file));
+    return packageDirs.some((dir) => isInsideDir(dir, real));
+  };
+  const out = new Set<string>(resolvedFiles.filter((f) => !inPackagePack(f)));
   const configFile = locateWorkspaceConfigFile(workspaceDir);
   if (workspace.domain || existsSync(configFile)) {
     out.add(configFile);

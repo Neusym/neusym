@@ -305,7 +305,7 @@ neusym lock ./my-env --write          # without --write it only prints
 export NEUSYM_PACKAGE_LOCK=./my-env/neusym.lock.json
 ```
 
-`neusym.lock.json` has two parts. `packages` holds every kit, driver, contract, connector and npm-installed pack by `name@version`, with a SHA-256 over every file in its folder (`node_modules` and `.git` skipped, symlinks refused). `domainFiles` holds the workspace file itself (`workspace.json` or `workspace.yaml`), each local pack manifest that has a `domain` section, and every file they name.
+`neusym.lock.json` has two parts. `packages` holds every kit, driver, contract, connector and npm-installed pack by `name@version`, with a SHA-256 over every file in its folder (`node_modules` and `.git` skipped, symlinks refused). `domainFiles` holds the workspace file itself (`workspace.json` or `workspace.yaml`), each local pack manifest that has a `domain` section, and every file they name, by its path from the workspace folder: a pack beside the workspace folder is pinned as `../packs/team/team.pack.yaml`. An npm-installed pack's files are not listed there; its package digest covers them.
 
 With `NEUSYM_PACKAGE_LOCK` set, a package that changed (`PACKAGE_DIGEST_MISMATCH`) or is missing from the lock (`PACKAGE_NOT_IN_LOCK`) is refused before its code is imported. Packages are checked as they load at boot (`run`, `work`, the server); `plan` checks the pack files. After one word changed in `rules.yaml`:
 
