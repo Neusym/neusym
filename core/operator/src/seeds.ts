@@ -22,6 +22,7 @@ import {
 } from '@neusym/contract-reversibility';
 import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@neusym/contract-rules';
 import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { SKILLS_PORT, type SkillsPort } from '@neusym/contract-skills';
 import type { Kernel } from '@neusym/kernel';
 import type { ResolvedDomainSeeds } from '@neusym/loader';
@@ -45,6 +46,8 @@ export interface AppliedDomainSeeds {
   readonly standingSealsIssued: number;
   readonly grantsIssued: number;
   readonly actorScopesGranted: number;
+  /** Every declared credential ref, registered on every apply: the declaration is what a target leases. */
+  readonly credentialRefsRegistered: number;
   readonly trialSuitesConfigured: number;
   readonly trialCasesCreated: number;
   /** Declared cases a locked suite does not hold: a locked suite takes no new case, so they are left out. */
@@ -68,6 +71,7 @@ export function hasDomainSeeds(seeds: ResolvedDomainSeeds): boolean {
     seeds.standingSeals.length > 0 ||
     seeds.grants.length > 0 ||
     seeds.actorScopes.length > 0 ||
+    seeds.credentialRefs.length > 0 ||
     seeds.trialSuites.length > 0
   );
 }
@@ -126,6 +130,9 @@ export function assertSeedPortsAvailable(
   if (seeds.actorScopes.length > 0 && !hasPort(SCOPES_PORT)) {
     throw new Error(`Declarative domain.seeds.actorScopes requires port "${SCOPES_PORT}", which has no provider.`);
   }
+  if (seeds.credentialRefs.length > 0 && !hasPort(SECRETS_PORT)) {
+    throw new Error(`Declarative domain.seeds.credentialRefs requires port "${SECRETS_PORT}", which has no provider.`);
+  }
   if (seeds.trialSuites.length > 0 && !hasPort(EVALS_PORT)) {
     throw new Error(`Declarative domain.seeds.trialSuites requires port "${EVALS_PORT}", which has no provider.`);
   }
@@ -141,6 +148,10 @@ export function assertSeedPortsAvailable(
  * - Budget scopes are created only when absent (never resetting spent usage on restart).
  * - Standing seals (never covering `commit`) and grants are issued only when their id is absent.
  * - Actor scopes are granted only when their id does not exist (never un-revoking a revoked scope).
+ * - Credential refs are registered on every apply (`secrets@1` `registerRef` replaces a ref by id):
+ *   a ref holds no state of its own, only which vault key a target leases, so the declaration wins
+ *   and a changed `vaultKey` takes effect at the next start. The secrets kit checks each key against
+ *   its `allowedVaultKeys`.
  * - Trial suites are configured only when absent, and a case is created only when its suite holds
  *   no case of that name: a stored case is never rewritten (give a changed case a new name), and a
  *   locked suite takes no new case.
@@ -167,6 +178,7 @@ export async function applyDomainSeeds(
   let standingSealsIssued = 0;
   let grantsIssued = 0;
   let actorScopesGranted = 0;
+  let credentialRefsRegistered = 0;
   let trialSuitesConfigured = 0;
   let trialCasesCreated = 0;
   let trialCasesSkippedLocked = 0;
@@ -539,6 +551,23 @@ export async function applyDomainSeeds(
     }
   }
 
+  if (seeds.credentialRefs.length > 0) {
+    const secrets = kernel.getPort<SecretsPort>(SECRETS_PORT);
+    if (!secrets) {
+      throw new Error(`Declarative domain.seeds.credentialRefs requires a "${SECRETS_PORT}" provider.`);
+    }
+    for (const seed of seeds.credentialRefs) {
+      await secrets.registerRef(ctx, {
+        id: seed.id,
+        target: seed.target,
+        vaultKey: seed.vaultKey,
+        ...(seed.ttlSeconds !== undefined ? { ttlSeconds: seed.ttlSeconds } : {}),
+        ...(seed.dynamic !== undefined ? { dynamic: seed.dynamic } : {}),
+      });
+      credentialRefsRegistered++;
+    }
+  }
+
   if (seeds.trialSuites.length > 0) {
     const evals = kernel.getPort<EvalsPort>(EVALS_PORT);
     if (!evals?.configureSuite || !evals.createTrialCase || !evals.listTrialCases) {
@@ -609,6 +638,7 @@ export async function applyDomainSeeds(
     standingSealsIssued,
     grantsIssued,
     actorScopesGranted,
+    credentialRefsRegistered,
     trialSuitesConfigured,
     trialCasesCreated,
     trialCasesSkippedLocked,

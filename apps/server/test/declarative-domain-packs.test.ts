@@ -217,6 +217,7 @@ Review agreements for material risk.
           standingSealsIssued: 0,
           grantsIssued: 0,
           actorScopesGranted: 0,
+          credentialRefsRegistered: 0,
           trialSuitesConfigured: 0,
           trialCasesCreated: 0,
           trialCasesSkippedLocked: 0,
@@ -242,6 +243,7 @@ Review agreements for material risk.
           standingSealsIssued: 0,
           grantsIssued: 0,
           actorScopesGranted: 0,
+          credentialRefsRegistered: 0,
           trialSuitesConfigured: 0,
           trialCasesCreated: 0,
           trialCasesSkippedLocked: 0,
@@ -807,6 +809,7 @@ cases:
           standingSeals: [],
           grants: [],
           actorScopes: [],
+          credentialRefs: [],
           trialSuites: [],
         };
         const check = { expect: { status: 'completed' } };
