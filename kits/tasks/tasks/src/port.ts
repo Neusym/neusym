@@ -1,5 +1,5 @@
 import { EXECUTOR_PORT } from '@neusym/contract-executor';
-import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
+import { CODE_SECRETS_NOT_WARMED, REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
   CODE_COMPLETION_BLOCKED,
   CODE_EMPTY_OUTPUT,
@@ -48,6 +48,9 @@ import { resolveExternalSignal } from './signals.js';
 import { applyTransition, claimFence } from './transitions.js';
 import type { TaskPatch, TasksRuntime } from './types.js';
 import { checkedCreateInput } from './validation.js';
+
+/** How many more warm-ups an output release gets when it was refused only for secrets not warmed. */
+const MAX_RELEASE_REWARMS = 2;
 
 export function createTasksPort(runtime: TasksRuntime): TasksPort {
   const { handles, inFlight } = runtime;
@@ -335,7 +338,20 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
         structured: structuredOutput,
         tainted,
       };
-      const release = await handles.runGuards(POINT_OUTPUT_RELEASE, ctx, releaseInput);
+      let release = await handles.runGuards(POINT_OUTPUT_RELEASE, ctx, releaseInput);
+      // "Secrets not warmed" says nothing about the output: another process changed the tenant's
+      // credential refs between the warm-up above and the guard's check. Warm up again and check
+      // again, a bounded number of times, before blocking the output for good (by then the step's
+      // own tool calls may have run, so a refusal here costs the whole step). A refused release
+      // committed nothing, so running the guards again is safe.
+      for (
+        let rewarm = 1;
+        release.decision === 'deny' && release.code === CODE_SECRETS_NOT_WARMED && secrets?.warmTenant && rewarm <= MAX_RELEASE_REWARMS;
+        rewarm++
+      ) {
+        await secrets.warmTenant(ctx);
+        release = await handles.runGuards(POINT_OUTPUT_RELEASE, ctx, releaseInput);
+      }
       if (release.decision !== 'allow') {
         const code = release.code ?? CODE_OUTPUT_BLOCKED;
         // The candidate is not persisted anywhere: the final checkpoint is dropped with it.
