@@ -115,7 +115,7 @@
         "default": false
       },
       "noRetryCodes": {
-        "description": "Failure codes no retry can fix: they come from how the environment is set up, not from the step's work (an image that is missing or not allowed, a session source or runner workspace that is wrong, an unknown CLI adapter, mounts a task may not ask for, a procedure tool that is not configured, a step requeued to its limit). A step whose task fails with one is neither retried nor replanned (its retry would rerun the steps before it for nothing): it fails with that code as its failureCode, and the plan pauses with PLAN_STEP_FAILED for a person to fix the cause.",
+        "description": "Failure codes no retry can fix: they come from how the environment is set up, not from the step's work (an image that is missing or not allowed, a session source or runner workspace that is wrong, an unknown CLI adapter, a model or effort the agent cannot be set to, mounts a task may not ask for, a procedure tool that is not configured, a step requeued to its limit). A step whose task fails with one is neither retried nor replanned (its retry would rerun the steps before it for nothing): it fails with that code as its failureCode, and the plan pauses with PLAN_STEP_FAILED for a person to fix the cause.",
         "type": "array",
         "items": {
           "type": "string",
@@ -127,6 +127,8 @@
           "SESSION_SOURCE_INVALID",
           "UNKNOWN_RUNNER_WORKSPACE",
           "CLI_ADAPTER_NOT_FOUND",
+          "CLI_MODEL_NOT_SELECTABLE",
+          "CLI_EFFORT_NOT_SELECTABLE",
           "CLI_SESSION_MOUNTS_NOT_ALLOWED",
           "PROCEDURE_NOT_CONFIGURED",
           "PROCEDURE_TOOL_NOT_FOUND",

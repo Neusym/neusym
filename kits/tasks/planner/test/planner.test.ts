@@ -740,6 +740,15 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     } finally {
       await h1.stop();
     }
+    // An agent that cannot be set to the role's effort (or model) fails the same way on every try.
+    const hEffort = await boot({});
+    try {
+      const { after } = await run(hEffort, 'CLI_EFFORT_NOT_SELECTABLE');
+      assert.equal(after.status, 'paused');
+      assert.equal(after.steps[1]!.failureCode, 'CLI_EFFORT_NOT_SELECTABLE');
+    } finally {
+      await hEffort.stop();
+    }
 
     // Any other failure is retried as before; and an operator can change the list.
     const h2 = await boot({});
