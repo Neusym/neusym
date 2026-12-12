@@ -26,7 +26,7 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 
 ### Artifacts & Goals
 - `GET /artifacts` · `GET /artifacts/:id` · `GET /artifacts/:id/content` — bounded artifact listing (`taskId`, `goalId`, or `key` required), metadata lookup, and size-capped attachment downloads with cold-start secret redaction and safe content types
-- `GET /goals` · `POST /goals` · `GET /goals/:id` — bounded goal listing (`status`, `limit`), goal creation, and lookup
+- `GET /goals` · `POST /goals` · `GET /goals/:id` — bounded goal listing (`status`, `limit`, repeatable `label=key=value`), goal creation (with optional `labels`, `400 INVALID_GOAL` when malformed), and lookup
 
 ### Approvals, Operations & Audit
 - `GET /approvals` · `GET /approvals/:id` · `GET /approvals/:id/target-state` · `POST /approvals/:id/decide` — human approval inbox, live target-state hash lookup (`readTargetState`), and bound decision API (`403` on self-approval or insufficient role, `409` on stale/expired/target-state-changed approvals). For an approval bound to its target's state, `decide` reads the target itself and approves only for the live state: a `currentTargetStateHash` the client sends must be that state's (else `409 APPROVAL_TARGET_STATE_CHANGED`, request untouched), and a live state that moved since the request marks it stale (`409`)

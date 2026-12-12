@@ -204,6 +204,23 @@ export async function runTask(session: WorkspaceSession, args: ParsedArgs): Prom
 const VALID_CLI_GOAL_STATUSES: ReadonlySet<GoalStatus> = new Set(['active', 'achieved', 'paused', 'cancelled']);
 const VALID_CLI_PLAN_STATUSES: ReadonlySet<PlanStatus> = new Set(['active', 'paused', 'completed', 'cancelled']);
 
+/** `--label key=value` options, as a label map (`undefined` when none are given). */
+function labelArgs(args: ParsedArgs): Record<string, string> | undefined {
+  const raw = args.values.get('label') ?? [];
+  if (raw.length === 0) return undefined;
+  const labels: Record<string, string> = {};
+  for (const pair of raw) {
+    const at = pair.indexOf('=');
+    if (at <= 0) throw new Error(`--label takes key=value, got "${pair}".`);
+    labels[pair.slice(0, at).trim()] = pair.slice(at + 1).trim();
+  }
+  return labels;
+}
+
+/** A goal's labels as `key=value` words, for the listing. */
+const labelWords = (labels: Readonly<Record<string, string>> | undefined): string =>
+  labels !== undefined && Object.keys(labels).length > 0 ? `  {${Object.entries(labels).map(([k, v]) => `${k}=${v}`).join(' ')}}` : '';
+
 /** `neusym goals create|list|get <dir> ...` */
 export async function goalsCommand(
   session: WorkspaceSession,
@@ -221,7 +238,8 @@ export async function goalsCommand(
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
         throw new Error('--file must contain a goal object.');
       }
-      input = parsed as unknown as CreateGoalInput;
+      const labels = labelArgs(args);
+      input = { ...(parsed as unknown as CreateGoalInput), ...(labels !== undefined ? { labels } : {}) };
     } else {
       const title = (one(args, 'title') ?? args.positionals.join(' ')).trim();
       if (!title) {
@@ -239,12 +257,13 @@ export async function goalsCommand(
         ...(kind !== undefined ? { kind: kind as GoalKind } : {}),
         ...(description !== undefined ? { description } : {}),
         ...(args.switches.has('no-evidence') ? { requireEvidence: false } : {}),
+        ...(labelArgs(args) !== undefined ? { labels: labelArgs(args)! } : {}),
       };
     }
     const goal = await goals.createGoal(ctx, input);
     await session.flushEvents();
     if (args.switches.has('json')) return json(goal);
-    return { exitCode: 0, stdout: `goal ${goal.id} [${goal.status}/${goal.kind}] "${goal.title}"` };
+    return { exitCode: 0, stdout: `goal ${goal.id} [${goal.status}/${goal.kind}] "${goal.title}"${labelWords(goal.labels)}` };
   }
   if (sub === 'list') {
     const status = one(args, 'status');
@@ -252,14 +271,19 @@ export async function goalsCommand(
       throw new Error(`--status must be one of ${[...VALID_CLI_GOAL_STATUSES].join(', ')}.`);
     }
     const limit = positiveInt(args, 'limit');
+    const labels = labelArgs(args);
     const list = await goals.listGoals(ctx, {
       ...(status !== undefined ? { status: status as GoalStatus } : {}),
       ...(limit !== undefined ? { limit } : {}),
+      ...(labels !== undefined ? { labels } : {}),
     });
     if (args.switches.has('json')) return json(list);
     return {
       exitCode: 0,
-      stdout: list.length === 0 ? 'No goals recorded.' : list.map((g) => `${g.id}  [${g.status}/${g.kind}]  ${g.title}`).join('\n'),
+      stdout:
+        list.length === 0
+          ? 'No goals recorded.'
+          : list.map((g) => `${g.id}  [${g.status}/${g.kind}]  ${g.title}${labelWords(g.labels)}`).join('\n'),
     };
   }
   if (sub === 'get') {
@@ -268,7 +292,7 @@ export async function goalsCommand(
     const goal = await goals.getGoal(ctx, goalId);
     if (!goal) return { exitCode: 1, stdout: `No goal "${goalId}".` };
     if (args.switches.has('json')) return json(goal);
-    return { exitCode: 0, stdout: `goal ${goal.id} [${goal.status}/${goal.kind}] rev=${goal.revision} "${goal.title}"` };
+    return { exitCode: 0, stdout: `goal ${goal.id} [${goal.status}/${goal.kind}] rev=${goal.revision} "${goal.title}"${labelWords(goal.labels)}` };
   }
   throw new Error('Usage: neusym goals create|list|get <dir> ...');
 }

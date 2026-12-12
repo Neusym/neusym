@@ -785,15 +785,20 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
           await executeCommand(
             session,
             'goals',
-            ['--title', 'Ship CLI Plan', '--kind', 'finite', '--no-evidence', '--json'],
+            ['--title', 'Ship CLI Plan', '--kind', 'finite', '--no-evidence', '--label', 'kind=feature', '--label', 'size=team', '--json'],
             'create'
           )
         ).stdout
-      ) as { id: string };
+      ) as { id: string; labels?: Record<string, string> };
+      assert.deepEqual(createdGoal.labels, { kind: 'feature', size: 'team' });
       assert.equal(
         (JSON.parse((await executeCommand(session, 'goals', ['--json'], 'list')).stdout) as unknown[]).length,
         1
       );
+      assert.equal((JSON.parse((await executeCommand(session, 'goals', ['--label', 'kind=fix', '--json'], 'list')).stdout) as unknown[]).length, 0);
+      assert.match((await executeCommand(session, 'goals', ['--label', 'kind=feature'], 'list')).stdout, /\{kind=feature size=team\}/);
+      await assert.rejects(() => executeCommand(session, 'goals', ['--title', 'Bad', '--label', 'Kind=x'], 'create'), /label key/);
+      await assert.rejects(() => executeCommand(session, 'goals', ['--label', 'nokey'], 'list'), /key=value/);
       assert.equal(
         (JSON.parse((await executeCommand(session, 'goals', [createdGoal.id, '--json'], 'get')).stdout) as { id: string })
           .id,
