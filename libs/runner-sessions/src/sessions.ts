@@ -275,7 +275,12 @@ export interface SessionExecutionHooks {
     request: RunnerSessionSpawnRequest,
     assertStillHeld: () => void
   ) => Promise<RunnerSessionProcess>;
-  readonly prepareRelativeMounts?: (workDir: string, mounts: readonly RunnerMountSpec[]) => void;
+  /** Lays out the relative mounts in a new work tree; `snapshotStrategy` is the session's (`'copy'` when unset). */
+  readonly prepareRelativeMounts?: (
+    workDir: string,
+    mounts: readonly RunnerMountSpec[],
+    options: { readonly snapshotStrategy: RunnerSnapshotStrategy }
+  ) => void;
 }
 
 function finiteOr(value: number | undefined, fallback: number): number {
@@ -1105,7 +1110,9 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
           mkdirSync(join(paths.workDir, relTarget), { recursive: true });
         }
         if (hooks.prepareRelativeMounts) {
-          hooks.prepareRelativeMounts(paths.workDir, validatedMounts);
+          hooks.prepareRelativeMounts(paths.workDir, validatedMounts, {
+            snapshotStrategy: config.snapshotStrategy ?? 'copy',
+          });
         }
         const exportIgnoreSet = new Set(exportIgnoreDirs);
         let baseEntries: readonly RunnerTreeEntry[];

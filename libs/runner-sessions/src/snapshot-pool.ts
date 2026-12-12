@@ -88,8 +88,35 @@ export function computeBaseTreeFingerprint(
   return hash.digest('hex').slice(0, 32);
 }
 
+/**
+ * Copies one regular file as `strategy` says: 'cow' clones it copy-on-write and refuses
+ * (`RUNNER_COW_UNSUPPORTED`) where the file system cannot, 'auto' clones where it can and copies
+ * elsewhere, 'copy' copies. The copy gets the source's permission bits `mode`.
+ */
+export function copyFileWithStrategy(srcFull: string, dstFull: string, mode: number, strategy: RunnerSnapshotStrategy): void {
+  if (strategy === 'cow' || strategy === 'auto') {
+    try {
+      copyFileSync(srcFull, dstFull, fsConstants.COPYFILE_FICLONE);
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code;
+      if (strategy === 'auto' && typeof code === 'string' && COW_FALLBACK_CODES.has(code)) {
+        copyFileSync(srcFull, dstFull);
+      } else if (strategy === 'cow' && typeof code === 'string' && COW_FALLBACK_CODES.has(code)) {
+        throw Object.assign(
+          new Error(`Copy-on-write reflink failed for "${srcFull}" (${code}); use snapshotStrategy "auto" or "copy".`),
+          { code: CODE_COW_UNSUPPORTED }
+        );
+      } else {
+        throw err;
+      }
+    }
+  } else {
+    copyFileSync(srcFull, dstFull);
+  }
+  chmodSync(dstFull, mode);
+}
+
 function cloneTreeWithStrategy(srcRoot: string, destRoot: string, strategy: RunnerSnapshotStrategy): void {
-  const useFiclone = strategy === 'cow' || strategy === 'auto';
   const walk = (srcDir: string, dstDir: string): void => {
     mkdirSync(dstDir, { recursive: true });
     for (const entry of readdirSync(srcDir).sort()) {
@@ -102,27 +129,7 @@ function cloneTreeWithStrategy(srcRoot: string, destRoot: string, strategy: Runn
       } else if (st.isDirectory()) {
         walk(srcFull, dstFull);
       } else if (st.isFile()) {
-        const mode = st.mode & 0o777;
-        if (useFiclone) {
-          try {
-            copyFileSync(srcFull, dstFull, fsConstants.COPYFILE_FICLONE);
-          } catch (err) {
-            const code = (err as { code?: unknown } | null)?.code;
-            if (strategy === 'auto' && typeof code === 'string' && COW_FALLBACK_CODES.has(code)) {
-              copyFileSync(srcFull, dstFull);
-            } else if (strategy === 'cow' && typeof code === 'string' && COW_FALLBACK_CODES.has(code)) {
-              throw Object.assign(
-                new Error(`Copy-on-write reflink failed for "${srcFull}" (${code}); use snapshotStrategy "auto" or "copy".`),
-                { code: CODE_COW_UNSUPPORTED }
-              );
-            } else {
-              throw err;
-            }
-          }
-        } else {
-          copyFileSync(srcFull, dstFull);
-        }
-        chmodSync(dstFull, mode);
+        copyFileWithStrategy(srcFull, dstFull, st.mode & 0o777, strategy);
       }
     }
   };
