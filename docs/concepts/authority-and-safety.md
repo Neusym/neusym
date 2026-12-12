@@ -135,7 +135,7 @@ domain:
 
 `independent-review` (from `draft` up) has other agents check work before it counts. A review starts 1 to 5 reviewer tasks (default 2) that see only the subject: artifact digests, trusted evidence, a digest of the call's arguments and the instructions, never the conversation that produced it. Verdicts settle by `quorumMode`: `unanimous` (default), `majority` or `threshold`. If reviewers disagree or time out, a person decides with `neusym reviews resolve <dir> <reviewId> --decision approved|rejected --as <actorId>`; when the review names an arbiter, only that person may.
 
-`requireReviewForTools` holds the listed tools until an approved review is bound to the exact call (`INDEPENDENT_REVIEW_REQUIRED`); `enforceOnTaskComplete` holds a task's completion until its artifacts are reviewed. Agents ask for reviews with the `review.request` tool.
+`requireReviewForTools` holds the listed tools until an approved review is bound to the exact call (`INDEPENDENT_REVIEW_REQUIRED`); `enforceOnTaskComplete` holds a task's completion until its artifacts are reviewed. Agents ask for reviews with the `review.request` tool. Its result tells the caller only the verdicts and the severity of each finding, never the reviewers' words; when a review is not approved, the findings are saved as an untrusted artifact on the task that asked, so a plan step rerun after the rejection sees them. Who reviews (`reviewerRole`, `reviewerAgentDefIds`) can be chosen per request, but only by a call no model chose: the agent under review cannot pick its reviewers.
 
 ## Untrusted text
 
