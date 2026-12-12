@@ -3,7 +3,7 @@
 Every built extension point and event is owned by its contract package.
 
 <!-- BEGIN:AUTO:CONTRACTS_CATALOG -->
-> **Inventory:** **68** contract packages (all `Apache-2.0`): **15** driver port contracts, **50** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`.
+> **Inventory:** **69** contract packages (all `Apache-2.0`): **15** driver port contracts, **51** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`.
 
 | Contract | Port | Kind | Rules | Owned Points | Owned Events | Suite |
 |---|---|---|---|---|---|---|
@@ -17,6 +17,7 @@ Every built extension point and event is owned by its contract package.
 | [`browser-agent`](./browser-agent/README.md) | `browser-agent@1` | `kit` | — | — | — | Yes |
 | [`budget`](./budget/README.md) | `budget@1` | `kit` | — | — | `budget.exceeded`, `budget.threshold_reached`, `kill_switch.changed` | Yes |
 | [`bus`](./bus/README.md) | `bus@1` | `driver` | — | — | — | Yes |
+| [`choices`](./choices/README.md) | `choices@1` | `kit` | — | — | `choice.requested`, `choice.answered`, `choice.expired` | Yes |
 | [`cli-harness`](./cli-harness/README.md) | `cli-harness@1` | `driver` | — | — | — | Yes |
 | [`constraints`](./constraints/README.md) | `constraints@1` | `kit` | — | — | `constraints.changed` | Yes |
 | [`convergence`](./convergence/README.md) | `convergence@1` | `kit` | — | — | `convergence.stalled` | Yes |
