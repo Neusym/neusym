@@ -2,6 +2,7 @@ import { approvalParamsHash, APPROVALS_PORT, type ApprovalsPort } from '@neusym/
 import { ARTIFACT_METADATA_PRODUCED_BY_TOOL, ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   maxUndoTier,
+  ruleLooksAtMutatedPaths,
   type EvaluateReversibilityInput,
   type ReversibilityEvaluation,
   type ReversibilityPolicyRecord,
@@ -143,10 +144,10 @@ export const evaluateWithPolicies = (
   }
 
   // An archive whose changes could not be read might touch any path a rule names, so when a rule
-  // looks at mutated paths the action is classified as one that cannot be undone (fail closed).
+  // looks at mutated paths (by prefix, by a segment's name, or outside a list) the action is
+  // classified as one that cannot be undone (fail closed).
   const unreadable =
-    unreadableArchiveIds.length > 0 &&
-    policies.some((p) => p.rules.some((r) => (r.mutatedPathPrefixes?.length ?? 0) > 0));
+    unreadableArchiveIds.length > 0 && policies.some((p) => p.rules.some(ruleLooksAtMutatedPaths));
   if (unreadable) baseTier = 'no_undo';
 
   // Hard invariant: model-supplied labels may ONLY escalate, NEVER downgrade `baseTier`.

@@ -231,6 +231,87 @@ describe('@neusym/kit-reversibility-gate characterization: port', () => {
   });
 });
 
+describe('@neusym/kit-reversibility-gate path rules: a name anywhere, and paths outside a list', () => {
+  const pathPolicy = {
+    name: 'paths',
+    rules: [
+      { id: 'manifests', tier: 'no_undo', mutatedPathSegments: ['package.json', '.ci'] },
+      { id: 'outside-code', tier: 'no_undo', mutatedPathsOutsidePrefixes: ['src/', 'test/'] },
+    ],
+    defaultTierByEffect: { execute: 'cleanup' },
+  };
+  const archives = artifactsStub([
+    { id: 'deep-manifest', sha256: 'a1', contentType: TREE_DELTA, sizeBytes: 60, text: JSON.stringify({ entries: [{ path: 'src/libs/a/package.json' }] }) },
+    { id: 'deep-folder', sha256: 'a2', contentType: TREE_DELTA, sizeBytes: 60, text: JSON.stringify({ entries: [{ path: 'src/.ci/run.yml' }] }) },
+    { id: 'outside', sha256: 'a3', contentType: TREE_DELTA, sizeBytes: 60, text: JSON.stringify({ entries: [{ path: 'src/a.ts' }, { path: 'build/x.yml' }] }) },
+    { id: 'inside', sha256: 'a4', contentType: TREE_DELTA, sizeBytes: 60, text: JSON.stringify({ entries: [{ path: 'src/a.ts' }, { path: 'test/a.test.ts' }] }) },
+    { id: 'similar-name', sha256: 'a5', contentType: TREE_DELTA, sizeBytes: 60, text: JSON.stringify({ entries: [{ path: 'src/package.json.ts' }] }) },
+    { id: 'broken', sha256: 'a6', contentType: TREE_DELTA, sizeBytes: 5, text: 'nope' },
+  ]);
+
+  it('matches a file or folder name at any depth and a change outside the listed prefixes, and keeps the base tier inside them', async () => {
+    const h = await boot({ staticPolicies: [pathPolicy] }, { [ARTIFACTS_PORT]: archives });
+    try {
+      const port = h.kernel.requirePort<ReversibilityPort>(REVERSIBILITY_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const tierOf = async (id: string) => {
+        const res = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', args: { archiveArtifactId: id } });
+        return [res.effectiveTier, res.matchedRuleIds];
+      };
+      assert.deepEqual(await tierOf('deep-manifest'), ['no_undo', ['manifests']]);
+      assert.deepEqual(await tierOf('deep-folder'), ['no_undo', ['manifests']]);
+      assert.deepEqual(await tierOf('outside'), ['no_undo', ['outside-code']]);
+      assert.deepEqual(await tierOf('inside'), ['cleanup', []], 'inside the list the base tier stands');
+      assert.deepEqual(await tierOf('similar-name'), ['cleanup', []], 'a segment matches whole names only');
+
+      // The guard holds the deep manifest change for a person, and lets the inside one through to its ladder.
+      const held = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, { toolName: 'x.apply', effect: 'execute', args: { archiveArtifactId: 'deep-manifest' } });
+      assert.deepEqual([held.decision, held.code], ['require_approval', CODE_UNDO_TIER_NO_UNDO]);
+      const outside = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, { toolName: 'x.apply', effect: 'execute', args: { archiveArtifactId: 'outside' } });
+      assert.deepEqual([outside.decision, outside.code], ['require_approval', CODE_UNDO_TIER_NO_UNDO]);
+      const inside = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, { toolName: 'x.apply', effect: 'execute', args: { archiveArtifactId: 'inside' } });
+      assert.notEqual(inside.code, CODE_UNDO_TIER_NO_UNDO);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('fails closed on an unreadable archive when only the new fields look at paths, and validates them', async () => {
+    for (const rule of [
+      { id: 'seg', tier: 'cleanup', mutatedPathSegments: ['package.json'] },
+      { id: 'out', tier: 'cleanup', mutatedPathsOutsidePrefixes: ['src/'] },
+    ]) {
+      const h = await boot({ staticPolicies: [{ name: 'only-new', rules: [rule] }] }, { [ARTIFACTS_PORT]: archives });
+      try {
+        const port = h.kernel.requirePort<ReversibilityPort>(REVERSIBILITY_PORT);
+        const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+        const res = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', args: { archiveArtifactId: 'broken' } });
+        assert.deepEqual([res.effectiveTier, res.unreadableArchiveIds], ['no_undo', ['broken']], rule.id);
+      } finally {
+        await h.stop();
+      }
+    }
+
+    const h = await boot({});
+    try {
+      const port = h.kernel.requirePort<ReversibilityPort>(REVERSIBILITY_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      for (const rule of [
+        { id: 'r', tier: 'no_undo', mutatedPathSegments: [] },
+        { id: 'r', tier: 'no_undo', mutatedPathSegments: ['a/b'] },
+        { id: 'r', tier: 'no_undo', mutatedPathSegments: [''] },
+        { id: 'r', tier: 'no_undo', mutatedPathsOutsidePrefixes: 'src/' },
+      ]) {
+        await assert.rejects(() => port.upsertPolicy(ctx, { name: 'bad', rules: [rule as never] }), /mutatedPath/, JSON.stringify(rule));
+      }
+      const ok = await port.upsertPolicy(ctx, { name: 'good', rules: [{ id: 'r', tier: 'no_undo', mutatedPathSegments: [' package.json ', 'package.json'], mutatedPathsOutsidePrefixes: ['src/'] }] });
+      assert.deepEqual(ok.rules[0]!.mutatedPathSegments, ['package.json']);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
 describe('@neusym/kit-reversibility-gate characterization: undo-tier-gate guard', () => {
   it('abstains without policies and for reads; records one_click evaluations as an event', async () => {
     const none = await boot({});

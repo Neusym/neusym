@@ -7,7 +7,10 @@ describe('@neusym/loader reversibility policy seeds', () => {
     const seed = validateReversibilityPolicySeed(
       {
         name: 'cross-task',
-        rules: [{ id: 'apply', tier: 'cleanup', toolNames: ['x.apply'] }],
+        rules: [
+          { id: 'apply', tier: 'cleanup', toolNames: ['x.apply'] },
+          { id: 'paths', tier: 'no_undo', mutatedPathSegments: ['manifest.json'], mutatedPathsOutsidePrefixes: ['src/'] },
+        ],
         requireTrustedEvidenceTiers: ['one_click', 'cleanup'],
         evidenceScope: 'archive',
         evidenceTools: [' check.verify '],
@@ -18,6 +21,8 @@ describe('@neusym/loader reversibility policy seeds', () => {
     assert.equal(seed.evidenceScope, 'archive');
     assert.deepEqual(seed.evidenceTools, ['check.verify']);
     assert.deepEqual(seed.appliesToTools, ['x.apply']);
+    // Rules reach the gate whole, with every matching field the gate knows.
+    assert.deepEqual(seed.rules[1], { id: 'paths', tier: 'no_undo', mutatedPathSegments: ['manifest.json'], mutatedPathsOutsidePrefixes: ['src/'] });
 
     const plain = validateReversibilityPolicySeed({ name: 'plain', rules: [] }, 'pack');
     assert.equal(plain.evidenceScope, undefined);

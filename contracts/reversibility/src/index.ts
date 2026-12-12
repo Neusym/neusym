@@ -60,8 +60,28 @@ export interface ReversibilityRule {
   readonly effects?: readonly ActionEffectKind[];
   readonly argEquals?: Readonly<Record<string, string | number | boolean>>;
   readonly argNumericMin?: Readonly<Record<string, number>>;
+  /** Matches when a path the call's archives change starts with one of these. */
   readonly mutatedPathPrefixes?: readonly string[];
+  /**
+   * Matches when a changed path has a segment (a file or folder name) equal to one of these,
+   * anywhere in the tree: `["package.json"]` matches `package.json` and `libs/a/package.json`.
+   */
+  readonly mutatedPathSegments?: readonly string[];
+  /**
+   * Matches when a changed path starts with none of these prefixes: any change outside the listed
+   * folders (`["src/", "test/"]` matches a change to `ci/build.yml`).
+   */
+  readonly mutatedPathsOutsidePrefixes?: readonly string[];
   readonly reason?: string;
+}
+
+/** Whether `rule` looks at the paths a call's archives change (so an unreadable archive fails closed). */
+export function ruleLooksAtMutatedPaths(rule: ReversibilityRule): boolean {
+  return (
+    (rule.mutatedPathPrefixes?.length ?? 0) > 0 ||
+    (rule.mutatedPathSegments?.length ?? 0) > 0 ||
+    (rule.mutatedPathsOutsidePrefixes?.length ?? 0) > 0
+  );
 }
 
 /**
@@ -200,6 +220,27 @@ export function buildReversibilityContractCases(
   };
 
   return [
+    {
+      name: 'matches a changed file or folder name at any depth, and a change outside listed prefixes',
+      run: () =>
+        withFixture(async ({ reversibility, ctx }) => {
+          await reversibility.upsertPolicy(ctx, {
+            name: 'path-shapes',
+            active: true,
+            rules: [
+              { id: 'manifest', tier: 'no_undo', mutatedPathSegments: ['manifest.json'] },
+              { id: 'outside', tier: 'cleanup', mutatedPathsOutsidePrefixes: ['content/', 'assets/'] },
+            ],
+          });
+          const tier = async (mutatedPaths: readonly string[]) =>
+            (await reversibility.evaluateAction(ctx, { toolName: 'site.apply', effect: 'execute', mutatedPaths })).effectiveTier;
+          assert.equal(await tier(['content/a/b/manifest.json']), 'no_undo');
+          assert.equal(await tier(['content/manifest.json.bak']), 'one_click');
+          assert.equal(await tier(['content/a.md', 'settings/site.yml']), 'cleanup');
+          assert.equal(await tier(['content/a.md', 'assets/logo.svg']), 'one_click');
+          assert.equal(await tier([]), 'one_click');
+        }),
+    },
     {
       name: 'classifies deterministically, escalates monotonically on labels (never downgrades), and isolates tenants',
       run: () =>

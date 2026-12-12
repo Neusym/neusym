@@ -67,6 +67,8 @@ describe('reversibility.evaluate: the undo tier as a trusted tool result a plan 
               rules: [
                 { id: 'interfaces', tier: 'cleanup', mutatedPathPrefixes: ['api/'] },
                 { id: 'migrations', tier: 'no_undo', mutatedPathPrefixes: ['migrations/'] },
+                { id: 'manifests', tier: 'no_undo', mutatedPathSegments: ['package.json'] },
+                { id: 'outside', tier: 'cleanup', mutatedPathsOutsidePrefixes: ['src/', 'api/', 'migrations/'] },
               ],
             },
           ],
@@ -112,6 +114,13 @@ describe('reversibility.evaluate: the undo tier as a trusted tool result a plan 
       assert.equal((await evaluate('change.apply', { archiveArtifactId: iface })).effectiveTier, 'cleanup');
       const mig = await evaluate('change.apply', { archiveArtifactIds: [internal, migration] });
       assert.deepEqual([mig.effectiveTier, mig.matchedRuleIds], ['no_undo', ['migrations']]);
+      // A file name anywhere in the tree, and a change outside the listed folders.
+      const manifest = await archive('a/manifest', ['src/libs/a/package.json']);
+      const manifestTier = await evaluate('change.apply', { archiveArtifactId: manifest });
+      assert.deepEqual([manifestTier.effectiveTier, manifestTier.matchedRuleIds], ['no_undo', ['manifests']]);
+      const elsewhere = await archive('a/elsewhere', ['src/util.ts', 'ops/run.yml']);
+      const elsewhereTier = await evaluate('change.apply', { archiveArtifactId: elsewhere });
+      assert.deepEqual([elsewhereTier.effectiveTier, elsewhereTier.matchedRuleIds], ['cleanup', ['outside']]);
       // A label can only raise a tier.
       assert.equal((await evaluate('change.apply', { archiveArtifactId: iface, changeLabels: ['trivial'] })).effectiveTier, 'cleanup');
       // Tools no policy names, and reads, are not held by the gate.
