@@ -897,20 +897,26 @@ function planArchivesWithMerge(
     const batchBaseMap = new Map<string, RunnerTreeEntry>(batchBaseEntries.map((e) => [e.path, e]));
     const mergedEntries = new Map<string, RunnerArchiveEntry>();
     const mergedBuffers = new Map<string, Buffer>();
-    const touchedPaths: string[] = [];
+    // Each touched path with the batch index of the archive that touched it first: an archive's own
+    // entries never collide with each other (replacing a folder with a file deletes the folder's
+    // files and adds the file), only with another archive's.
+    const touchedPaths: { readonly path: string; readonly archive: number }[] = [];
     // Conflicts are collected over the whole batch, so the error names every conflicting path (a
     // fixer is told all of them at once), not only the first. A base that changed still stops at once.
     const conflictFiles: ArchiveConflictFile[] = [];
     const conflictedPaths = new Set<string>();
 
-    for (const archive of batch) {
+    for (const [archiveIndex, archive] of batch.entries()) {
       for (const entry of archive.entries) {
         if (conflictedPaths.has(entry.path)) continue;
         try {
-          const clash = touchedPaths.find((prev) => pathsCollide(prev, entry.path));
+          const fromOther = (prev: { readonly archive: number }): boolean => prev.archive !== archiveIndex;
+          const clash =
+            touchedPaths.find((prev) => fromOther(prev) && prev.path === entry.path)?.path ??
+            touchedPaths.find((prev) => fromOther(prev) && pathsCollide(prev.path, entry.path))?.path;
           if (clash === undefined) {
             mergedEntries.set(entry.path, entry);
-            touchedPaths.push(entry.path);
+            touchedPaths.push({ path: entry.path, archive: archiveIndex });
             if (entry.kind === 'file' && entry.contentBase64 !== undefined) {
               mergedBuffers.set(entry.path, decodeArchiveFileBytes(entry));
             }

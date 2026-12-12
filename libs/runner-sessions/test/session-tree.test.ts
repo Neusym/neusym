@@ -544,6 +544,51 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('a merge does not take an archive that replaces a folder with a file as colliding with itself', () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-own-paths-'));
+    try {
+      const baseDir = join(root, 'base');
+      mkdirSync(join(baseDir, 'conf'), { recursive: true });
+      writeFileSync(join(baseDir, 'conf', 'a.json'), '{}\n', 'utf8');
+      writeFileSync(join(baseDir, 'readme.md'), 'base\n', 'utf8');
+      const baseEntries = scanTree(baseDir);
+      const makeArchive = (name: string, mutate: (d: string) => void): RunnerSessionArchive => {
+        const work = join(root, name);
+        cpSync(baseDir, work, { recursive: true });
+        mutate(work);
+        return archiveBetween(baseDir, work).archive;
+      };
+      const archFolderToFile = makeArchive('w-folder', (d) => {
+        rmSync(join(d, 'conf'), { recursive: true });
+        writeFileSync(join(d, 'conf'), 'flat\n', 'utf8');
+      });
+      const archOther = makeArchive('w-other', (d) => writeFileSync(join(d, 'notes.md'), 'notes\n', 'utf8'));
+      const archInside = makeArchive('w-inside', (d) => writeFileSync(join(d, 'conf', 'b.json'), '{}\n', 'utf8'));
+
+      for (const strategy of ['text-merge-3way', 'ast-merge-3way'] as const) {
+        const target = join(root, `target-${strategy}`);
+        cpSync(baseDir, target, { recursive: true });
+        applySessionArchivesToDir(target, baseEntries, [archOther, archFolderToFile], { conflictStrategy: strategy });
+        assert.equal(readFileSync(join(target, 'conf'), 'utf8'), 'flat\n');
+        assert.equal(readFileSync(join(target, 'notes.md'), 'utf8'), 'notes\n');
+      }
+
+      // Another archive that adds a file inside the folder the first one removed still collides.
+      const targetClash = join(root, 'target-clash');
+      cpSync(baseDir, targetClash, { recursive: true });
+      assert.throws(
+        () =>
+          applySessionArchivesToDir(targetClash, baseEntries, [archFolderToFile, archInside], {
+            conflictStrategy: 'ast-merge-3way',
+          }),
+        (err: unknown) => codeOf(err) === CODE_SESSION_ARCHIVE_CONFLICT
+      );
+      assert.equal(lstatSync(join(targetClash, 'conf')).isDirectory(), true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('base digest across hosts', () => {
