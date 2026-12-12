@@ -690,6 +690,79 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     }
   });
 
+  it('neither retries nor replans a step whose task failed with a noRetryCodes code, and pauses the plan with it', async () => {
+    const boot = (kitConfig: Record<string, unknown>) =>
+      bootKitInIsolation(plannerKit, {
+        level: 'draft',
+        kitConfig: { maxParallelSteps: 2, ...kitConfig },
+        driverDefinitions: drivers(),
+        extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+        grants: { contextIssuer: ['scheduler'] },
+      });
+    const run = async (h: Awaited<ReturnType<typeof boot>>, haltCode: string) => {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      tasks.registerExecutor(async (runCtx, task) =>
+        task.prompt === 'build'
+          ? (await tasks.completeTask(runCtx, task.id, { output: 'built' })).task
+          : tasks.transitionTask(runCtx, task.id, 'failed', { haltCode, haltReason: 'the step could not run' })
+      );
+      const plan = await planner.createPlan(ctx, {
+        goalId: (await goals.createGoal(ctx, { title: 'Build and verify', kind: 'finite', requireEvidence: false })).id,
+        steps: [
+          { id: 'build', title: 'Build', prompt: 'build' },
+          { id: 'verify', title: 'Verify', prompt: 'verify', dependsOn: ['build'], retry: { maxAttempts: 3, rerun: ['build'], onExhausted: 'replan' } },
+        ],
+      });
+      await tasks.runTask(ctx, `${plan.id}-s-build-a1`);
+      await h.kernel.drainEvents('t1');
+      await tasks.runTask(ctx, `${plan.id}-s-verify-a1`);
+      await h.kernel.drainEvents('t1');
+      return { after: (await planner.getPlan(ctx, plan.id))!, h };
+    };
+
+    // The default list: an image that is missing is no reason to rebuild.
+    const h1 = await boot({});
+    try {
+      const { after } = await run(h1, 'RUNNER_IMAGE_UNAVAILABLE');
+      assert.equal(after.status, 'paused');
+      assert.equal(after.haltCode, PLAN_STEP_FAILED);
+      assert.equal(after.activeReplanTaskId, undefined, 'no replan either');
+      assert.deepEqual(after.steps.map((st) => [st.id, st.status, st.attempt]), [
+        ['build', 'completed', 1],
+        ['verify', 'failed', 1],
+      ]);
+      assert.equal(after.steps[1]!.failureCode, 'RUNNER_IMAGE_UNAVAILABLE');
+      const failedEvents = await h1.kernel.readEvents('t1', { types: ['plan.step_failed'] });
+      assert.deepEqual(failedEvents.map((e) => (e.payload as { failureCode?: string }).failureCode), ['RUNNER_IMAGE_UNAVAILABLE']);
+    } finally {
+      await h1.stop();
+    }
+
+    // Any other failure is retried as before; and an operator can change the list.
+    const h2 = await boot({});
+    try {
+      const { after } = await run(h2, 'TESTS_FAILED');
+      assert.equal(after.status, 'active');
+      assert.deepEqual(after.steps.map((st) => [st.id, st.status, st.attempt]), [
+        ['build', 'running', 2],
+        ['verify', 'pending', 1],
+      ]);
+    } finally {
+      await h2.stop();
+    }
+    const h3 = await boot({ noRetryCodes: ['TESTS_FAILED'] });
+    try {
+      const { after } = await run(h3, 'TESTS_FAILED');
+      assert.equal(after.status, 'paused');
+      assert.equal(after.steps[1]!.failureCode, 'TESTS_FAILED');
+    } finally {
+      await h3.stop();
+    }
+  });
+
   it("a rerun step starts from its own previous attempt's archive, or the fallback when there is none; only that self-reference is accepted", async () => {
     const h = await bootWithArtifacts();
     try {

@@ -382,13 +382,28 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
       assert.equal(requeued.requeues, 1);
       assert.equal(runs, 1, 'a refused call never ran the tool');
       const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
-      assert.equal(run.checkpoint.executorState, undefined, 'no "invoked" state is left behind');
+      assert.deepEqual(
+        run.checkpoint.executorState,
+        { format: 'procedure/1', phase: 'requeued', requeues: 1 },
+        'no "invoked" state is left behind; the count stays on the run'
+      );
 
       // Once the race clears, the requeued task runs its tool once and completes.
       conflicts = 0;
       const done = await tasks.runTask(ctx, task.id);
       assert.equal(done.status, 'completed');
       assert.equal(runs, 2);
+
+      // Losing for good: the requeues in a row are counted on the run, so the task halts at the
+      // limit (the task's own `requeues` is cleared each time its run resumes).
+      conflicts = 1_000;
+      const stuck = await tasks.createTask(ctx, { prompt: 'p3' });
+      let last = await tasks.runTask(ctx, stuck.id);
+      for (let i = 0; i < 20 && last.status === 'queued'; i++) last = await tasks.runTask(ctx, stuck.id);
+      assert.equal(last.status, 'halted');
+      assert.equal(last.haltCode, 'REQUEUE_LIMIT_EXCEEDED');
+      assert.match(last.haltReason ?? '', /11 times in a row \(limit 10\)/);
+      assert.equal(runs, 2, 'the refused calls never ran the tool');
     } finally {
       await h.stop();
     }

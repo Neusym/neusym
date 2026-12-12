@@ -272,9 +272,10 @@ export interface PlanStep {
   /** Optional blackboard resource scope whose active frozen contracts are injected as `plan.contract` context items. */
   readonly blackboardContractsScope?: string;
   /**
-   * Why a `failed` step has no task: the code `createTask` refused it with (a
-   * `TASK_CREATE_REFUSAL_CODES` code such as `WORKER_ROLE_NOT_CREATABLE`). Retrying the same step
-   * fails the same way; revise it.
+   * Why a `failed` step failed for good: the code `createTask` refused it with (a
+   * `TASK_CREATE_REFUSAL_CODES` code such as `WORKER_ROLE_NOT_CREATABLE`; the step has no task), or
+   * the planner's `noRetryCodes` code its task failed with (an image missing, say: the step was not
+   * retried). Retrying the same step fails the same way; fix the cause or revise it.
    */
   readonly failureCode?: string;
   /** Checks the step's task must pass to complete, besides the goal's (see `TaskAcceptanceCriterion`). */
