@@ -4,6 +4,7 @@ import { CONTEXT_KIND_INPUT_TAINT } from '@neusym/contract-executor';
 import {
   CODE_PLAN_SPLIT_RULE_VIOLATION,
   CODE_STEP_REFERENCE_UNRESOLVED,
+  DEFAULT_STEP_CONTEXT_CHARS,
   PLAN_RETRY_CONTEXT_KIND,
   PLAN_STEP_CONTEXT_KIND,
   STEP_OUTPUT_REF_KEY,
@@ -339,7 +340,7 @@ export const resolveStepContextItems = async (
       }
       rawText = matches[0].id;
     }
-    const bounded = boundRetryPayload(redact(rawText), contentType, MAX_RETRY_DETAIL_CHARS);
+    const bounded = boundRetryPayload(redact(rawText), contentType, ref.maxChars ?? DEFAULT_STEP_CONTEXT_CHARS);
     const fromStep = from.id;
     return {
       id: `plan-ctx:${stepId}:${fromStep}:${idx}`,
