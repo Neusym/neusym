@@ -45,6 +45,7 @@ Multi-step finite DAG and continuous monitoring plan coordinator (`planner@1`) s
 | `defaultCheckIntervalMs` | `integer` | `60000` | No | *(min: 1000)* |
 | `maxParallelSteps` | `integer` | `1` | No | Maximum number of independent DAG steps a finite plan may run concurrently. *(min: 1)* |
 | `allowModelProcedureInput` | `boolean` | `false` | No | Whether model-invoked planner.create_plan and planner.revise_plan tool calls may supply step procedureInput. |
+| `allowModelPriority` | `boolean` | `false` | No | Whether planner tool calls a model may have chosen can set a plan's or a step's priority or urgency (refused with PLAN_PRIORITY_FORBIDDEN otherwise); a call no model chose always can. |
 
 ## Step Outputs, Step Criteria and Retries
 
@@ -109,6 +110,12 @@ A finite plan can run a build → verify → retry loop by itself:
   plan is running, the plan pauses with `PLAN_BUDGET_BLOCKED` and publishes `plan.budget_exhausted` (with that
   `haltCode`) rather than waiting unseen. Turning the kill switch off resumes such plans whose budget allows;
   otherwise resume one with `setPlanStatus(..., 'active')` after raising its budget.
+- **Priority.** `createPlan({ priority, urgency })` (`0..100`; `low`, `normal`, `high`, `critical`) gives every task the
+  planner creates for the plan (its steps, fan-out shards, replan and check tasks) that priority and urgency; a step's
+  own `priority` and `urgency` override them. A worker pool leases by priority, then age, so a more urgent plan's
+  waiting work goes first; a plan without them keeps first-in, first-out order. Which work runs first is the
+  operator's call: a `planner.create_plan` or `planner.revise_plan` call a model may have chosen (and a replan's
+  steps) cannot set them unless `allowModelPriority` is on (`PLAN_PRIORITY_FORBIDDEN`).
 - **Independent branches.** `createPlan({ continueOnStepFailure: true })`: a failed step blocks only the steps that
   depend on it; the rest of the plan keeps running, and it pauses with `PLAN_STEP_FAILED` once nothing else can run.
   Without it, a failed step stops every new dispatch.

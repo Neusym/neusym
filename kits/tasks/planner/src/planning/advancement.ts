@@ -34,7 +34,7 @@ export const handleTaskCompletedOrEnded = async (
   ctx: RuntimeContext,
   payload: TaskChangedPayload
 ): Promise<void> => {
-  const { handles, goals, tasks, scheduler, maxSubtasksPerGoal, defaultCheckIntervalMs, allowModelProcedureInput } = rt;
+  const { handles, goals, tasks, scheduler, maxSubtasksPerGoal, defaultCheckIntervalMs, allowModelProcedureInput, allowModelPriority } = rt;
   if (!isTerminalTaskStatus(payload.status)) return;
   const store = handles.storeFor(ctx);
   const candidates =
@@ -61,7 +61,7 @@ export const handleTaskCompletedOrEnded = async (
     const rawStructured = task?.structuredOutput as Record<string, unknown> | undefined;
     if (payload.status === 'completed' && rawStructured && Array.isArray(rawStructured.steps)) {
       try {
-        let revisedSteps = parseStepsFromToolArg(rawStructured.steps, allowModelProcedureInput) ?? [];
+        let revisedSteps = parseStepsFromToolArg(rawStructured.steps, allowModelProcedureInput, allowModelPriority) ?? [];
         const inputsById = !allowModelProcedureInput
           ? new Map(
               matched.steps
@@ -357,6 +357,8 @@ export const handleTaskCompletedOrEnded = async (
         prompt: `Replan goal "${transitioned.goalId}" (plan "${transitioned.id}") after step "${claimedReplanSpec.failedStep.id}" exhausted attempts. Preserve frozen steps [${frozenIds.join(', ')}] and mandatory steps [${mandatoryIds.join(', ')}].`,
         ...(transitioned.replanAgentDefId !== undefined ? { agentDefId: transitioned.replanAgentDefId } : {}),
         ...(transitioned.replanWorkerRole !== undefined ? { workerRole: transitioned.replanWorkerRole } : {}),
+        ...(transitioned.priority !== undefined ? { priority: transitioned.priority } : {}),
+        ...(transitioned.urgency !== undefined ? { urgency: transitioned.urgency } : {}),
         contextItems: [
           {
             id: `plan-replan:${transitioned.id}:${claimedReplanSpec.replanTaskId}`,

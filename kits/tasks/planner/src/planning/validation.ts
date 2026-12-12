@@ -5,6 +5,7 @@ import {
   CODE_INVALID_STEP_FOREACH,
   CODE_INVALID_STEP_REFERENCE,
   CODE_INVALID_STEP_RETRY,
+  CODE_PLAN_PRIORITY_FORBIDDEN,
   CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN,
   MAX_FOREACH_ITEMS,
   STEP_OUTPUT_REF_KEY,
@@ -16,7 +17,7 @@ import {
   type StepExhaustedAction,
   type StepForEachSpec,
 } from '@neusym/contract-planner';
-import { CODE_INVALID_PROCEDURE_INPUT, describeInvalidTaskCriteria } from '@neusym/contract-tasks';
+import { CODE_INVALID_PROCEDURE_INPUT, describeInvalidTaskCriteria, TASK_URGENCIES, type TaskUrgency } from '@neusym/contract-tasks';
 import { EVIDENCE_FIELD_PATH_RE } from '@neusym/sdk';
 import { MAX_STEP_ATTEMPTS, STEP_OUTPUT_REF_FIELDS, TREE_DELTA_CONTENT_TYPE } from '../constants.js';
 import { codedError } from '../helpers.js';
@@ -57,6 +58,27 @@ export function boundRetryPayload(text: string, contentType: string, maxChars: n
   } catch {
     return boundRetryDetail(trimmed, maxChars);
   }
+}
+
+/**
+ * A plan's or a step's priority and urgency, checked (`INVALID_PLAN`): a priority is an integer
+ * `0..100`, an urgency one of the task urgencies. `what` names the owner in the message.
+ */
+export function validatePriority(
+  what: string,
+  input: { readonly priority?: unknown; readonly urgency?: unknown }
+): { readonly priority?: number; readonly urgency?: TaskUrgency } {
+  const { priority, urgency } = input;
+  if (priority !== undefined && (typeof priority !== 'number' || !Number.isInteger(priority) || priority < 0 || priority > 100)) {
+    throw codedError('INVALID_PLAN', `${what} priority must be an integer from 0 to 100.`);
+  }
+  if (urgency !== undefined && !TASK_URGENCIES.includes(urgency as TaskUrgency)) {
+    throw codedError('INVALID_PLAN', `${what} urgency must be one of ${TASK_URGENCIES.join(', ')}.`);
+  }
+  return {
+    ...(priority !== undefined ? { priority: priority as number } : {}),
+    ...(urgency !== undefined ? { urgency: urgency as TaskUrgency } : {}),
+  };
 }
 
 export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): PlanStep[] {
@@ -379,6 +401,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
       ...(blackboardContractsScope !== undefined ? { blackboardContractsScope } : {}),
       ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
       ...(retry !== undefined ? { retry } : {}),
+      ...validatePriority(`Plan step "${id}"`, s),
     };
   });
 
@@ -526,10 +549,28 @@ export function isNoActionOutput(structured: unknown): boolean {
   return obj.noAction === true || obj.silent === true;
 }
 
-export function parseStepsFromToolArg(raw: unknown, allowModelProcedureInput: boolean): PlanStepInput[] | undefined {
+export function parseStepsFromToolArg(
+  raw: unknown,
+  allowModelProcedureInput: boolean,
+  allowPriority: boolean
+): PlanStepInput[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw)) {
     throw codedError('INVALID_PLAN', 'steps must be an array.');
+  }
+  // Which work runs first is the operator's call: a model's plan cannot move its steps ahead.
+  if (!allowPriority) {
+    for (const item of raw) {
+      if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+        const rec = item as Record<string, unknown>;
+        if (rec.priority !== undefined || rec.urgency !== undefined) {
+          throw codedError(
+            CODE_PLAN_PRIORITY_FORBIDDEN,
+            'A planner tool call a model may have chosen cannot set a step priority or urgency unless allowModelPriority is enabled.'
+          );
+        }
+      }
+    }
   }
   if (!allowModelProcedureInput) {
     for (const item of raw) {
