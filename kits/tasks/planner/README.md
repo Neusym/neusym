@@ -123,6 +123,13 @@ A finite plan can run a build → verify → retry loop by itself:
   waiting work goes first; a plan without them keeps first-in, first-out order. Which work runs first is the
   operator's call: a `planner.create_plan` or `planner.revise_plan` call a model may have chosen (and a replan's
   steps) cannot set them unless `allowModelPriority` is on (`PLAN_PRIORITY_FORBIDDEN`).
+- **Long plans and the event depth limit.** A finite plan keeps its place in its event chain (`chainAnchorId`, an
+  anchor from `handles.eventChains` with a budget of `maxSubtasksPerGoal` + replans + 4): its step and replan tasks are
+  created one hop below it, not one hop below the step before, so a plan of any length stays within the kernel's
+  `maxEventDepth`. If a plan's work still meets the limit (a step whose own work runs deeper than it, a plan made before
+  plans kept their place, or a planner in a worker isolate, which has no `eventChains`), the delivery that met it does
+  not fail on every retry: the plan pauses with `PLAN_EVENT_DEPTH_EXCEEDED`, published as `plan.budget_exhausted` when
+  the kernel lets that event through, and `setPlanStatus(..., 'active')` continues it from the caller's context.
 - **Step context.** A step's `contextFromSteps` entries (`{ "$fromStep", "select", "path"?, "label"?, "maxChars"? }`)
   give its task untrusted `plan.step_context` items from completed steps: the output, the structured output, one field
   of it, or an artifact id. Each item holds at most `maxChars` characters (256 to 32,000; 4,000 when unset); a longer

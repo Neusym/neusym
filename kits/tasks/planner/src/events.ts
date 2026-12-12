@@ -16,6 +16,7 @@ import {
 import type { KitInstance } from '@neusym/sdk';
 import { PLANS_COLLECTION } from './constants.js';
 import { handleTaskCompletedOrEnded } from './planning/advancement.js';
+import { isEventDepthExceeded, pausePlanForEventDepth } from './planning/chain.js';
 import { activeIdsOf } from './planning/dag.js';
 import { spawnCheckOrStepTask } from './planning/dispatch.js';
 import { applyGoalStatusChange } from './planning/goal-status.js';
@@ -55,7 +56,13 @@ export function createPlannerEvents(rt: PlannerRuntime, plannerPort: PlannerPort
     [EVENT_TASK_CHANGED]: async (ev, ctx) => {
       const payload = (ev.payload ?? {}) as Partial<TaskChangedPayload>;
       if (typeof payload.taskId !== 'string' || payload.status === undefined) return;
-      await handleTaskCompletedOrEnded(rt, plannerPort, ctx, payload as TaskChangedPayload);
+      try {
+        await handleTaskCompletedOrEnded(rt, plannerPort, ctx, payload as TaskChangedPayload);
+      } catch (err) {
+        // Refused for the event depth limit, the delivery would fail on every retry: pause the plan
+        // with a code someone sees instead of leaving its next step pending for good.
+        if (!isEventDepthExceeded(err) || !(await pausePlanForEventDepth(rt, ctx, payload.taskId, payload.goalId))) throw err;
+      }
     },
 
     [EVENT_KILL_SWITCH_CHANGED]: async (ev, ctx) => {

@@ -6,6 +6,7 @@ import {
   EVENT_PLAN_STEP_FAILED,
   HALT_PLAN_REVISED,
   PLAN_BUDGET_BLOCKED,
+  PLAN_EVENT_DEPTH_EXCEEDED,
   PLAN_BUDGET_LIMIT_EXCEEDED,
   type PlanBudgetExhaustedPayload,
   type PlanCompletedPayload,
@@ -70,7 +71,11 @@ export const planTransitionEvents = (
     events.push({ type: EVENT_PLAN_COMPLETED, source: PLANNER_KIT.id, traceId: ctx.traceId, payload });
   }
   const budgetHalt =
-    next.haltCode === PLAN_BUDGET_LIMIT_EXCEEDED || next.haltCode === PLAN_BUDGET_BLOCKED ? next.haltCode : undefined;
+    next.haltCode === PLAN_BUDGET_LIMIT_EXCEEDED ||
+    next.haltCode === PLAN_BUDGET_BLOCKED ||
+    next.haltCode === PLAN_EVENT_DEPTH_EXCEEDED
+      ? next.haltCode
+      : undefined;
   if (budgetHalt !== undefined && prev.haltCode !== budgetHalt) {
     const payload: PlanBudgetExhaustedPayload = {
       planId: next.id,
@@ -89,7 +94,9 @@ export const mutatePlan = async (
   rt: PlannerRuntime,
   ctx: RuntimeContext,
   planId: string,
-  transform: (current: PlanRecord) => PlanRecord | undefined
+  transform: (current: PlanRecord) => PlanRecord | undefined,
+  /** `withoutEvents`: commit the change alone (when the kernel would refuse its events). */
+  options?: { readonly withoutEvents?: boolean }
 ): Promise<PlanRecord | undefined> => {
   const { handles } = rt;
   const store = handles.storeFor(ctx);
@@ -98,7 +105,7 @@ export const mutatePlan = async (
     if (!doc) return undefined;
     const next = transform(doc.data);
     if (!next) return doc.data;
-    const transitionEvents = planTransitionEvents(rt, ctx, doc.data, next);
+    const transitionEvents = options?.withoutEvents === true ? [] : planTransitionEvents(rt, ctx, doc.data, next);
     try {
       await store.commit({
         writes: [
