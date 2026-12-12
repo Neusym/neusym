@@ -446,15 +446,35 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
   for (const step of steps) {
     const mine = ancestors.get(step.id)!;
     for (const ref of collectStepOutputRefs(step.procedureInput)) {
-      if (typeof ref.value[STEP_OUTPUT_REF_KEY] !== 'string' || !mine.has(ref.value[STEP_OUTPUT_REF_KEY] as string)) {
+      // The one reference to a step that is not a dependency: a step's own previous attempt, with a
+      // fallback (`orElse`), itself a plain value or a reference to a dependency.
+      const own = ref.value.attempt !== undefined;
+      const named = ref.value[STEP_OUTPUT_REF_KEY];
+      if (typeof named !== 'string' || (own ? named !== step.id : !mine.has(named))) {
         throw codedError(
           CODE_INVALID_STEP_REFERENCE,
-          `Plan step "${step.id}" refers to step "${String(ref.value[STEP_OUTPUT_REF_KEY])}" at procedureInput.${ref.path}, which it does not depend on.`
+          own
+            ? `Plan step "${step.id}" procedureInput.${ref.path}: attempt "previous" names the step itself, not "${String(named)}".`
+            : `Plan step "${step.id}" refers to step "${String(named)}" at procedureInput.${ref.path}, which it does not depend on.`
         );
       }
       const invalid = describeInvalidStepOutputRef(ref.value);
       if (invalid !== undefined) {
         throw codedError(CODE_INVALID_STEP_REFERENCE, `Plan step "${step.id}" procedureInput.${ref.path}: ${invalid}`);
+      }
+      if (own) {
+        for (const fallback of collectStepOutputRefs(ref.value.orElse, `${ref.path}.orElse`)) {
+          const fallbackNamed = fallback.value[STEP_OUTPUT_REF_KEY];
+          const fallbackInvalid =
+            fallback.value.attempt !== undefined
+              ? 'orElse cannot itself read a previous attempt.'
+              : typeof fallbackNamed !== 'string' || !mine.has(fallbackNamed)
+                ? `orElse refers to step "${String(fallbackNamed)}", which this step does not depend on.`
+                : describeInvalidStepOutputRef(fallback.value);
+          if (fallbackInvalid !== undefined) {
+            throw codedError(CODE_INVALID_STEP_REFERENCE, `Plan step "${step.id}" procedureInput.${fallback.path}: ${fallbackInvalid}`);
+          }
+        }
       }
     }
     for (const rerunId of step.retry?.rerun ?? []) {
@@ -539,6 +559,15 @@ export function describeInvalidStepOutputRef(ref: Record<string, unknown>): stri
     }
   } else if (ref.path !== undefined) {
     return 'path only applies to select "structuredField".';
+  }
+  if (ref.attempt !== undefined && ref.attempt !== 'previous') {
+    return 'attempt must be "previous".';
+  }
+  if (ref.attempt === 'previous' && !Object.prototype.hasOwnProperty.call(ref, 'orElse')) {
+    return 'attempt "previous" requires orElse: what the first attempt gets.';
+  }
+  if (ref.attempt === undefined && Object.prototype.hasOwnProperty.call(ref, 'orElse')) {
+    return 'orElse only applies with attempt "previous".';
   }
   return undefined;
 }

@@ -67,6 +67,13 @@ A finite plan can run a build → verify → retry loop by itself:
   A `structuredField` copied from a step whose run was tainted gives the new task an `input_taint` marker, so its
   executor runs it tainted (a model-free tool call included). `taskId`, `runId` and `artifactId` are platform ids
   and carry no taint: a tool that opens the artifact sees that artifact's own trust flag.
+- **A step's own previous attempt.** `{ "$fromStep": "<this step's id>", "attempt": "previous", "select", ...,
+  "orElse": ... }` reads the step's own previous attempt instead of another step: a step rerun by a later step's retry
+  can start from its last attempt's work (`select: "artifactId"` of its session archive) rather than from scratch. The
+  first attempt, or a previous task that left nothing matching, gets `orElse`: a plain value, or a reference to a step
+  this one depends on. For a fan-out shard the previous attempt is the same shard's. It is the only reference that may
+  name the step itself; `orElse` is required with it and allowed nowhere else, and cannot itself read a previous
+  attempt. Taint follows the `select` as above.
 - **Step criteria.** `acceptanceCriteria` go onto the step's task (`tasks@1` `TaskAcceptanceCriterion`) and are checked
   on top of the goal's, so a verification step can require trusted evidence its build step does not have.
 - **Retries.** When a step with `retry` does not complete and has attempts left, it and the steps in `rerun` (which it
