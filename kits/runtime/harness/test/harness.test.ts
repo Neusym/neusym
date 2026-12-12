@@ -1445,6 +1445,7 @@ describe('@neusym/kit-harness (standalone)', () => {
       toolAllowlist: ['wait_tool', 'ping'],
       maxSteps: 4,
       temperature: 0.1,
+      effort: 'xhigh',
     });
     const v2 = await exec.registerAgentDef!(ctx, {
       name: 'assistant',
@@ -1453,6 +1454,7 @@ describe('@neusym/kit-harness (standalone)', () => {
       toolAllowlist: ['ping', 'admin'],
       maxSteps: 6,
       temperature: 0.2,
+      effort: 'medium',
     });
     assert.equal(v1.id, 'assistant@v1');
     assert.equal(v2.id, 'assistant@v2');
@@ -1501,6 +1503,11 @@ describe('@neusym/kit-harness (standalone)', () => {
     // Call 0: A step 0 on v1, Call 1: B step 0 on v2, Call 2: B step 1 on v2, Call 3: A resumed step 1 on v1.
     assert.equal(calls[0]!.request.model, 'model-v1');
     assert.equal(calls[0]!.request.temperature, 0.1);
+    // Each run asks for its pinned definition's effort, a resumed one too.
+    assert.deepEqual(
+      [calls[0], calls[1], calls[3]].map((c) => c!.request.reasoningEffort),
+      ['xhigh', 'medium', 'xhigh']
+    );
     assert.deepEqual(calls[0]!.request.tools?.map((t) => t.name), ['ping', 'wait_tool']);
     assert.equal(calls[0]!.request.messages[0]!.content, '[agent:assistant@v1] Use ping and wait_tool only.');
     assert.equal(calls[1]!.request.model, 'model-v2');

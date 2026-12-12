@@ -11,6 +11,7 @@ import {
   type ModelErrorCode,
   type ModelMessage,
   type ModelPrices,
+  type ModelReasoningEffort,
   type ModelRequest,
   type ModelResponse,
   type ModelToolCallProposal,
@@ -81,7 +82,13 @@ const MAX_STDERR_BYTES = 64 * 1024;
 const KILL_GRACE_MS = 2_000;
 /** POSIX: the CLI starts its own process group, so stopping it also stops what it started. */
 const GROUP_KILL = process.platform !== 'win32';
-const EFFORT_OF_REASONING: Readonly<Record<string, Effort>> = { low: 'low', medium: 'medium', high: 'high' };
+const EFFORT_OF_REASONING: Readonly<Record<ModelReasoningEffort, Effort>> = {
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+  max: 'max',
+};
 
 /**
  * `CLAUDE*` variables that configure the CLI itself (where its login lives, the provider it uses,
@@ -338,7 +345,8 @@ export class ClaudeCliModel implements ModelDriver {
    */
   args(request: ModelRequest, systemPromptFile: string): string[] {
     const tools = request.tools ?? [];
-    const effort = this.o.effort ?? (request.reasoningEffort ? EFFORT_OF_REASONING[request.reasoningEffort] : undefined);
+    // The request's effort (an agent definition's, per role) wins; the driver's is the default.
+    const effort = (request.reasoningEffort ? EFFORT_OF_REASONING[request.reasoningEffort] : undefined) ?? this.o.effort;
     return [
       '-p',
       '--output-format', 'json',

@@ -125,7 +125,8 @@ A finite plan can run a build → verify → retry loop by itself:
   operator's call: a `planner.create_plan` or `planner.revise_plan` call a model may have chosen (and a replan's
   steps) cannot set them unless `allowModelPriority` is on (`PLAN_PRIORITY_FORBIDDEN`).
 - **Failures no retry can fix.** A step whose task fails with one of `noRetryCodes` (by default: an image missing
-  or not allowed, a wrong session source or runner workspace, an unknown CLI adapter, mounts a task may not ask for, a
+  or not allowed, a wrong session source or runner workspace, an unknown CLI adapter, a model or effort the agent
+  cannot be set to, mounts a task may not ask for, a
   procedure tool not configured, a step requeued to its limit) is neither retried nor replanned: its retry would rerun
   the steps before it (a verify step reruns the build) and fail the same way. It fails with that `failureCode`, which
   `plan.step_failed` carries, and the plan pauses with `PLAN_STEP_FAILED` until someone fixes the cause.

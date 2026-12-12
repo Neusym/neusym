@@ -124,6 +124,7 @@ Verify confidentiality survival period.
         `---
 name: counsel
 maxSteps: 5
+effort: xhigh
 activate: true
 ---
 Review agreements for material risk.
@@ -162,6 +163,8 @@ Review agreements for material risk.
         const executor = serverWs.kernel.getPort<ExecutorPort>(EXECUTOR_PORT)!;
         assert.equal((await executor.getActiveAgentDef!(ctxAlpha, 'counsel'))?.agentDefId, 'counsel@v1');
         assert.equal((await executor.getActiveAgentDef!(ctxBeta, 'counsel'))?.agentDefId, 'counsel@v1');
+        // The effort in the Markdown header is the definition's own (and re-seeding below registers nothing).
+        assert.equal((await executor.getAgentDef!(ctxAlpha, 'counsel@v1'))?.effort, 'xhigh');
 
         const diagnostics = serverWs.kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT)!;
         assert.deepEqual(

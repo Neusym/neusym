@@ -4,6 +4,7 @@ import {
   CODE_CLI_HARNESS_FAILED,
   CODE_CLI_HARNESS_TIMEOUT,
   CODE_CLI_INSTRUCTIONS_HASH_MISMATCH,
+  CODE_CLI_EFFORT_NOT_SELECTABLE,
   CODE_CLI_MODEL_NOT_SELECTABLE,
   CODE_CLI_PROVIDER_LIMIT,
   CODE_CLI_RUN_TOOLS_UNSUPPORTED,
@@ -447,6 +448,9 @@ export class AcpCliHarness implements CliHarnessDriver {
         // Refused or unknown: the request throws and the run fails, never runs in the agent's own mode.
         await rpcClient.sendRequest('session/set_mode', { sessionId: activeAcpSessionId, modeId: cfg.sessionMode }, startupTimeoutMs);
       }
+      // The session's config options as the agent last described them: setting the model can change
+      // the effort levels on offer, so the effort is chosen from the list the model change returned.
+      let configOptions: unknown = sessionRes?.configOptions;
       if (request.model !== undefined && cfg.modelSelection !== 'meta') {
         // ACP chooses a model through the session's `model` config option (Claude Code's adapter
         // never reads `_meta.model`). An agent without one, or one that refuses the id, fails the
@@ -474,6 +478,38 @@ export class AcpCliHarness implements CliHarnessDriver {
           });
         }
         effectiveModel = configOptionValue(setRes?.configOptions, modelOptionId) ?? request.model;
+        if (setRes?.configOptions !== undefined) configOptions = setRes.configOptions;
+      }
+      if (request.effort !== undefined) {
+        // Effort goes through the session's effort config option (Claude Code's adapter: id `effort`;
+        // ACP category `thought_level`), after the model whose levels it depends on. An agent without
+        // one, or one that refuses the level or keeps another, fails the run before any prompt: a role
+        // never runs at an effort other than its own.
+        const effortOptionId = effortConfigOptionId(configOptions);
+        if (effortOptionId === undefined) {
+          throw Object.assign(new Error(`ACP agent offers no effort config option, so effort "${request.effort}" cannot be set.`), {
+            code: CODE_CLI_EFFORT_NOT_SELECTABLE,
+          });
+        }
+        let setRes: Record<string, unknown> | undefined;
+        try {
+          setRes = (await rpcClient.sendRequest(
+            'session/set_config_option',
+            { sessionId: activeAcpSessionId, configId: effortOptionId, value: request.effort },
+            startupTimeoutMs
+          )) as Record<string, unknown> | undefined;
+        } catch (err) {
+          if (!(err instanceof JsonRpcRemoteError)) throw err;
+          throw Object.assign(new Error(`ACP agent refused effort "${request.effort}": ${err.message}`), {
+            code: CODE_CLI_EFFORT_NOT_SELECTABLE,
+          });
+        }
+        const keptEffort = configOptionValue(setRes?.configOptions, effortOptionId);
+        if (keptEffort !== undefined && keptEffort !== request.effort) {
+          throw Object.assign(new Error(`ACP agent kept effort "${keptEffort}" instead of "${request.effort}".`), {
+            code: CODE_CLI_EFFORT_NOT_SELECTABLE,
+          });
+        }
       }
       const instructionsAccepted =
         negotiatedVersion >= 2 &&
@@ -701,6 +737,14 @@ function modelConfigOptionId(raw: unknown): string | undefined {
   return found?.id as string | undefined;
 }
 
+/** The id of the session config option that sets the effort (category `thought_level`, or id `effort`). */
+function effortConfigOptionId(raw: unknown): string | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const options = raw.filter((o): o is Record<string, unknown> => o !== null && typeof o === 'object' && typeof (o as { id?: unknown }).id === 'string');
+  const found = options.find((o) => o.category === 'thought_level') ?? options.find((o) => o.id === 'effort');
+  return found?.id as string | undefined;
+}
+
 /** The current value of config option `id` in a `configOptions` list, when it is a string. */
 function configOptionValue(raw: unknown, id: string): string | undefined {
   if (!Array.isArray(raw)) return undefined;
@@ -709,7 +753,11 @@ function configOptionValue(raw: unknown, id: string): string | undefined {
 }
 
 /** Refusals a failed run reports by their own code rather than `CLI_HARNESS_FAILED`. */
-const RUN_REFUSAL_CODES: ReadonlySet<string> = new Set([CODE_CLI_MODEL_NOT_SELECTABLE, CODE_CLI_RUN_TOOLS_UNSUPPORTED]);
+const RUN_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  CODE_CLI_MODEL_NOT_SELECTABLE,
+  CODE_CLI_EFFORT_NOT_SELECTABLE,
+  CODE_CLI_RUN_TOOLS_UNSUPPORTED,
+]);
 
 /** Claude Code's adapter's extension method for sending text into a running turn. */
 const STEERING_METHOD = '_session/steering';

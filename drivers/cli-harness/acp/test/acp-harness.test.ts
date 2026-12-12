@@ -8,9 +8,11 @@ import { fileURLToPath } from 'node:url';
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   buildCliHarnessContractCases,
+  CODE_CLI_EFFORT_NOT_SELECTABLE,
   CODE_CLI_MODEL_NOT_SELECTABLE,
   CODE_CLI_PROVIDER_LIMIT,
   CODE_CLI_RUN_TOOLS_UNSUPPORTED,
+  type CliHarnessEffort,
   type CliHarnessEvent,
 } from '@neusym/contract-cli-harness';
 import type { RunnerDriver } from '@neusym/contract-runner';
@@ -505,6 +507,58 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         // ...unless the operator chose to pass the model in session/new _meta only.
         const meta = await run('metaOnly', 'mock-large', { MOCK_ACP_NO_CONFIG_OPTIONS: '1' });
         assert.equal(meta.status, 'ok', meta.output ?? '');
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("sets the run's effort through the session's effort config option after the model, and fails a run whose effort cannot be set", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-effort-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({ testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), allowedMountRoots: [tmpRoot] });
+      try {
+        const driver = createAcpCliHarness({ runner, adapters: { agent: { command: process.execPath, args: [MOCK_AGENT_PATH] } } });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-effort', claimEpoch: 1, baseDir });
+        const instructions = 'Effort.';
+        const run = (model: string | undefined, effort: CliHarnessEffort | undefined, env: Record<string, string> = {}) =>
+          driver.run({
+            tenantId: 't1',
+            adapter: 'agent',
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+            prompt: 'effort',
+            instructions,
+            instructionsSha256: sha256Hex(instructions),
+            ...(model !== undefined ? { model } : {}),
+            ...(effort !== undefined ? { effort } : {}),
+            timeoutMs: 10_000,
+            env,
+          });
+
+        // No effort asked: the agent keeps its own.
+        assert.ok((await run(undefined, undefined)).output?.includes('effort=medium'));
+        // Set after the model, whose levels it depends on: the large model takes xhigh.
+        const deep = await run('mock-large', 'xhigh');
+        assert.equal(deep.status, 'ok', deep.output ?? '');
+        assert.ok(deep.output?.includes('model=mock-large; effort=xhigh'), deep.output ?? '');
+        // A level the model does not take, no effort option, or an agent that keeps its own level:
+        // the run fails before any prompt, rather than running at another effort.
+        for (const [model, effort, env] of [
+          ['mock-small', 'xhigh', {}],
+          ['mock-large', 'high', { MOCK_ACP_NO_EFFORT_OPTION: '1' }],
+          ['mock-large', 'high', { MOCK_ACP_EFFORT_IGNORED: '1' }],
+        ] as const) {
+          const refused = await run(model, effort, env);
+          assert.equal(refused.status, 'failed', JSON.stringify(env));
+          assert.equal(refused.errorCode, CODE_CLI_EFFORT_NOT_SELECTABLE, JSON.stringify(env));
+          assert.ok(!(refused.output ?? '').includes('perm='), 'the prompt was never sent');
+        }
         await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
       } finally {
         await runner.close?.();

@@ -171,6 +171,7 @@ Preserve all custodian communications immediately.
     `---
 name: legal-analyst
 maxSteps: 6
+effort: high
 activate: true
 ---
 You are a legal contract analyst. Never give ungrounded legal conclusions; cite exact clauses.
@@ -296,6 +297,7 @@ describe('@neusym/cli declarative YAML domain packs', () => {
         assert.equal(activeAgent?.agentDefId, 'legal-analyst@v1');
         const def = await executor.getAgentDef!(ctx, 'legal-analyst@v1');
         assert.match(def?.instructions ?? '', /legal contract analyst/i);
+        assert.equal(def?.effort, 'high');
 
         const diagnostics = session.port<DiagnosticsPort>(DIAGNOSTICS_PORT)!;
         const defects = await diagnostics.listDefectDefinitions!(ctx);
