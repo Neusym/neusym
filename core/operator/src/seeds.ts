@@ -206,6 +206,7 @@ export async function applyDomainSeeds(
           d.model === seed.model &&
           d.maxSteps === seed.maxSteps &&
           d.temperature === seed.temperature &&
+          d.effort === seed.effort &&
           stableJson(d.toolAllowlist ?? null) === stableJson(sortedAllowlist ?? null)
       );
       if (!match) {
@@ -216,6 +217,7 @@ export async function applyDomainSeeds(
           ...(sortedAllowlist !== undefined ? { toolAllowlist: sortedAllowlist } : {}),
           ...(seed.maxSteps !== undefined ? { maxSteps: seed.maxSteps } : {}),
           ...(seed.temperature !== undefined ? { temperature: seed.temperature } : {}),
+          ...(seed.effort !== undefined ? { effort: seed.effort } : {}),
         });
         agentDefsRegistered++;
       }

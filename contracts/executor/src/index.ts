@@ -8,7 +8,7 @@ import type {
   PortContract,
   RuntimeContext,
 } from '@neusym/sdk';
-import type { ModelMessage, ModelStreamChunk } from '@neusym/contract-model';
+import type { ModelMessage, ModelReasoningEffort, ModelStreamChunk } from '@neusym/contract-model';
 import type { RunCheckpoint, RunRecord, TaskRecord, TaskStatus, ToolObservation } from '@neusym/contract-tasks';
 import contractJson from '../contract.json' with { type: 'json' };
 
@@ -148,6 +148,13 @@ export interface HarnessStepInput {
   readonly skipReservation?: boolean;
 }
 
+/**
+ * The reasoning efforts an agent definition may name, lowest first: `model@1`'s
+ * `MODEL_REASONING_EFFORTS`, repeated here because a contract imports another only for its types
+ * (a test checks the two lists agree).
+ */
+export const AGENT_DEF_EFFORTS: readonly ModelReasoningEffort[] = ['low', 'medium', 'high', 'xhigh', 'max'];
+
 export interface AgentDefRecord {
   readonly id: string;
   readonly name: string;
@@ -159,6 +166,11 @@ export interface AgentDefRecord {
   readonly toolAllowlist?: readonly string[];
   readonly maxSteps?: number;
   readonly temperature?: number;
+  /**
+   * How hard the agent thinks (`AGENT_DEF_EFFORTS`): every run of the definition asks its model for
+   * it, so each role keeps its own effort. Part of the spec, so another effort is another version.
+   */
+  readonly effort?: ModelReasoningEffort;
   readonly specHash: string;
   readonly createdAt: string;
   readonly createdBy?: string;
@@ -173,6 +185,8 @@ export interface RegisterAgentDefInput {
   readonly toolAllowlist?: readonly string[];
   readonly maxSteps?: number;
   readonly temperature?: number;
+  /** How hard the agent thinks: one of `AGENT_DEF_EFFORTS` (see `AgentDefRecord.effort`). */
+  readonly effort?: ModelReasoningEffort;
 }
 
 export interface ActivateAgentDefInput {

@@ -124,7 +124,7 @@ Seeds are records the pack writes into the environment's store at boot, for each
 
 | Seed | File key | What it is | Needs the kit |
 |---|---|---|---|
-| Agent definition | `agentDefFiles` | In Markdown, a header with `name` and optionally `model`, `maxSteps`, `temperature` and `toolAllowlist` (the only tools it may call); the body is the instructions. The one named `default` runs every task that asks for no other. | `harness` |
+| Agent definition | `agentDefFiles` | In Markdown, a header with `name` and optionally `model`, `effort` (`low`, `medium`, `high`, `xhigh` or `max`: how hard every run of it thinks), `maxSteps`, `temperature` and `toolAllowlist` (the only tools it may call); the body is the instructions. The one named `default` runs every task that asks for no other. | `harness` |
 | Budget scope | `budgetScopeFiles` | A spending cap: `scopeId` plus limits such as `maxCostUsd: 5` or `maxSteps: 200`. Use a goal's id, and every task for that goal draws from it. | `budget` |
 | Grant | `grantFiles` | An `id`, `tools` and `effects` (`read`, `draft` or `execute`), optionally `maxUses`. Never `commit`: that comes only from a person's approval. | `action-gate` (level `execute`) |
 | Credential ref | `credentialRefFiles` | An `id`, a `target` and the `vaultKey` a lease for that target reads, optionally `ttlSeconds` and `dynamic`. It names where the secret is kept, never the secret; one target per ref. Unlike the others, it is written again at every boot, so a changed `vaultKey` takes effect. | `secrets` |
