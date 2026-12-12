@@ -123,6 +123,12 @@ A finite plan can run a build → verify → retry loop by itself:
   waiting work goes first; a plan without them keeps first-in, first-out order. Which work runs first is the
   operator's call: a `planner.create_plan` or `planner.revise_plan` call a model may have chosen (and a replan's
   steps) cannot set them unless `allowModelPriority` is on (`PLAN_PRIORITY_FORBIDDEN`).
+- **Typed step output.** A step's `outputSchema` (a JSON Schema the tasks kit can enforce) becomes its task's
+  `outputSchema`, and its fan-out shards' too: the executor asks for a structured output of that shape (a CLI agent
+  ends its reply with the JSON value), the task completes only with a matching one (`OUTPUT_SCHEMA_INVALID`
+  otherwise), and a later step reads its fields with `select: "structuredField"`. A schema the tasks kit could not
+  enforce is refused with the plan (`INVALID_PLAN`). A model's planner tool call may set it: it only narrows what
+  the step's task can complete with.
 - **Independent branches.** `createPlan({ continueOnStepFailure: true })`: a failed step blocks only the steps that
   depend on it; the rest of the plan keeps running, and it pauses with `PLAN_STEP_FAILED` once nothing else can run.
   Without it, a failed step stops every new dispatch.

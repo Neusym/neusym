@@ -109,6 +109,7 @@ export const checkStepsCreatable = async (rt: PlannerRuntime, ctx: RuntimeContex
       ...(s.procedureInput !== undefined ? { procedureInput: s.procedureInput } : {}),
       ...(s.priority !== undefined ? { priority: s.priority } : {}),
       ...(s.urgency !== undefined ? { urgency: s.urgency } : {}),
+      ...(s.outputSchema !== undefined ? { outputSchema: s.outputSchema } : {}),
     });
   }
 };

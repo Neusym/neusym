@@ -116,6 +116,7 @@ export const spawnCheckOrStepTask = async (
           // A step's own priority over the plan's: the order a worker pool takes the work in.
           ...((s.priority ?? curr.priority) !== undefined ? { priority: (s.priority ?? curr.priority)! } : {}),
           ...((s.urgency ?? curr.urgency) !== undefined ? { urgency: (s.urgency ?? curr.urgency)! } : {}),
+          ...(s.outputSchema !== undefined ? { outputSchema: s.outputSchema } : {}),
         });
         return {
           ...s,
@@ -227,6 +228,7 @@ export const spawnCheckOrStepTask = async (
           ...(stepContextItems.length > 0 ? { contextItems: stepContextItems } : {}),
           ...(spec.priority !== undefined ? { priority: spec.priority } : {}),
           ...(spec.urgency !== undefined ? { urgency: spec.urgency } : {}),
+          ...(spec.outputSchema !== undefined ? { outputSchema: spec.outputSchema } : {}),
         });
       } catch (err) {
         if (isCasConflict(err) && (await tasks.getTask(ctx, spec.taskId).catch(() => undefined)) !== undefined) {

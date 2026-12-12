@@ -18,7 +18,7 @@ import {
   type StepForEachSpec,
 } from '@neusym/contract-planner';
 import { CODE_INVALID_PROCEDURE_INPUT, describeInvalidTaskCriteria, TASK_URGENCIES, type TaskUrgency } from '@neusym/contract-tasks';
-import { EVIDENCE_FIELD_PATH_RE } from '@neusym/sdk';
+import { EVIDENCE_FIELD_PATH_RE, findUnsupportedJsonSchema, type JsonSchema } from '@neusym/sdk';
 import { MAX_STEP_ATTEMPTS, STEP_OUTPUT_REF_FIELDS, TREE_DELTA_CONTENT_TYPE } from '../constants.js';
 import { codedError } from '../helpers.js';
 import { ancestorIds, causalRerunSet } from './dag.js';
@@ -79,6 +79,21 @@ export function validatePriority(
     ...(priority !== undefined ? { priority: priority as number } : {}),
     ...(urgency !== undefined ? { urgency: urgency as TaskUrgency } : {}),
   };
+}
+
+/**
+ * A step's `outputSchema`: a JSON Schema object the tasks kit can enforce on a completion, checked as
+ * `createTask` checks it, so a plan with one it cannot enforce is refused whole when it is created.
+ */
+function validateOutputSchema(stepId: string, schema: unknown): JsonSchema {
+  if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) {
+    throw codedError('INVALID_PLAN', `Plan step "${stepId}" outputSchema must be a JSON Schema object.`);
+  }
+  const issues = findUnsupportedJsonSchema(schema);
+  if (issues.length > 0) {
+    throw codedError('INVALID_PLAN', `Plan step "${stepId}" outputSchema cannot be enforced: ${issues.join(' ')}`);
+  }
+  return structuredClone(schema) as JsonSchema;
 }
 
 export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): PlanStep[] {
@@ -402,6 +417,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
       ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
       ...(retry !== undefined ? { retry } : {}),
       ...validatePriority(`Plan step "${id}"`, s),
+      ...(s.outputSchema !== undefined ? { outputSchema: validateOutputSchema(id, s.outputSchema) } : {}),
     };
   });
 

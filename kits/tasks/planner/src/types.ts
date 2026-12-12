@@ -20,6 +20,7 @@ export interface ClaimedTaskSpec {
   /** The step's own priority and urgency, else the plan's. */
   readonly priority?: number;
   readonly urgency?: TaskUrgency;
+  readonly outputSchema?: PlanStep['outputSchema'];
 }
 
 export interface PlannerRuntime {
