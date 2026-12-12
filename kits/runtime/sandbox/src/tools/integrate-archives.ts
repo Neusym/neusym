@@ -278,6 +278,9 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
               }
               return textMap;
             });
+            const archiveEntryMaps = loadedArchives.map(
+              (item) => new Map(item.archive.entries.map((entry) => [entry.path, entry] as const))
+            );
 
             for (let i = 0; i < loadedArchives.length; i++) {
               const producer = loadedArchives[i]!;
@@ -294,6 +297,13 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
 
                 for (let j = 0; j < loadedArchives.length; j++) {
                   if (j === i) continue;
+                  // A consumer whose own archive leaves the module exactly as the producer's does was
+                  // written against the changed module: parallel builders that start from a shared
+                  // earlier archive all carry its changes, so none of them drifts from it.
+                  const consumerEntry = archiveEntryMaps[j]!.get(entry.path);
+                  if (consumerEntry !== undefined && consumerEntry.kind === entry.kind && consumerEntry.sha256 === entry.sha256) {
+                    continue;
+                  }
                   const consumer = loadedArchives[j]!;
                   const consumerTexts = archiveTextMaps[j]!;
                   for (const [consumerPath, consumerContent] of consumerTexts) {

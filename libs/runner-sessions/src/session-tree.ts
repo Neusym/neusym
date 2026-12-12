@@ -837,6 +837,17 @@ function decodeArchiveFileBytes(entry: RunnerArchiveEntry): Buffer {
   return buf;
 }
 
+/**
+ * True when two archive entries for one path leave it the same: both delete it, both make it the
+ * same link, or both make it a file with the same bytes and mode.
+ */
+function sameArchiveChange(a: RunnerArchiveEntry, b: RunnerArchiveEntry): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'deleted') return true;
+  if (a.kind === 'symlink') return a.symlinkTarget === b.symlinkTarget;
+  return a.sha256 === b.sha256 && ((a.mode ?? 0o644) & 0o777) === ((b.mode ?? 0o644) & 0o777);
+}
+
 function planArchivesWithMerge(
   dir: string,
   baseEntries: readonly RunnerTreeEntry[],
@@ -897,20 +908,35 @@ function planArchivesWithMerge(
     const batchBaseMap = new Map<string, RunnerTreeEntry>(batchBaseEntries.map((e) => [e.path, e]));
     const mergedEntries = new Map<string, RunnerArchiveEntry>();
     const mergedBuffers = new Map<string, Buffer>();
-    const touchedPaths: string[] = [];
+    // Each touched path with the batch index of the archive that touched it first: an archive's own
+    // entries never collide with each other (replacing a folder with a file deletes the folder's
+    // files and adds the file), only with another archive's.
+    const touchedPaths: { readonly path: string; readonly archive: number }[] = [];
     // Conflicts are collected over the whole batch, so the error names every conflicting path (a
     // fixer is told all of them at once), not only the first. A base that changed still stops at once.
     const conflictFiles: ArchiveConflictFile[] = [];
     const conflictedPaths = new Set<string>();
 
-    for (const archive of batch) {
+    for (const [archiveIndex, archive] of batch.entries()) {
       for (const entry of archive.entries) {
         if (conflictedPaths.has(entry.path)) continue;
         try {
-          const clash = touchedPaths.find((prev) => pathsCollide(prev, entry.path));
+          // The same change in several archives is one change, not a conflict: parallel sessions
+          // that each start from the base plus a shared earlier archive export that archive's
+          // entries again, so a file it adds or deletes is added or deleted by every one of them.
+          // Its bytes are still checked, so a corrupt copy is refused like any other.
+          const planned = mergedEntries.get(entry.path);
+          if (planned !== undefined && sameArchiveChange(planned, entry)) {
+            if (entry.kind === 'file' && entry.contentBase64 !== undefined) decodeArchiveFileBytes(entry);
+            continue;
+          }
+          const fromOther = (prev: { readonly archive: number }): boolean => prev.archive !== archiveIndex;
+          const clash =
+            touchedPaths.find((prev) => fromOther(prev) && prev.path === entry.path)?.path ??
+            touchedPaths.find((prev) => fromOther(prev) && pathsCollide(prev.path, entry.path))?.path;
           if (clash === undefined) {
             mergedEntries.set(entry.path, entry);
-            touchedPaths.push(entry.path);
+            touchedPaths.push({ path: entry.path, archive: archiveIndex });
             if (entry.kind === 'file' && entry.contentBase64 !== undefined) {
               mergedBuffers.set(entry.path, decodeArchiveFileBytes(entry));
             }
@@ -1085,7 +1111,9 @@ function planArchivesWithMerge(
  * existing UTF-8 text file from parallel archives rooted at the same base are merged in memory
  * before writing atomically; overlapping/adjacent edits, binary files, mode mismatches, or
  * deletion/symlink conflicts fail closed with `CODE_SESSION_ARCHIVE_CONFLICT` without modifying
- * any file on disk.
+ * any file on disk. Both merge strategies take the same change in several archives (the same file
+ * added with the same bytes and mode, the same path deleted, the same link) as one change; `'fail'`
+ * still refuses any path two parallel archives share.
  */
 export function applySessionArchivesToDir(
   dir: string,
