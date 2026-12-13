@@ -153,6 +153,32 @@
         "description": "Whether this pool leases unroled tasks from the default queue (defaults to true only when allowedRoles is empty).",
         "type": "boolean"
       },
+      "roleConcurrencyCaps": {
+        "description": "Ceilings on how many of this pool's running jobs may come from groups of roles together: each { roles, max } lets at most max jobs from those roles' queues run at once, counted together, so long background roles cannot fill every slot (for example { roles: [indexer, digest], max: 1 } keeps the other slots for interactive work). Each role must be in allowedRoles. Like concurrency, a cap holds per pool.",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "roles",
+            "max"
+          ],
+          "properties": {
+            "roles": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "max": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      },
       "jobMaxAttempts": {
         "description": "Runs of a deferred kit job (jobs@1) that throw before the job is dead.",
         "type": "integer",

@@ -810,6 +810,49 @@ describe('@neusym/kit-worker-pool (queued tasks run by workers under their origi
     await h.stop();
   });
 
+  it('roleConcurrencyCaps: capped roles share their ceiling, and the other slots stay free for other roles', async () => {
+    const { h, tasks, workers } = await boot(
+      [],
+      { concurrency: 2, allowedRoles: ['writer', 'indexer', 'digest'], roleConcurrencyCaps: [{ roles: ['indexer', 'digest'], max: 1 }] },
+      memoryQueueDriver,
+      { allowedCreateRoles: ['*'] }
+    );
+    const running = new Map<string, number>();
+    let maxBackground = 0;
+    let writerBesideBackground = false;
+    const background = () => (running.get('indexer') ?? 0) + (running.get('digest') ?? 0);
+    tasks.registerExecutor(async (runCtx, t) => {
+      const role = t.workerRole!;
+      running.set(role, (running.get(role) ?? 0) + 1);
+      maxBackground = Math.max(maxBackground, background());
+      // Whichever queue the pool takes first, a writer and a background task share the two slots.
+      if ((running.get('writer') ?? 0) > 0 && background() > 0) writerBesideBackground = true;
+      await new Promise((r) => setTimeout(r, 15));
+      running.set(role, running.get(role)! - 1);
+      return (await tasks.completeTask(runCtx, t.id, { output: role })).task;
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const created = [];
+    // Background work queued first: without the cap it would take both slots.
+    for (const role of ['indexer', 'digest', 'indexer', 'digest', 'writer', 'writer']) {
+      created.push(await tasks.createTask(ctx, { prompt: role, workerRole: role }));
+    }
+    await h.kernel.drainEvents('t1');
+
+    const report = await workers.runPending({ refill: true });
+    assert.equal(report.leased, 6);
+    assert.equal(maxBackground, 1, 'the capped roles together never held more than one slot');
+    assert.equal(writerBesideBackground, true, 'a writer ran in the slot the cap kept free');
+    for (const t of created) assert.equal((await tasks.getTask(ctx, t.id))?.status, 'completed');
+    await h.stop();
+
+    // A cap on a role the pool does not serve is refused at boot (almost always a typo).
+    await assert.rejects(
+      () => boot([], { allowedRoles: ['writer'], roleConcurrencyCaps: [{ roles: ['indexr'], max: 1 }] }),
+      /roleConcurrencyCaps names role "indexr", which is not in allowedRoles/
+    );
+  });
+
   it('enqueues every role onto its own queue, leases only allowedRoles, and re-routes mismatched jobs', async () => {
     const { h, tasks, workers, queue } = await boot(
       [],
