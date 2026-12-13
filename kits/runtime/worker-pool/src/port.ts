@@ -27,14 +27,31 @@ export function createWorkersPort(rt: WorkerPoolRuntime): WorkersPort {
     });
     return p;
   };
+  const hold = (q: string, n: number): void => {
+    const next = (rt.heldByQueue.get(q) ?? 0) + n;
+    if (next > 0) rt.heldByQueue.set(q, next);
+    else rt.heldByQueue.delete(q);
+  };
+  /** How many more jobs queue `q` may give this pool now under `roleConcurrencyCaps` (Infinity: no cap). */
+  const capRoom = (q: string): number => {
+    let room = Number.POSITIVE_INFINITY;
+    for (const cap of rt.roleCaps) {
+      if (!cap.queues.has(q)) continue;
+      let held = 0;
+      for (const capped of cap.queues) held += rt.heldByQueue.get(capped) ?? 0;
+      room = Math.min(room, Math.max(0, cap.max - held));
+    }
+    return room;
+  };
   /** Runs one leased job: a task, or a deferred kit job when it came from a kind's queue. */
   const trackRun = (
     lease: JobLease<unknown>,
     sweep: ReturnType<typeof issueContext>
   ): Promise<{ readonly task: WorkOutcome } | { readonly job: JobOutcome }> =>
-    isJobQueue(lease.job.queue)
+    (isJobQueue(lease.job.queue)
       ? tracked(runKitJob(rt, sweep, lease as JobLease<KitJobPayload>)).then((job) => ({ job }))
-      : tracked(runJob(rt, sweep, lease as JobLease<TaskJobPayload>)).then((task) => ({ task }));
+      : tracked(runJob(rt, sweep, lease as JobLease<TaskJobPayload>)).then((task) => ({ task }))
+    ).finally(() => hold(lease.job.queue, -1));
 
   const workers: WorkersPort = {
     async runPending(options: RunPendingOptions = {}): Promise<WorkReport> {
@@ -73,8 +90,10 @@ export function createWorkersPort(rt: WorkerPoolRuntime): WorkersPort {
         if (rt.draining) return [];
         const leases: JobLease<unknown>[] = [];
         for (const q of queuesToPoll) {
-          const remaining = n - leases.length;
-          if (remaining <= 0) break;
+          if (n - leases.length <= 0) break;
+          // A capped role group takes no more than its room; the other queues still get their turn.
+          const remaining = Math.min(n - leases.length, capRoom(q));
+          if (remaining <= 0) continue;
           const batch = await queue.lease<unknown>(sweep, q, {
             workerId,
             limit: remaining,
@@ -83,6 +102,8 @@ export function createWorkersPort(rt: WorkerPoolRuntime): WorkersPort {
             ...(perTenantMaxConcurrency !== undefined ? { maxPerTenant: perTenantMaxConcurrency } : {}),
             ...(options.tenantId !== undefined ? { tenantId: options.tenantId } : {}),
           });
+          // Held from the lease, so a concurrent pass sees them before they start; released when each ends.
+          hold(q, batch.length);
           leases.push(...batch);
         }
         return leases;

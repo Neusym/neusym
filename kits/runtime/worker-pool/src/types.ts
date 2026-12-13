@@ -68,6 +68,10 @@ export interface WorkerPoolRuntime {
   readonly allowedRoles: string[];
   readonly serveDefault: boolean;
   readonly servedQueues: readonly string[];
+  /** `roleConcurrencyCaps`: each group's role queues and how many of their jobs may run at once. */
+  readonly roleCaps: readonly { readonly queues: ReadonlySet<string>; readonly max: number }[];
+  /** Jobs this pool holds right now (leased and not yet ended), by queue: what the role caps count. */
+  readonly heldByQueue: Map<string, number>;
   nextQueueIndex: number;
   draining: boolean;
   readonly inFlightRuns: Set<Promise<unknown>>;
