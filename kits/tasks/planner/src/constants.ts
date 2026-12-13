@@ -13,12 +13,16 @@ export const PLAN_GOAL_CLAIMS_COLLECTION = 'plan_goal_claims' as const;
 export const MAX_CAS_RETRIES = 6;
 /** The most attempts a step's `retry` may allow. */
 export const MAX_STEP_ATTEMPTS = 10;
-/** Longest halt reason carried into a retried step's context. */
-export const MAX_RETRY_REASON_CHARS = 2_000;
-/** Longest diagnostic artifact excerpt carried into a retried step's tainted context. */
-export const MAX_RETRY_DETAIL_CHARS = 4_000;
-/** Largest diagnostic artifact read when building retry context. */
-export const MAX_RETRY_ARTIFACT_BYTES = 262_144;
+/**
+ * Longest halt reason carried into a retried step's context. The retry limits only stop runaway
+ * text: what a rerun step is not told (the reviewers' findings, most often) it cannot fix, and the
+ * step reruns again.
+ */
+export const MAX_RETRY_REASON_CHARS = 20_000;
+/** Longest diagnostic artifact excerpt carried into a retried step's tainted context (and a fan-out item's value). */
+export const MAX_RETRY_DETAIL_CHARS = 40_000;
+/** Largest diagnostic artifact read when building retry context (above the largest review findings document). */
+export const MAX_RETRY_ARTIFACT_BYTES = 2_621_440;
 export const TREE_DELTA_CONTENT_TYPE = 'application/vnd.neusym.tree-delta+json';
 
 export const VALID_PLAN_STATUSES: readonly PlanStatus[] = ['active', 'completed', 'paused', 'cancelled'];

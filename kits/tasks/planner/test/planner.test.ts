@@ -2070,13 +2070,14 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
           await artifacts.saveArtifact(runCtx, {
             key: `verify-log/${task.id}`,
             kind: 'data',
-            content: `Clause 4.2 discrepancy: missing signature date. leaked=sk_live_planner_secret_777`,
+            // Long like a review's findings: the rerun step gets far more than the old 4,000 characters.
+            content: `Clause 4.2 discrepancy: missing signature date. leaked=sk_live_planner_secret_777 ${'detail '.repeat(4_000)}END-OF-FINDINGS`,
             contentType: 'text/plain; charset=utf-8',
             taskId: task.id,
           });
           return tasks.transitionTask(runCtx, task.id, 'failed', {
             haltCode: 'CHECK_FAILED',
-            haltReason: 'compliance check failed',
+            haltReason: `compliance check failed ${'r'.repeat(15_000)} END-OF-REASON`,
           });
         }
         return (await tasks.completeTask(runCtx, task.id, { output: 'verified' })).task;
@@ -2110,6 +2111,9 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
       assert.match(retryText, /Clause 4\.2 discrepancy: missing signature date\./);
       assert.equal(retryText.includes('sk_live_planner_secret_777'), false, 'secret must be redacted');
       assert.match(retryText, /\[REDACTED\]/);
+      // Up to 20,000 characters of reason and 40,000 of diagnostic output reach the rerun step whole.
+      assert.match(retryText, /END-OF-REASON/);
+      assert.match(retryText, /END-OF-FINDINGS/);
 
       // 2. Cancelling an active plan halts all active tasks with HALT_PLAN_CANCELLED and clears activeTaskIds.
       const g2 = await goals.createGoal(ctx, { title: 'Cancellable workflow', kind: 'finite', requireEvidence: false });
