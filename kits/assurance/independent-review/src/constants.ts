@@ -22,6 +22,7 @@ export const MAX_REQUESTER_NOTES_CHARS = 4_000;
 export const MAX_REVIEWER_PROCEDURE_INPUT_BYTES = 16_384;
 /**
  * The largest findings artifact saved for a review that was not approved, as UTF-8 JSON; past it the
- * least severe findings are left out (5 reviewers of 32 findings each can exceed it).
+ * least severe findings are left out (5 reviewers of long findings can exceed it). A rerun step reads
+ * it whole (the planner's retry artifact limit is larger), and is shown its first 40,000 characters.
  */
-export const MAX_FINDINGS_ARTIFACT_BYTES = 65_536;
+export const MAX_FINDINGS_ARTIFACT_BYTES = 655_360;

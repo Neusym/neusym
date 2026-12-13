@@ -79,7 +79,7 @@ describe('@neusym/kit-independent-review findings artifact', () => {
       }
 
       // Past the size bound the least severe findings go first.
-      const many = (severity: ReviewFinding['severity']) => Array.from({ length: 32 }, (_, i) => ({ severity, summary: `${severity}-${i}-${'x'.repeat(480)}` }));
+      const many = (severity: ReviewFinding['severity']) => Array.from({ length: 32 }, (_, i) => ({ severity, summary: `${severity}-${i}-${'x'.repeat(4_800)}` }));
       const big = review({
         id: 'rev-big',
         reviewerCount: 5,
