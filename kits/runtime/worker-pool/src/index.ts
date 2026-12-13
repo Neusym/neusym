@@ -51,6 +51,15 @@ export const workerPoolKit: KitDefinition = {
     if (servedQueues.length === 0) {
       throw new Error('worker-pool: must serve at least one queue (configure allowedRoles or serveDefaultQueue: true).');
     }
+    const roleCaps = ((config.roleConcurrencyCaps as readonly { roles: readonly string[]; max: number }[] | undefined) ?? []).map((cap) => {
+      for (const role of cap.roles) {
+        // A cap on a role the pool does not serve would hold nothing: almost always a typo.
+        if (!allowedRoles.includes(role)) {
+          throw new Error(`worker-pool: roleConcurrencyCaps names role "${role}", which is not in allowedRoles.`);
+        }
+      }
+      return { queues: new Set(cap.roles.map((role) => taskQueueForRole(role))), max: cap.max };
+    });
     const issueContext = handles.issueContext;
     if (!issueContext) {
       throw new Error('worker-pool runs queued tasks under contexts it issues: grant it "contextIssuer" in workspace.json "grants".');
@@ -72,6 +81,8 @@ export const workerPoolKit: KitDefinition = {
       allowedRoles,
       serveDefault,
       servedQueues,
+      roleCaps,
+      heldByQueue: new Map(),
       nextQueueIndex: 0,
       draining: false,
       inFlightRuns,
