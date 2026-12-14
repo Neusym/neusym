@@ -16,6 +16,11 @@ import {
 import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@neusym/contract-model-router';
 import { POLICY_PORT, type PolicyPort } from '@neusym/contract-policy';
 import {
+  CODE_EVAL_GATE_REQUIRED,
+  RELEASES_PORT,
+  type ReleasesPort,
+} from '@neusym/contract-releases';
+import {
   REVERSIBILITY_PORT,
   type ReversibilityPort,
   type ReversibilityRule,
@@ -197,6 +202,7 @@ export async function applyDomainSeeds(
         `Declarative domain.seeds.agentDefs requires an "${EXECUTOR_PORT}" provider supporting agent definitions.`
       );
     }
+    const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
     for (const seed of seeds.agentDefs) {
       const existing = await executor.listAgentDefs(ctx, seed.name);
       const sortedAllowlist = seed.toolAllowlist ? [...new Set(seed.toolAllowlist)].sort() : undefined;
@@ -225,10 +231,38 @@ export async function applyDomainSeeds(
         const activeNamed = await executor.getActiveAgentDef(ctx, seed.name);
         if (!activeNamed) {
           const activeDefault = await executor.getActiveAgentDef(ctx);
-          await executor.setActiveAgentDef(ctx, {
-            agentDefId: match.id,
-            setAsDefault: seed.name === 'default' || activeDefault === undefined,
-          });
+          let bootstrappedViaRelease = false;
+          // When `releases@1` is bound, bootstrap a baseline release record for the seeded agent
+          // definition so the first subsequent promotion records it as `previousReleaseId` and
+          // can roll back to it.
+          if (releases && /^[A-Za-z0-9._-]{1,64}$/.test(seed.name)) {
+            const existingReleases = await releases.listReleases(ctx, { name: seed.name });
+            if (existingReleases.length === 0) {
+              const candidate = await releases.createCandidate(ctx, {
+                name: seed.name,
+                agentDefId: match.id,
+                description: `Seeded agent definition "${seed.name}"`,
+              });
+              try {
+                await releases.promote(ctx, { releaseId: candidate.id, bootstrap: true });
+                bootstrappedViaRelease = true;
+              } catch (err) {
+                const code = (err as { code?: unknown } | null)?.code;
+                if (code !== CODE_EVAL_GATE_REQUIRED) throw err;
+              }
+            }
+          }
+          if (!bootstrappedViaRelease) {
+            await executor.setActiveAgentDef(ctx, {
+              agentDefId: match.id,
+              setAsDefault: seed.name === 'default' || activeDefault === undefined,
+            });
+          } else if (seed.name === 'default' && (await executor.getActiveAgentDef(ctx))?.agentDefId !== match.id) {
+            await executor.setActiveAgentDef(ctx, {
+              agentDefId: match.id,
+              setAsDefault: true,
+            });
+          }
           agentDefsActivated++;
         }
       }

@@ -120,6 +120,14 @@ describe('@neusym/server F6.2 & F6.4 control-plane routes and host relay socket 
       assert.equal((listedGrants.body.grants as unknown[]).length, 1);
       assert.equal((listedGrants.body.standingSeals as unknown[]).length, 1);
 
+      const spentGrants = await reqJson(url, 'GET', '/grants?status=spent', apprToken);
+      assert.equal(spentGrants.status, 200);
+      assert.deepEqual(spentGrants.body.grants, []);
+      const expiredGrants = await reqJson(url, 'GET', '/grants?status=expired', apprToken);
+      assert.equal(expiredGrants.status, 200);
+      assert.deepEqual(expiredGrants.body.grants, []);
+      assert.equal((await reqJson(url, 'GET', '/grants?status=bogus', apprToken)).status, 400);
+
       const grantRevoked = await reqJson(url, 'POST', '/grants/g-1/revoke', opToken, { reason: 'done' });
       assert.equal(grantRevoked.status, 200);
       assert.equal((grantRevoked.body.grant as { status: string }).status, 'revoked');

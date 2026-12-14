@@ -35,6 +35,7 @@ import {
 } from '@neusym/contract-memory';
 import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@neusym/contract-operations';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { WORKERS_PORT, type WorkersPort } from '@neusym/contract-workers';
 import { readConfigFile } from '@neusym/loader';
 import type { ActionEffectKind } from '@neusym/sdk';
 import {
@@ -65,13 +66,17 @@ export async function showWaiting(session: WorkspaceSession, args: ParsedArgs): 
   return args.switches.has('json') ? json(snapshot) : { exitCode: 0, stdout: renderWaiting(snapshot) };
 }
 
-function renderApproval(approval: ApprovalRecord): string {
+function renderApproval(approval: ApprovalRecord, hasWorkers: boolean): string {
   return [
     `approval ${approval.id}: ${approval.status} by ${approval.decidedBy ?? '?'} · tool=${approval.toolName}` +
       (approval.taskId !== undefined ? ` · task=${approval.taskId}` : ''),
     ...(approval.grantId !== undefined ? [`grant ${approval.grantId} (single use, for exactly the approved call)`] : []),
     ...(approval.taskId !== undefined
-      ? [`the task waiting on it is woken; neusym work <dir> runs it on`]
+      ? [
+          hasWorkers
+            ? `the task waiting on it is woken; neusym work <dir> runs it on`
+            : `the task waiting on it is woken; neusym run <dir> --resume ${approval.taskId} runs it on`,
+        ]
       : []),
   ].join('\n');
 }
@@ -128,7 +133,8 @@ export async function decideApproval(
   });
   const deliveryFailures = (await session.flushEvents()).failures ?? [];
   if (args.switches.has('json')) return json({ approval, deliveryFailures });
-  return { exitCode: 0, stdout: [renderApproval(approval), ...renderDeliveryFailures(deliveryFailures)].join('\n') };
+  const hasWorkers = session.port<WorkersPort>(WORKERS_PORT) !== undefined;
+  return { exitCode: 0, stdout: [renderApproval(approval, hasWorkers), ...renderDeliveryFailures(deliveryFailures)].join('\n') };
 }
 
 function renderOperation(operation: OperationRecord): string {
@@ -440,8 +446,14 @@ export async function grantsCommand(
   if (sub === 'list') {
     const goalId = one(args, 'goal')?.trim();
     const status = one(args, 'status');
-    if (status !== undefined && status !== 'active' && status !== 'revoked') {
-      throw new Error('--status must be "active" or "revoked".');
+    if (
+      status !== undefined &&
+      status !== 'active' &&
+      status !== 'revoked' &&
+      status !== 'spent' &&
+      status !== 'expired'
+    ) {
+      throw new Error('--status must be "active", "revoked", "spent", or "expired".');
     }
     const ctx = session.newContext();
     const list = await grants.listGrants(ctx, {
@@ -651,11 +663,30 @@ export async function reviewsCommand(
       !subjectId
     ) {
       throw new Error(
-        'Usage: neusym reviews request <dir> --subject-kind task|action|artifact --subject-id <id> [--artifact id]... [--evidence id]... [--instructions text] [--reviewers n] [--arbiter actorId] [--as actorId] [--json]'
+        'Usage: neusym reviews request <dir> --subject-kind task|action|artifact --subject-id <id> [--artifact id]... [--evidence id]... [--args json|@path] [--args-hash sha256] [--instructions text] [--reviewers n] [--arbiter actorId] [--as actorId] [--json]'
       );
     }
     const artifactIds = args.values.get('artifact') ?? [];
     const evidenceArtifactIds = args.values.get('evidence') ?? [];
+    const rawArgs = one(args, 'args');
+    let callArgs: Readonly<Record<string, unknown>> | undefined;
+    if (rawArgs !== undefined) {
+      const trimmed = rawArgs.trim();
+      const parsed: unknown = trimmed.startsWith('@')
+        ? readConfigFile(resolve(trimmed.slice(1)))
+        : (() => {
+            try {
+              return JSON.parse(trimmed);
+            } catch {
+              throw new Error('--args must be a valid JSON object or @<path.json|yaml>.');
+            }
+          })();
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('--args must evaluate to a plain object.');
+      }
+      callArgs = parsed as Readonly<Record<string, unknown>>;
+    }
+    const argsHash = one(args, 'args-hash')?.trim();
     const instructions = one(args, 'instructions');
     const reviewerCount = positiveInt(args, 'reviewers');
     const arbiterId = one(args, 'arbiter')?.trim();
@@ -664,6 +695,8 @@ export async function reviewsCommand(
       subjectId,
       ...(artifactIds.length > 0 ? { artifactIds } : {}),
       ...(evidenceArtifactIds.length > 0 ? { evidenceArtifactIds } : {}),
+      ...(callArgs !== undefined ? { args: callArgs } : {}),
+      ...(argsHash ? { argsHash } : {}),
       ...(instructions !== undefined ? { instructions } : {}),
       ...(reviewerCount !== undefined ? { reviewerCount } : {}),
       ...(arbiterId ? { arbiterId } : {}),
