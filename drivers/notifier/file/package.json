@@ -1,0 +1,37 @@
+{
+  "name": "@neusym/driver-notifier-file",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./driver.json": "./driver.json"
+  },
+  "description": "Notices kept as files in a folder, one file each and a folder per tenant, so they outlive the process.",
+  "dependencies": {
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-notifier": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "drivers/notifier/file"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/drivers/notifier/file#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
+  "files": [
+    "dist/src",
+    "dist/driver.json",
+    "driver.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

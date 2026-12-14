@@ -27,6 +27,31 @@ export type NoticeKind =
   /** A question with closed options awaits an answer (`choices@1`); the notice carries ids only. */
   | 'choice_requested';
 
+/** Every kind once: a kind added to `NoticeKind` and not here does not compile. */
+const NOTICE_KIND_SET: Readonly<Record<NoticeKind, true>> = {
+  approval_requested: true,
+  approval_stale: true,
+  approval_expired: true,
+  escalation: true,
+  reconciliation_needed: true,
+  audit_witness: true,
+  alert: true,
+  choice_requested: true,
+};
+export const NOTICE_KINDS: readonly NoticeKind[] = Object.freeze(Object.keys(NOTICE_KIND_SET) as NoticeKind[]);
+
+export function isNoticeKind(value: unknown): value is NoticeKind {
+  return typeof value === 'string' && Object.hasOwn(NOTICE_KIND_SET, value);
+}
+
+/**
+ * The capability a notifier advertises (in its `driver.json`) when its inbox outlives the process
+ * that took the notice: a notice can still be listed and acknowledged after a restart, and from
+ * another process on the same inbox. Hosts list and acknowledge notices for an operator only
+ * through a notifier that has it; an inbox in one process's memory has not.
+ */
+export const NOTICES_DURABLE_CAPABILITY = 'durable';
+
 /**
  * How soon a person should look: `urgent` pages someone, `normal` waits for the next look at the
  * queue, `low` is for the record. A notice without one is `normal`.
@@ -94,6 +119,14 @@ export interface NotifierDriver extends DriverInstance {
  */
 export type NotifierKitPort = KitDriverPort<Omit<NotifierDriver, keyof DriverInstance>>;
 
+/**
+ * A notice as one log line, `[kind/urgency] (tenant) ref: title — summary`: what a notifier writes
+ * through the host's `writeLine` (the server's log, the command line's stderr) for each new notice.
+ */
+export function formatNoticeLine(notice: NoticeRecord): string {
+  return `[${notice.kind}${notice.urgency !== undefined ? `/${notice.urgency}` : ''}] (${notice.tenantId}) ${notice.ref}: ${notice.title} — ${notice.summary}`;
+}
+
 /** Drivers refuse a call that names no tenant, so a notice is never stored or read unscoped. */
 export function assertNoticeTenantId(tenantId: unknown, member: string): asserts tenantId is string {
   if (typeof tenantId !== 'string' || tenantId.trim().length === 0) {
@@ -109,6 +142,90 @@ export interface NotifierContractFixture {
 export interface NotifierContractCase {
   name: string;
   run(): Promise<void>;
+}
+
+/**
+ * A notifier that says its inbox outlives the process (`NOTICES_DURABLE_CAPABILITY`), on one inbox:
+ * `open()` gives a new instance on the same inbox each call, as a restarted process (or a second
+ * one) would, and `cleanup` removes the inbox.
+ */
+export interface DurableNotifierContractFixture {
+  open(): Promise<NotifierDriver> | NotifierDriver;
+  cleanup?: () => Promise<void> | void;
+}
+
+/** The cases a notifier that advertises `NOTICES_DURABLE_CAPABILITY` passes besides `buildNotifierContractCases`. */
+export function buildDurableNotifierContractCases(
+  createFixture: () => Promise<DurableNotifierContractFixture> | DurableNotifierContractFixture
+): readonly NotifierContractCase[] {
+  return [
+    {
+      name: 'durable: notices and acknowledgements outlive the instance that took them',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          const first = await fixture.open();
+          const kept = await first.notify({
+            id: 'apr-1:requested',
+            tenantId: 'tenant-a',
+            kind: 'approval_requested',
+            ref: 'apr-1',
+            title: 'Approve payment',
+            summary: 'Send $100 to vendor-1',
+            urgency: 'urgent',
+            metadata: { amount: 100 },
+          });
+          const acked = await first.notify({ tenantId: 'tenant-a', kind: 'alert', ref: 'evt-1', title: 'Budget spent', summary: 's' });
+          assert.equal(await first.acknowledge('tenant-a', acked.id), true);
+          await first.close?.();
+
+          const second = await fixture.open();
+          try {
+            assert.deepEqual(await second.listNotices({ tenantId: 'tenant-a', acknowledged: false }), [kept]);
+            const done = await second.listNotices({ tenantId: 'tenant-a', acknowledged: true });
+            assert.deepEqual(
+              done.map((n) => n.id),
+              [acked.id]
+            );
+            assert.ok(done[0]?.acknowledgedAt);
+            // What the first instance acknowledged stays acknowledged; a retry under a kept id changes nothing.
+            assert.equal(await second.acknowledge('tenant-a', acked.id), false);
+            const again = await second.notify({ id: kept.id, tenantId: 'tenant-a', kind: 'escalation', ref: 'x', title: 'Other', summary: 'o' });
+            assert.deepEqual(again, kept);
+            assert.deepEqual(await second.listNotices({ tenantId: 'tenant-b' }), []);
+          } finally {
+            await second.close?.();
+          }
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: 'durable: two instances on one inbox keep one notice per id and acknowledge it once',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          const a = await fixture.open();
+          const b = await fixture.open();
+          try {
+            const input: NoticeInput = { id: 'esc-9', tenantId: 'tenant-a', kind: 'escalation', ref: 'esc-9', title: 'Look', summary: 's' };
+            const [fromA, fromB] = await Promise.all([a.notify(input), b.notify({ ...input, title: 'Other title' })]);
+            assert.equal(fromA.title, fromB.title);
+            assert.equal((await b.listNotices({ tenantId: 'tenant-a' })).length, 1);
+            const acks = await Promise.all([a.acknowledge('tenant-a', 'esc-9'), b.acknowledge('tenant-a', 'esc-9')]);
+            assert.deepEqual(acks.filter(Boolean), [true]);
+            assert.equal((await a.listNotices({ tenantId: 'tenant-a', acknowledged: true })).length, 1);
+          } finally {
+            await a.close?.();
+            await b.close?.();
+          }
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+  ];
 }
 
 export function buildNotifierContractCases(
