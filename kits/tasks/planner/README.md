@@ -139,7 +139,8 @@ A finite plan can run a build → verify → retry loop by itself:
   the kernel lets that event through, and `setPlanStatus(..., 'active')` continues it from the caller's context.
 - **Step context.** A step's `contextFromSteps` entries (`{ "$fromStep", "select", "path"?, "label"?, "maxChars"? }`)
   give its task untrusted `plan.step_context` items from completed steps: the output, the structured output, one field
-  of it, or an artifact id. Each item holds at most `maxChars` characters (256 to 320,000; 4,000 when unset); a longer
+  of it, an artifact id (`artifactId`), or an artifact's text (`artifactContent`: the step's newest text or JSON
+  artifact matching `contentType`, `kind` and `key`, redacted; a binary artifact or an archive never matches). Each item holds at most `maxChars` characters (256 to 320,000; 4,000 when unset); a longer
   value is cut, and JSON becomes a `_truncated` preview. A fan-in brings one such item per shard.
 - **Typed step output.** A step's `outputSchema` (a JSON Schema the tasks kit can enforce) becomes its task's
   `outputSchema`, and its fan-out shards' too: the executor asks for a structured output of that shape (a CLI agent
