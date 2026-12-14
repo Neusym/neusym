@@ -179,7 +179,7 @@ describe('@neusym/kit-independent-review: a reviewer whose run failed is asked a
       // The replacement is the same task under a new id: prompt, context, input, role, agent and goal.
       const first = (await tasks.getTask(ctx, `${req.id}-r1`))!;
       const second = (await tasks.getTask(ctx, `${req.id}-r1-a2`))!;
-      for (const field of ['prompt', 'contextItems', 'outputSchema', 'procedureInput', 'workerRole', 'agentDefId', 'goalId'] as const) {
+      for (const field of ['prompt', 'contextItems', 'outputSchema', 'procedureInput', 'workerRole', 'agentDefId', 'agentDefName', 'goalId'] as const) {
         assert.deepEqual(second[field], first[field], field);
       }
       assert.equal(second.goalId, req.reviewerGoalId, 'its spend goes to the same review goal');

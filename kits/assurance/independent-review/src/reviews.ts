@@ -72,7 +72,7 @@ const DEFAULT_MODEL = '(default model)';
 export const assertDistinctReviewerModels = async (
   rt: IndependentReviewRuntime,
   ctx: RuntimeContext,
-  reviewerAgentDefIds: readonly (string | undefined)[],
+  reviewers: readonly { readonly agentDefId?: string; readonly agentDefName?: string }[],
   producerTaskId: string | undefined
 ): Promise<void> => {
   const executor = rt.handles.getPort<ExecutorPort>(EXECUTOR_PORT);
@@ -90,7 +90,17 @@ export const assertDistinctReviewerModels = async (
     }
     return def.model ?? DEFAULT_MODEL;
   };
-  const reviewerModels = await Promise.all(reviewerAgentDefIds.map(modelOf));
+  // A reviewer named by name runs on that name's active definition (read now; a canary may route a
+  // run to its candidate later).
+  const modelOfSpec = async (spec: { readonly agentDefId?: string; readonly agentDefName?: string }): Promise<string> => {
+    if (spec.agentDefName === undefined) return modelOf(spec.agentDefId);
+    const active = await executor.getActiveAgentDef?.(ctx, spec.agentDefName);
+    if (!active) {
+      throw codedError(CODE_REVIEW_DIVERSITY_UNSATISFIED, `No agent definition named "${spec.agentDefName}" is active, so its model is unknown.`);
+    }
+    return modelOf(active.agentDefId);
+  };
+  const reviewerModels = await Promise.all(reviewers.map(modelOfSpec));
   const seen = new Set<string>();
   for (const model of reviewerModels) {
     if (seen.has(model)) {
@@ -102,7 +112,10 @@ export const assertDistinctReviewerModels = async (
   const tasks = rt.handles.requirePort<TasksPort>(TASKS_PORT);
   const producer = await tasks.getTask(ctx, producerTaskId);
   const pinned = (await tasks.getLatestRunForTask(ctx, producerTaskId))?.checkpoint.agentDefId;
-  const producerModel = await modelOf(pinned ?? producer?.agentDefId);
+  const producerModel =
+    pinned === undefined && producer?.agentDefName !== undefined
+      ? await modelOfSpec({ agentDefName: producer.agentDefName })
+      : await modelOf(pinned ?? producer?.agentDefId);
   if (seen.has(producerModel)) {
     throw codedError(
       CODE_REVIEW_DIVERSITY_UNSATISFIED,
