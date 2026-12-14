@@ -38,6 +38,58 @@ function dockerImageAvailable(image: string): boolean {
   return probe.status === 0;
 }
 
+/** A guard that lets every task complete, for workspaces with no completion authority of their own. */
+const allowCompleteKit: KitDefinition = {
+  manifest: {
+    id: 'allow-acp-complete',
+    version: '0.1.0',
+    needs: { minLevel: 'draft' },
+    provides: [],
+    requires: [],
+    optional: [],
+    owns: [],
+    collections: [],
+    runs: [],
+    authorityFor: [POINT_TASK_COMPLETE],
+    contributes: [{ point: POINT_TASK_COMPLETE, kind: 'guard', stage: 'allow', phase: 'authority' }],
+    events: { publishes: [], listens: [] },
+    configSchema: EMPTY_CONFIG_SCHEMA,
+  },
+  contracts: { points: TASKS_POINTS },
+  create: () => ({ guards: { allow: () => ({ decision: 'allow' as const }) } }),
+};
+
+/**
+ * A workspace that runs tasks through `cli-executor` and this driver on the mock agent, as an
+ * operator profile binds them: one adapter, `default`, with `adapter` merged into its config.
+ */
+async function startExecutorWorkspace(
+  tmpRoot: string,
+  adapter: Record<string, unknown>,
+  executorConfig: Record<string, unknown> = {}
+): Promise<Awaited<ReturnType<typeof createBaseplateHarness>>> {
+  const baseDir = join(tmpRoot, 'base');
+  mkdirSync(baseDir, { recursive: true });
+  writeFileSync(join(baseDir, 'README.txt'), 'baseline\n', 'utf8');
+  return createBaseplateHarness({
+    level: 'draft',
+    levelRules: [],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
+      ['blobs', memoryBlobsDriver],
+      ['runner', processRunnerDriver],
+      ['cli-harness', acpCliHarnessDriver],
+    ]),
+    bindingOverrides: {
+      runner: { config: { testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), workspaces: { main: { baseDir } } } },
+      'cli-harness': { config: { adapters: { default: { command: process.execPath, args: [MOCK_AGENT_PATH], ...adapter } } } },
+    },
+    kits: [tasksKit, artifactsKit, cliExecutorKit, allowCompleteKit],
+    kitConfigs: { 'cli-executor': { adapter: 'default', defaultSession: { workspace: 'main' }, ...executorConfig } },
+  });
+}
+
 const dockerSkip = dockerImageAvailable(DOCKER_ACP_IMAGE)
   ? false
   : `Docker daemon or ${DOCKER_ACP_IMAGE} image not available locally`;
@@ -1025,6 +1077,44 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
       } finally {
         await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('through cli-executor, a task whose agent first replies with nothing completes after one follow-up, and pays for both turns', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-e2e-follow-up-'));
+    try {
+      const h = await startExecutorWorkspace(tmpRoot, {
+        staticEnv: { MOCK_ACP_REPLIES: JSON.stringify(['', '```json\n{"answer":"42"}\n```']), MOCK_ACP_WRITE_FILE: 'out.txt' },
+      });
+      try {
+        const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+        const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+        const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+        const task = await tasks.createTask(ctx, {
+          prompt: 'Answer',
+          outputSchema: { type: 'object', required: ['answer'], properties: { answer: { type: 'string' } } },
+        });
+        const done = await tasks.runTask(ctx, task.id);
+        assert.equal(done.status, 'completed', `${done.haltCode}: ${done.haltReason}`);
+        assert.deepEqual(done.structuredOutput, { answer: '42' });
+        const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
+        const followUps = (run.checkpoint.executorState as { replyFollowUps?: readonly { n: number; reason: string }[] }).replyFollowUps ?? [];
+        assert.deepEqual(followUps.map((f) => [f.n, f.reason]), [[1, 'no_json']]);
+        assert.equal(run.checkpoint.usage?.modelCalls, 2);
+        assert.ok(Math.abs((run.checkpoint.usage?.costUsd ?? 0) - 0.0024) < 1e-9, String(run.checkpoint.usage?.costUsd));
+        // The archive was exported after the last turn: the mock rewrites out.txt with the start of
+        // each turn's prompt, and the archive holds the follow-up turn's.
+        const archiveArt = (await artifacts.getLatestByKey(ctx, `session/${run.id}`))!;
+        const archive = JSON.parse((await artifacts.getArtifactContent(ctx, archiveArt.id))!.text!) as {
+          entries: Array<{ path: string; contentBase64?: string }>;
+        };
+        assert.deepEqual(archive.entries.map((e) => e.path), ['out.txt']);
+        assert.match(Buffer.from(archive.entries[0]!.contentBase64 ?? '', 'base64').toString('utf8'), /^written-by-acp:\[follow-up from the platform\]/);
+      } finally {
+        await h.stop();
       }
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
