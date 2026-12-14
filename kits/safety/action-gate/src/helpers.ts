@@ -15,7 +15,7 @@ export function matchesTool(tools: readonly string[], toolName: string): boolean
 }
 
 /** The `standing_seal.changed` event for `seal`: ids, label, policy and coverage, nothing else. */
-export function sealChangedEvent(ctx: RuntimeContext, seal: StandingSealRecord, action: 'issued' | 'revoked') {
+export function sealChangedEvent(ctx: RuntimeContext, seal: StandingSealRecord, action: StandingSealChangedPayload['action']) {
   const payload: StandingSealChangedPayload = {
     sealId: seal.id,
     action,

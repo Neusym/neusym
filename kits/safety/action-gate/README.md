@@ -4,6 +4,8 @@ Authority kit for `action.authorize` (`grants@1`). Once the kernel's level ceili
 
 A grant leaves the `active` set once it can authorize nothing more: the call that uses it `maxUses` times moves it to `spent`, and an `active` grant past `expiresAtMs` is moved to `expired` when the kit next issues a grant (until then the guard refuses it with `GRANT_EXPIRED`). Authorization reads only `active` grants, so its cost follows the grants still in force rather than every approval ever issued; a call whose only grant is spent reads as `GRANT_REQUIRED` (for a `commit`, a new approval).
 
+The host issues, replaces and revokes standing seals (`hostMembers`; kits that read `grants@1` never get them). `replaceStandingSeal` changes what an active seal covers under the same id, as `neusym seeds apply` does for a changed seed; a revoked seal is never replaced, since revoking it was a decision against it.
+
 ## Manifest Overview
 
 | Field | Value |
