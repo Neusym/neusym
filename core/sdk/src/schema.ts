@@ -423,11 +423,29 @@ export function findUnsupportedJsonSchema(schema: unknown, path = '$'): readonly
   return issues;
 }
 
+/** How `validateJsonValue` words its messages. The verdict is the same either way. */
+export interface JsonValidationOptions {
+  /**
+   * False: no message quotes the value, or any part of it, or names a property the schema does not
+   * declare (such a property shows as `*` in a path). What is left is the schema's own words, the
+   * path through its declared properties and array indexes, types, lengths and counts. For messages
+   * that go back to an agent as a prompt: text the agent wrote (or copied from what it read) must
+   * never come back to it as the platform's own words. Default true.
+   */
+  readonly quoteValues?: boolean;
+}
+
 /**
  * Validates a JSON value against a schema accepted by `findUnsupportedJsonSchema`.
  * Returns one message per violation; an empty list means the value matches.
  */
-export function validateJsonValue(schema: JsonSchema, value: unknown, path = '$'): readonly string[] {
+export function validateJsonValue(
+  schema: JsonSchema,
+  value: unknown,
+  path = '$',
+  options: JsonValidationOptions = {}
+): readonly string[] {
+  const quote = options.quoteValues !== false;
   // `errors` collects into the list it is given, so a union can check each of its schemas apart.
   const visit = (node: JsonSchema, v: unknown, at: string, errors: string[], alternatives: number): void => {
     if (node.type !== undefined) {
@@ -438,7 +456,7 @@ export function validateJsonValue(schema: JsonSchema, value: unknown, path = '$'
       }
     }
     if (Array.isArray(node.enum) && !node.enum.some((option) => jsonEqual(option, v))) {
-      errors.push(`${at}: value ${JSON.stringify(v)} is not one of ${JSON.stringify(node.enum)}.`);
+      errors.push(`${at}: value ${quote ? `${JSON.stringify(v)} ` : ''}is not one of ${JSON.stringify(node.enum)}.`);
     }
     if ('const' in node && !jsonEqual(node.const, v)) {
       errors.push(`${at}: value must equal ${JSON.stringify(node.const)}.`);
@@ -453,19 +471,19 @@ export function validateJsonValue(schema: JsonSchema, value: unknown, path = '$'
       if (typeof node.pattern === 'string') {
         // A schema with a broken pattern fails closed: the value is refused, never let through. So does
         // one that could backtrack catastrophically, and a value too long to check (schema-pattern.ts).
-        const failed = checkSchemaPattern(node.pattern, v);
+        const failed = checkSchemaPattern(node.pattern, v, quote);
         if (failed) errors.push(`${at}: ${failed}.`);
       }
     }
     if (typeof v === 'number') {
       if (!Number.isFinite(v)) {
-        errors.push(`${at}: expected a finite number, got ${v}.`);
+        errors.push(quote ? `${at}: expected a finite number, got ${v}.` : `${at}: expected a finite number.`);
       } else {
         if (typeof node.minimum === 'number' && v < node.minimum) {
-          errors.push(`${at}: value ${v} is less than minimum ${node.minimum}.`);
+          errors.push(`${at}: value ${quote ? `${v} ` : ''}is less than minimum ${node.minimum}.`);
         }
         if (typeof node.maximum === 'number' && v > node.maximum) {
-          errors.push(`${at}: value ${v} is greater than maximum ${node.maximum}.`);
+          errors.push(`${at}: value ${quote ? `${v} ` : ''}is greater than maximum ${node.maximum}.`);
         }
       }
     }
@@ -489,9 +507,9 @@ export function validateJsonValue(schema: JsonSchema, value: unknown, path = '$'
         if (Object.hasOwn(props, k)) {
           visit(props[k]!, child, `${at}.${k}`, errors, alternatives);
         } else if (node.additionalProperties === false) {
-          errors.push(`${at}.${k}: unexpected property.`);
+          errors.push(`${at}.${quote ? k : '*'}: unexpected property.`);
         } else if (isPlainObject(node.additionalProperties)) {
-          visit(node.additionalProperties as JsonSchema, child, `${at}.${k}`, errors, alternatives);
+          visit(node.additionalProperties as JsonSchema, child, `${at}.${quote ? k : '*'}`, errors, alternatives);
         }
       }
     }
