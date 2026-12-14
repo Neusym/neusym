@@ -1,4 +1,5 @@
 export * from './admission.js';
+export * from './notices.js';
 export * from './onboarding.js';
 export * from './producers.js';
 export * from './release-gate.js';

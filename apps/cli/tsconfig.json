@@ -78,6 +78,9 @@
       "path": "../../contracts/memory"
     },
     {
+      "path": "../../contracts/notifier"
+    },
+    {
       "path": "../../contracts/planner"
     },
     {

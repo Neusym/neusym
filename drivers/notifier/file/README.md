@@ -48,7 +48,7 @@ Bind it in `workspace.json`:
 
 Each tenant has its own folder, named by the hash of its id, so no tenant id can reach outside it or another tenant's folder, and a file is read only as the notice its name and folder say. The folder, `tenants/` and every tenant folder are `0700`, and every file is `0600`. At start the driver refuses (`NOTIFIER_DIR_INSECURE`) a folder that another user owns or that others can open; it never changes the mode of a folder it did not make. `NOTIFIER_DIR_INVALID` means the path is not a folder, or its filesystem cannot make hard links.
 
-Because the notices outlive the process, the driver advertises the `durable` capability of `notifier@1`. Like `notifier-cli`, it also writes one line per new notice through the host's `writeLine`: `neusym-server` to its log, the `neusym` command line to stderr.
+Because the notices outlive the process, the driver advertises the `durable` capability of `notifier@1`, and the hosts list and acknowledge them for an operator: `neusym notices list|ack <dir>`, and `GET /notices` and `POST /notices/:id/ack` on `neusym-server` (see [Deployment and API](../../../docs/operations/deployment-and-api.md#notices)). Like `notifier-cli`, it also writes one line per new notice through the host's `writeLine`: `neusym-server` to its log, the `neusym` command line to stderr.
 
 ## Several Processes
 
