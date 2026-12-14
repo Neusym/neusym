@@ -8,6 +8,7 @@ import {
   CODE_CLI_MODEL_NOT_SELECTABLE,
   CODE_CLI_PROVIDER_LIMIT,
   CODE_CLI_RUN_TOOLS_UNSUPPORTED,
+  type CliFinalReplyVerdict,
   type CliHarnessAdapterDescriptor,
   type CliHarnessDriver,
   type CliHarnessEvent,
@@ -204,12 +205,16 @@ export class AcpCliHarness implements CliHarnessDriver {
 
     let seq = 0;
     let eventCount = 0;
-    const outputChunks: string[] = [];
+    // The assistant text of the current turn: a run's `output` is its last turn's reply (a follow-up
+    // turn starts it afresh, see `finalReplyCheck`).
+    let outputChunks: string[] = [];
     // The assistant text is kept up to the request's maxOutputBytes; past it the run reports a
     // truncated stream instead of holding whatever the agent keeps sending.
     const maxOutputBytes = Math.max(0, request.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES);
     let outputBytes = 0;
     let outputTruncated = false;
+    // Whether any turn's text was cut: the stream the run reports is all of its turns.
+    let anyOutputTruncated = false;
     const appendOutput = (text: string): void => {
       if (outputTruncated || text.length === 0) return;
       const bytes = Buffer.byteLength(text, 'utf8');
@@ -222,9 +227,15 @@ export class AcpCliHarness implements CliHarnessDriver {
       if (kept.length > 0) outputChunks.push(kept);
       outputBytes = maxOutputBytes;
       outputTruncated = true;
+      anyOutputTruncated = true;
+    };
+    const startTurnOutput = (): void => {
+      outputChunks = [];
+      outputBytes = 0;
+      outputTruncated = false;
     };
     const streamStatusOf = (rawTruncated: boolean, stdoutTruncated: boolean): 'truncated' | 'complete' =>
-      rawTruncated || stdoutTruncated || outputTruncated ? 'truncated' : 'complete';
+      rawTruncated || stdoutTruncated || anyOutputTruncated ? 'truncated' : 'complete';
     const emitEvent = async (ev: CliHarnessEvent): Promise<void> => {
       eventCount++;
       await request.onEvent?.(ev);
@@ -341,6 +352,8 @@ export class AcpCliHarness implements CliHarnessDriver {
     };
     request.signal?.addEventListener('abort', onAbort, { once: true });
 
+    // One clock for the whole run: a follow-up turn gets what is left of it, never a fresh timeout.
+    const runDeadlineMs = Date.now() + request.timeoutMs;
     const runTimer = setTimeout(() => {
       void cancelAndStop('timed_out');
     }, Math.max(1, request.timeoutMs));
@@ -361,6 +374,9 @@ export class AcpCliHarness implements CliHarnessDriver {
     let effectiveModel = request.model;
     // The agent's error answer to the prompt request, when it gave one: where a provider limit shows.
     let promptError: JsonRpcRemoteError | undefined;
+    // Follow-up prompts sent for the run's finalReplyCheck.
+    let followUps = 0;
+    const followUpsField = (): { readonly followUps?: number } => (followUps > 0 ? { followUps } : {});
     try {
       // 1. Handshake: initialize (ACP v2 preview with automatic v1 fallback)
       const clientCapabilities = {
@@ -521,77 +537,112 @@ export class AcpCliHarness implements CliHarnessDriver {
           ? request.prompt
           : `[INSTRUCTIONS]\n${request.instructions}\n[/INSTRUCTIONS]\n\n${request.prompt}`;
 
-      // 3. session/prompt. While the turn runs, text can be sent into it when the agent says it
-      //    takes steering (Claude Code's adapter: `_meta.steering.supported` in `initialize`).
-      const promptPending = rpcClient.sendRequest(
-        'session/prompt',
-        {
-          sessionId: activeAcpSessionId,
-          prompt: [{ type: 'text', text: effectivePrompt }],
-        },
-        Math.max(100, request.timeoutMs)
-      );
-      let turnRunning = true;
+      // 3. session/prompt. While the first turn runs, text can be sent into it when the agent says it
+      //    takes steering (Claude Code's adapter: `_meta.steering.supported` in `initialize`). When a
+      //    turn ends normally and the run's finalReplyCheck asks again, its follow-up is the next
+      //    prompt in the same session, and that turn's reply becomes the output.
       const steeringSupported =
         (initRes as { _meta?: { steering?: { supported?: unknown } } })._meta?.steering?.supported === true;
-      if (request.onSteerReady !== undefined && steeringSupported) {
-        const steerSessionId = activeAcpSessionId;
-        request.onSteerReady(async (text) => {
-          if (!turnRunning || cancelRequested || text.trim().length === 0) return false;
-          try {
-            // `promptRequired`: never start a new turn when the running one has just ended.
-            const res = (await rpcClient.sendRequest(
-              STEERING_METHOD,
-              {
-                sessionId: steerSessionId,
-                prompt: [{ type: 'text', text }],
-                _meta: { steering: { idleBehavior: 'promptRequired' } },
-              },
-              startupTimeoutMs
-            )) as { outcome?: unknown } | undefined;
-            return res?.outcome === 'injected';
-          } catch {
-            return false;
+      const replyCheck =
+        request.finalReplyCheck !== undefined && request.finalReplyCheck.maxFollowUps > 0 ? request.finalReplyCheck : undefined;
+      let firstTurnRunning = false;
+      let promptText = effectivePrompt;
+      for (let turn = 1; ; turn++) {
+        // What the agent said before the first prompt stays part of the first turn's reply.
+        if (turn > 1) startTurnOutput();
+        const promptPending = rpcClient.sendRequest(
+          'session/prompt',
+          {
+            sessionId: activeAcpSessionId,
+            prompt: [{ type: 'text', text: promptText }],
+          },
+          Math.max(100, runDeadlineMs - Date.now())
+        );
+        if (turn === 1) {
+          firstTurnRunning = true;
+          if (request.onSteerReady !== undefined && steeringSupported) {
+            const steerSessionId = activeAcpSessionId;
+            // Live updates are for the turn that does the work: a follow-up only asks for the reply.
+            request.onSteerReady(async (text) => {
+              if (!firstTurnRunning || cancelRequested || text.trim().length === 0) return false;
+              try {
+                // `promptRequired`: never start a new turn when the running one has just ended.
+                const res = (await rpcClient.sendRequest(
+                  STEERING_METHOD,
+                  {
+                    sessionId: steerSessionId,
+                    prompt: [{ type: 'text', text }],
+                    _meta: { steering: { idleBehavior: 'promptRequired' } },
+                  },
+                  startupTimeoutMs
+                )) as { outcome?: unknown } | undefined;
+                return res?.outcome === 'injected';
+              } catch {
+                return false;
+              }
+            });
           }
-        });
-      }
-      let promptRes: Record<string, unknown> | undefined;
-      try {
-        promptRes = (await promptPending) as Record<string, unknown> | undefined;
-      } catch (err) {
-        if (err instanceof JsonRpcRemoteError) promptError = err;
-        throw err;
-      } finally {
-        turnRunning = false;
-      }
+        } else if (replyCheck?.onFollowUp !== undefined) {
+          // The caller records each follow-up: the agent's stream need not echo a prompt.
+          try {
+            await replyCheck.onFollowUp({ n: followUps, prompt: promptText });
+          } catch {
+            // Recording is the caller's: a failure there does not stop the turn.
+          }
+        }
+        let promptRes: Record<string, unknown> | undefined;
+        try {
+          promptRes = (await promptPending) as Record<string, unknown> | undefined;
+        } catch (err) {
+          if (err instanceof JsonRpcRemoteError) promptError = err;
+          throw err;
+        } finally {
+          firstTurnRunning = false;
+        }
 
-      await rpcClient.drainNotifications();
+        await rpcClient.drainNotifications();
 
-      if (promptRes && typeof promptRes === 'object') {
-        if (typeof promptRes.modelId === 'string') {
-          effectiveModel = promptRes.modelId;
+        if (promptRes && typeof promptRes === 'object') {
+          if (typeof promptRes.modelId === 'string') {
+            effectiveModel = promptRes.modelId;
+          }
+          if (typeof promptRes.output === 'string' && outputChunks.length === 0) {
+            appendOutput(promptRes.output);
+          }
+          const usage =
+            promptRes.usage && typeof promptRes.usage === 'object' && !Array.isArray(promptRes.usage)
+              ? (promptRes.usage as Record<string, unknown>)
+              : undefined;
+          if (usage) {
+            await emitEvent({
+              kind: 'usage_observation',
+              seq: nextSeq(),
+              ...(typeof usage.modelId === 'string'
+                ? { modelId: usage.modelId }
+                : effectiveModel !== undefined
+                  ? { modelId: effectiveModel }
+                  : {}),
+              ...(typeof usage.inputTokens === 'number' ? { inputTokens: usage.inputTokens } : {}),
+              ...(typeof usage.outputTokens === 'number' ? { outputTokens: usage.outputTokens } : {}),
+              ...(typeof usage.costUsd === 'number' ? { costUsd: usage.costUsd } : {}),
+            });
+          }
         }
-        if (typeof promptRes.output === 'string' && outputChunks.length === 0) {
-          appendOutput(promptRes.output);
+
+        // Only a turn that reached its end is judged: one the agent stopped for a token limit, a
+        // refusal or a cancel ends the run as it is, and so does a run being stopped.
+        const stopReason = promptRes?.stopReason;
+        const endedNormally = !cancelRequested && (stopReason === undefined || stopReason === 'end_turn');
+        if (!endedNormally || replyCheck === undefined || followUps >= replyCheck.maxFollowUps) break;
+        let verdict: CliFinalReplyVerdict;
+        try {
+          verdict = await replyCheck.check(outputChunks.join(''));
+        } catch {
+          break;
         }
-        const usage =
-          promptRes.usage && typeof promptRes.usage === 'object' && !Array.isArray(promptRes.usage)
-            ? (promptRes.usage as Record<string, unknown>)
-            : undefined;
-        if (usage) {
-          await emitEvent({
-            kind: 'usage_observation',
-            seq: nextSeq(),
-            ...(typeof usage.modelId === 'string'
-              ? { modelId: usage.modelId }
-              : effectiveModel !== undefined
-                ? { modelId: effectiveModel }
-                : {}),
-            ...(typeof usage.inputTokens === 'number' ? { inputTokens: usage.inputTokens } : {}),
-            ...(typeof usage.outputTokens === 'number' ? { outputTokens: usage.outputTokens } : {}),
-            ...(typeof usage.costUsd === 'number' ? { costUsd: usage.costUsd } : {}),
-          });
-        }
+        if (verdict.fine) break;
+        followUps++;
+        promptText = verdict.followUp;
       }
 
       proc.endStdin();
@@ -614,6 +665,7 @@ export class AcpCliHarness implements CliHarnessDriver {
         output: outputChunks.join(''),
         ...(raw.text.length > 0 ? { rawStreamLog: raw.text } : {}),
         eventCount,
+        ...followUpsField(),
       };
     } catch (err) {
       if (isRunnerSessionError(err)) {
@@ -644,6 +696,7 @@ export class AcpCliHarness implements CliHarnessDriver {
           ...(outputChunks.length > 0 ? { output: outputChunks.join('') } : {}),
           ...(raw.text.length > 0 ? { rawStreamLog: raw.text } : {}),
           eventCount,
+          ...followUpsField(),
         };
       }
       if (timedOut || execRes.timedOut) {
@@ -658,6 +711,7 @@ export class AcpCliHarness implements CliHarnessDriver {
           ...(outputChunks.length > 0 ? { output: outputChunks.join('') } : {}),
           ...(raw.text.length > 0 ? { rawStreamLog: raw.text } : {}),
           eventCount,
+          ...followUpsField(),
         };
       }
 
@@ -676,6 +730,7 @@ export class AcpCliHarness implements CliHarnessDriver {
           providerLimit,
           ...(raw.text.length > 0 ? { rawStreamLog: raw.text } : {}),
           eventCount,
+          ...followUpsField(),
         };
       }
       await emitEvent({
@@ -697,6 +752,7 @@ export class AcpCliHarness implements CliHarnessDriver {
           : CODE_CLI_HARNESS_FAILED,
         ...(raw.text.length > 0 ? { rawStreamLog: raw.text } : {}),
         eventCount,
+        ...followUpsField(),
       };
     } finally {
       clearTimeout(runTimer);
