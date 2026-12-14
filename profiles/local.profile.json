@@ -52,7 +52,7 @@
       "driver": "@neusym/driver-model-openai-compat",
       "config": {
         "baseUrl": "http://127.0.0.1:11434/v1",
-        "defaultModel": "local-default"
+        "defaultModel": "llama3.2"
       },
       "secrets": {
         "apiKey": "vault?:MODEL_API_KEY"

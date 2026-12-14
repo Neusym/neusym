@@ -307,7 +307,7 @@ export const USAGE = [
   '  neusym status <dir> [--role r]... [--json]',
   '  neusym approve <dir> <approvalId> --as <actorId> [--reason text] [--target-state hash] [--json]',
   '  neusym reject <dir> <approvalId> --as <actorId> [--reason text] [--json]',
-  '  neusym reconcile <dir> <opKey> <confirmed|rejected> --as <actorId> [--note text] [--error-code c] [--json]',
+  '  neusym reconcile <dir> (<opKey> <confirmed|rejected> | --sweep [--limit n]) --as <actorId> [--note text] [--error-code c] [--json]',
   '  neusym audit anchor <dir> [--json]',
   '  neusym audit witness <dir> [--out <file>] [--json]',
   '  neusym audit verify <dir> [--anchor <seq>:<hash>]... [--witness <file>]... [--json]',

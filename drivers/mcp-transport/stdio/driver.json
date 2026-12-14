@@ -58,7 +58,8 @@
             },
             "cwd": {
               "type": "string",
-              "minLength": 1
+              "minLength": 1,
+              "x-resolvePath": true
             },
             "envAllowlist": {
               "type": "array",
