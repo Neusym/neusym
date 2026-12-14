@@ -107,6 +107,7 @@ export const checkStepsCreatable = async (rt: PlannerRuntime, ctx: RuntimeContex
       goalId,
       ...(s.workerRole !== undefined ? { workerRole: s.workerRole } : {}),
       ...(s.agentDefId !== undefined ? { agentDefId: s.agentDefId } : {}),
+      ...(s.agentDefName !== undefined ? { agentDefName: s.agentDefName } : {}),
       ...(s.procedureInput !== undefined ? { procedureInput: s.procedureInput } : {}),
       ...(s.priority !== undefined ? { priority: s.priority } : {}),
       ...(s.urgency !== undefined ? { urgency: s.urgency } : {}),

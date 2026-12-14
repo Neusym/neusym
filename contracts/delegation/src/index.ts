@@ -129,6 +129,8 @@ export interface SpawnDelegationInput {
   readonly parentRunId?: string;
   readonly callId?: string;
   readonly agentDefId?: string;
+  /** The agent the child task asks for by name (resolved when its run starts); not with `agentDefId`. */
+  readonly agentDefName?: string;
   readonly workerRole?: string;
   readonly procedureInput?: Readonly<Record<string, unknown>>;
   /**

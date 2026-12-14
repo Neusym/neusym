@@ -1632,6 +1632,45 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     }
   });
 
+  it('passes a step\'s agent name to each of its tasks, and refuses a step or plan that names its agent twice', async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      driverDefinitions: drivers(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const goal = async () => (await goals.createGoal(ctx, { title: 'Named agents', kind: 'finite', requireEvidence: false })).id;
+      const plan = await planner.createPlan(ctx, {
+        goalId: await goal(),
+        steps: [{ id: 'write', title: 'Write', prompt: 'write', agentDefName: ' writer ' }],
+        replanAgentDefName: 'planner-agent',
+      });
+      assert.equal(plan.steps[0]!.agentDefName, 'writer');
+      assert.equal(plan.replanAgentDefName, 'planner-agent');
+      const task = (await tasks.getTask(ctx, plan.steps[0]!.taskId!))!;
+      assert.deepEqual([task.agentDefName, task.agentDefId], ['writer', undefined]);
+
+      for (const bad of [
+        { steps: [{ id: 'a', title: 'A', prompt: 'a', agentDefName: 'writer', agentDefId: 'writer@v1' }] },
+        { steps: [{ id: 'a', title: 'A', prompt: 'a', agentDefName: 'not a name' }] },
+        { steps: [{ id: 'a', title: 'A', prompt: 'a' }], replanAgentDefName: 'p', replanAgentDefId: 'p@v1' },
+      ]) {
+        await assert.rejects(
+          async () => planner.createPlan(ctx, { goalId: await goal(), ...bad }),
+          (e: { code?: string }) => e.code === 'INVALID_PLAN',
+          JSON.stringify(bad)
+        );
+      }
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('bounds each contextFromSteps item by its maxChars (4,000 when unset), within fixed bounds', async () => {
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',

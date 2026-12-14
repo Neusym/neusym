@@ -47,6 +47,7 @@ export function createIntakeEvents(rt: IntakeRuntime, intakePort: InternalIntake
             ...(rule.priority !== undefined ? { priority: rule.priority } : {}),
             ...(rule.urgency !== undefined ? { urgency: rule.urgency } : {}),
             ...(rule.agentDefId !== undefined ? { agentDefId: rule.agentDefId } : {}),
+            ...(rule.agentDefName !== undefined ? { agentDefName: rule.agentDefName } : {}),
             ...(rule.procedureInput !== undefined ? { procedureInput: rule.procedureInput } : {}),
             ...(rule.outputSchema !== undefined ? { outputSchema: rule.outputSchema } : {}),
           },
