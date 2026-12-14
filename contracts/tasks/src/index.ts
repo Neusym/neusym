@@ -145,13 +145,15 @@ export const CODE_EVAL_TRIAL_LEVEL_DENIED = 'EVAL_TRIAL_LEVEL_DENIED' as const;
 export const CODE_TRIAL_TARGET_NOT_FOUND = 'TRIAL_TARGET_NOT_FOUND' as const;
 /**
  * `createTask` refused the rest of its input: an `outputSchema` it cannot enforce, a context item
- * posing as the prompt, or a malformed `agentDefId`.
+ * posing as the prompt, a malformed `agentDefId` or `agentDefName`, or both of them.
  */
 export const CODE_INVALID_TASK_INPUT = 'INVALID_TASK_INPUT' as const;
 /** Largest `procedureInput`, as stable JSON, in bytes. */
 export const MAX_PROCEDURE_INPUT_BYTES = 65_536;
 /** Longest `agentDefId` `createTask` accepts. */
 export const MAX_AGENT_DEF_ID_LENGTH = 128;
+/** What an `agentDefName` must look like: an agent definition's name (`<name>` of `<name>@v<n>`). */
+export const AGENT_DEF_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 /**
  * The codes `createTask` and `checkCreateTask` refuse an input with. The refusal depends only on the
@@ -457,7 +459,15 @@ export interface TaskRecord {
   contextItems: readonly ContextItem[];
   goalId?: string;
   scopeId?: string;
+  /** The exact agent definition (`<name>@v<n>`) every run of the task uses. */
   agentDefId?: string;
+  /**
+   * The agent the task asks for by name: each run, when it starts, uses that name's active
+   * definition, or the candidate of a canary that takes the task (`releases@1`), and pins it in its
+   * run manifest, so a promotion reaches the next task that names it. A task names an agent by
+   * `agentDefId` or by `agentDefName`, never both; an evaluation trial always pins an exact id.
+   */
+  agentDefName?: string;
   /** The worker role that runs the task. Set once; a task never changes role. */
   workerRole?: string;
   /** Optional explicit scheduling priority (`0..100`, higher runs first). */
@@ -559,7 +569,15 @@ export interface CreateTaskInput {
   contextItems?: readonly ContextItem[];
   goalId?: string;
   scopeId?: string;
+  /** The exact agent definition (`<name>@v<n>`) every run of the task uses. */
   agentDefId?: string;
+  /**
+   * The agent the task asks for by name: each run, when it starts, uses that name's active
+   * definition, or the candidate of a canary that takes the task (`releases@1`), and pins it in its
+   * run manifest, so a promotion reaches the next task that names it. A task names an agent by
+   * `agentDefId` or by `agentDefName`, never both; an evaluation trial always pins an exact id.
+   */
+  agentDefName?: string;
   /** The worker role that runs the task. Set once; a task never changes role. */
   workerRole?: string;
   /** Optional explicit scheduling priority (`0..100`, higher runs first). */

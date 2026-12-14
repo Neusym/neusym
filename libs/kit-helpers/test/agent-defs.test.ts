@@ -268,6 +268,61 @@ describe('@neusym/lib-kit-helpers agent definitions', () => {
     assert.equal(RUN_MANIFESTS_COLLECTION, 'run_manifests');
   });
 
+  it('resolves a task that names its agent to the name\'s active definition, or its canary, when the run starts', async () => {
+    const store = memoryStore();
+    const ctx = ctxOf();
+    const live = ctxOf({ mode: 'live' });
+    const writer1 = await registerAgentDef(store, ctx, { name: 'writer', instructions: 'v1' });
+    const writer2 = await registerAgentDef(store, ctx, { name: 'writer', instructions: 'v2' });
+    const checker = await registerAgentDef(store, ctx, { name: 'checker', instructions: 'check' });
+    const byName = (name: string, id = 'task-1') => ({ id, agentDefName: name });
+
+    // A name with no active definition has no agent to run.
+    assert.deepEqual(await pinAgentDefForRun(store, live, { task: byName('writer'), runId: 'r' }), {
+      ok: false,
+      agentDefId: 'writer',
+      reason: 'No agent definition named "writer" is active, so task "task-1" has no agent to run.',
+    });
+
+    // The name's active definition, with its release; a promotion reaches the next run that resolves.
+    await setActiveAgentDef(store, ctx, { agentDefId: writer1.id, releaseId: 'rel-1', setAsDefault: false });
+    await setActiveAgentDef(store, ctx, { agentDefId: checker.id, setAsDefault: false });
+    assert.deepEqual(await pinAgentDefForRun(store, live, { task: byName('writer'), runId: 'r' }), { ok: true, agentDef: writer1, releaseId: 'rel-1' });
+    await setActiveAgentDef(store, ctx, { agentDefId: writer2.id, releaseId: 'rel-2', setAsDefault: false });
+    assert.deepEqual(await pinAgentDefForRun(store, live, { task: byName('writer'), runId: 'r' }), { ok: true, agentDef: writer2, releaseId: 'rel-2' });
+    assert.deepEqual(await pinAgentDefForRun(store, live, { task: byName('checker'), runId: 'r' }), { ok: true, agentDef: checker, releaseId: undefined });
+    // ...but never a run that already pinned its version.
+    assert.deepEqual(
+      await pinAgentDefForRun(store, live, { task: byName('writer'), runId: 'r', pinned: { agentDefId: writer1.id, releaseId: 'rel-1' } }),
+      { ok: true, agentDef: writer1, releaseId: 'rel-1' }
+    );
+
+    // A canary on the name takes the tasks its stage routes, under the name the task asks for.
+    const asked: string[] = [];
+    const releases = {
+      async resolveActiveTargetForTask(_ctx: RuntimeContext, name: string, taskId: string) {
+        asked.push(name);
+        return name === 'writer' && taskId === 'task-canary' ? { releaseId: 'rel-canary', target: { kind: 'agent_def', id: writer1.id } } : undefined;
+      },
+    };
+    assert.deepEqual(await pinAgentDefForRun(store, live, { task: byName('writer', 'task-canary'), runId: 'r', releases }), {
+      ok: true,
+      agentDef: writer1,
+      releaseId: 'rel-canary',
+    });
+    assert.deepEqual(await pinAgentDefForRun(store, live, { task: byName('writer', 'task-other'), runId: 'r', releases }), {
+      ok: true,
+      agentDef: writer2,
+      releaseId: 'rel-2',
+    });
+    assert.deepEqual(await pinAgentDefForRun(store, live, { task: byName('checker', 'task-canary'), runId: 'r', releases }), {
+      ok: true,
+      agentDef: checker,
+      releaseId: undefined,
+    });
+    assert.deepEqual(asked, ['writer', 'writer', 'checker']);
+  });
+
   it('includes baseInstructions in specHash and composes base ahead of supplemental instructions', async () => {
     const store = memoryStore();
     const ctx = ctxOf();

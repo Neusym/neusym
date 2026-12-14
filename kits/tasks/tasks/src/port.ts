@@ -83,6 +83,7 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
         }
       }
       const agentDefId = input.agentDefId?.trim();
+      const agentDefName = input.agentDefName?.trim();
       const nowIso = ctx.nowIso();
       const id = input.id ?? ctx.nextId('task');
       const task: TaskRecord = {
@@ -94,6 +95,7 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
         goalId,
         ...(scopeId !== undefined ? { scopeId } : {}),
         ...(agentDefId !== undefined ? { agentDefId } : {}),
+        ...(agentDefName !== undefined ? { agentDefName } : {}),
         ...(workerRole !== undefined ? { workerRole } : {}),
         ...(checked.priority !== undefined ? { priority: checked.priority } : {}),
         ...(checked.urgency !== undefined ? { urgency: checked.urgency } : {}),
