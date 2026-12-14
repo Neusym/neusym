@@ -38,7 +38,7 @@ Single-machine durable profile: `node:sqlite` WAL (`synchronous = FULL`), offlin
 | `runner@1` | `@neusym/driver-runner-docker` | `network: "none"` | — |
 | `queue@1` | `@neusym/driver-queue-sqlite` | `leaseMs: 60000` | — |
 | `search-index@1` | `@neusym/driver-search-index-local-fts` | `path: ".neusym/index.db"` | — |
-| `model@1` | `@neusym/driver-model-openai-compat` | `baseUrl: "http://127.0.0.1:11434/v1"`, `defaultModel: "local-default"` | `apiKey: "vault?:MODEL_API_KEY"` |
+| `model@1` | `@neusym/driver-model-openai-compat` | `baseUrl: "http://127.0.0.1:11434/v1"`, `defaultModel: "llama3.2"` | `apiKey: "vault?:MODEL_API_KEY"` |
 | `telemetry@1` | `@neusym/driver-telemetry-jsonl` | `file: ".neusym/traces.jsonl"` | — |
 | `identity@1` | `@neusym/driver-identity-local-token` | `{}` | `token: "vault?:LOCAL_API_TOKEN"`, `webhookSecret: "vault?:WEBHOOK_SECRET"` |
 | `notifier@1` | `@neusym/driver-notifier-cli` | `{}` | — |

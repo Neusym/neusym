@@ -83,7 +83,7 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   status: { values: ['role'], switches: ['json'] },
   approve: { values: ['as', 'reason', 'target-state'], switches: ['json'] },
   reject: { values: ['as', 'reason'], switches: ['json'] },
-  reconcile: { values: ['as', 'note', 'error-code'], switches: ['json'] },
+  reconcile: { values: ['as', 'note', 'error-code', 'limit'], switches: ['sweep', 'json'] },
   'audit:anchor': { values: [], switches: ['json'] },
   'audit:witness': { values: ['out'], switches: ['json'] },
   'audit:verify': { values: ['anchor', 'witness'], switches: ['json'] },
@@ -179,7 +179,7 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   'retention:prune': { values: ['days', 'before', 'target'], switches: ['json'] },
   'reviews:list': { values: ['status', 'subject'], switches: ['json'] },
   'reviews:request': {
-    values: ['subject-kind', 'subject-id', 'artifact', 'evidence', 'instructions', 'reviewers', 'arbiter', 'as'],
+    values: ['subject-kind', 'subject-id', 'artifact', 'evidence', 'args', 'args-hash', 'instructions', 'reviewers', 'arbiter', 'as'],
     switches: ['json'],
   },
   'reviews:resolve': { values: ['decision', 'note', 'as'], switches: ['json'] },

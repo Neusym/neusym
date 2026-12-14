@@ -13,6 +13,7 @@ import {
   loadWorkspaceConfig,
   loadWorkspacePackManifests,
   MAX_YAML_NODES,
+  PACK_MANIFEST_SCHEMA,
   parseMarkdownFrontmatter,
   parseYaml,
   planWorkspacePacks,
@@ -911,6 +912,90 @@ domain:
       refuses([good, { ...good, target: 'other' }], /Duplicate seeded credentialRef id "r"/);
       // One target leases one vault key.
       refuses([good, { ...good, id: 'r2', vaultKey: 'K2' }], /credentialRefs "r" and "r2" .*both name target "t"/);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('validates pack manifests against pack.schema.json keys and types at load and plan time', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-pack-schema-'));
+    try {
+      const writeAndLoad = (filename: string, content: string) => {
+        const p = join(tmp, filename);
+        writeFileSync(p, content, 'utf8');
+        return loadPackManifest(p);
+      };
+
+      // Unknown top-level key (e.g. typo `domian:`) is refused instead of silently ignored
+      assert.throws(
+        () => writeAndLoad('typo-top.yaml', 'id: demo\nversion: 0.1.0\ndomian:\n  skillFiles: []\n'),
+        /Invalid pack manifest.*\.domian: unknown config key/i
+      );
+      // Unknown key inside `domain` or `domain.seeds` is refused
+      assert.throws(
+        () => writeAndLoad('typo-domain.yaml', 'id: demo\nversion: 0.1.0\ndomain:\n  seds: {}\n'),
+        /Invalid pack manifest.*\.domain\.seds: unknown config key/i
+      );
+      assert.throws(
+        () => writeAndLoad('typo-seed.yaml', 'id: demo\nversion: 0.1.0\ndomain:\n  seeds:\n    agentDef: []\n'),
+        /Invalid pack manifest.*\.domain\.seeds\.agentDef: unknown config key/i
+      );
+      // Bad field values are refused
+      assert.throws(
+        () => writeAndLoad('bad-id.yaml', 'id: Bad_ID\nversion: 0.1.0\n'),
+        /Invalid pack manifest/
+      );
+      assert.throws(
+        () => writeAndLoad('bad-level.yaml', 'id: demo\nversion: 0.1.0\nminLevel: admin\n'),
+        /Invalid pack manifest/
+      );
+      assert.throws(
+        () => writeAndLoad('bad-port.yaml', 'id: demo\nversion: 0.1.0\nneedsPorts:\n  - tools\n'),
+        /Invalid pack manifest/
+      );
+      // Inline domain objects (ontology, rules, seeds) remain accepted with arbitrary item keys
+      const inlinePack = writeAndLoad(
+        'inline.yaml',
+        `id: inline-demo
+version: 0.1.0
+domain:
+  ontology:
+    terms: []
+  rules:
+    - id: r-1
+      domain: ops
+      rules: []
+  seeds:
+    defectDefinitions:
+      - id: d-1
+        title: Example
+        severity: low
+`
+      );
+      assert.equal(inlinePack.id, 'inline-demo');
+
+      // Keep PACK_MANIFEST_SCHEMA keys aligned with schemas/pack.schema.json
+      const repoRoot = join(import.meta.dirname, '../../../..');
+      const jsonSchema = JSON.parse(readFileSync(join(repoRoot, 'schemas/pack.schema.json'), 'utf8')) as {
+        properties: Record<string, unknown> & {
+          domain: {
+            properties: Record<string, unknown> & {
+              seeds: { properties: Record<string, unknown> };
+            };
+          };
+        };
+      };
+      assert.deepEqual(
+        Object.keys(PACK_MANIFEST_SCHEMA.properties).sort(),
+        Object.keys(jsonSchema.properties).sort()
+      );
+      const domainProps = PACK_MANIFEST_SCHEMA.properties.domain!.properties!;
+      assert.deepEqual(Object.keys(domainProps).sort(), Object.keys(jsonSchema.properties.domain.properties).sort());
+      const seedProps = domainProps.seeds!.properties!;
+      assert.deepEqual(
+        Object.keys(seedProps).sort(),
+        Object.keys(jsonSchema.properties.domain.properties.seeds.properties).sort()
+      );
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
