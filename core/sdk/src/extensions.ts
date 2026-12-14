@@ -70,11 +70,38 @@ export const EVENT_GUARD_REFUSED = 'guard.refused' as const;
  */
 export const EVENT_BUS_DEAD_LETTERED = 'bus.dead_lettered' as const;
 
+/**
+ * Published by the kernel when a host records an operator's act (`Kernel.recordOperatorAct`): a
+ * change a person made through the host, outside any run, such as `neusym seeds apply`. It says
+ * what was done, to which ids and why; never the content that was changed. The event's `actorId`
+ * is the operator. No kit can publish it, so every one on the log was written by a host.
+ */
+export const EVENT_OPERATOR_ACTED = 'operator.acted' as const;
+
 /** Event types only the kernel publishes; a kit that tries is refused with `EVENT_RESERVED`. */
 export const KERNEL_EVENT_TYPES: ReadonlySet<string> = new Set([
   EVENT_GUARD_REFUSED,
   EVENT_BUS_DEAD_LETTERED,
+  EVENT_OPERATOR_ACTED,
 ]);
+
+/** One thing an operator's act touched (`OperatorActedPayload.subjects`). */
+export interface OperatorActSubject {
+  /** What was acted on, as `<kind>:<id>` (for example `agent-def:writer`). */
+  readonly ref: string;
+  /** What came of it, as a short code (for example `applied` or `pending`). */
+  readonly outcome: string;
+  /** The ids the act wrote or now points at (a version, a release), never content. */
+  readonly ids?: readonly string[];
+}
+
+export interface OperatorActedPayload {
+  /** What the operator did, as `<area>.<verb>` (for example `seeds.apply`). */
+  readonly action: string;
+  readonly subjects: readonly OperatorActSubject[];
+  /** Why, in the operator's words. */
+  readonly reason?: string;
+}
 
 export interface BusDeadLetteredPayload {
   consumerId: string;

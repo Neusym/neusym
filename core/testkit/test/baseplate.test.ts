@@ -10,6 +10,7 @@ import { instantiateDriversFromProfile } from '@neusym/loader';
 import {
   EMPTY_CONFIG_SCHEMA,
   EVENT_GUARD_REFUSED,
+  EVENT_OPERATOR_ACTED,
   KERNEL_EVENT_SOURCE,
   type DriverDefinition,
   type EventContract,
@@ -134,6 +135,46 @@ describe('M0 Baseplate integration (@neusym/kernel + @neusym/testkit + driver lo
       'CONTEXT_NOT_ISSUED'
     );
     await other.harness.stop();
+    await harness.stop();
+  });
+
+  it('records an operator act as the kernel\'s own event, with the operator as its actor, and no kit can publish one', async () => {
+    let captured: RuntimeHandles | undefined;
+    const kit: KitDefinition = {
+      manifest: testManifest({ id: 'holder' }),
+      create(handles) {
+        captured = handles;
+        return {};
+      },
+    };
+    const { harness, store } = await bootTestUnit([kit]);
+    const ctx = harness.kernel.createContext({ tenantId: 't1', actorId: 'ops-1' });
+    const recorded = await harness.kernel.recordOperatorAct(ctx, {
+      action: ' seeds.apply ',
+      subjects: [{ ref: 'agent-def:writer', outcome: 'applied', ids: ['writer@v2'] }],
+      reason: 'the header was fixed',
+    });
+    const logged = await store.readEvents({ tenantId: 't1' });
+    assert.deepEqual(
+      logged.map((e) => [e.type, e.source, e.actorId, e.seq]),
+      [[EVENT_OPERATOR_ACTED, KERNEL_EVENT_SOURCE, 'ops-1', recorded.seq]]
+    );
+    assert.deepEqual(logged[0]?.payload, {
+      action: 'seeds.apply',
+      subjects: [{ ref: 'agent-def:writer', outcome: 'applied', ids: ['writer@v2'] }],
+      reason: 'the header was fixed',
+    });
+    await assert.rejects(
+      harness.kernel.recordOperatorAct(ctx, { action: '', subjects: [] }),
+      /action must be a non-empty string/
+    );
+    // Only the kernel publishes it: a kit's commit of one is refused.
+    await assert.rejects(
+      captured!.storeFor(ctx).commit({
+        events: [{ type: EVENT_OPERATOR_ACTED, source: 'holder', traceId: ctx.traceId, payload: {} }],
+      }),
+      (err: unknown) => (err as StoreError).code === 'EVENT_RESERVED'
+    );
     await harness.stop();
   });
 
