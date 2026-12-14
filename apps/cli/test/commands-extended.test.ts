@@ -4,14 +4,17 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { A2A_DELEGATE_TOOL, A2A_PORT, type A2aPort } from '@neusym/contract-a2a';
+import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
 import { BLACKBOARD_PORT, type BlackboardPort } from '@neusym/contract-blackboard';
 import { CHOICES_PORT, type ChoicesPort } from '@neusym/contract-choices';
 import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
 import { MEMORY_PORT, type MemoryClaimRecord, type MemoryPort } from '@neusym/contract-memory';
 import { PROPOSALS_PORT, type ProposalRecord } from '@neusym/contract-proposals';
 import { RELEASES_PORT, type ReleaseRecord, type ReleasesPort } from '@neusym/contract-releases';
+import { computeReviewBindingHash } from '@neusym/contract-review';
 import { SAGA_PORT, type SagaPort } from '@neusym/contract-saga';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { sha256Hex, stableJson } from '@neusym/sdk';
 import { executeCommand, openWorkspace, runCli } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -1536,4 +1539,189 @@ describe('@neusym/cli choices', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe('@neusym/cli governance command regressions', () => {
+  it('supports reconcile --sweep --limit, grants list --status spent|expired, reviews request --args/--args-hash, and resume hint without worker-pool', async () => {
+    const dir = createWorkspace({
+      level: 'commit',
+      profile: 'test',
+      kits: [
+        '@neusym/kit-tenancy@0.1.0',
+        '@neusym/kit-secrets@0.1.0',
+        '@neusym/kit-injection-guard@0.1.0',
+        '@neusym/kit-budget@0.1.0',
+        '@neusym/kit-tasks@0.1.0',
+        '@neusym/kit-goals@0.1.0',
+        '@neusym/kit-artifacts@0.1.0',
+        '@neusym/kit-validators@0.1.0',
+        '@neusym/kit-completion-gate@0.1.0',
+        '@neusym/kit-action-gate@0.1.0',
+        '@neusym/kit-operation-journal@0.1.0',
+        '@neusym/kit-audit-ledger@0.1.0',
+        '@neusym/kit-approvals@0.1.0',
+        '@neusym/kit-independent-review@0.1.0',
+        '@neusym/kit-tool-gateway@0.1.0',
+        '@neusym/kit-harness@0.1.0',
+      ],
+      grants: { systemStore: ['tenancy'] },
+    });
+    const session = await openWorkspace(dir, {
+      fallbackRoot: repoRoot,
+      env: {},
+      runtimeOverrides: { model: { turns: [] } },
+    });
+    try {
+      // 1. reconcile --sweep --limit is accepted by COMMAND_FLAGS and executes sweepUnknown
+      const swept = JSON.parse(
+        (await executeCommand(session, 'reconcile', ['--sweep', '--limit', '5', '--as', 'ops-1', '--json'])).stdout
+      ) as { scanned: number; confirmed: number; rejected: number };
+      assert.equal(swept.scanned, 0);
+
+      // 2. grants list --status spent and --status expired are accepted
+      const tools = session.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      tools.registerTool({
+        name: 'demo.write',
+        description: 'Single-use write tool',
+        effect: 'execute',
+        inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+        execute: () => ({ data: { ok: true } }),
+      });
+      const grants = session.kernel.requirePort<GrantsPort>(GRANTS_PORT);
+      const issued = await grants.issueGrant(session.newContext({ actorId: 'ops-1' }), {
+        tools: ['demo.write'],
+        effects: ['execute'],
+        maxUses: 1,
+      });
+      const invokeRes = await tools.invoke(session.newContext({ actorId: 'agent-1' }), {
+        toolName: 'demo.write',
+        args: {},
+      });
+      assert.equal(invokeRes.status, 'ok');
+      const spentList = JSON.parse(
+        (await executeCommand(session, 'grants', ['--status', 'spent', '--json'], 'list')).stdout
+      ) as { id: string; status: string }[];
+      assert.deepEqual(
+        spentList.map((g) => g.id),
+        [issued.id]
+      );
+      const expiredList = JSON.parse(
+        (await executeCommand(session, 'grants', ['--status', 'expired', '--json'], 'list')).stdout
+      ) as unknown[];
+      assert.deepEqual(expiredList, []);
+
+      // 3. reviews request --args and --args-hash bind action reviews to the call's arguments
+      const callArgs = { amount: 42, target: 'acct-1' };
+      const expectedArgsHash = sha256Hex(stableJson(callArgs));
+      const revFromArgs = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'reviews',
+            ['--subject-kind', 'action', '--subject-id', 'demo.write', '--args', JSON.stringify(callArgs), '--json'],
+            'request'
+          )
+        ).stdout
+      ) as { argsHash?: string; bindingHash: string };
+      assert.equal(revFromArgs.argsHash, expectedArgsHash);
+      assert.equal(
+        revFromArgs.bindingHash,
+        computeReviewBindingHash({
+          subjectKind: 'action',
+          subjectId: 'demo.write',
+          artifactDigests: [],
+          argsHash: expectedArgsHash,
+        })
+      );
+      const revFromHash = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'reviews',
+            ['--subject-kind', 'action', '--subject-id', 'demo.write', '--args-hash', expectedArgsHash, '--json'],
+            'request'
+          )
+        ).stdout
+      ) as { argsHash?: string; bindingHash: string };
+      assert.equal(revFromHash.bindingHash, revFromArgs.bindingHash);
+      await assert.rejects(
+        () =>
+          executeCommand(
+            session,
+            'reviews',
+            ['--subject-kind', 'action', '--subject-id', 'demo.write', '--args', 'not-json'],
+            'request'
+          ),
+        /--args must be a valid JSON object/
+      );
+
+      // 4. approve without worker-pool suggests `neusym run <dir> --resume <taskId>`, not `neusym work`
+      const approvals = session.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const pending = await approvals.requestApproval(session.newContext({ actorId: 'agent-1' }), {
+        toolName: 'demo.write',
+        effect: 'commit',
+        args: { id: 1 },
+        taskId: 'task-42',
+      });
+      const approvedOut = (
+        await executeCommand(session, 'approve', [pending.id, '--as', 'approver-1'])
+      ).stdout;
+      assert.match(approvedOut, /neusym run <dir> --resume task-42/);
+      assert.doesNotMatch(approvedOut, /neusym work <dir>/);
+    } finally {
+      await session.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  if (hasProposalsAndReleases) {
+    it('creates a baseline active release for seeded agent definitions so the first rollback has a target', async () => {
+      const dir = createWorkspace({
+        level: 'review',
+        profile: 'test',
+        kits: [
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-diagnostics@0.1.0',
+          '@neusym/kit-evals@0.1.0',
+          '@neusym/kit-release-manager@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+        domain: {
+          seeds: {
+            agentDefs: [{ name: 'default', instructions: 'Seeded v1 instructions.' }],
+          },
+        },
+      });
+      const session = await openWorkspace(dir, {
+        fallbackRoot: repoRoot,
+        env: {},
+        runtimeOverrides: { model: { turns: [] } },
+      });
+      try {
+        const releases = session.kernel.requirePort<ReleasesPort>(RELEASES_PORT);
+        const baseline = await releases.getActiveRelease(session.newContext(), 'default');
+        assert.ok(baseline, 'seeded agentDef must have an active baseline release');
+        assert.equal(baseline.id, 'rel:default:v1');
+        assert.equal(baseline.agentDefId, 'default@v1');
+        assert.equal(baseline.state, 'active');
+
+        const listed = JSON.parse(
+          (await executeCommand(session, 'releases', ['--name', 'default', '--json'], 'list')).stdout
+        ) as ReleaseRecord[];
+        assert.deepEqual(
+          listed.map((r) => [r.id, r.state]),
+          [['rel:default:v1', 'active']]
+        );
+      } finally {
+        await session.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
 });

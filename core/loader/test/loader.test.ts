@@ -1410,4 +1410,49 @@ export default {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('uses a real Ollama defaultModel in the local profile and resolves stdio MCP server cwd against workspaceDir', async () => {
+    const localProfile = loadProfileBySpec('local', repoRoot);
+    assert.equal(localProfile.bindings.model?.config?.defaultModel, 'llama3.2');
+
+    const stdioDef = await loadDriverDefinition('@neusym/driver-mcp-transport-stdio', repoRoot);
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-stdio-cwd-'));
+    try {
+      let seenConfig: Record<string, unknown> | undefined;
+      const wrapped: DriverDefinition = {
+        ...stdioDef,
+        create(env, config) {
+          seenConfig = config;
+          return stdioDef.create(env, config);
+        },
+      };
+      const loaded = await instantiateDriversFromProfile({
+        profile: loadProfileBySpec('test', repoRoot),
+        definitions: new Map([['mcp-transport', wrapped]]),
+        bindingOverrides: {
+          'mcp-transport': {
+            driver: '@neusym/driver-mcp-transport-stdio',
+            config: {
+              servers: {
+                localTool: {
+                  command: process.execPath,
+                  cwd: './mcp-server',
+                },
+              },
+            },
+          },
+        },
+        baseDir: dir,
+        clock: { nowMs: () => 0, nowIso: () => '1970-01-01T00:00:00.000Z' },
+        ids: { next: (p = 'id') => `${p}-1` },
+      });
+      await loaded.stopSecretRefresh();
+      const mcp = loaded.drivers.get('mcp-transport')?.instance as { close?: () => Promise<void> } | undefined;
+      await mcp?.close?.();
+      const servers = seenConfig?.servers as Record<string, { cwd?: string }> | undefined;
+      assert.equal(servers?.localTool?.cwd, resolve(dir, './mcp-server'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

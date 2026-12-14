@@ -451,7 +451,13 @@ export function createGovernanceRoutes(scope: RouteScope) {
       if (!grants) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${GRANTS_PORT}" is not loaded.`);
       const goalId = parsedUrl.searchParams.get('goalId')?.trim() || undefined;
       const statusRaw = parsedUrl.searchParams.get('status');
-      if (statusRaw !== null && statusRaw !== 'active' && statusRaw !== 'revoked') {
+      if (
+        statusRaw !== null &&
+        statusRaw !== 'active' &&
+        statusRaw !== 'revoked' &&
+        statusRaw !== 'spent' &&
+        statusRaw !== 'expired'
+      ) {
         throw new HttpError(400, 'INVALID_URL', `Invalid grant status "${statusRaw}".`);
       }
       const includeSeals = parsedUrl.searchParams.get('includeSeals') === 'true';
@@ -685,6 +691,12 @@ export function createGovernanceRoutes(scope: RouteScope) {
         ...(Array.isArray(body.artifactIds) ? { artifactIds: body.artifactIds as readonly string[] } : {}),
         ...(Array.isArray(body.evidenceArtifactIds)
           ? { evidenceArtifactIds: body.evidenceArtifactIds as readonly string[] }
+          : {}),
+        ...(body.args !== undefined &&
+        body.args !== null &&
+        typeof body.args === 'object' &&
+        !Array.isArray(body.args)
+          ? { args: body.args as Readonly<Record<string, unknown>> }
           : {}),
         ...(typeof body.argsHash === 'string' ? { argsHash: body.argsHash } : {}),
         ...(typeof body.parentTaskId === 'string' ? { parentTaskId: body.parentTaskId } : {}),
