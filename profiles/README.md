@@ -27,7 +27,7 @@ Zero-I/O, deterministic in-memory profile for offline unit, acceptance, and CI r
 | `a2a-transport@1` | `@neusym/driver-a2a-transport-scripted` | Deterministic scripted A2A transport |
 
 ### 2. `local` (`./local` → `local.profile.json`)
-Single-machine durable profile: `node:sqlite` WAL (`synchronous = FULL`), offline Docker sandbox, filesystem blobs, and local JSONL traces.
+Single-machine durable profile: `node:sqlite` WAL (`synchronous = FULL`), offline Docker sandbox, filesystem blobs, local JSONL traces, and notices kept as files (`neusym notices` lists them).
 
 | Port | Driver | Default Config | Secrets |
 |---|---|---|---|
@@ -41,7 +41,7 @@ Single-machine durable profile: `node:sqlite` WAL (`synchronous = FULL`), offlin
 | `model@1` | `@neusym/driver-model-openai-compat` | `baseUrl: "http://127.0.0.1:11434/v1"`, `defaultModel: "llama3.2"` | `apiKey: "vault?:MODEL_API_KEY"` |
 | `telemetry@1` | `@neusym/driver-telemetry-jsonl` | `file: ".neusym/traces.jsonl"` | — |
 | `identity@1` | `@neusym/driver-identity-local-token` | `{}` | `token: "vault?:LOCAL_API_TOKEN"`, `webhookSecret: "vault?:WEBHOOK_SECRET"` |
-| `notifier@1` | `@neusym/driver-notifier-cli` | `{}` | — |
+| `notifier@1` | `@neusym/driver-notifier-file` | `dir: ".neusym/notices"` | — |
 
 ## Usage in `workspace.yaml` / `workspace.json`
 

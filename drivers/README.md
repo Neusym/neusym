@@ -22,7 +22,7 @@ Profiles bind drivers declaratively (`@neusym/profiles` for `test` / `local`, `@
 | `model@1` | [`model-claude-cli`](./model/claude-cli/README.md) | Built | Apache-2.0 | `by-need` | Yes | `tool-calling`, `structured-output` |
 | `model@1` | [`model-openai-compat`](./model/openai-compat/README.md) | Built | Apache-2.0 | `local` | Yes | `tool-calling`, `structured-output`, `streaming`, `multimodal` |
 | `model@1` | [`model-scripted`](./model/scripted/README.md) | Built | Apache-2.0 | `test` | No | `deterministic`, `streaming`, `multimodal` |
-| `notifier@1` | [`notifier-cli`](./notifier/cli/README.md) | Built | Apache-2.0 | `local` | No | `inbox` |
+| `notifier@1` | [`notifier-cli`](./notifier/cli/README.md) | Built | Apache-2.0 | `test` | No | `inbox` |
 | `notifier@1` | [`notifier-file`](./notifier/file/README.md) | Built | Apache-2.0 | `local` | No | `inbox`, `durable` |
 | `queue@1` | [`queue-memory`](./queue/memory/README.md) | Built | Apache-2.0 | `test` | No | `lease`, `fencing`, `priority`, `fair-lease`, `push-notify` |
 | `queue@1` | [`queue-sqlite`](./queue/sqlite/README.md) | Built | Apache-2.0 | `local` | No | `durable`, `lease`, `fencing`, `priority`, `fair-lease`, `push-notify` |

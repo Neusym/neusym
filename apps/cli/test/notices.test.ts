@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -140,6 +140,30 @@ describe('@neusym/cli notices', () => {
         runCli(['notices', 'list', dir], repoRoot, { env: {} }),
         /The bound notifier, notifier-cli, keeps notices only in the memory of the process that took them, so they cannot be listed or acknowledged here\. Bind a notifier whose inbox outlives the process \(capability "durable"\)/
       );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the notices of a local environment in .neusym/notices, owner-only, with no binding of its own', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-cli-notices-'));
+    writeFileSync(join(dir, 'workspace.json'), JSON.stringify({ level: 'commit', profile: 'local', kits: KITS, grants: { systemStore: ['tenancy'] } }));
+    try {
+      const lines: string[] = [];
+      const session = await openWorkspace(dir, { fallbackRoot: repoRoot, env: {}, onNoticeLine: (line) => lines.push(line) });
+      try {
+        await session.kernel
+          .requirePort<NoticeDriver>('notifier@1')
+          .notify({ id: 'apr-1:requested', tenantId: 'default', kind: 'approval_requested', ref: 'apr-1', title: 'Approve', summary: 'a release' });
+      } finally {
+        await session.close();
+      }
+      // The line still reaches the host's log, and the notice is there for the next process.
+      assert.deepEqual(lines, ['[approval_requested] (default) apr-1: Approve — a release']);
+      assert.match((await runCli(['notices', 'list', dir], repoRoot, { env: {} })).stdout, /apr-1:requested {2}pending/);
+      const notices = join(dir, '.neusym', 'notices');
+      assert.equal(readdirSync(join(notices, 'tenants')).length, 1);
+      if (process.platform !== 'win32') assert.equal(statSync(notices).mode & 0o777, 0o700);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

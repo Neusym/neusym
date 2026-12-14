@@ -1,7 +1,7 @@
 {
   "id": "local",
   "version": "0.1.0",
-  "description": "Single-machine local profile: node:sqlite WAL (synchronous=FULL), offline Docker, local JSONL.",
+  "description": "Single-machine local profile: node:sqlite WAL (synchronous=FULL), offline Docker, local JSONL, notices kept as files.",
   "bindings": {
     "store": {
       "driver": "@neusym/driver-store-sqlite",
@@ -74,8 +74,10 @@
       }
     },
     "notifier": {
-      "driver": "@neusym/driver-notifier-cli",
-      "config": {},
+      "driver": "@neusym/driver-notifier-file",
+      "config": {
+        "dir": ".neusym/notices"
+      },
       "secrets": {}
     }
   }

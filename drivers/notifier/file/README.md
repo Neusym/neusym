@@ -26,7 +26,7 @@ Notices kept as files in a folder, one file each and a folder per tenant, so the
 
 ## Profile / Override Binding
 
-Bind it in `workspace.json`:
+The `local` profile binds it with `dir: ".neusym/notices"`. To bind it in another profile, in `workspace.json`:
 
 ```json
 {
