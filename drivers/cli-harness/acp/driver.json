@@ -8,7 +8,8 @@
     "streaming",
     "multi-adapter",
     "run-tools",
-    "steering"
+    "steering",
+    "reply-follow-ups"
   ],
   "requires": [
     "runner@1"
