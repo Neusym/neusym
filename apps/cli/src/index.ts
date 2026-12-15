@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runEnvCommand } from './env/command.js';
 import { executeCommand, SESSION_COMMANDS, SUBCOMMAND_COMMANDS } from './commands.js';
 import { extractRecordedModelTurns, loadTrajectoryFile } from './commands/replay.js';
 import {
@@ -306,6 +307,7 @@ export const USAGE = [
   '  neusym waiting <dir> [--json]',
   '  neusym notices list <dir> [--status pending|acknowledged] [--kind k] [--json]',
   '  neusym notices ack <dir> <noticeId> [--json]',
+  '  neusym env plan|lock|up|down|status <environment-file> [--write] [--json]',
   '  neusym admission list <dir> [--status s] [--group g] [--json]',
   '  neusym admission release|cancel <dir> <admissionId> --as <actorId> [--reason text] [--json]',
   '  neusym status <dir> [--role r]... [--json]',
@@ -464,6 +466,11 @@ export async function runCli(
       writeFileSync(join(wsDir, 'neusym.lock.json'), out + '\n', 'utf8');
     }
     return { exitCode: 0, stdout: out };
+  }
+  if (cmd === 'env') {
+    return runEnvCommand(afterCmd, fallbackRoot, options.env ?? process.env, async (workspaceDir, write) =>
+      (await runCli(['lock', workspaceDir, ...(write ? ['--write'] : [])], fallbackRoot, options)).stdout
+    );
   }
   if (cmd === 'kit') {
     return runKitCliSubcommand(afterCmd[0], afterCmd.slice(1), options.env ?? process.env, fallbackRoot);
