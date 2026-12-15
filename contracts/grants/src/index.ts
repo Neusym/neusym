@@ -110,9 +110,14 @@ export interface IssueStandingSealInput {
   effects?: readonly ActionEffectKind[];
 }
 
+/** What `replaceStandingSeal` writes: a seal's whole coverage, under its id. */
+export interface ReplaceStandingSealInput extends IssueStandingSealInput {
+  id: string;
+}
+
 export interface StandingSealChangedPayload {
   readonly sealId: string;
-  readonly action: 'issued' | 'revoked';
+  readonly action: 'issued' | 'replaced' | 'revoked';
   readonly workKind: string;
   readonly policyVersion: string;
   readonly tools: readonly string[];
@@ -149,6 +154,14 @@ export interface GrantsPort {
   issueStandingSeal(ctx: RuntimeContext, input: IssueStandingSealInput): Promise<StandingSealRecord>;
   /** Revokes a standing seal. Host only, like `issueStandingSeal`. */
   revokeStandingSeal(ctx: RuntimeContext, sealId: string): Promise<StandingSealRecord>;
+  /**
+   * Replaces what an active standing seal covers (its label, policy version, tools and effects) under
+   * the same id, as one change on the record (`standing_seal.changed` with `replaced`). Host only, like
+   * `issueStandingSeal`. A seal that does not exist is refused, and so is a revoked one: revoking is a
+   * decision against it, so a revoked seal stays revoked (issue the new coverage under a new id).
+   * `commit` is refused as on issue. Optional for providers built before it; callers check for it.
+   */
+  replaceStandingSeal?(ctx: RuntimeContext, input: ReplaceStandingSealInput): Promise<StandingSealRecord>;
   getStandingSeal?(ctx: RuntimeContext, sealId: string): Promise<StandingSealRecord | undefined>;
   listStandingSeals?(ctx: RuntimeContext, filter?: { activeOnly?: boolean }): Promise<readonly StandingSealRecord[]>;
 }
@@ -252,6 +265,46 @@ export function buildGrantsContractCases(
           await assert.rejects(fixture.grants.revokeStandingSeal(fixture.otherTenantCtx, seal.id));
           const revoked = await fixture.grants.revokeStandingSeal(fixture.ctx, seal.id);
           assert.equal(revoked.active, false);
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: 'replaces an active standing seal under its id, never a revoked or missing one, never to cover commit',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          const { grants, ctx, otherTenantCtx } = fixture;
+          if (!grants.replaceStandingSeal) return;
+          const seal = await grants.issueStandingSeal(ctx, { id: 'seal-docs', workKind: 'docs', tools: ['docs.read'] });
+          const replaced = await grants.replaceStandingSeal(ctx, {
+            id: seal.id,
+            workKind: 'docs',
+            tools: ['docs.read', 'docs.write'],
+            effects: ['read', 'execute'],
+          });
+          assert.equal(replaced.id, seal.id);
+          assert.equal(replaced.active, true);
+          assert.deepEqual([...replaced.tools].sort(), ['docs.read', 'docs.write']);
+          assert.deepEqual([...replaced.effects].sort(), ['execute', 'read']);
+          assert.equal(replaced.createdAt, seal.createdAt);
+          if (grants.getStandingSeal) {
+            assert.deepEqual((await grants.getStandingSeal(ctx, seal.id))?.tools, replaced.tools);
+          }
+          await assert.rejects(
+            grants.replaceStandingSeal(ctx, { id: seal.id, workKind: 'docs', tools: ['docs.read'], effects: ['commit'] }),
+            (err: unknown) => (err as { code?: unknown }).code === CODE_STANDING_SEAL_COMMIT_FORBIDDEN
+          );
+          await assert.rejects(grants.replaceStandingSeal(ctx, { id: 'seal-none', workKind: 'docs', tools: ['docs.read'] }));
+          await assert.rejects(
+            grants.replaceStandingSeal(otherTenantCtx, { id: seal.id, workKind: 'docs', tools: ['docs.read'] })
+          );
+          await grants.revokeStandingSeal(ctx, seal.id);
+          await assert.rejects(grants.replaceStandingSeal(ctx, { id: seal.id, workKind: 'docs', tools: ['docs.read'] }));
+          if (grants.getStandingSeal) {
+            assert.equal((await grants.getStandingSeal(ctx, seal.id))?.active, false);
+          }
         } finally {
           await fixture.cleanup?.();
         }

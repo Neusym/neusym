@@ -221,7 +221,7 @@ describe('@neusym/kit-action-gate (standalone isolation & grants@1 contract)', (
     }
   });
 
-  it('contract review #5: a standing seal never authorizes a commit, and its issue and revoke are on the log', async () => {
+  it('contract review #5: a standing seal never authorizes a commit, and its issue, replacement and revoke are on the log', async () => {
     const h = await bootKitInIsolation(actionGateKit, {
       level: 'execute',
       driverDefinitions: drivers(),
@@ -256,12 +256,19 @@ describe('@neusym/kit-action-gate (standalone isolation & grants@1 contract)', (
       });
       assert.notEqual((await authorize('bank.pay', 'commit')).decision, 'allow');
 
+      // A replaced seal covers what the replacement names from the next call on.
+      assert.notEqual((await authorize('docs.write', 'execute')).decision, 'allow');
+      await grants.replaceStandingSeal!(op, { id: seal.id, workKind: 'nightly-report', tools: ['crm.update', 'docs.write'] });
+      assert.equal((await authorize('docs.write', 'execute')).decision, 'allow');
+      assert.deepEqual((await grants.getStandingSeal!(op, seal.id))?.tools, ['crm.update', 'docs.write']);
+
       await grants.revokeStandingSeal(op, seal.id);
       const changes = (await h.store.readEvents({ tenantId: 'tenant-a' }))
         .filter((e) => e.type === EVENT_STANDING_SEAL_CHANGED)
         .map((e) => [(e.payload as { sealId: string }).sealId, (e.payload as { action: string }).action]);
       assert.deepEqual(changes, [
         [seal.id, 'issued'],
+        [seal.id, 'replaced'],
         [seal.id, 'revoked'],
       ]);
     } finally {
