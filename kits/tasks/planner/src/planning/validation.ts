@@ -339,11 +339,12 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
           r.select !== 'output' &&
           r.select !== 'structuredOutput' &&
           r.select !== 'structuredField' &&
-          r.select !== 'artifactId'
+          r.select !== 'artifactId' &&
+          r.select !== 'artifactContent'
         ) {
           throw codedError(
             CODE_INVALID_STEP_REFERENCE,
-            `Plan step "${id}" contextFromSteps[${cIdx}].select must be output, structuredOutput, structuredField, or artifactId.`
+            `Plan step "${id}" contextFromSteps[${cIdx}].select must be output, structuredOutput, structuredField, artifactId, or artifactContent.`
           );
         }
         if (r.select === 'structuredField') {
@@ -361,10 +362,10 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
         }
         for (const fk of ['contentType', 'kind', 'key'] as const) {
           if (r[fk] !== undefined) {
-            if (r.select !== 'artifactId') {
+            if (r.select !== 'artifactId' && r.select !== 'artifactContent') {
               throw codedError(
                 CODE_INVALID_STEP_REFERENCE,
-                `Plan step "${id}" contextFromSteps[${cIdx}].${fk} only applies to select "artifactId".`
+                `Plan step "${id}" contextFromSteps[${cIdx}].${fk} only applies to select "artifactId" or "artifactContent".`
               );
             }
             if (typeof r[fk] !== 'string' || (r[fk] as string).length === 0) {
