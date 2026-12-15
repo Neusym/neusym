@@ -132,6 +132,41 @@ Seeds are records the pack writes into the environment's store at boot, for each
 
 If the needed kit is missing, plan refuses: `Declarative domain.seeds.trialSuites requires port "evals@1", which has no provider.` Names and ids must be unique across all packs. The schema lists the other seed kinds, such as versioned skills, rule tables and model routes for the learning loop. What grants and approvals allow is in [Authority and Safety](../concepts/authority-and-safety.md).
 
+## When a Seed File Changes
+
+Because a seed never overwrites, editing a seed file changes nothing in a store that already holds the entry. A test that starts from an empty store passes, while the live store keeps the old entry. `neusym seeds status` shows the gap. It opens the environment without seeding it, so it writes nothing:
+
+```
+$ neusym seeds status ./my-env
+seeds · tenant default · 2 differ from the store
+  changed   agent-def:writer      the store differs in effort (active: writer@v1)
+  changed   budget-scope:nightly  the store differs in maxSteps
+warning: workspace:./seeds/writer.md: agent definition "writer" has a key no agent definition has, ignored: efort
+To make an entry match its declaration: neusym seeds apply <dir> --only <kind>:<id> --as <actorId> --reason <text>
+```
+
+Each line names the entry as `<kind>:<id>` and how it stands: `changed` (same id or name, other content; the fields are named, never their values), `inactive` (the declared version is stored, but another one is active, for example one a release promoted), `revoked` (a grant, seal, scope or policy rule someone revoked) or `absent` (not stored yet; the next start adds it). The warning is for a header key that no agent definition has: a misspelt key is otherwise dropped without a word. `--json` prints the same as data, and `--fail-on-drift` exits 1 when an entry differs, so a deploy can stop on it. The server and `neusym work` print one line at start when entries differ.
+
+To make chosen entries match their files, name them, say who you are and why:
+
+```
+$ neusym seeds apply ./my-env --only budget-scope:nightly --only agent-def:writer --as ops-1 --reason "the files were fixed"
+applied    budget-scope:nightly  limits set; what the scope has spent is kept
+pending    agent-def:writer      release rel:writer:v2 holds writer@v2, but its gate did not let it go live: Release "rel:writer:v2" must pass an eval suite gate before promotion. Evaluate it (neusym releases evaluate <dir> rel:writer:v2 --suite <suite>), then apply again or promote it (neusym releases promote).
+recorded as operator.acted (event 4)
+```
+
+Only the named entries change, and each kind changes the way it can:
+
+| Kind | What `apply` does |
+|---|---|
+| `agent-def`, `skill`, `rule-table`, `model-route`, `constraint-set` | The declared version goes live. With the `release-manager` kit (Enterprise) loaded, that is a release candidate and its promotion, so the eval gate and rollback apply; until the gate passes, the entry is `pending`. Without it, the name's active version is switched. |
+| `policy-rule`, `reversibility-policy`, `defect-definition`, `standing-seal` | Replaced under the same id or name. |
+| `budget-scope` | Its limits are set; what it has spent stays. |
+| `grant`, `actor-scope` | Added if absent. One that differs is refused: declare it under a new id and revoke the old one. |
+
+A revoked entry is never brought back: `apply` reports it and leaves it revoked. An entry the store already holds is left alone, so running `apply` twice changes nothing the second time. Every apply that writes is recorded as an `operator.acted` event, with the operator as its actor, the entries' ids and outcomes, and the reason; the audit ledger keeps it. `apply` exits 1 when an entry was refused or is pending. It is a command for the operator on the host: no tool and no server route can run it. Credential refs and trial cases are not compared: refs are written again at every start, and a stored case is never rewritten (give a changed case a new name).
+
 ## Trial Suites as Files
 
 A trial suite is a list of tasks, each with a check. It is how a pack says what "done right" means:

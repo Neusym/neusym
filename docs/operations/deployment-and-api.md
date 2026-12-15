@@ -100,7 +100,7 @@ neusym-server ./my-env --watch --webhooks webhooks.json
 neusym-server listening on http://127.0.0.1:3000 (level: review)
 ```
 
-`--host` and `--port` default to `127.0.0.1` and `3000`; the server speaks plain HTTP unless `NEUSYM_TLS_CERT_FILE` and `NEUSYM_TLS_KEY_FILE` name a certificate and key, so off loopback either set those or put a TLS-terminating proxy in front. `--watch` runs a work loop: it fires due timers, runs queued tasks (with `worker-pool`) and sweeps `UNKNOWN` writes whose tool can check its own outcome. `--worker-interval-ms` is the loop's longest idle pause (default 2000), `NEUSYM_QUEUE_PRUNE_AFTER_DAYS` lets it delete closed queue jobs older than that many days, and `--seed-tenant <id>` (repeatable) names the tenants that get the packs' seed data (default: `NEUSYM_TENANT_ID`). The [server README](../../apps/server/README.md) lists every route and environment variable.
+`--host` and `--port` default to `127.0.0.1` and `3000`; the server speaks plain HTTP unless `NEUSYM_TLS_CERT_FILE` and `NEUSYM_TLS_KEY_FILE` name a certificate and key, so off loopback either set those or put a TLS-terminating proxy in front. `--watch` runs a work loop: it fires due timers, runs queued tasks (with `worker-pool`) and sweeps `UNKNOWN` writes whose tool can check its own outcome. `--worker-interval-ms` is the loop's longest idle pause (default 2000), `NEUSYM_QUEUE_PRUNE_AFTER_DAYS` lets it delete closed queue jobs older than that many days, and `--seed-tenant <id>` (repeatable) names the tenants that get the packs' seed data (default: `NEUSYM_TENANT_ID`); at start the server logs one line for each of them whose store holds other seeds than the files declare. The [server README](../../apps/server/README.md) lists every route and environment variable.
 
 ### Sign-in and roles
 
@@ -181,6 +181,7 @@ settle:     neusym reconcile <dir> <opKey> confirmed|rejected --as <you>
 | keep proof that the audit chain was not rewritten | `neusym audit anchor <dir>`, stored elsewhere; later `neusym audit verify <dir> --anchor <seq>:<hash>` |
 | read what the environment told people while no one watched | `neusym notices list <dir>`, then `neusym notices ack <dir> <noticeId>` ([below](#notices)) |
 | delete old records | `neusym retention prune <dir> --days <n>` |
+| see where the store differs from the seed files, and make chosen entries match | `neusym seeds status <dir>`; `neusym seeds apply <dir> --only <kind>:<id> --as <you> --reason "…"` ([When a seed file changes](../guides/domain-packs-and-connectors.md#when-a-seed-file-changes)) |
 
 [Authority and Safety](../concepts/authority-and-safety.md) explains approvals, unknown writes, the kill switch and the audit chain, with output from each command.
 
