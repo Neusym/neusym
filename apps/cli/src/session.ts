@@ -90,7 +90,7 @@ export interface OpenWorkspaceOptions {
   /**
    * When true, the workspace's domain seeds are not applied (`neusym migrate` and `neusym db migrate`,
    * which must not write a tenant's data; the next session applies them, after its tenant's data is
-   * migrated).
+   * migrated; `neusym seeds`, which compares them with the store and applies only the entries named).
    */
   skipDomainSeeds?: boolean;
   /**
@@ -108,6 +108,8 @@ export interface WorkspaceSession {
   readonly kitConfigs: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   /** Declarative domain bootstrap seeds resolved from packs and workspace.domain. */
   readonly seeds: ResolvedDomainSeeds;
+  /** What the domain files say that has no effect, such as an agent definition key no agent definition has. */
+  readonly seedWarnings: readonly string[];
   /** Every span recorded while the session was open (also sent on to the bound telemetry driver). */
   readonly spans: readonly SpanRecord[];
   /**
@@ -235,6 +237,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
     tenantId,
     kitConfigs: loaded.kitConfigs,
     seeds: loaded.seeds,
+    seedWarnings: loaded.seedWarnings,
     spans,
     // The registration is kept in the tenant's store, so it waits for the first task admitted: a
     // session that skips its migrations (`neusym migrate`, `neusym db migrate`) never writes it.

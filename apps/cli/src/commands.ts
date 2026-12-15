@@ -32,6 +32,7 @@ import { noticesCommand } from './commands/notices.js';
 import { admissionCommand } from './commands/admission.js';
 import { refineCommand } from './commands/refine.js';
 import { replayTrajectory } from './commands/replay.js';
+import { seedsCommand } from './commands/seeds.js';
 import { runTask, goalsCommand, plansCommand, cancelTask, listTasksCommand } from './commands/tasks.js';
 import { work, showStatus } from './commands/work.js';
 
@@ -201,6 +202,7 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   'convergence:reset': { values: ['as'], switches: ['json'] },
   'reversibility:list': { values: [], switches: ['active-only', 'json'] },
   'reversibility:upsert': { values: ['file', 'as'], switches: ['json'] },
+  'seeds:status': { values: [], switches: ['fail-on-drift', 'json'] },
   simulate: { values: ['file', 'get', 'id', 'goal', 'goal-revision', 'as'], switches: ['json'] },
   session: { values: ['limit'], switches: ['full', 'json'] },
   sessions: { values: ['limit'], switches: ['json'] },
@@ -261,6 +263,7 @@ export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
   'convergence',
   'reversibility',
   'refine',
+  'seeds',
 ]);
 
 /** Commands that open a workspace session. */
@@ -306,7 +309,14 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'trace',
   'replay',
   'refine',
+  'seeds',
 ]);
+
+/**
+ * Commands that open the workspace without applying its domain seeds: `neusym seeds` compares them
+ * with the store, and applies only the entries it is told to.
+ */
+export const SEEDLESS_COMMANDS: ReadonlySet<string> = new Set(['seeds']);
 
 /**
  * Runs one command against an open session. `args` excludes the workspace directory (and, for
@@ -404,6 +414,8 @@ export async function executeCommand(
       return replayTrajectory(session, args);
     case 'refine':
       return refineCommand(session, sub, args);
+    case 'seeds':
+      return seedsCommand(session, sub, args);
     default:
       throw new Error(`Unknown command "${command}".`);
   }
