@@ -161,7 +161,8 @@ export const spawnCheckOrStepTask = async (
               { id: spec.stepId, title: spec.stepId, prompt: spec.prompt, status: 'pending', procedureInput, ...(spec.workerRole !== undefined ? { workerRole: spec.workerRole } : {}) },
             ]);
           }
-          const stepContextItems: ContextItem[] = [];
+          // What the plan was started with comes first (an admitted request's untrusted text, say).
+          const stepContextItems: ContextItem[] = [...(claimed.contextItems ?? [])];
           if (resolvedInput !== undefined && resolvedInput.taintedFromSteps.length > 0) {
             stepContextItems.push(stepInputTaintItem(ctx, spec.stepId, resolvedInput.taintedFromSteps));
           }
