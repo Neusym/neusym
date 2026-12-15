@@ -1,5 +1,5 @@
 import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
-import { CONSTRAINTS_PORT, type ConstraintEntry, type ConstraintsPort } from '@neusym/contract-constraints';
+import { CONSTRAINTS_PORT, type ConstraintsPort } from '@neusym/contract-constraints';
 import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@neusym/contract-diagnostics';
 import {
   CODE_EVAL_SUITE_NOT_TRIAL,
@@ -20,18 +20,32 @@ import {
   RELEASES_PORT,
   type ReleasesPort,
 } from '@neusym/contract-releases';
-import {
-  REVERSIBILITY_PORT,
-  type ReversibilityPort,
-  type ReversibilityRule,
-} from '@neusym/contract-reversibility';
-import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@neusym/contract-rules';
+import { REVERSIBILITY_PORT, type ReversibilityPort } from '@neusym/contract-reversibility';
+import { RULES_PORT, type RulesPort } from '@neusym/contract-rules';
 import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { SKILLS_PORT, type SkillsPort } from '@neusym/contract-skills';
 import type { Kernel } from '@neusym/kernel';
 import type { ResolvedDomainSeeds } from '@neusym/loader';
-import { stableJson, type RuntimeContext } from '@neusym/sdk';
+import type { RuntimeContext } from '@neusym/sdk';
+import {
+  agentDefSeedDiffers,
+  agentDefSeedInput,
+  budgetScopeSeedLimits,
+  constraintSetSeedDiffers,
+  constraintSetSeedInput,
+  defectDefinitionSeedInput,
+  grantSeedInput,
+  modelRouteSeedDiffers,
+  modelRouteSeedInput,
+  policyRuleSeedInput,
+  reversibilityPolicySeedInput,
+  ruleTableSeedDiffers,
+  ruleTableSeedInput,
+  skillSeedDiffers,
+  skillSeedInput,
+  standingSealSeedInput,
+} from './seed-forms.js';
 
 export interface AppliedDomainSeeds {
   readonly agentDefsRegistered: number;
@@ -205,26 +219,11 @@ export async function applyDomainSeeds(
     const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
     for (const seed of seeds.agentDefs) {
       const existing = await executor.listAgentDefs(ctx, seed.name);
-      const sortedAllowlist = seed.toolAllowlist ? [...new Set(seed.toolAllowlist)].sort() : undefined;
-      let match = existing.find(
-        (d) =>
-          d.instructions === seed.instructions &&
-          d.model === seed.model &&
-          d.maxSteps === seed.maxSteps &&
-          d.temperature === seed.temperature &&
-          d.effort === seed.effort &&
-          stableJson(d.toolAllowlist ?? null) === stableJson(sortedAllowlist ?? null)
-      );
+      // Compared in the form the executor stores (seed-forms.ts), so an unchanged seed never
+      // registers a new version on restart.
+      let match = existing.find((d) => agentDefSeedDiffers(seed, d).length === 0);
       if (!match) {
-        match = await executor.registerAgentDef(ctx, {
-          name: seed.name,
-          instructions: seed.instructions,
-          ...(seed.model !== undefined ? { model: seed.model } : {}),
-          ...(sortedAllowlist !== undefined ? { toolAllowlist: sortedAllowlist } : {}),
-          ...(seed.maxSteps !== undefined ? { maxSteps: seed.maxSteps } : {}),
-          ...(seed.temperature !== undefined ? { temperature: seed.temperature } : {}),
-          ...(seed.effort !== undefined ? { effort: seed.effort } : {}),
-        });
+        match = await executor.registerAgentDef(ctx, agentDefSeedInput(seed));
         agentDefsRegistered++;
       }
       if (seed.activate !== false) {
@@ -279,14 +278,7 @@ export async function applyDomainSeeds(
     const existingIds = new Set((await diagnostics.listDefectDefinitions(ctx)).map((d) => d.id));
     for (const seed of seeds.defectDefinitions) {
       if (existingIds.has(seed.id)) continue;
-      await diagnostics.registerDefectDefinition(ctx, {
-        id: seed.id,
-        title: seed.title,
-        severity: seed.severity,
-        ...(seed.ownerLayer !== undefined ? { ownerLayer: seed.ownerLayer } : {}),
-        ...(seed.remediationTarget !== undefined ? { remediationTarget: seed.remediationTarget } : {}),
-        ...(seed.description !== undefined ? { description: seed.description } : {}),
-      });
+      await diagnostics.registerDefectDefinition(ctx, defectDefinitionSeedInput(seed));
       existingIds.add(seed.id);
       defectDefinitionsRegistered++;
     }
@@ -309,14 +301,7 @@ export async function applyDomainSeeds(
             r.effect === seed.effect
       );
       if (exists) continue;
-      await policy.addRule(ctx, {
-        ...(seed.id !== undefined ? { id: seed.id } : {}),
-        resourceType: seed.resourceType,
-        ...(seed.resource !== undefined ? { resource: seed.resource } : {}),
-        relation: seed.relation,
-        actorId: seed.actorId,
-        effect: seed.effect,
-      });
+      await policy.addRule(ctx, policyRuleSeedInput(seed));
       policyRulesAdded++;
     }
   }
@@ -328,27 +313,11 @@ export async function applyDomainSeeds(
     }
     for (const seed of seeds.versionedSkills) {
       const existing = await skills.listSkills(ctx, seed.name);
-      // Compare in the form the skills kit stores (trimmed text, de-duplicated non-empty triggers, no
-      // empty list), so an unchanged seed never registers a new version on restart.
-      const triggers =
-        seed.triggers !== undefined ? [...new Set(seed.triggers.map((t) => t.trim()).filter(Boolean))] : [];
-      let match = existing.find(
-        (s) =>
-          s.workKind === seed.workKind.trim() &&
-          s.title === seed.title.trim() &&
-          s.instructions === seed.instructions &&
-          stableJson(s.triggers ?? []) === stableJson(triggers) &&
-          stableJson(s.script ?? null) === stableJson(seed.script ?? null)
-      );
+      // Compared in the form the skills kit stores (trimmed text, de-duplicated non-empty triggers, no
+      // empty list; seed-forms.ts), so an unchanged seed never registers a new version on restart.
+      let match = existing.find((s) => skillSeedDiffers(seed, s).length === 0);
       if (!match) {
-        match = await skills.registerSkill(ctx, {
-          name: seed.name,
-          workKind: seed.workKind,
-          title: seed.title,
-          instructions: seed.instructions,
-          ...(seed.triggers !== undefined ? { triggers: seed.triggers } : {}),
-          ...(seed.script !== undefined ? { script: seed.script } : {}),
-        });
+        match = await skills.registerSkill(ctx, skillSeedInput(seed));
         versionedSkillsRegistered++;
       }
       if (seed.activate !== false) {
@@ -368,15 +337,9 @@ export async function applyDomainSeeds(
     }
     for (const seed of seeds.versionedRuleTables) {
       const existing = await rules.listRuleTables(ctx, seed.name);
-      let match = existing.find(
-        (t) => t.domain === seed.domain.trim() && stableJson(t.rules) === stableJson(seed.rules)
-      );
+      let match = existing.find((t) => ruleTableSeedDiffers(seed, t).length === 0);
       if (!match) {
-        match = await rules.registerRuleTable(ctx, {
-          name: seed.name,
-          domain: seed.domain,
-          rules: seed.rules as unknown as readonly DeclarativeRule[],
-        });
+        match = await rules.registerRuleTable(ctx, ruleTableSeedInput(seed));
         versionedRuleTablesRegistered++;
       }
       if (seed.activate !== false) {
@@ -403,25 +366,10 @@ export async function applyDomainSeeds(
     }
     for (const seed of seeds.versionedModelRoutes) {
       const existing = await router.listRouteVersions(ctx, seed.name);
-      // The router stores candidates trimmed and de-duplicated in order; compare in that form.
-      const candidates = [...new Set(seed.candidates.map((c) => c.trim()).filter(Boolean))];
-      let match = existing.find(
-        (v) =>
-          stableJson(v.rule.candidates) === stableJson(candidates) &&
-          v.rule.maxInputUsdPerMillion === seed.maxInputUsdPerMillion &&
-          v.rule.maxOutputUsdPerMillion === seed.maxOutputUsdPerMillion &&
-          v.rule.requireTools === seed.requireTools &&
-          v.rule.requireJsonSchema === seed.requireJsonSchema
-      );
+      // The router stores candidates trimmed and de-duplicated in order; compared in that form.
+      let match = existing.find((v) => modelRouteSeedDiffers(seed, v).length === 0);
       if (!match) {
-        match = await router.registerRouteVersion(ctx, {
-          name: seed.name,
-          candidates: seed.candidates,
-          ...(seed.maxInputUsdPerMillion !== undefined ? { maxInputUsdPerMillion: seed.maxInputUsdPerMillion } : {}),
-          ...(seed.maxOutputUsdPerMillion !== undefined ? { maxOutputUsdPerMillion: seed.maxOutputUsdPerMillion } : {}),
-          ...(seed.requireTools !== undefined ? { requireTools: seed.requireTools } : {}),
-          ...(seed.requireJsonSchema !== undefined ? { requireJsonSchema: seed.requireJsonSchema } : {}),
-        });
+        match = await router.registerRouteVersion(ctx, modelRouteSeedInput(seed));
         versionedModelRoutesRegistered++;
       }
       if (seed.activate !== false) {
@@ -441,15 +389,9 @@ export async function applyDomainSeeds(
     }
     for (const seed of seeds.versionedConstraintSets) {
       const existing = await constraints.listConstraintSets(ctx, seed.name);
-      let match = existing.find(
-        (c) => (c.domain ?? undefined) === seed.domain && stableJson(c.entries) === stableJson(seed.entries)
-      );
+      let match = existing.find((c) => constraintSetSeedDiffers(seed, c).length === 0);
       if (!match) {
-        match = await constraints.registerConstraintSet(ctx, {
-          name: seed.name,
-          ...(seed.domain !== undefined ? { domain: seed.domain } : {}),
-          entries: seed.entries as unknown as readonly ConstraintEntry[],
-        });
+        match = await constraints.registerConstraintSet(ctx, constraintSetSeedInput(seed));
         versionedConstraintSetsRegistered++;
       }
       if (seed.activate !== false) {
@@ -470,23 +412,7 @@ export async function applyDomainSeeds(
     for (const seed of seeds.reversibilityPolicies) {
       const existing = await reversibility.getPolicy(ctx, seed.name);
       if (existing !== undefined) continue;
-      await reversibility.upsertPolicy(ctx, {
-        name: seed.name,
-        ...(seed.active !== undefined ? { active: seed.active } : {}),
-        ...(seed.defaultTierByEffect !== undefined ? { defaultTierByEffect: seed.defaultTierByEffect } : {}),
-        rules: seed.rules as unknown as readonly ReversibilityRule[],
-        ...(seed.labelTierMap !== undefined ? { labelTierMap: seed.labelTierMap } : {}),
-        ...(seed.unknownLabelTier !== undefined ? { unknownLabelTier: seed.unknownLabelTier } : {}),
-        ...(seed.requireTrustedEvidenceTiers !== undefined
-          ? { requireTrustedEvidenceTiers: seed.requireTrustedEvidenceTiers }
-          : {}),
-        ...(seed.requiredTraceToolsForCleanup !== undefined
-          ? { requiredTraceToolsForCleanup: seed.requiredTraceToolsForCleanup }
-          : {}),
-        ...(seed.evidenceScope !== undefined ? { evidenceScope: seed.evidenceScope } : {}),
-        ...(seed.evidenceTools !== undefined ? { evidenceTools: seed.evidenceTools } : {}),
-        ...(seed.appliesToTools !== undefined ? { appliesToTools: seed.appliesToTools } : {}),
-      });
+      await reversibility.upsertPolicy(ctx, reversibilityPolicySeedInput(seed));
       reversibilityPoliciesCreated++;
     }
   }
@@ -499,13 +425,7 @@ export async function applyDomainSeeds(
     for (const seed of seeds.budgetScopes) {
       const existing = await budget.getScopeBudget(ctx, seed.scopeId);
       if (existing !== undefined) continue;
-      await budget.setScopeBudget(ctx, seed.scopeId, {
-        ...(seed.maxSteps !== undefined ? { maxSteps: seed.maxSteps } : {}),
-        ...(seed.maxActions !== undefined ? { maxActions: seed.maxActions } : {}),
-        ...(seed.maxCostUsd !== undefined ? { maxCostUsd: seed.maxCostUsd } : {}),
-        ...(seed.maxTokens !== undefined ? { maxTokens: seed.maxTokens } : {}),
-        ...(seed.maxDurationMs !== undefined ? { maxDurationMs: seed.maxDurationMs } : {}),
-      });
+      await budget.setScopeBudget(ctx, seed.scopeId, budgetScopeSeedLimits(seed));
       budgetScopesCreated++;
     }
   }
@@ -534,13 +454,7 @@ export async function applyDomainSeeds(
             ? { id: seed.id }
             : undefined;
         if (existingSeal !== undefined) continue;
-        await grants.issueStandingSeal(ctx, {
-          id: seed.id,
-          workKind: seed.workKind,
-          ...(seed.policyVersion !== undefined ? { policyVersion: seed.policyVersion } : {}),
-          tools: seed.tools,
-          ...(seed.effects !== undefined ? { effects: seed.effects } : {}),
-        });
+        await grants.issueStandingSeal(ctx, standingSealSeedInput(seed));
         listedIds?.add(seed.id);
         standingSealsIssued++;
       }
@@ -553,20 +467,7 @@ export async function applyDomainSeeds(
       }
       const existing = await grants.getGrant(ctx, seed.id);
       if (existing !== undefined) continue;
-      await grants.issueGrant(ctx, {
-        id: seed.id,
-        ...(seed.policyVersion !== undefined ? { policyVersion: seed.policyVersion } : {}),
-        ...(seed.actorId !== undefined ? { actorId: seed.actorId } : {}),
-        ...(seed.goalId !== undefined ? { goalId: seed.goalId } : {}),
-        ...(seed.goalRevision !== undefined ? { goalRevision: seed.goalRevision } : {}),
-        ...(seed.paramsHash !== undefined ? { paramsHash: seed.paramsHash } : {}),
-        ...(seed.opKey !== undefined ? { opKey: seed.opKey } : {}),
-        ...(seed.taskId !== undefined ? { taskId: seed.taskId } : {}),
-        tools: seed.tools,
-        ...(seed.effects !== undefined ? { effects: seed.effects } : {}),
-        ...(seed.maxUses !== undefined ? { maxUses: seed.maxUses } : {}),
-        ...(seed.expiresAtMs !== undefined ? { expiresAtMs: seed.expiresAtMs } : {}),
-      });
+      await grants.issueGrant(ctx, grantSeedInput(seed));
       grantsIssued++;
     }
   }
