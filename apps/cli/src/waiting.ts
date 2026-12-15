@@ -14,8 +14,12 @@ export function collectCliWaiting(session: WorkspaceSession): Promise<CliWaiting
 
 /** Formats a waiting snapshot into a concise operator summary. */
 export function renderWaiting(snapshot: CliWaitingSnapshot): string {
+  // What a decision rule approved without a person in the last day: nothing waits on it.
+  const ruleLines = (snapshot.decidedByRule ?? []).map(
+    (a) => `  [by rule]   ${a.id}  tool=${a.toolName}  rule=${a.decidedByRule}  at ${a.decidedAt ?? '?'}${a.taskId ? `  task=${a.taskId}` : ''}`
+  );
   if (snapshot.counts.total === 0) {
-    return `waiting (${snapshot.tenantId}): nothing pending.`;
+    return [`waiting (${snapshot.tenantId}): nothing pending.`, ...(ruleLines.length > 0 ? ['approved by a rule in the last day:', ...ruleLines] : [])].join('\n');
   }
   const lines: string[] = [
     `waiting (${snapshot.tenantId}) · ${snapshot.counts.total} item(s): ` +
@@ -41,5 +45,6 @@ export function renderWaiting(snapshot: CliWaitingSnapshot): string {
   if (snapshot.counts.approvals > 0) lines.push('decide:     neusym approve|reject <dir> <approvalId> --as <you>');
   if (snapshot.counts.operations > 0) lines.push('settle:     neusym reconcile <dir> <opKey> confirmed|rejected --as <you>');
   if (snapshot.counts.deliveryFailures > 0) lines.push('redeliver:  neusym events <dir> --redeliver');
+  if (ruleLines.length > 0) lines.push('approved by a rule in the last day:', ...ruleLines);
   return lines.join('\n');
 }
