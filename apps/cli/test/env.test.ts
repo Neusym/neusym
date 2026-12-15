@@ -101,7 +101,7 @@ describe('@neusym/cli env', () => {
       const seeds = await plan(envFile('seeds', [control, writer, checker, { id: 'other', workspace: 'writer-other-seed', run: 'worker' }]));
       assert.deepEqual(seeds.plan.findings.map((f) => [f.check, f.members]), [['seed_conflict', ['control', 'writer', 'other']]]);
       assert.equal(seeds.exitCode, 1);
-      assert.match(seeds.plan.findings[0]!.message, /budgetScopes:shared/);
+      assert.match(seeds.plan.findings[0]!.message, /budget-scope:shared/);
 
       // The seeds of every member, each opened with its own environment.
       const seedsOfAll = await runCli(['seeds', 'status', join(root, 'good.env.json')], repoRoot, { env: {} });
