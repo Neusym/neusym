@@ -23,7 +23,10 @@
     "@neusym/contract-scopes": "^0.1.0",
     "@neusym/contract-redactor": "^0.1.0",
     "@neusym/contract-tasks": "^0.1.0",
-    "@neusym/contract-tools": "^0.1.0"
+    "@neusym/contract-tools": "^0.1.0",
+    "@neusym/contract-artifacts": "^0.1.0",
+    "@neusym/contract-budget": "^0.1.0",
+    "@neusym/contract-review": "^0.1.0"
   },
   "devDependencies": {
     "@neusym/driver-bus-inproc": "^0.1.0",

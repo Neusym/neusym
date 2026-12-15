@@ -212,7 +212,10 @@ export const withApprovalWait = async (
       ...(request.goalRevision !== undefined ? { goalRevision: request.goalRevision } : {}),
       ...(targetStateHash !== undefined ? { targetStateHash } : {}),
     });
-    if (approval.status !== 'pending') return refused;
+    // A request the workspace's decision rule approved as it opened is waited on too: its signal is
+    // already resolved, so the run resumes at once and the call goes through with its grant.
+    const approvedByRule = approval.status === 'approved' && approval.decidedByRule !== undefined && (approval.usedCount ?? 0) === 0;
+    if (approval.status !== 'pending' && !approvedByRule) return refused;
     return { ...refused, wait: { kind: APPROVAL_SIGNAL_KIND, ref: approval.id } };
   } catch (err) {
     // The call still needs approval but has no request to wait on (its goal is no longer active,
