@@ -168,6 +168,15 @@
         ],
         "default": "escalate"
       },
+      "saveFindings": {
+        "description": "When the reviewers' findings are saved as an untrusted data artifact on the task that asked for the review (one per review, redacted and bounded, its id in the review tool's result): unapproved (a review that was not approved) or always (also an approved review that holds at least one finding, so the notes reviewers attach to an approval reach a later step through contextFromSteps).",
+        "type": "string",
+        "enum": [
+          "unapproved",
+          "always"
+        ],
+        "default": "unapproved"
+      },
       "reviewerRole": {
         "description": "Optional workerRole assigned to spawned reviewer tasks.",
         "type": "string",

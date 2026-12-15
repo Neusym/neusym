@@ -66,6 +66,7 @@ export const independentReviewKit: KitDefinition = {
     const isNoRetryHaltCode = (haltCode: string | undefined): boolean =>
       haltCode !== undefined && (noRetryExact.has(haltCode) || noRetryPrefixes.some((p) => haltCode.startsWith(p)));
     const onMissingVerdict = config.onMissingVerdict === 'reject' ? 'reject' : 'escalate';
+    const saveApprovedFindings = config.saveFindings === 'always';
     const reviewerRole =
       typeof config.reviewerRole === 'string' && config.reviewerRole.trim().length > 0
         ? config.reviewerRole.trim()
@@ -93,6 +94,7 @@ export const independentReviewKit: KitDefinition = {
       reviewerRetries,
       isNoRetryHaltCode,
       onMissingVerdict,
+      saveApprovedFindings,
       reviewerRole,
       reviewerAgentDefIds,
       defaultArbiterId,
