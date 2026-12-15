@@ -142,6 +142,16 @@ export function normalizeWebhookConfig(
       }
       agentDefId = cfg.agentDefId.trim();
     }
+    let agentDefName: string | undefined;
+    if (cfg.agentDefName !== undefined) {
+      if (typeof cfg.agentDefName !== 'string' || cfg.agentDefName.trim().length === 0) {
+        throw new Error(`Webhook source "${source}" agentDefName must be a non-empty string when provided.`);
+      }
+      if (agentDefId !== undefined) {
+        throw new Error(`Webhook source "${source}" names its agent by agentDefId or by agentDefName, not both.`);
+      }
+      agentDefName = cfg.agentDefName.trim();
+    }
     let mode: 'task' | 'event' | undefined;
     if (cfg.mode !== undefined) {
       if (cfg.mode !== 'task' && cfg.mode !== 'event') {
@@ -159,6 +169,7 @@ export function normalizeWebhookConfig(
         : {}),
       ...(workerRole !== undefined ? { workerRole } : {}),
       ...(agentDefId !== undefined ? { agentDefId } : {}),
+      ...(agentDefName !== undefined ? { agentDefName } : {}),
       ...(mode !== undefined ? { mode } : {}),
       ...(typeof cfg.defaultEventType === 'string' && cfg.defaultEventType.trim().length > 0
         ? { defaultEventType: cfg.defaultEventType.trim() }

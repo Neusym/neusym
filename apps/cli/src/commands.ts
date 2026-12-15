@@ -38,7 +38,7 @@ export { parseArgs, type CommandResult, type ParsedArgs } from './commands/commo
 
 /** Allowed value flags and boolean switches per command so misspelled flags fail loudly. */
 const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switches: readonly string[] }>> = {
-  run: { values: ['session', 'resume', 'agent-def', 'role', 'goal', 'procedure-input'], switches: ['full', 'json'] },
+  run: { values: ['session', 'resume', 'agent-def', 'agent', 'role', 'goal', 'procedure-input'], switches: ['full', 'json'] },
   cancel: { values: ['as', 'reason'], switches: ['json'] },
   tasks: { values: ['status', 'goal', 'role', 'limit'], switches: ['include-trials', 'json'] },
   runs: { values: ['run', 'status', 'category', 'feedback', 'limit'], switches: ['shadow', 'json'] },
