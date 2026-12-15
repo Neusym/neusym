@@ -235,9 +235,15 @@ describe('@neusym/kit-independent-review characterization: listener', () => {
       const human = (await eventsOf(EVENT_REVIEW_COMPLETED)).at(-1)?.payload as { resolvedByHuman: boolean; status: string };
       assert.deepEqual([human.resolvedByHuman, human.status], [true, 'rejected']);
 
-      // A reviewer task that ends without a clean verdict counts as an escalation.
+      // A reviewer task that ends without a clean verdict gets one replacement (the default
+      // `reviewerRetries`); when that one fails too, the missing verdict counts as an escalation.
       const f = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 'tf', reviewerCount: 1 });
       await tasks.transitionTask(ctx, f.reviewerTaskIds[0]!, 'failed', { haltCode: 'REVIEWER_CRASHED' });
+      await h.kernel.drainEvents('t1');
+      const retried = await review.getReview(ctx, f.id);
+      assert.equal(retried?.status, 'pending');
+      assert.deepEqual(retried?.reviewerTaskIds, [`${f.id}-r1-a2`]);
+      await tasks.transitionTask(ctx, `${f.id}-r1-a2`, 'failed', { haltCode: 'REVIEWER_CRASHED' });
       await h.kernel.drainEvents('t1');
       const failed = await review.getReview(ctx, f.id);
       assert.equal(failed?.status, 'disagreed');

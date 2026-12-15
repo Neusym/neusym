@@ -33,10 +33,9 @@ import {
   MAX_REVIEWER_PROCEDURE_INPUT_BYTES,
   MAX_SUBJECT_REFS,
   REVIEW_READ_INSTRUCTIONS,
-  REVIEW_TIMEOUT_TIMER_PREFIX,
   VALID_SUBJECT_KINDS,
 } from './constants.js';
-import { codedError, isCasConflict, pickLatestForBinding } from './helpers.js';
+import { codedError, isCasConflict, pickLatestForBinding, timeoutTimerId } from './helpers.js';
 import { assertDistinctReviewerModels, ensureReviewGoal, loadArtifactDigests } from './reviews.js';
 import type { IndependentReviewRuntime } from './types.js';
 
@@ -289,7 +288,11 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         ...(minApproveCount !== undefined ? { minApproveCount } : {}),
         ...(requireDistinct ? { requireDistinctAgentDefs: true } : {}),
         ...(requireDistinctModels ? { requireDistinctModels: true, distinctModelsCheckedAt: checkModelsAtRequest ? ('request' as const) : ('settle' as const) } : {}),
-        ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
+        ...(expiresAtMs !== undefined ? { expiresAtMs, reviewTimeoutMs: timeoutMs } : {}),
+        // How a reviewer without a verdict is handled comes from the kit's config only, kept on the
+        // review so whichever process settles it follows the rules it was requested under.
+        reviewerRetries: rt.reviewerRetries,
+        onMissingVerdict: rt.onMissingVerdict,
         reviewerVerdicts: [],
         status: 'pending',
         createdAt: now,
@@ -352,7 +355,7 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
       if (scheduler && expiresAtMs !== undefined) {
         await scheduler
           .scheduleTimer(ctx, {
-            id: `${REVIEW_TIMEOUT_TIMER_PREFIX}${record.id}`,
+            id: timeoutTimerId(record.id),
             dueAtMs: expiresAtMs,
             purpose: 'independent-review-timeout',
           })
