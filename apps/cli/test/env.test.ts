@@ -98,6 +98,15 @@ describe('@neusym/cli env', () => {
       assert.equal(seeds.exitCode, 1);
       assert.match(seeds.plan.findings[0]!.message, /budgetScopes:shared/);
 
+      // The seeds of every member, each opened with its own environment.
+      const seedsOfAll = await runCli(['seeds', 'status', join(root, 'good.env.json')], repoRoot, { env: {} });
+      assert.equal(seedsOfAll.exitCode, 0);
+      assert.match(seedsOfAll.stdout, /^environment good:\nmember control:\n {2}seeds · tenant default · nothing differs from the store; 1 not stored yet/);
+      assert.match(seedsOfAll.stdout, /member writer:/);
+      assert.match(seedsOfAll.stdout, /member checker:\n {2}This workspace declares no seeds\./);
+      const seedsJson = JSON.parse((await runCli(['seeds', 'status', join(root, 'good.env.json'), '--json'], repoRoot, { env: {} })).stdout) as { members: { id: string; drift: number }[] };
+      assert.deepEqual(seedsJson.members.map((m) => [m.id, m.drift]), [['control', 0], ['writer', 0], ['checker', 0]]);
+
       // A set that does not plan is never started.
       await assert.rejects(runCli(['env', 'up', join(root, 'servers.env.json')], repoRoot, { env: {} }), /does not plan, so nothing was started/);
     } finally {

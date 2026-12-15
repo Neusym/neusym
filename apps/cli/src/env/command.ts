@@ -1,6 +1,7 @@
 // `neusym env plan|lock|up|down|status <file>`: several workspaces as one environment.
 
-import { loadEnvironment } from './environment.js';
+import { statSync } from 'node:fs';
+import { loadEnvironment, memberEnv } from './environment.js';
 import { planEnvironment, type EnvironmentPlan } from './plan.js';
 import { environmentDown, environmentStatus, environmentUp, logPath } from './processes.js';
 
@@ -78,4 +79,42 @@ export async function runEnvCommand(
       ),
     ].join('\n')
   );
+}
+
+/** Whether a command's target is an environment file rather than a workspace folder. */
+export function isEnvironmentFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `neusym seeds status <environment-file> [--json] [--fail-on-drift] [--tenant t]`: the seed status of
+ * every member, each opened as `neusym seeds status <workspace>` would open it, with its own env file.
+ * Exits 1 with `--fail-on-drift` when any member's store differs from its declaration.
+ */
+export async function seedsStatusForEnvironment(
+  file: string,
+  rest: readonly string[],
+  hostEnv: Readonly<Record<string, string | undefined>>,
+  statusOf: (workspaceDir: string, args: readonly string[], env: Readonly<Record<string, string | undefined>>) => Promise<{ exitCode: number; stdout: string }>
+): Promise<{ exitCode: number; stdout: string }> {
+  const environment = loadEnvironment(file);
+  const asJson = rest.includes('--json');
+  const passOn = rest.filter((a) => a !== '--json');
+  const results: { id: string; exitCode: number; stdout: string }[] = [];
+  for (const member of environment.members) {
+    const res = await statusOf(member.workspaceDir, [...passOn, ...(asJson ? ['--json'] : [])], memberEnv(member, hostEnv));
+    results.push({ id: member.id, ...res });
+  }
+  const exitCode = results.some((r) => r.exitCode !== 0) ? 1 : 0;
+  if (asJson) {
+    return { exitCode, stdout: JSON.stringify({ environment: environment.name, members: results.map((r) => ({ id: r.id, ...(JSON.parse(r.stdout) as object) })) }, null, 2) };
+  }
+  return {
+    exitCode,
+    stdout: [`environment ${environment.name}:`, ...results.flatMap((r) => [`member ${r.id}:`, ...r.stdout.split('\n').map((l) => `  ${l}`)])].join('\n'),
+  };
 }
