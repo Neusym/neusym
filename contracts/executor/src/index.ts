@@ -276,6 +276,12 @@ export interface ModelLimitReachedPayload {
   readonly resetsAt?: string;
   /** Until when runs for `adapter` wait (ISO-8601): `resetsAt`, or the executor's own wait when there is none. */
   readonly waitUntil: string;
+  /**
+   * True when the signal was the agent's own reply text (an adapter's reply notices), not an error
+   * from its provider. A model can write such text, so only the run that met it waits: `waitUntil` is
+   * that run's wait, other runs for `adapter` go on, and each such run announces its own.
+   */
+  readonly fromReplyText?: boolean;
 }
 
 export interface ModelCalledPayload {
