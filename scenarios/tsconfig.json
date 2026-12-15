@@ -412,6 +412,12 @@
     },
     {
       "path": "../libs/workspace-merge"
+    },
+    {
+      "path": "../contracts/admission"
+    },
+    {
+      "path": "../kits/tasks/admission"
     }
   ],
   "include": [
