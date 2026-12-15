@@ -503,6 +503,13 @@ export function renderRunTrace(
           out.push(`    - ${u.itemIds.length} item(s), sha256 ${u.sha256.slice(0, 12)}${u.text === undefined ? ' (no content kept)' : ''}`);
         }
       }
+      if (t.cliReplyFollowUps && t.cliReplyFollowUps.length > 0) {
+        out.push(`  follow-ups for a final reply that did not fit: ${t.cliReplyFollowUps.length}`);
+        for (const f of t.cliReplyFollowUps) {
+          const why = f.reason === 'schema_mismatch' ? `value does not match (${f.errorCount ?? 0} message(s))` : 'no JSON value';
+          out.push(`    - #${f.n}: ${why}, sha256 ${f.sha256.slice(0, 12)}${f.text === undefined ? ' (no content kept)' : ''}`);
+        }
+      }
     } else {
       out.push('', `trajectory: ${t.format} · ${t.messages.length} message(s) (pass --trajectory to inspect turns)`);
     }

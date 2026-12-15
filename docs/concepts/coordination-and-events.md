@@ -93,7 +93,7 @@ A task runs on the environment's one executor (port `executor@1`; [swapping it](
 | Executor | What it runs |
 |---|---|
 | `harness` | A model loop: model, tools, model. Agent definitions are versioned, and each run is pinned to the setup it started with. |
-| `cli-executor` | An external agent CLI (through a `cli-harness@1` driver) inside a `runner@1` session, such as a Docker container. Changed files come back as a tree-delta archive, saved as untrusted evidence. |
+| `cli-executor` | An external agent CLI (through a `cli-harness@1` driver) inside a `runner@1` session, such as a Docker container. Changed files come back as a tree-delta archive, saved as untrusted evidence. For a task with an `outputSchema`, an agent whose final reply does not fit is asked again in the same session (`replyFollowUps`, default 2) before the task fails. |
 | `procedure-executor` | No model: one registered tool per task, chosen by worker role, with the task's `procedureInput` as arguments. |
 
 A task may name a `workerRole` (one that `tasks` lists in `allowedCreateRoles`) and then waits in the queue `tasks:<role>`. `worker-pool` serves the roles in its `allowedRoles`; `neusym work` runs due timers, queued tasks and the jobs kits deferred until none are left, and sweeps what a crash left open (`UNKNOWN` operations it can probe, stalled saga compensations), as the server's worker loop does. A run that throws is retried from its checkpoint up to `maxAttempts` (default 3), then fails with `RETRIES_EXHAUSTED`. If a worker loses its job lease, another takes the job over and the old run stops with `LEASE_LOST` (`resilience` also checks this before every step). Environment folders that share one store can serve different roles, each with its own level and kits.

@@ -7,6 +7,7 @@ import {
 } from '@neusym/contract-blackboard';
 import { BUDGET_PORT, budgetScopeFor, type BudgetPort } from '@neusym/contract-budget';
 import {
+  CLI_HARNESS_CAPABILITY_REPLY_FOLLOW_UPS,
   CLI_HARNESS_PORT,
   CODE_CLI_HARNESS_FAILED,
   CODE_CLI_HARNESS_TIMEOUT,
@@ -75,6 +76,7 @@ import {
   truncateUtf8Bytes,
 } from './parsing.js';
 import { buildCliPrompt } from './prompt.js';
+import { createReplyCheck } from './reply-check.js';
 import { activeProviderLimit, recordProviderLimit, requeueForProviderLimit } from './provider-limit.js';
 import { pinRunManifest } from './run-manifest.js';
 import { buildRunTools } from './run-tools.js';
@@ -206,6 +208,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     ),
     cliToolCalls: [...(resumed.cliToolCalls ?? [])],
     liveUpdates: [...(resumed.liveUpdates ?? [])],
+    replyFollowUps: [...(resumed.replyFollowUps ?? [])],
     streamBlobSha256: resumed.streamBlobSha256,
     tokenRequeues: resumed.tokenRequeues,
     leaseRequeues: resumed.leaseRequeues,
@@ -400,6 +403,14 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       rt.liveUpdateIntervalMs > 0
         ? createLiveUpdates(cliRun, builtPrompt.contextItemIds, rt.liveUpdateIntervalMs, { allowContent, redact })
         : undefined;
+    // A final reply with no JSON value that fits the task's outputSchema is asked for again in the
+    // same session (`replyFollowUps`), by a driver that can; the turns are one run, so the archive
+    // below is exported after the last one and the lease check sees every turn's files.
+    const harnessCapabilities = handles.deployment.drivers.find((d) => d.port === CLI_HARNESS_PORT)?.capabilities ?? [];
+    const finalReplyCheck =
+      task.outputSchema !== undefined && rt.replyFollowUps > 0 && harnessCapabilities.includes(CLI_HARNESS_CAPABILITY_REPLY_FOLLOW_UPS)
+        ? createReplyCheck(cliRun, task.outputSchema, rt.replyFollowUps, { allowContent, redact })
+        : undefined;
 
     let runResult: CliHarnessRunResult;
     try {
@@ -426,6 +437,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
             onEvent: handleEvent,
             ...(runTools !== undefined ? { runTools } : {}),
             ...(liveUpdates !== undefined ? { onSteerReady: liveUpdates.onSteerReady } : {}),
+            ...(finalReplyCheck !== undefined ? { finalReplyCheck } : {}),
           });
           span.setAttributes({
             adapter: res.adapter,
@@ -433,6 +445,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
             status: res.status,
             streamStatus: res.streamStatus,
             eventCount: res.eventCount,
+            ...(res.followUps !== undefined ? { followUps: res.followUps } : {}),
           });
           if (res.status !== 'ok') span.setError(res.errorCode ?? res.status);
           return res;
@@ -618,13 +631,15 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     }
 
     if (runResult.status === 'ok') {
-      // A schema task completes only with the JSON value the agent's reply ends with; tasks@1
-      // checks it against the schema.
+      // A schema task completes only with the JSON value the agent's (last) reply ends with;
+      // tasks@1 checks it against the schema.
       const structured = task.outputSchema !== undefined ? structuredOutputOf(runResult.output) : undefined;
+      const askedAgain =
+        runResult.followUps !== undefined ? ` The agent was asked again ${runResult.followUps} time(s) in the same session.` : '';
       if (task.outputSchema !== undefined && structured === undefined) {
         return tasks.transitionTask(ctx, task.id, 'failed', {
           haltCode: CODE_OUTPUT_SCHEMA_INVALID,
-          haltReason: "The agent's final reply held no JSON value for the task outputSchema.",
+          haltReason: `The agent's final reply held no JSON value for the task outputSchema.${askedAgain}`,
         });
       }
       const completion = await tasks.completeTask(ctx, task.id, {
@@ -642,7 +657,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       }
       return tasks.transitionTask(ctx, task.id, 'failed', {
         haltCode: completion.code ?? CODE_COMPLETION_DENIED,
-        haltReason: completion.reason ?? 'Completion was refused.',
+        haltReason: `${completion.reason ?? 'Completion was refused.'}${completion.code === CODE_OUTPUT_SCHEMA_INVALID ? askedAgain : ''}`,
       });
     }
 

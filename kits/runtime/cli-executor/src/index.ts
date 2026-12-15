@@ -74,6 +74,7 @@ export const cliExecutorKit: KitDefinition = {
     const maxLimitRequeues = (config.maxLimitRequeues as number | undefined) ?? 10;
     const limitWaitMs = (config.limitWaitMs as number | undefined) ?? 900_000;
     const maxLimitWaitMs = (config.maxLimitWaitMs as number | undefined) ?? 86_400_000;
+    const replyFollowUps = (config.replyFollowUps as number | undefined) ?? 2;
     if (limitWaitMs > maxLimitWaitMs) {
       throw new Error(`cli-executor limitWaitMs (${limitWaitMs}) must not exceed maxLimitWaitMs (${maxLimitWaitMs}).`);
     }
@@ -122,6 +123,7 @@ export const cliExecutorKit: KitDefinition = {
       maxLimitRequeues,
       limitWaitMs,
       maxLimitWaitMs,
+      replyFollowUps,
     };
     const executorPort = createExecutorPort(rt);
 
