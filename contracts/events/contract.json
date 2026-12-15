@@ -15,6 +15,11 @@
       "description": "Published by the kernel when a dead-letter event consumer exhausts retry attempts on an event and sets it aside. Payload: { consumerId, eventSeq, eventType, attempts }."
     },
     {
+      "type": "operator.acted",
+      "publisher": "kernel",
+      "description": "Published by the kernel when a host records a change an operator made outside any run (neusym seeds apply), with the operator as the event's actor. Payload: { action, subjects: [{ ref, outcome, ids? }], reason? }; ids, never the content changed."
+    },
+    {
       "type": "resilience.breaker_opened",
       "description": "Emitted when a tool circuit breaker transitions into the open (quarantined) state after consecutive failures. Payload: { toolName, consecutiveFailures, openUntilMs, lastErrorCode? }."
     },

@@ -29,7 +29,7 @@ Every built extension point and event is owned by its contract package.
 | [`embedding`](./embedding/README.md) | `embedding@1` | `driver` | — | — | — | Yes |
 | [`evals`](./evals/README.md) | `evals@1` | `kit` | — | — | `eval.completed` | Yes |
 | [`event-router`](./event-router/README.md) | `event-router@1` | `kit` | — | — | `route.decided`, `route.ignored`, `route.escalated` | Yes |
-| [`events`](./events/README.md) | — | `events` | — | — | `guard.refused`, `bus.dead_lettered`, `resilience.breaker_opened`, `resilience.breaker_closed` | No |
+| [`events`](./events/README.md) | — | `events` | — | — | `guard.refused`, `bus.dead_lettered`, `operator.acted`, `resilience.breaker_opened`, `resilience.breaker_closed` | No |
 | [`executor`](./executor/README.md) | `executor@1` | `kit` | — | `context.build`, `context.delta`, `harness.step` | `model.called`, `model.limit_reached`, `agent.tool_called` | Yes |
 | [`goals`](./goals/README.md) | `goals@1` | `kit` | — | — | `goal.revised`, `goal.status_changed` | Yes |
 | [`grants`](./grants/README.md) | `grants@1` | `kit` | — | — | `grant.issued`, `grant.revoked`, `standing_seal.changed` | Yes |
