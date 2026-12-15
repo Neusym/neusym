@@ -48,7 +48,7 @@ An environment is a world agents work in, the rules they work under, and the che
 | Backends | Where state, files, secrets and sandboxes live: SQLite and Docker on a laptop, Postgres, S3 and OpenBao in production (Firecracker microVMs in preview) | `profile` (`test`, `local`, `self-host`) and `bindingOverrides` |
 | Lock | A SHA-256 digest of every package and domain file, so code that changed after review does not load | `neusym.lock.json`, written by `neusym lock` |
 
-Kits are the parts: each kit adds one rule or capability, and an environment loads only the kits it lists. This repository holds the runtime and the kits, not finished environments. Those belong to one domain each and live in their own repositories ([Domain Packs and Connectors](./docs/guides/domain-packs-and-connectors.md)); `examples/` holds two reference ones.
+Kits are the parts: each kit adds one rule or capability, and an environment loads only the kits it lists. This repository holds the runtime and the kits, not finished environments. Those belong to one domain each and live in their own repositories ([Domain Packs and Connectors](./docs/guides/domain-packs-and-connectors.md)); `examples/` holds three reference ones.
 
 ---
 
@@ -82,7 +82,7 @@ Start with **[docs/README.md](./docs/README.md)**. In order:
 2. [Quickstart](./docs/getting-started/quickstart.md): install and run a governed task offline.
 3. [Build an Environment](./docs/guides/build-an-environment.md): plug kits in and out.
 
-Then the concepts ([Architecture](./docs/concepts/architecture.md) · [Authority and Safety](./docs/concepts/authority-and-safety.md) · [Coordination and Events](./docs/concepts/coordination-and-events.md) · [Knowledge and Learning](./docs/concepts/knowledge-and-learning.md)) and the guides ([Domain Packs and Connectors](./docs/guides/domain-packs-and-connectors.md) · [Deployment and Operations](./docs/operations/deployment-and-api.md) · [Open-Core Editions](./docs/guides/open-core-editions.md)).
+Then the concepts ([Architecture](./docs/concepts/architecture.md) · [Authority and Safety](./docs/concepts/authority-and-safety.md) · [Coordination and Events](./docs/concepts/coordination-and-events.md) · [Knowledge and Learning](./docs/concepts/knowledge-and-learning.md)) and the guides ([Domain Packs and Connectors](./docs/guides/domain-packs-and-connectors.md) · [Deployment and Operations](./docs/operations/deployment-and-api.md) · [Run an Environment Unattended](./docs/guides/run-unattended.md) · [Open-Core Editions](./docs/guides/open-core-editions.md)).
 
 ---
 
