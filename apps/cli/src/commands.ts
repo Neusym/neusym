@@ -90,6 +90,7 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   'audit:anchor': { values: [], switches: ['json'] },
   'audit:witness': { values: ['out'], switches: ['json'] },
   'audit:verify': { values: ['anchor', 'witness'], switches: ['json'] },
+  'audit:decisions': { values: ['rule'], switches: ['json'] },
   'proposals:list': { values: ['agent-def', 'target-kind', 'target-name', 'state'], switches: ['json'] },
   'proposals:get': { values: [], switches: ['json'] },
   'proposals:draft': {

@@ -313,6 +313,7 @@ export const USAGE = [
   '  neusym audit anchor <dir> [--json]',
   '  neusym audit witness <dir> [--out <file>] [--json]',
   '  neusym audit verify <dir> [--anchor <seq>:<hash>]... [--witness <file>]... [--json]',
+  '  neusym audit decisions <dir> [--rule <id>] [--json]',
   '  neusym proposals list <dir> [--agent-def name] [--target-kind k] [--target-name name] [--state s] [--json]',
   '  neusym proposals get <dir> <proposalId> [--json]',
   '  neusym proposals draft <dir> <agentDefName> [--target-kind agent_def|skill|rule_table|model_route|constraint_set] [--target-name name] [--auto-route] [--trial-max-cost usd] [--max-runs n] [--as actorId] [--json]',

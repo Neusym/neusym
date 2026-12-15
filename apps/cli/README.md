@@ -66,6 +66,7 @@ Every command except `plan`, `lock`, `kit`, `migrate` and `db migrate` boots the
 | `neusym reconcile <dir> <opKey> <confirmed\|rejected> --as <actorId> [--note t] [--error-code c] [--json]` | Settles an `UNKNOWN` or stuck `PREPARED` operation after checking the external system, returning `reconciling` tasks to `queued`. |
 | `neusym audit anchor <dir> [--json]` | Verifies the tenant audit chain and prints its `<seq>:<hash>` head anchor for external witness storage. |
 | `neusym audit witness <dir> [--out <file>] [--json]` | Anchors the verified chain head outside the store (`audit@1` `anchorWitness`, to `blobs@1` and/or `notifier@1`) and prints the `<tenantId>:<seq>:<hash>:<timestamp>` witness; `--out` writes it to a file. |
+| `neusym audit decisions <dir> [--rule <id>] [--json]` | Lists the approval decisions in the audit chain and who made each: a person, or a decision rule (`rule:<id>`, see `approvals` `decisionRules`); `--rule` keeps one rule's. |
 | `neusym audit verify <dir> [--anchor <seq>:<hash>]... [--witness <file>]... [--json]` | Verifies the FIPS 180-4 SHA-256 audit chain and checks every supplied external anchor and witness file (canonical text or JSON record). |
 
 ### Evals, Proposals, Releases & Simulation
