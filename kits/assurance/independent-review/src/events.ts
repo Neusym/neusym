@@ -247,6 +247,7 @@ export function createIndependentReviewEvents(rt: IndependentReviewRuntime): Non
         ...(failed.scopeId !== undefined ? { scopeId: failed.scopeId } : {}),
         ...(failed.workerRole !== undefined ? { workerRole: failed.workerRole } : {}),
         ...(failed.agentDefId !== undefined ? { agentDefId: failed.agentDefId } : {}),
+        ...(failed.agentDefName !== undefined ? { agentDefName: failed.agentDefName } : {}),
         ...(failed.priority !== undefined ? { priority: failed.priority } : {}),
         ...(failed.urgency !== undefined ? { urgency: failed.urgency } : {}),
       });

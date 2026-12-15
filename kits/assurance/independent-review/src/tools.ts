@@ -75,6 +75,7 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
         reviewerProcedureInput: { type: 'object' },
         reviewerRole: { type: 'string', minLength: 1 },
         reviewerAgentDefIds: { type: 'array' },
+        reviewerAgentDefNames: { type: 'array' },
       },
     },
     async execute(args, env) {
@@ -95,7 +96,7 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
           : undefined;
       // Who reviews (role, agent definitions) is chosen by trusted code too: an agent under review
       // must not pick reviewers that would approve it.
-      const trustedOnly = (['reviewerProcedureInput', 'reviewerRole', 'reviewerAgentDefIds'] as const).filter(
+      const trustedOnly = (['reviewerProcedureInput', 'reviewerRole', 'reviewerAgentDefIds', 'reviewerAgentDefNames'] as const).filter(
         (field) => args[field] !== undefined
       );
       if (trustedOnly.length > 0 && (env.modelFree !== true || env.tainted === true)) {
@@ -110,6 +111,7 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
       const reviewerAgentDefIds = Array.isArray(args.reviewerAgentDefIds)
         ? (args.reviewerAgentDefIds as unknown[]).filter((d): d is string => typeof d === 'string')
         : undefined;
+      const reviewerAgentDefNames = Array.isArray(args.reviewerAgentDefNames) ? (args.reviewerAgentDefNames as string[]) : undefined;
       // Harness resumes a parked tool call by re-invoking it with the same (runId, callId):
       // return the existing review (still waiting, or settled) instead of spawning a duplicate.
       if (env.callId !== undefined && env.ctx.runId !== undefined) {
@@ -146,6 +148,7 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
         ...(reviewerProcedureInput !== undefined ? { reviewerProcedureInput } : {}),
         ...(reviewerRole !== undefined ? { reviewerRole } : {}),
         ...(reviewerAgentDefIds !== undefined ? { reviewerAgentDefIds } : {}),
+        ...(reviewerAgentDefNames !== undefined ? { reviewerAgentDefNames } : {}),
       });
       return reviewToolResult(rt, env.ctx, review);
     },

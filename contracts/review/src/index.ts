@@ -227,6 +227,8 @@ export interface ReviewRequestRecord {
   /** The goal the reviewer tasks run under, and so the budget scope they spend on (`reviewerGoalIdFor`). */
   readonly reviewerGoalId?: string;
   readonly reviewerAgentDefIds?: readonly string[];
+  /** The agent names the reviewer tasks ask for (each resolved when its run starts), when they were named. */
+  readonly reviewerAgentDefNames?: readonly string[];
   /** The worker role the reviewer tasks were created with, when they had one. */
   readonly reviewerRole?: string;
   readonly quorumMode?: ReviewQuorumMode;
@@ -280,6 +282,12 @@ export interface RequestReviewInput {
    * `review.request` tool takes it only from a call no model chose, from clean context.
    */
   readonly reviewerAgentDefIds?: readonly string[];
+  /**
+   * The agents the reviewer tasks ask for by name (`TaskRecord.agentDefName`, resolved when each
+   * run starts, so a promoted reviewer reaches the next review), for this request; else the kit's
+   * configured names. Trusted code only, as `reviewerAgentDefIds`, and never with it.
+   */
+  readonly reviewerAgentDefNames?: readonly string[];
   /**
    * The worker role of the reviewer tasks, for this request (else the kit's `reviewerRole`): one kit
    * can ask one set of reviewers to judge a document and another a change. Stored on the review,
