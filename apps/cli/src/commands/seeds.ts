@@ -1,10 +1,22 @@
-// `neusym seeds status`: what the workspace's seed files declare against what the store holds.
+// `neusym seeds status` and `neusym seeds apply`: what the workspace's seed files declare against what
+// the store holds, and making chosen entries match on purpose.
 
-import { compareDomainSeeds, describeSeedDifference, hasDomainSeeds, type SeedComparison } from '@neusym/operator';
+import { EVENT_OPERATOR_ACTED } from '@neusym/sdk';
+import {
+  applySeedEntries,
+  compareDomainSeeds,
+  describeSeedDifference,
+  hasDomainSeeds,
+  parseSeedSelector,
+  type SeedComparison,
+} from '@neusym/operator';
+import { renderDeliveryFailures } from '../render.js';
 import type { WorkspaceSession } from '../session.js';
-import { type CommandResult, type ParsedArgs, json } from './common.js';
+import { type CommandResult, type ParsedArgs, all, decider, json, one } from './common.js';
 
 const STATUS_USAGE = 'Usage: neusym seeds status <dir> [--json] [--fail-on-drift]';
+const APPLY_USAGE =
+  'Usage: neusym seeds apply <dir> --only <kind>:<id> [--only <kind>:<id>]... --as <actorId> --reason <text> [--json]';
 
 function renderStatus(comparison: SeedComparison, warnings: readonly string[]): string {
   const lines: string[] = [];
@@ -52,12 +64,44 @@ async function seedsStatus(session: WorkspaceSession, args: ParsedArgs): Promise
   return { exitCode, stdout: renderStatus(comparison, session.seedWarnings) };
 }
 
-/** `neusym seeds status <dir> ...` */
+/**
+ * `neusym seeds apply <dir> --only <kind>:<id>... --as <actorId> --reason <text> [--json]`: makes the
+ * `--tenant`'s store match the declaration for the named entries only (`applySeedEntries`), as the
+ * operator named by `--as`, and records it as an `operator.acted` event when anything was written.
+ * The workspace is opened without applying its seeds, so nothing else changes. It is a command of
+ * the host alone: no tool or route reaches it. Exits 1 when an entry was refused or waits for its
+ * release gate.
+ */
+async function seedsApply(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
+  if (args.positionals.length > 0) throw new Error(APPLY_USAGE);
+  const only = all(args, 'only').map(parseSeedSelector);
+  const reason = one(args, 'reason')?.trim();
+  if (only.length === 0 || !reason) throw new Error(APPLY_USAGE);
+  const ctx = session.newContext({ actorId: decider(args, APPLY_USAGE) });
+  const applied = await applySeedEntries(session.kernel, ctx, session.seeds, { only, reason });
+  const deliveryFailures = (await session.flushEvents()).failures ?? [];
+  const exitCode = applied.results.some((r) => r.outcome === 'refused' || r.outcome === 'pending') ? 1 : 0;
+  if (args.switches.has('json')) return { ...json({ ...applied, deliveryFailures }), exitCode };
+  const refWidth = Math.max(...applied.results.map((r) => r.kind.length + r.id.length + 1));
+  return {
+    exitCode,
+    stdout: [
+      ...applied.results.map((r) => `${r.outcome.padEnd(9)}  ${`${r.kind}:${r.id}`.padEnd(refWidth)}  ${r.detail}`),
+      applied.recorded
+        ? `recorded as ${EVENT_OPERATOR_ACTED} (event ${applied.recorded.seq})`
+        : 'nothing written, nothing recorded',
+      ...renderDeliveryFailures(deliveryFailures),
+    ].join('\n'),
+  };
+}
+
+/** `neusym seeds status|apply <dir> ...` */
 export async function seedsCommand(
   session: WorkspaceSession,
   sub: string | undefined,
   args: ParsedArgs
 ): Promise<CommandResult> {
   if (sub === 'status') return seedsStatus(session, args);
-  throw new Error(STATUS_USAGE);
+  if (sub === 'apply') return seedsApply(session, args);
+  throw new Error(`${STATUS_USAGE}\n${APPLY_USAGE}`);
 }
