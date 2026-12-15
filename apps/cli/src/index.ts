@@ -306,6 +306,8 @@ export const USAGE = [
   '  neusym waiting <dir> [--json]',
   '  neusym notices list <dir> [--status pending|acknowledged] [--kind k] [--json]',
   '  neusym notices ack <dir> <noticeId> [--json]',
+  '  neusym admission list <dir> [--status s] [--group g] [--json]',
+  '  neusym admission release|cancel <dir> <admissionId> --as <actorId> [--reason text] [--json]',
   '  neusym status <dir> [--role r]... [--json]',
   '  neusym approve <dir> <approvalId> --as <actorId> [--reason text] [--target-state hash] [--json]',
   '  neusym reject <dir> <approvalId> --as <actorId> [--reason text] [--json]',

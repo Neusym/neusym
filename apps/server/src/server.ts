@@ -50,6 +50,7 @@ import { createKnowledgeRoutes } from './routes/knowledge.js';
 import { createReleaseRoutes } from './routes/releases.js';
 import { createEventRoutes, createEventStreams } from './routes/events.js';
 import { createNoticeRoutes } from './routes/notices.js';
+import { createAdmissionRoutes } from './routes/admission.js';
 import { createWebhookReceiver } from './webhooks.js';
 import { createWorkerLoop } from './worker-loop.js';
 import { createMiddleware } from './middleware.js';
@@ -472,6 +473,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     ...createEventRoutes(routeScope, eventStreams),
     ...createAdminRoutes(routeScope),
     ...createNoticeRoutes(routeScope),
+    ...createAdmissionRoutes(routeScope),
     health: notDispatched,
     livez: notDispatched,
     readyz: notDispatched,
