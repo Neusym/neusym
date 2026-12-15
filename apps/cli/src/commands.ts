@@ -28,6 +28,7 @@ import {
   defectsCommand,
 } from './commands/inspect.js';
 import { proposalsCommand, releasesCommand, constraintsCommand } from './commands/releases.js';
+import { noticesCommand } from './commands/notices.js';
 import { refineCommand } from './commands/refine.js';
 import { replayTrajectory } from './commands/replay.js';
 import { runTask, goalsCommand, plansCommand, cancelTask, listTasksCommand } from './commands/tasks.js';
@@ -80,6 +81,8 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   },
   work: { values: ['interval'], switches: ['watch', 'json'] },
   waiting: { values: [], switches: ['json'] },
+  'notices:list': { values: ['status', 'kind'], switches: ['json'] },
+  'notices:ack': { values: [], switches: ['json'] },
   status: { values: ['role'], switches: ['json'] },
   approve: { values: ['as', 'reason', 'target-state'], switches: ['json'] },
   reject: { values: ['as', 'reason'], switches: ['json'] },
@@ -245,6 +248,7 @@ export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
   'memory',
   'kill-switch',
   'retention',
+  'notices',
   'reviews',
   'choices',
   'constraints',
@@ -283,6 +287,7 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'memory',
   'kill-switch',
   'retention',
+  'notices',
   'reviews',
   'choices',
   'constraints',
@@ -366,6 +371,8 @@ export async function executeCommand(
       return killSwitchCommand(session, sub, args);
     case 'retention':
       return retentionCommand(session, sub, args);
+    case 'notices':
+      return noticesCommand(session, sub, args);
     case 'reviews':
       return reviewsCommand(session, sub, args);
     case 'choices':

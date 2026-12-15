@@ -47,8 +47,9 @@ export function isNoticeKind(value: unknown): value is NoticeKind {
 /**
  * The capability a notifier advertises (in its `driver.json`) when its inbox outlives the process
  * that took the notice: a notice can still be listed and acknowledged after a restart, and from
- * another process on the same inbox. Hosts list and acknowledge notices for an operator only
- * through a notifier that has it; an inbox in one process's memory has not.
+ * another process on the same inbox. Hosts list and acknowledge notices for an operator
+ * (`neusym notices`, `GET /notices`) only through a notifier that has it; an inbox in one process's
+ * memory has not.
  */
 export const NOTICES_DURABLE_CAPABILITY = 'durable';
 
