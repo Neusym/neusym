@@ -13,7 +13,7 @@ Deterministic scripted CLI harness driver for contract and acceptance scenarios.
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Network Access** | No (`network: false`) |
-| **Capabilities** | `streaming`, `multi-adapter`, `test-only` |
+| **Capabilities** | `streaming`, `multi-adapter`, `run-tools`, `steering`, `reply-follow-ups`, `test-only` |
 | **Requires Ports** | `runner@1` |
 | **Requires Capabilities** | `runner@1`: `sessions` |
 
@@ -35,3 +35,7 @@ Deterministic scripted CLI harness driver for contract and acceptance scenarios.
   }
 }
 ```
+
+## Behavior
+
+- Each run takes the next scripted run from its queue (or the default run). With a `finalReplyCheck` (capability `reply-follow-ups`), a turn whose result is `ok` and whose output the check sends back takes the next scripted run as its follow-up turn, in the same run: the turn function sees the follow-up as the request's `prompt`, the events' `seq` numbers continue past the highest one already delivered, and the run's timeout and abort signal cover every turn. `getCalls()` lists every turn, a follow-up turn with its number in `followUp`.

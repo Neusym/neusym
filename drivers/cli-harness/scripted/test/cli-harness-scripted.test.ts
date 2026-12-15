@@ -50,6 +50,12 @@ describe('@neusym/driver-cli-harness-scripted (contract suite)', () => {
           result: { status: 'ok', output: 'late', exitCode: 0 },
         });
       },
+      prepareReplies(replies) {
+        driver.enqueue(...replies.map((output, i) => ({
+          events: [{ kind: 'usage_observation' as const, seq: 1, inputTokens: 10 + i, outputTokens: 1 }],
+          result: { status: 'ok' as const, output, exitCode: 0 },
+        })));
+      },
       async cleanup() {
         await runner.close?.();
         fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -168,6 +174,57 @@ describe('@neusym/driver-cli-harness-scripted (contract suite)', () => {
       } finally {
         clearTimeout(slowTimer);
       }
+    } finally {
+      await runner.close?.();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('plays a follow-up turn from the next scripted run, with the follow-up as its prompt, and lists every turn', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neusym-cli-follow-up-test-'));
+    const baseDir = path.join(tmpDir, 'base');
+    fs.mkdirSync(baseDir, { recursive: true });
+    const runner = createProcessRunnerDriver({ testOnly: true, sessionRootDir: path.join(tmpDir, 'sessions'), workspaces: { repo: { baseDir } } });
+    try {
+      const session = await runner.openSession!({ tenantId: 't1', sessionKey: 'follow-up', claimEpoch: 1, workspace: 'repo' });
+      const prompts: string[] = [];
+      const driver = createScriptedCliHarness({
+        runner,
+        defaultRun: (request, callIndex) => {
+          prompts.push(request.prompt);
+          return {
+            events: [{ kind: 'usage_observation', seq: 1, inputTokens: callIndex, outputTokens: 1 }],
+            result: { status: 'ok', output: callIndex === 1 ? '' : 'fine now', exitCode: 0 },
+          };
+        },
+      });
+      const { sha256Hex } = await import('@neusym/sdk');
+      const instructions = 'answer';
+      const seqs: number[] = [];
+      const res = await driver.run({
+        tenantId: 't1',
+        adapter: 'default',
+        sessionId: session.sessionId,
+        claimEpoch: 1,
+        prompt: 'work',
+        instructions,
+        instructionsSha256: sha256Hex(instructions),
+        timeoutMs: 10_000,
+        onEvent: (ev) => {
+          seqs.push(ev.seq);
+        },
+        finalReplyCheck: { maxFollowUps: 2, check: (reply) => (reply.length > 0 ? { fine: true } : { fine: false, followUp: 'say it' }) },
+      });
+      assert.deepEqual([res.status, res.output, res.followUps, res.eventCount], ['ok', 'fine now', 1, 2]);
+      assert.deepEqual(prompts, ['work', 'say it']);
+      assert.deepEqual(seqs, [1, 2]);
+      assert.deepEqual(
+        driver.getCalls().map((c) => [c.callIndex, c.prompt, c.followUp, c.result.output]),
+        [
+          [1, 'work', undefined, ''],
+          [2, 'say it', 1, 'fine now'],
+        ]
+      );
     } finally {
       await runner.close?.();
       fs.rmSync(tmpDir, { recursive: true, force: true });

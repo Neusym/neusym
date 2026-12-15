@@ -12,7 +12,7 @@ Profiles bind drivers declaratively (`@neusym/profiles` for `test` / `local`, `@
 | `blobs@1` | [`blobs-memory`](./blobs/memory/README.md) | Built | Apache-2.0 | `test` | No | `content-addressed` |
 | `bus@1` | [`bus-inproc`](./bus/inproc/README.md) | Built | Apache-2.0 | `local` | No | `replay` |
 | `cli-harness@1` | [`cli-harness-acp`](./cli-harness/acp/README.md) | Built | Apache-2.0 | `by-need` | Yes | `streaming`, `multi-adapter`, `run-tools`, `steering`, `reply-follow-ups` |
-| `cli-harness@1` | [`cli-harness-scripted`](./cli-harness/scripted/README.md) | Built | Apache-2.0 | `test` | No | `streaming`, `multi-adapter`, `run-tools`, `steering`, `test-only` |
+| `cli-harness@1` | [`cli-harness-scripted`](./cli-harness/scripted/README.md) | Built | Apache-2.0 | `test` | No | `streaming`, `multi-adapter`, `run-tools`, `steering`, `reply-follow-ups`, `test-only` |
 | `embedding@1` | [`embedding-openai-compat`](./embedding/openai-compat/README.md) | Built | Apache-2.0 | `by-need` | Yes | `vectors` |
 | `identity@1` | [`identity-local-token`](./identity/local-token/README.md) | Built | Apache-2.0 | `local` | No | `bearer`, `hmac-webhook` |
 | `mcp-transport@1` | [`mcp-transport-http`](./mcp-transport/http/README.md) | Built | Apache-2.0 | `by-need` | Yes | `http` |
