@@ -144,7 +144,7 @@ Workspaces declare `level`; the kernel checks cumulative level sockets (`Z5–Z8
 | `identity@1` | `identity-local-token` (local) | none | — | — |
 | `mcp-transport@1` | `mcp-transport-http` (by-need)<br>`mcp-transport-scripted` (test)<br>`mcp-transport-stdio` (by-need) | `mcp-transport-http` | — | — |
 | `model@1` | `model-ai-sdk` (by-need)<br>`model-claude-cli` (by-need)<br>`model-openai-compat` (local)<br>`model-scripted` (test) | `model-ai-sdk`, `model-claude-cli`, `model-openai-compat` | — | — |
-| `notifier@1` | `notifier-cli` (local) | none | — | — |
+| `notifier@1` | `notifier-cli` (local)<br>`notifier-file` (local) | none | — | — |
 | `queue@1` | `queue-memory` (test)<br>`queue-sqlite` (local) | none | `queue-sqlite` → `store@1` [dialect:sqlite] | — |
 | `runner@1` | `runner-docker` (local)<br>`runner-process` (test-only) | none | — | — |
 | `search-index@1` | `search-index-local-fts` (local)<br>`search-index-memory` (test) | none | — | — |
