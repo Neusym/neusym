@@ -36,6 +36,9 @@
       "path": "../../contracts/choices"
     },
     {
+      "path": "../../contracts/admission"
+    },
+    {
       "path": "../../contracts/approvals"
     },
     {

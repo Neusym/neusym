@@ -24,6 +24,7 @@
     "@neusym/contract-tasks": "^0.1.0",
     "@neusym/contract-tools": "^0.1.0",
     "@neusym/contract-a2a": "^0.1.0",
+    "@neusym/contract-admission": "^0.1.0",
     "@neusym/contract-approvals": "^0.1.0",
     "@neusym/contract-choices": "^0.1.0",
     "@neusym/contract-audit": "^0.1.0",

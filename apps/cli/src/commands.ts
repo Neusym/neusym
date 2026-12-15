@@ -29,6 +29,7 @@ import {
 } from './commands/inspect.js';
 import { proposalsCommand, releasesCommand, constraintsCommand } from './commands/releases.js';
 import { noticesCommand } from './commands/notices.js';
+import { admissionCommand } from './commands/admission.js';
 import { refineCommand } from './commands/refine.js';
 import { replayTrajectory } from './commands/replay.js';
 import { runTask, goalsCommand, plansCommand, cancelTask, listTasksCommand } from './commands/tasks.js';
@@ -83,6 +84,9 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   waiting: { values: [], switches: ['json'] },
   'notices:list': { values: ['status', 'kind'], switches: ['json'] },
   'notices:ack': { values: [], switches: ['json'] },
+  'admission:list': { values: ['status', 'group'], switches: ['json'] },
+  'admission:release': { values: ['as', 'reason'], switches: ['json'] },
+  'admission:cancel': { values: ['as', 'reason'], switches: ['json'] },
   status: { values: ['role'], switches: ['json'] },
   approve: { values: ['as', 'reason', 'target-state'], switches: ['json'] },
   reject: { values: ['as', 'reason'], switches: ['json'] },
@@ -250,6 +254,7 @@ export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
   'kill-switch',
   'retention',
   'notices',
+  'admission',
   'reviews',
   'choices',
   'constraints',
@@ -289,6 +294,7 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'kill-switch',
   'retention',
   'notices',
+  'admission',
   'reviews',
   'choices',
   'constraints',
@@ -374,6 +380,8 @@ export async function executeCommand(
       return retentionCommand(session, sub, args);
     case 'notices':
       return noticesCommand(session, sub, args);
+    case 'admission':
+      return admissionCommand(session, sub, args);
     case 'reviews':
       return reviewsCommand(session, sub, args);
     case 'choices':
