@@ -96,7 +96,7 @@ A `client` starts work and sees its own tasks, an `approver` decides approvals a
 | `/signals/resolve` | wake tasks waiting on an `external.*` signal, such as a check that finished in another system; the signal carries no data, and the woken step reads the state itself | operator |
 | `/waiting`, `/approvals`, `/audit`, `/events/stream` | what waits on a person, decisions, audit chain, live events | approver, operator |
 | `/budget`, `/grants` | kill switch, spending caps, grants and seals | approver reads, operator changes |
-| `/operations`, `/workers`, `/scopes`, `/evals`, `/retention/prune` | settling writes, workers and queues, actor scopes, evals, pruning | operator |
+| `/operations`, `/workers`, `/scopes`, `/evals`, `/retention/prune`, `/notices` | settling writes, workers and queues, actor scopes, evals, pruning, notices | operator |
 | `/workers/drain`, `/admin/reload` | stop this process taking jobs, reload its environment | platform_admin |
 | `/goals`, `/plans`, `/proposals`, `/releases`, `/memory`, `/sagas` and other kit groups | that kit's records | mostly approver reads, operator changes |
 
@@ -158,6 +158,7 @@ settle:     neusym reconcile <dir> <opKey> confirmed|rejected --as <you>
 | see and retry failed event deliveries | `neusym events <dir> --failures`, then `--redeliver` |
 | stop new model steps, sub-tasks and non-read calls for a tenant | `neusym kill-switch on <dir> --as <you> --reason "…"`; later `off` |
 | keep proof that the audit chain was not rewritten | `neusym audit anchor <dir>`, stored elsewhere; later `neusym audit verify <dir> --anchor <seq>:<hash>` |
+| read what the environment told people while no one watched | `neusym notices list <dir>`, then `neusym notices ack <dir> <noticeId>` ([below](#notices)) |
 | delete old records | `neusym retention prune <dir> --days <n>` |
 
 [Authority and Safety](../concepts/authority-and-safety.md) explains approvals, unknown writes, the kill switch and the audit chain, with output from each command.
@@ -169,3 +170,28 @@ This workspace cannot prune feedback: Port "diagnostics@1" is not loaded or does
 ```
 
 The terminal UI (`neusym-tui`) shows what waits on you, live events and the kill switch on one screen, over the server's API ([Terminal UI](../../apps/tui/README.md)).
+
+### Notices
+
+Kits tell people when something waits on them or went wrong: an approval asked for, a review that needs an arbiter, a spent budget. These notices go to the `notifier@1` driver. With `local`, `notifier-file` keeps each one as a file under `.neusym/notices/`, readable by its owner only. They are still there after the process that sent them stops, and the server, `neusym work` and the command line all see one inbox. Each notice also goes to the server's log or the command's stderr as a line.
+
+```bash
+neusym notices list ./my-env
+```
+
+```text
+notices (default) · 2 notice(s): 2 pending · 0 acknowledged
+  ntc_893c0b47-…  pending       2026-12-14T21:26:38.033Z  [approval_requested] apr_01: Approval requested — ledger_post waits for a decision
+  ntc_94de81d2-…  pending       2026-12-14T21:26:38.084Z  [alert/urgent] budget-exhausted:scope-nightly: Budget spent — scope-nightly reached maxCostUsd
+acknowledge: neusym notices ack <dir> <noticeId>
+```
+
+`--status pending` or `acknowledged` and `--kind <kind>` filter the list, and `--json` prints the records. `neusym notices ack <dir> <noticeId>` marks one as seen; acknowledging it again fails and says when it was first acknowledged. Over HTTP, an operator uses `GET /notices` (with the same `status` and `kind` query parameters) and `POST /notices/:id/ack`. By default a notice is dropped after 30 days, and a tenant keeps at most 1,000, acknowledged ones dropped first (`maxAgeDays` and `maxNoticesPerTenant` of the [file notifier](../../drivers/notifier/file/README.md)).
+
+Both work only with a notifier whose inbox outlives the process (capability `durable`). `notifier-cli`, which the `test` profile binds, keeps notices in one process's memory, so listing them would show only that process's notices and lose them at its restart. The command refuses instead, and the server answers `501 NOTICES_NOT_KEPT` with the same message:
+
+```text
+The bound notifier, notifier-cli, keeps notices only in the memory of the process that took them, so they cannot be listed or acknowledged here. Bind a notifier whose inbox outlives the process (capability "durable"), such as @neusym/driver-notifier-file.
+```
+
+`notifier-webhook` (Enterprise) posts each notice to a receiver of yours instead ([Live events and webhooks](#live-events-and-webhooks)).
