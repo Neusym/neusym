@@ -66,6 +66,27 @@ Each server also brings the schemas up to date as it starts. To do it once befor
 
 `local` is built for one machine; `self-host` for processes on several hosts that share one database. Run one environment in several processes (`neusym-server --watch` or `neusym work --watch` in each): the Postgres queue gives each job to one worker, and the Postgres bus delivers events across processes. Several environments can share the database too, each in its own process: for example `draft` workers that build and a `commit` environment that applies the result, with work split by worker role (`allowedRoles` in `worker-pool`, `workerRole` on a task; see [Coordination and Events](../concepts/coordination-and-events.md)).
 
+### Several workspaces as one environment
+
+A workspace has one kind of executor, so an environment with model-free steps, agents that only read and agents that write is several workspaces on one store. An environment file names them, and `neusym env` plans, locks, starts and stops them as one ([schemas/environment.schema.json](../../schemas/environment.schema.json)):
+
+```json
+{
+  "name": "my-env",
+  "runDir": ".neusym-env",
+  "sharedRoles": [],
+  "members": [
+    { "id": "control", "workspace": "./control", "run": "server", "envFile": "./control.env", "args": ["--port", "3200"] },
+    { "id": "writers", "workspace": "./writers", "run": "worker", "envFile": "./writers.env" },
+    { "id": "checks", "workspace": "./checks", "run": "worker", "launcher": ["sudo", "-u", "checker"] }
+  ]
+}
+```
+
+- `neusym env plan <file>` plans every member, then checks that they make one environment: every member binds the same store, bus and queue (by driver, config with paths resolved, and a digest of each credential its env file gives it); at most one member is the server; each worker role in a pool's `allowedRoles` is served by exactly one member, unless `sharedRoles` lists it; the reviewer role of every `independent-review` is served by some member's pool; and no two members seed the same kind and id with different content. It exits 1 on a problem and never prints a value, a credential or a connection string.
+- `neusym env lock <file> [--write]` locks every member (`neusym.lock.json` in each with `--write`).
+- `neusym env up <file>` refuses an environment that does not plan, then starts each member that is not running as its own process, the server first (once it answers), with its env file, a pid file and a log in the run folder (owner-only). A member's `launcher` is a command prefix taken only from the file, for example to run it as another OS user. `neusym env down <file>` stops them in reverse order; `neusym env status <file>` shows each member, its pid, how long it has run, and whether the server answers. `up` does not restart a member that dies: that is the job of the OS service manager.
+
 ## The HTTP server
 
 `neusym-server` (`@neusym/server`) serves one environment over HTTP and Server-Sent Events:

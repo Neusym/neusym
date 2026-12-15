@@ -1,0 +1,198 @@
+// `neusym env up|down|status`: each member as its own process, with a pid file and a log in the
+// environment's run folder. Restarting a member that dies is the OS service manager's job, not this.
+
+import { spawn } from 'node:child_process';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { packageRoot } from '@neusym/loader';
+import { memberEnv, type Environment, type EnvironmentMember } from './environment.js';
+
+interface PidFile {
+  readonly pid: number;
+  readonly startedAt: string;
+  readonly run: 'server' | 'worker';
+}
+
+export interface MemberStatus {
+  readonly id: string;
+  readonly run: 'server' | 'worker';
+  readonly running: boolean;
+  readonly pid?: number;
+  readonly startedAt?: string;
+  readonly upForMs?: number;
+  /** For the server: whether it answered `GET /livez`. */
+  readonly answers?: boolean;
+}
+
+const pidPath = (env: Environment, id: string): string => join(env.runDir, `${id}.pid`);
+export const logPath = (env: Environment, id: string): string => join(env.runDir, `${id}.log`);
+
+const isAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // Alive, but another user's: still running.
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+};
+
+const readPid = (env: Environment, id: string): PidFile | undefined => {
+  try {
+    const parsed = JSON.parse(readFileSync(pidPath(env, id), 'utf8')) as PidFile;
+    return Number.isInteger(parsed.pid) && parsed.pid > 0 ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** The server's `--host` and `--port` from its args (the server's defaults otherwise). */
+const serverAddress = (member: EnvironmentMember): { host: string; port: number } => {
+  const args = member.args ?? [];
+  const at = (flag: string) => {
+    const i = args.indexOf(flag);
+    return i >= 0 ? args[i + 1] : undefined;
+  };
+  return { host: at('--host') ?? '127.0.0.1', port: Number(at('--port') ?? 3000) };
+};
+
+const answers = async (member: EnvironmentMember, timeoutMs = 1_000): Promise<boolean> => {
+  const { host, port } = serverAddress(member);
+  try {
+    const res = await fetch(`http://${host}:${port}/livez`, { signal: AbortSignal.timeout(timeoutMs) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+};
+
+/** The `neusym-server` entry: from the member's workspace, else the fallback root. */
+function serverEntry(member: EnvironmentMember, fallbackRoot: string | undefined): string {
+  for (const from of [member.workspaceDir, ...(fallbackRoot !== undefined ? [fallbackRoot] : [])]) {
+    try {
+      // The package exports no package.json: find its folder from its entry, then read its bin.
+      const entry = createRequire(join(resolve(from), 'noop.js')).resolve('@neusym/server');
+      const root = packageRoot(pathToFileURL(entry), '@neusym/server');
+      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { bin?: Record<string, string> };
+      const bin = pkg.bin?.['neusym-server'];
+      if (bin !== undefined) return resolve(root, bin);
+    } catch {
+      // Not installed there: try the next place.
+    }
+  }
+  throw new Error(`Member "${member.id}" runs the server, but @neusym/server is not installed for its workspace.`);
+}
+
+/** The command a member runs: the server, or `neusym work <workspace> --watch`, under its launcher. */
+function commandOf(member: EnvironmentMember, fallbackRoot: string | undefined): readonly string[] {
+  const own =
+    member.run === 'server'
+      ? [process.execPath, serverEntry(member, fallbackRoot), member.workspaceDir, ...(member.args ?? [])]
+      : [process.execPath, fileURLToPath(new URL('../index.js', import.meta.url)), 'work', member.workspaceDir, '--watch', ...(member.args ?? [])];
+  return [...(member.launcher ?? []), ...own];
+}
+
+/** Members in start order: the server first. */
+const startOrder = (env: Environment): readonly EnvironmentMember[] => [
+  ...env.members.filter((m) => m.run === 'server'),
+  ...env.members.filter((m) => m.run !== 'server'),
+];
+
+/**
+ * Starts every member that is not running, the server first (waiting until it answers), each as a
+ * detached process with its env file, a pid file and a log (owner-only) in the run folder. Returns
+ * the ids it started; a member already running is left alone.
+ */
+export async function environmentUp(
+  env: Environment,
+  fallbackRoot: string | undefined,
+  hostEnv: Readonly<Record<string, string | undefined>>,
+  options: { readonly serverWaitMs?: number } = {}
+): Promise<readonly string[]> {
+  mkdirSync(env.runDir, { recursive: true, mode: 0o700 });
+  chmodSync(env.runDir, 0o700);
+  const started: string[] = [];
+  for (const member of startOrder(env)) {
+    const current = readPid(env, member.id);
+    if (current !== undefined && isAlive(current.pid)) continue;
+    const [cmd, ...args] = commandOf(member, fallbackRoot);
+    const log = openSync(logPath(env, member.id), 'a', 0o600);
+    try {
+      const child = spawn(cmd!, args, {
+        cwd: member.workspaceDir,
+        env: memberEnv(member, hostEnv) as NodeJS.ProcessEnv,
+        detached: true,
+        stdio: ['ignore', log, log],
+      });
+      if (child.pid === undefined) throw new Error(`Member "${member.id}" could not be started.`);
+      child.unref();
+      const pidFile: PidFile = { pid: child.pid, startedAt: new Date().toISOString(), run: member.run };
+      writeFileSync(pidPath(env, member.id), JSON.stringify(pidFile) + '\n', { mode: 0o600 });
+      started.push(member.id);
+    } finally {
+      closeSync(log);
+    }
+    if (member.run === 'server') {
+      const deadline = Date.now() + (options.serverWaitMs ?? 30_000);
+      while (!(await answers(member, 500))) {
+        const pid = readPid(env, member.id)?.pid;
+        if (pid === undefined || !isAlive(pid)) throw new Error(`The server member "${member.id}" stopped while starting; see ${logPath(env, member.id)}.`);
+        if (Date.now() > deadline) throw new Error(`The server member "${member.id}" did not answer in time; see ${logPath(env, member.id)}.`);
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+  }
+  return started;
+}
+
+/** Stops every running member, in reverse start order (SIGTERM, then SIGKILL after `graceMs`). */
+export async function environmentDown(env: Environment, options: { readonly graceMs?: number } = {}): Promise<readonly string[]> {
+  const stopped: string[] = [];
+  for (const member of [...startOrder(env)].reverse()) {
+    const current = readPid(env, member.id);
+    if (current === undefined) continue;
+    if (isAlive(current.pid)) {
+      try {
+        // The process group: the member and anything it started.
+        process.kill(-current.pid, 'SIGTERM');
+      } catch {
+        try {
+          process.kill(current.pid, 'SIGTERM');
+        } catch {
+          // Gone meanwhile.
+        }
+      }
+      const deadline = Date.now() + (options.graceMs ?? 10_000);
+      while (isAlive(current.pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
+      if (isAlive(current.pid)) {
+        try {
+          process.kill(-current.pid, 'SIGKILL');
+        } catch {
+          // Gone meanwhile.
+        }
+      }
+      stopped.push(member.id);
+    }
+    rmSync(pidPath(env, member.id), { force: true });
+  }
+  return stopped;
+}
+
+/** Each member: whether it runs, its pid, how long it has run, and whether the server answers. */
+export async function environmentStatus(env: Environment): Promise<readonly MemberStatus[]> {
+  const out: MemberStatus[] = [];
+  for (const member of env.members) {
+    const current = existsSync(env.runDir) ? readPid(env, member.id) : undefined;
+    const running = current !== undefined && isAlive(current.pid);
+    out.push({
+      id: member.id,
+      run: member.run,
+      running,
+      ...(running ? { pid: current!.pid, startedAt: current!.startedAt, upForMs: Date.now() - Date.parse(current!.startedAt) } : {}),
+      ...(member.run === 'server' ? { answers: running && (await answers(member)) } : {}),
+    });
+  }
+  return out;
+}
