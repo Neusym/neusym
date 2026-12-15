@@ -1,0 +1,132 @@
+{
+  "id": "admission",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "draft"
+  },
+  "requests": {
+    "contextIssuer": true
+  },
+  "provides": [
+    "admission@1"
+  ],
+  "requires": [
+    "tasks@1",
+    "goals@1",
+    "planner@1"
+  ],
+  "optional": [
+    "tools@1",
+    "scheduler@1"
+  ],
+  "owns": [
+    "admission"
+  ],
+  "collections": [
+    {
+      "name": "admissions",
+      "indexes": [
+        {
+          "name": "by_status",
+          "fields": [
+            "status"
+          ]
+        },
+        {
+          "name": "by_goal",
+          "fields": [
+            "goalId"
+          ]
+        },
+        {
+          "name": "by_task",
+          "fields": [
+            "taskId"
+          ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "admission_places",
+      "indexes": []
+    }
+  ],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [
+      "admission.waiting",
+      "admission.started",
+      "admission.refused",
+      "admission.finished"
+    ],
+    "listens": [
+      "plan.completed",
+      "plan.step_failed",
+      "plan.budget_exhausted",
+      "goal.status_changed",
+      "task.changed",
+      "signal.resolved"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "maxActive": {
+        "description": "The most admitted work started and not yet ended at once, across every group and every process on the store.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 3
+      },
+      "groups": {
+        "description": "The groups work is submitted to, by name (a key is unique within its group). A group may set its own maxActive. The name \"*\" stands for every group not listed. Work for a group not here is refused (ADMISSION_UNKNOWN_GROUP).",
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxActive": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "default": {}
+      },
+      "sources": {
+        "description": "Who may submit work, by name: startsPerDay (the most of its work that starts per UTC day; the rest waits for the next day), maxDepth (the deepest parent chain its work may have; deeper is refused with ADMISSION_TOO_DEEP), hold (its work waits until an operator releases it). The name \"*\" stands for every source not listed. Work from a source not here is refused (ADMISSION_UNKNOWN_SOURCE).",
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "startsPerDay": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "maxDepth": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "hold": {
+              "type": "boolean"
+            }
+          }
+        },
+        "default": {}
+      },
+      "keepsPlaceWhenPaused": {
+        "description": "Whether started work whose plan or goal is paused keeps its place (default false: paused work gives its place back and ends as paused, so stopped work never blocks the queue).",
+        "type": "boolean",
+        "default": false
+      }
+    }
+  }
+}

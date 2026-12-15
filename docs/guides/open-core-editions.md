@@ -44,14 +44,14 @@ Package names are `@neusym/driver-<id>` for drivers, `@neusym/kit-<id>` for kits
 | Layer | Total | Open Source (`Apache-2.0`) | Enterprise Edition (Commercial) | Private |
 |---|---:|---:|---:|---:|
 | **Core (`core/*`)** | **5** | **5** (`@neusym/kernel`, `@neusym/loader`, `@neusym/operator`, `@neusym/sdk`, `@neusym/testkit`) | 0 | 0 |
-| **Contracts (`contracts/*`)** | **69** | **69** | 0 | 0 |
+| **Contracts (`contracts/*`)** | **70** | **70** | 0 | 0 |
 | **Libs (`libs/*`)** | **7** | **7** | 0 | 0 |
 | **Apps (`apps/*`)** | **5** | **5** (`@neusym/builder`, `@neusym/cli`, `neusym`, `@neusym/server`, `@neusym/tui`) | 0 | 0 |
 | **Profiles (`profiles*`)** | **2** | **1** (`@neusym/profiles`) | **1** (`@neusym/profiles-ee`) | 0 |
 | **Drivers (`drivers/*/*`)** | **39** | **28** | **11** | 0 |
-| **Kits (`kits/*/*`)** | **64** | **46** | **18** | 0 |
+| **Kits (`kits/*/*`)** | **65** | **47** | **18** | 0 |
 | **Examples & Scenarios** | **3** | 0 | 0 | **3** (`@neusym/example-connector-demo`, `@neusym/example-status-report`, `@neusym/scenarios`) |
-| **Total** | **194** | **161** | **30** | **3** |
+| **Total** | **196** | **163** | **30** | **3** |
 <!-- END:AUTO:EDITIONS_BREAKDOWN -->
 
 ## What the open-source edition contains
@@ -67,7 +67,7 @@ This list is generated too.
 - **Drivers:** `a2a-transport/scripted`, `blobs/{fs,memory}`, `bus/inproc`, `cli-harness/{acp,scripted}`, `embedding/openai-compat`, `identity/local-token`, `mcp-transport/{http,scripted,stdio}`, `model/{ai-sdk,claude-cli,openai-compat,scripted}`, `notifier/{cli,file}`, `queue/{memory,sqlite}`, `runner/{docker,process}`, `search-index/{local-fts,memory}`, `store/{memory,sqlite}`, `telemetry/{jsonl,memory}`, `vault/env`
 - **Kits:**
   - *Runtime:* `cli-executor`, `convergence`, `harness`, `operation-journal`, `procedure-executor`, `resilience`, `sandbox`, `scheduler`, `worker-pool`, `working-state`
-  - *Tasks:* `goals`, `intake`, `planner`, `tasks`
+  - *Tasks:* `admission`, `goals`, `intake`, `planner`, `tasks`
   - *Knowledge:* `ingestion`, `memory`, `ontology`, `retrieval`, `search-keyword`, `search-vector`, `skills`
   - *Reasoning:* `constraints`, `rules`
   - *Safety:* `action-gate`, `approvals`, `budget`, `completion-gate`, `injection-guard`, `reversibility-gate`, `secrets`, `tenancy`, `validators`

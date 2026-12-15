@@ -3,12 +3,13 @@
 Every built extension point and event is owned by its contract package.
 
 <!-- BEGIN:AUTO:CONTRACTS_CATALOG -->
-> **Inventory:** **69** contract packages (all `Apache-2.0`): **15** driver port contracts, **51** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`.
+> **Inventory:** **70** contract packages (all `Apache-2.0`): **15** driver port contracts, **52** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`.
 
 | Contract | Port | Kind | Rules | Owned Points | Owned Events | Suite |
 |---|---|---|---|---|---|---|
 | [`a2a`](./a2a/README.md) | `a2a@1` | `kit` | — | — | `a2a.task_dispatched`, `a2a.task_settled` | Yes |
 | [`a2a-transport`](./a2a-transport/README.md) | `a2a-transport@1` | `driver` | — | — | — | Yes |
+| [`admission`](./admission/README.md) | `admission@1` | `kit` | — | — | `admission.waiting`, `admission.started`, `admission.refused`, `admission.finished` | No |
 | [`approvals`](./approvals/README.md) | `approvals@1` | `kit` | — | — | `approval.requested`, `approval.decided`, `approval.expired`, `approval.stale` | Yes |
 | [`artifacts`](./artifacts/README.md) | `artifacts@1` | `kit` | — | — | `artifact.created` | Yes |
 | [`audit`](./audit/README.md) | `audit@1` | `kit` | — | — | `audit.witness_failed` | Yes |

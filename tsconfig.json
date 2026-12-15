@@ -251,6 +251,9 @@
       "path": "./contracts/choices"
     },
     {
+      "path": "./contracts/admission"
+    },
+    {
       "path": "./drivers/notifier/cli"
     },
     {
@@ -303,6 +306,9 @@
     },
     {
       "path": "./kits/tasks/planner"
+    },
+    {
+      "path": "./kits/tasks/admission"
     },
     {
       "path": "./kits/knowledge/skills"
