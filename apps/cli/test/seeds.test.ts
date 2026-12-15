@@ -3,7 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import type { SeedComparison } from '@neusym/operator';
+import { AUDIT_PORT, type AuditPort } from '@neusym/contract-audit';
+import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
+import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
+import { RELEASES_PORT, type ReleasesPort } from '@neusym/contract-releases';
+import type { AppliedSeedEntries, SeedComparison } from '@neusym/operator';
+import { EVENT_OPERATOR_ACTED, KERNEL_EVENT_SOURCE, type OperatorActedPayload } from '@neusym/sdk';
 import { executeCommand, openWorkspace, runCli } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -12,6 +17,7 @@ const hasEnterpriseSeedKits =
   existsSync(join(repoRoot, 'kits/model/model-router/src')) && existsSync(join(repoRoot, 'kits/safety/policy-engine/src'));
 const ENTERPRISE_SEED_REFS: ReadonlySet<string> = new Set(['model-route:fast', 'policy-rule:rule-notes']);
 const ENTERPRISE_SEED_KITS: ReadonlySet<string> = new Set(['model-router', 'policy-engine']);
+const hasReleaseManager = existsSync(join(repoRoot, 'kits/assurance/release-manager/src'));
 
 /** One seed file per kind, each with one entry, and the change `changeSeed` makes to it. */
 const ALL_SEED_FILES: Readonly<Record<string, { readonly file: string; readonly text: string; readonly change: readonly [string, string] }>> = {
@@ -276,6 +282,196 @@ describe('@neusym/cli seeds status', () => {
           '2 seeds differ from the store for tenant default: changed budget-scope:nightly, changed grant:grant-notes (neusym seeds status shows them)\n',
         ]
       );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+async function apply(dir: string, refs: readonly string[], reason = 'the seed file was fixed'): Promise<{ exitCode: number; applied: AppliedSeedEntries }> {
+  const result = await runCli(
+    ['seeds', 'apply', dir, ...refs.flatMap((r) => ['--only', r]), '--as', 'ops-1', '--reason', reason, '--json'],
+    repoRoot,
+    { env: {} }
+  );
+  return { exitCode: result.exitCode, applied: JSON.parse(result.stdout) as AppliedSeedEntries };
+}
+
+const driftRefs = async (dir: string): Promise<string[]> =>
+  (await status(dir)).report.differences.map((d) => `${d.state} ${d.kind}:${d.id}`);
+
+describe('@neusym/cli seeds apply', () => {
+  it('makes each named entry match its file and no other, changes nothing the second time, and records each apply', async () => {
+    const dir = createSeedWorkspace();
+    try {
+      assert.equal((await runCli(['waiting', dir], repoRoot, { env: {} })).exitCode, 0);
+      // Spent before the scope's limits change: the apply keeps it.
+      const before = await openWorkspace(dir, { fallbackRoot: repoRoot, env: {} });
+      try {
+        await before.kernel
+          .requirePort<BudgetPort>(BUDGET_PORT)
+          .recordModelUsage(before.newContext(), 'nightly', { inputTokens: 100, outputTokens: 50, costUsd: 0.5 }, 'u-1');
+      } finally {
+        await before.close();
+      }
+      for (const ref of Object.keys(SEED_FILES)) changeSeed(dir, ref);
+
+      const inPlace = Object.keys(SEED_FILES).filter((ref) => !ref.startsWith('grant:') && !ref.startsWith('actor-scope:'));
+      let remaining = Object.keys(SEED_FILES).map((ref) => `changed ${ref}`);
+      for (const ref of inPlace) {
+        const { exitCode, applied } = await apply(dir, [ref]);
+        assert.equal(exitCode, 0, JSON.stringify(applied));
+        assert.deepEqual(
+          applied.results.map((r) => [`${r.kind}:${r.id}`, r.outcome, r.before]),
+          [[ref, 'applied', 'changed']]
+        );
+        assert.ok(applied.recorded, `${ref}: the apply is recorded`);
+        // That entry and no other now matches its file.
+        remaining = remaining.filter((r) => r !== `changed ${ref}`);
+        assert.deepEqual(await driftRefs(dir), remaining, `after applying ${ref}`);
+      }
+      // A grant and an actor scope are never changed in place: reported, not applied.
+      const refused = await apply(dir, ['grant:grant-notes', 'actor-scope:scope-hook']);
+      assert.equal(refused.exitCode, 1);
+      assert.deepEqual(
+        refused.applied.results.map((r) => [`${r.kind}:${r.id}`, r.outcome]),
+        [
+          ['grant:grant-notes', 'refused'],
+          ['actor-scope:scope-hook', 'refused'],
+        ]
+      );
+      assert.match(refused.applied.results[0]!.detail, /never changed in place/);
+      assert.equal(refused.applied.recorded, undefined, 'nothing written, nothing recorded');
+      assert.deepEqual(await driftRefs(dir), ['changed grant:grant-notes', 'changed actor-scope:scope-hook']);
+
+      // Applying again changes nothing and records nothing.
+      const again = await apply(dir, inPlace);
+      assert.equal(again.exitCode, 0);
+      assert.deepEqual(new Set(again.applied.results.map((r) => r.outcome)), new Set(['unchanged']));
+      assert.equal(again.applied.recorded, undefined);
+
+      const session = await openWorkspace(dir, { fallbackRoot: repoRoot, env: {}, skipDomainSeeds: true });
+      try {
+        const ctx = session.newContext();
+        const ledger = await session.kernel.requirePort<BudgetPort>(BUDGET_PORT).getScopeBudget(ctx, 'nightly');
+        assert.equal(ledger?.limits.maxSteps, 80);
+        assert.equal(ledger?.usedTokens, 150, 'what the scope spent is kept');
+        assert.deepEqual(
+          [...((await session.kernel.requirePort<GrantsPort>(GRANTS_PORT).getStandingSeal!(ctx, 'seal-notes'))?.tools ?? [])].sort(),
+          ['notes.list', 'notes.read']
+        );
+        // One operator act per apply that wrote, by the operator, with ids and the reason; each in the audit ledger.
+        const acts = (await session.kernel.readEvents(session.tenantId, { types: [EVENT_OPERATOR_ACTED] })).filter(
+          (e) => e.source === KERNEL_EVENT_SOURCE
+        );
+        assert.equal(acts.length, inPlace.length);
+        assert.deepEqual(
+          acts.map((e) => [e.actorId, (e.payload as OperatorActedPayload).action, (e.payload as OperatorActedPayload).subjects[0]?.ref]),
+          inPlace.map((ref) => ['ops-1', 'seeds.apply', ref])
+        );
+        assert.equal((acts[0]!.payload as OperatorActedPayload).reason, 'the seed file was fixed');
+        assert.deepEqual((acts[0]!.payload as OperatorActedPayload).subjects[0]?.ids, ['writer@v2']);
+        const audited = await session.kernel
+          .requirePort<AuditPort>(AUDIT_PORT)
+          .listEntries(ctx, { eventType: EVENT_OPERATOR_ACTED });
+        assert.deepEqual(
+          audited.map((a) => a.eventId).sort(),
+          acts.map((e) => e.id).sort()
+        );
+      } finally {
+        await session.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a revoked grant and leaves it revoked, and refuses an entry the workspace does not declare', async () => {
+    const dir = createSeedWorkspace();
+    try {
+      assert.equal((await runCli(['waiting', dir], repoRoot, { env: {} })).exitCode, 0);
+      const revoked = await runCli(['grants', 'revoke', dir, 'grant-notes', '--as', 'ops-1', '--reason', 'not needed'], repoRoot, {
+        env: {},
+      });
+      assert.equal(revoked.exitCode, 0, revoked.stdout);
+      assert.deepEqual(await driftRefs(dir), ['revoked grant:grant-notes']);
+      assert.equal((await status(dir, '--fail-on-drift')).exitCode, 1);
+
+      const { exitCode, applied } = await apply(dir, ['grant:grant-notes']);
+      assert.equal(exitCode, 1);
+      assert.deepEqual(applied.results.map((r) => [r.outcome, r.before]), [['refused', 'revoked']]);
+      assert.match(applied.results[0]!.detail, /never issued again/);
+      assert.deepEqual(await driftRefs(dir), ['revoked grant:grant-notes']);
+      // A start does not bring it back either.
+      assert.equal((await runCli(['waiting', dir], repoRoot, { env: {} })).exitCode, 0);
+      const session = await openWorkspace(dir, { fallbackRoot: repoRoot, env: {}, skipDomainSeeds: true });
+      try {
+        assert.equal(
+          (await session.kernel.requirePort<GrantsPort>(GRANTS_PORT).getGrant(session.newContext(), 'grant-notes'))?.status,
+          'revoked'
+        );
+      } finally {
+        await session.close();
+      }
+
+      await assert.rejects(() => apply(dir, ['grant:grant-other']), /No seed grant:grant-other is declared/);
+      await assert.rejects(() => apply(dir, ['grants:grant-notes']), /A seed is named <kind>:<id>/);
+      await assert.rejects(
+        () => runCli(['seeds', 'apply', dir, '--only', 'grant:grant-notes', '--as', 'ops-1'], repoRoot, { env: {} }),
+        /Usage: neusym seeds apply/
+      );
+      await assert.rejects(
+        () => runCli(['seeds', 'apply', dir, '--only', 'grant:grant-notes', '--reason', 'r'], repoRoot, { env: {} }),
+        /--as <actorId>/
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('goes through a release when releases@1 is loaded: a candidate and a promotion, which its gate may hold', { skip: !hasReleaseManager && 'EE release-manager kit not present in OSS checkout' }, async () => {
+    const dir = createSeedWorkspace(['evals', 'release-manager']);
+    try {
+      assert.equal((await runCli(['waiting', dir], repoRoot, { env: {} })).exitCode, 0);
+      const releasesOf = async (name: string) => {
+        const session = await openWorkspace(dir, { fallbackRoot: repoRoot, env: {}, skipDomainSeeds: true });
+        try {
+          const list = await session.kernel.requirePort<ReleasesPort>(RELEASES_PORT).listReleases(session.newContext(), { name });
+          return list.map((r) => [r.id, r.state]).sort();
+        } finally {
+          await session.close();
+        }
+      };
+      // Seeding made a baseline release of the agent definition.
+      assert.deepEqual(await releasesOf('writer'), [['rel:writer:v1', 'active']]);
+
+      // A changed definition is a new candidate; with v1 live, promoting it needs an eval, so it waits.
+      changeSeed(dir, 'agent-def:writer');
+      const first = await apply(dir, ['agent-def:writer']);
+      assert.equal(first.exitCode, 1);
+      assert.deepEqual(
+        first.applied.results.map((r) => [r.outcome, r.code, r.ids]),
+        [['pending', 'EVAL_GATE_REQUIRED', ['writer@v2', 'rel:writer:v2']]]
+      );
+      assert.match(first.applied.results[0]!.detail, /neusym releases evaluate <dir> rel:writer:v2/);
+      assert.ok(first.applied.recorded, 'the candidate was written, so the apply is recorded');
+      assert.deepEqual(await driftRefs(dir), ['inactive agent-def:writer']);
+      // Applying again takes the same candidate up again: no second candidate.
+      const second = await apply(dir, ['agent-def:writer']);
+      assert.deepEqual(second.applied.results.map((r) => r.ids), [['writer@v2', 'rel:writer:v2']]);
+      assert.equal(second.applied.recorded, undefined);
+      assert.deepEqual(await releasesOf('writer'), [
+        ['rel:writer:v1', 'active'],
+        ['rel:writer:v2', 'candidate'],
+      ]);
+
+      // A skill never released before goes live by a bootstrapped release, as at seeding.
+      changeSeed(dir, 'skill:triage');
+      const skill = await apply(dir, ['skill:triage']);
+      assert.equal(skill.exitCode, 0, JSON.stringify(skill.applied));
+      assert.deepEqual(skill.applied.results.map((r) => [r.outcome, r.ids]), [['applied', ['triage@v2', 'rel:skill.triage:v1']]]);
+      assert.deepEqual(await releasesOf('skill.triage'), [['rel:skill.triage:v1', 'active']]);
+      assert.deepEqual(await driftRefs(dir), ['inactive agent-def:writer']);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
