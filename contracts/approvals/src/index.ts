@@ -27,6 +27,8 @@ export interface ApprovalDecidedPayload {
   readonly toolName: string;
   readonly decision: 'approved' | 'rejected';
   readonly decidedBy?: string;
+  /** The decision rule that decided it (`decidedBy` is then `rule:<id>`), when no person did. */
+  readonly ruleId?: string;
   readonly grantId?: string;
   readonly goalId?: string;
   readonly taskId?: string;
@@ -120,6 +122,11 @@ export interface ApprovalRecord {
   /** Number of times this approval has been consumed by an authorized commit action. */
   readonly usedCount?: number;
   readonly decidedBy?: string;
+  /**
+   * The workspace's decision rule that approved the request (`approvals` config `decisionRules`),
+   * when no person did; `decidedBy` is then `rule:<id>`.
+   */
+  readonly decidedByRule?: string;
   readonly decisionReason?: string;
   readonly staleReason?: string;
   readonly expiresAtMs?: number;

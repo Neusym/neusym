@@ -14,7 +14,7 @@ Human-in-the-loop approval kit (`approvals@1`) binding approval requests to exac
 | **Minimum Level** | `commit` |
 | **Provides Ports** | `approvals@1` |
 | **Requires Ports** | `grants@1` |
-| **Optional Ports** | `diagnostics@1`, `goals@1`, `notifier@1`, `scheduler@1`, `scopes@1`, `redactor@1` |
+| **Optional Ports** | `diagnostics@1`, `goals@1`, `notifier@1`, `scheduler@1`, `scopes@1`, `redactor@1`, `budget@1`, `review@1`, `artifacts@1` |
 
 ## Extension Points
 
@@ -34,6 +34,7 @@ Human-in-the-loop approval kit (`approvals@1`) binding approval requests to exac
 | Collection | Indexes |
 |---|---|
 | `approvals` | `by_status` (`status`), `by_goal_status` (`goalId`, `status`), `by_task_status` (`taskId`, `status`), `by_params` (`paramsHash`), `by_tenant` (`tenantId`) |
+| `approval_rule_counts` | — |
 
 ## Configuration (`configSchema`)
 
@@ -45,6 +46,7 @@ Human-in-the-loop approval kit (`approvals@1`) binding approval requests to exac
 | `defaultAllowedApproverRoles` | `string[]` | `[]` | No | Optional default role names required to approve pending requests. |
 | `approverRolesByActor` | `object` | `{}` | No | Optional declarative map of actorId -> assigned approver role names. |
 | `escalationSteps` | `object[]` | `[]` | No | Optional progressive SLA escalation steps scheduled when a request stays pending. |
+| `decisionRules` | `object[]` | `[]` | No | Rules that approve named requests without a person, on the record: when a request opens, the first rule that names its tool (toolNames: exact names or prefix.*), finds every label in goalLabels on the request's goal, and (with requireApprovedReview) finds an approved independent review of exactly this call, approves it as the actor rule:<id>, unless it has made maxPerDay decisions today (UTC, counted in the store so processes share it). A rule never rejects, never decides while the kill switch is on, and never decides a request that needs several approvers. Taken from this config only. Each rule: `id`, `toolNames`, optional `goalLabels`, `requireApprovedReview`, `maxPerDay`. |
 
 ## Workspace Wiring
 

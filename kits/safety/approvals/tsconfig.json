@@ -12,6 +12,15 @@
       "path": "../../../contracts/approvals"
     },
     {
+      "path": "../../../contracts/review"
+    },
+    {
+      "path": "../../../contracts/budget"
+    },
+    {
+      "path": "../../../contracts/artifacts"
+    },
+    {
       "path": "../../../contracts/diagnostics"
     },
     {
