@@ -16,7 +16,10 @@ import {
 import { TASKS_PORT } from '@neusym/contract-tasks';
 import type { BusDeliveryFailure } from '@neusym/sdk';
 import {
+  compareDomainSeeds,
+  hasDomainSeeds,
   runWorkerSweepTick,
+  summarizeSeedDrift,
   WorkerSweepState,
   type TenantSweep,
   type WorkerSweepReport,
@@ -83,6 +86,15 @@ export async function work(session: WorkspaceSession, args: ParsedArgs): Promise
   const report = (message: string): void => {
     process.stderr.write(`${message}\n`);
   };
+  // Seeds only add at start: one line says when the store holds something other than the seed files.
+  if (session.seeds !== undefined && hasDomainSeeds(session.seeds)) {
+    try {
+      const drift = summarizeSeedDrift(await compareDomainSeeds(session.kernel, session.newContext(), session.seeds));
+      if (drift !== undefined) report(`${drift} (neusym seeds status shows them)`);
+    } catch (err) {
+      report(`comparing the seeds with the store failed: ${errorMessage(err)}`);
+    }
+  }
   const state = new WorkerSweepState({ clock: { nowMs: () => performance.now() }, tenantIds: [session.tenantId] });
   const outcomes: WorkOutcome[] = [];
   const jobOutcomes: JobOutcome[] = [];
