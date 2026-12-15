@@ -18,11 +18,11 @@ Kits ask for named interfaces called ports: `store@1` keeps state and events, `q
 | `vault@1`: secrets | `vault-env` | `vault-env` | `vault-openbao` |
 | `identity@1`: server sign-in | `identity-local-token` | `identity-local-token` | `identity-oidc` |
 | `telemetry@1`: traces | `telemetry-memory` | `telemetry-jsonl` | `telemetry-otel-genai` |
-| `notifier@1`: tells people something waits | `notifier-cli` | `notifier-cli` | `notifier-webhook` |
+| `notifier@1`: tells people something waits | `notifier-cli` | `notifier-file` | `notifier-webhook` |
 | `runner@1`: runs commands | `runner-process` (tests only) | `runner-docker`, no network | `runner-docker`, no network |
 | `model@1` | `model-scripted` | `model-openai-compat` | `model-openai-compat` |
 
-`test` keeps everything in memory and adds scripted `cli-harness@1`, `mcp-transport@1` and `a2a-transport@1` drivers, so tests need no network. `local` is for one machine: state, files, the search index and traces go under `.neusym/` in the environment folder, the model is any OpenAI-compatible endpoint (default `http://127.0.0.1:11434/v1`), and the optional secrets `MODEL_API_KEY`, `LOCAL_API_TOKEN` and `WEBHOOK_SECRET` are environment variables. In `self-host`, every driver but `runner-docker` and `model-openai-compat` is Enterprise. A driver loads only when the level, a kit or another driver needs its port; `neusym plan` lists them.
+`test` keeps everything in memory and adds scripted `cli-harness@1`, `mcp-transport@1` and `a2a-transport@1` drivers, so tests need no network. `local` is for one machine: state, files, the search index, traces and notices go under `.neusym/` in the environment folder, the model is any OpenAI-compatible endpoint (default `http://127.0.0.1:11434/v1`), and the optional secrets `MODEL_API_KEY`, `LOCAL_API_TOKEN` and `WEBHOOK_SECRET` are environment variables. In `self-host`, every driver but `runner-docker` and `model-openai-compat` is Enterprise. A driver loads only when the level, a kit or another driver needs its port; `neusym plan` lists them.
 
 To change one port, add `bindingOverrides`. If you keep the profile's driver, your `config` and `secrets` are merged into the profile's, key by key; if you name another driver, the profile's binding for that port is dropped. You can also bind a port the profile leaves out, or set `profile:` to your own file (`./my.profile.json`).
 
