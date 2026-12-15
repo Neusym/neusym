@@ -222,6 +222,7 @@ export function registerDelegationTools(rt: DelegationRuntime, delegationPort: D
           arbiterId: { type: 'string', minLength: 1 },
           workerRole: { type: 'string', minLength: 1 },
           agentDefId: { type: 'string', minLength: 1 },
+          agentDefName: { type: 'string', minLength: 1 },
           procedureInput: { type: 'object' },
           batchKey: { type: 'string', minLength: 1 },
         },
@@ -251,6 +252,7 @@ export function registerDelegationTools(rt: DelegationRuntime, delegationPort: D
             ...(typeof args.arbiterId === 'string' ? { arbiterId: args.arbiterId } : {}),
             ...(typeof args.workerRole === 'string' ? { workerRole: args.workerRole } : {}),
             ...(typeof args.agentDefId === 'string' ? { agentDefId: args.agentDefId } : {}),
+            ...(typeof args.agentDefName === 'string' ? { agentDefName: args.agentDefName } : {}),
             ...(args.procedureInput !== undefined
               ? { procedureInput: args.procedureInput as Readonly<Record<string, unknown>> }
               : {}),

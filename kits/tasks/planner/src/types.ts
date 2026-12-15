@@ -11,6 +11,7 @@ export interface ClaimedTaskSpec {
   readonly prompt: string;
   readonly workerRole?: string;
   readonly agentDefId?: string;
+  readonly agentDefName?: string;
   readonly procedureInput?: Readonly<Record<string, unknown>>;
   readonly contextFromSteps?: readonly StepContextRef[];
   readonly blackboardContractsScope?: string;

@@ -106,6 +106,7 @@ export const spawnCheckOrStepTask = async (
           prompt: s.prompt,
           ...(s.workerRole !== undefined ? { workerRole: s.workerRole } : {}),
           ...(s.agentDefId !== undefined ? { agentDefId: s.agentDefId } : {}),
+          ...(s.agentDefName !== undefined ? { agentDefName: s.agentDefName } : {}),
           ...(s.procedureInput !== undefined ? { procedureInput: s.procedureInput } : {}),
           ...(s.contextFromSteps !== undefined ? { contextFromSteps: s.contextFromSteps } : {}),
           ...(s.blackboardContractsScope !== undefined
@@ -227,6 +228,7 @@ export const spawnCheckOrStepTask = async (
             goalId: goal.id,
             ...(spec.workerRole !== undefined ? { workerRole: spec.workerRole } : {}),
             ...(spec.agentDefId !== undefined ? { agentDefId: spec.agentDefId } : {}),
+            ...(spec.agentDefName !== undefined ? { agentDefName: spec.agentDefName } : {}),
             ...(procedureInput !== undefined ? { procedureInput } : {}),
             ...(mergedCriteria !== undefined && mergedCriteria.length > 0 ? { acceptanceCriteria: mergedCriteria } : {}),
             ...(stepContextItems.length > 0 ? { contextItems: stepContextItems } : {}),

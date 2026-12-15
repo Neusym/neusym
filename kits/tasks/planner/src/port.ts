@@ -11,6 +11,7 @@ import {
   type PlanStep,
   type RevisePlanInput,
 } from '@neusym/contract-planner';
+import { AGENT_DEF_NAME_RE } from '@neusym/contract-tasks';
 import type { RuntimeContext } from '@neusym/sdk';
 import { PLAN_GOAL_CLAIMS_COLLECTION, PLANS_COLLECTION, VALID_PLAN_STATUSES } from './constants.js';
 import { codedError, isCasConflict, isSubtaskAllowanceExhausted } from './helpers.js';
@@ -85,6 +86,15 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         throw codedError('INVALID_PLAN', `maxReplans must be an integer from 0 to ${MAX_PLAN_REPLANS}.`);
       }
 
+      if (input.replanAgentDefName !== undefined) {
+        if (typeof input.replanAgentDefName !== 'string' || !AGENT_DEF_NAME_RE.test(input.replanAgentDefName.trim())) {
+          throw codedError('INVALID_PLAN', `replanAgentDefName must be an agent definition's name matching ${AGENT_DEF_NAME_RE.source}.`);
+        }
+        if (input.replanAgentDefId !== undefined) {
+          throw codedError('INVALID_PLAN', 'A plan names its replan agent by replanAgentDefId or by replanAgentDefName, not both.');
+        }
+      }
+
       const planPriority = validatePriority('The plan', input);
       // A finite plan keeps its place in its event chain: its steps are dispatched from there, not
       // one hop below the step before (a continuous plan's checks come from its timers, which keep
@@ -105,6 +115,7 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         ...planPriority,
         ...(input.maxReplans !== undefined ? { maxReplans: input.maxReplans } : {}),
         ...(input.replanAgentDefId !== undefined ? { replanAgentDefId: input.replanAgentDefId.trim() } : {}),
+        ...(input.replanAgentDefName !== undefined ? { replanAgentDefName: input.replanAgentDefName.trim() } : {}),
         ...(input.replanWorkerRole !== undefined ? { replanWorkerRole: input.replanWorkerRole.trim() } : {}),
         ...(interval !== undefined ? { checkIntervalMs: interval } : {}),
         ...(goal.kind === 'continuous' && subtaskWindowMs !== undefined ? { subtaskWindowMs } : {}),
