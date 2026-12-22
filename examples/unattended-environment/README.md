@@ -43,3 +43,5 @@ All three bind the `local` profile with one shared state folder (`../.state`: th
 3. The worker pools only run what is queued for their roles. `agents` runs the write step with the active version of `writer`; `tools` runs the check, then the review request, whose reviewer task `agents` runs with `checker`.
 4. The publish is a commit, so it needs an approval. The rule `publish-admitted-notes` approves it as `rule:publish-admitted-notes`, the task resumes, and the note is published once.
 5. The plan completes, admission frees the place, and the notice of the rule's decision is in `.state/notices`.
+
+See [Run an Environment Unattended](../../docs/guides/run-unattended.md) for each setting in the order an operator turns them on.
