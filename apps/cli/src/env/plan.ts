@@ -11,6 +11,7 @@ import {
   resolveDriverConfigPaths,
   resolveWorkspaceDomain,
 } from '@neusym/loader';
+import { SEED_KIND_KEYS } from '@neusym/operator';
 import { stableJson } from '@neusym/sdk';
 import { planWorkspaceDir } from '../index.js';
 import { memberEnv, type Environment, type EnvironmentMember } from './environment.js';
@@ -113,11 +114,13 @@ function factsOf(member: EnvironmentMember, fallbackDirs: readonly string[], hos
   const reviewerRoles = typeof review?.reviewerRole === 'string' ? [review.reviewerRole] : [];
   const evals = configOf('evals');
   const trialRole = evals !== undefined ? (typeof evals.trialRole === 'string' ? evals.trialRole : 'eval') : undefined;
+  // Named as `neusym seeds` names them (`<kind>:<id>`); lists it does not compare keep their own key.
+  const kindOf = new Map<string, string>(Object.entries(SEED_KIND_KEYS).map(([kind, key]) => [key, kind]));
   const seeds = new Map<string, string>();
-  for (const [kind, list] of Object.entries(domain.seeds)) {
+  for (const [key, list] of Object.entries(domain.seeds)) {
     for (const seed of list as readonly Record<string, unknown>[]) {
       const id = seedIdOf(seed);
-      if (id !== undefined) seeds.set(`${kind}:${id}`, digest(stableJson(seed)));
+      if (id !== undefined) seeds.set(`${kindOf.get(key) ?? key}:${id}`, digest(stableJson(seed)));
     }
   }
   return {
