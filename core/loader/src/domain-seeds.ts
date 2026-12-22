@@ -223,6 +223,32 @@ export function emptyResolvedDomainSeeds(): ResolvedDomainSeeds {
   };
 }
 
+/**
+ * Every key an agent definition seed may set: `validateAgentDefSeed` reads these and drops any other
+ * (add a key to both). In a Markdown file the body is `instructions`.
+ */
+export const AGENT_DEF_SEED_KEYS: readonly string[] = [
+  'name',
+  'instructions',
+  'model',
+  'toolAllowlist',
+  'maxSteps',
+  'temperature',
+  'effort',
+  'activate',
+];
+
+/**
+ * The keys of an agent definition seed no agent definition has, sorted. They are dropped without a
+ * word when the seed is read, so a misspelt `efort:` would leave the agent at the default effort;
+ * `neusym seeds status` names them.
+ */
+export function unknownAgentDefSeedKeys(raw: Record<string, unknown>): string[] {
+  return Object.keys(raw)
+    .filter((key) => !AGENT_DEF_SEED_KEYS.includes(key))
+    .sort();
+}
+
 export function validateAgentDefSeed(raw: Record<string, unknown>, label: string): DomainAgentDefSeed {
   const name = typeof raw.name === 'string' && raw.name.trim().length > 0 ? raw.name.trim() : 'default';
   if (typeof raw.instructions !== 'string' || raw.instructions.trim().length === 0) {

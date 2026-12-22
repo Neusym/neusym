@@ -31,7 +31,12 @@ export {
   type ResolvedWorkspaceDomain,
 } from './domain-packs.js';
 // The agent definition seed check, for hosts and tests that read a pack's agent definitions.
-export { AGENT_DEF_SEED_EFFORTS, validateAgentDefSeed } from './domain-seeds.js';
+export {
+  AGENT_DEF_SEED_EFFORTS,
+  AGENT_DEF_SEED_KEYS,
+  unknownAgentDefSeedKeys,
+  validateAgentDefSeed,
+} from './domain-seeds.js';
 export {
   instantiateDriversFromProfile,
   loadDriverDefinition,

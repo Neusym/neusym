@@ -124,6 +124,8 @@ export interface WorkspaceSession<TConnectorItem = unknown> {
   readonly kitConfigs: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   /** The domain seeds the packs and the workspace declare, for the host to apply (@neusym/operator). */
   readonly seeds: ResolvedDomainSeeds;
+  /** What the packs' and the workspace's domain files say that has no effect (`ResolvedWorkspaceDomain.warnings`). */
+  readonly seedWarnings: readonly string[];
   /** What the packs' connectors created (tool definitions, for tool connectors), in pack order. */
   readonly connectorItems: readonly TConnectorItem[];
   /** The digest lock the session was checked against, when there is one. */
@@ -276,6 +278,7 @@ export async function openWorkspaceSession<TConnectorItem = unknown>(
       packs,
       kitConfigs: domain.kitConfigs,
       seeds: domain.seeds,
+      seedWarnings: domain.warnings,
       connectorItems,
       ...(lock ? { lock } : {}),
       close,

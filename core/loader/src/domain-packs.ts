@@ -12,6 +12,7 @@ import { FORBIDDEN_CONFIG_KEYS, parseMarkdownFrontmatter, parseYaml } from './ya
 import {
   emptyResolvedDomainSeeds,
   validateActorScopeSeed,
+  unknownAgentDefSeedKeys,
   validateAgentDefSeed,
   validateBudgetScopeSeed,
   validateCredentialRefSeed,
@@ -73,12 +74,16 @@ export interface ResolvedDomainBundle {
   readonly eventRoutes: readonly Record<string, unknown>[];
   readonly seeds: ResolvedDomainSeeds;
   readonly files: readonly string[];
+  /** What was read but has no effect, such as an agent definition key no agent definition has. */
+  readonly warnings: readonly string[];
 }
 
 export interface ResolvedWorkspaceDomain {
   readonly kitConfigs: Readonly<Record<string, Record<string, unknown>>>;
   readonly seeds: ResolvedDomainSeeds;
   readonly files: readonly string[];
+  /** Every source's warnings (`ResolvedDomainBundle.warnings`), in source order. */
+  readonly warnings: readonly string[];
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -183,10 +188,22 @@ export function resolveDomainConfig(
       eventRoutes: [],
       seeds: emptyResolvedDomainSeeds(),
       files: [],
+      warnings: [],
     };
   }
 
   const files: string[] = [];
+  const warnings: string[] = [];
+  const agentDefSeed = (raw: Record<string, unknown>, label: string): DomainAgentDefSeed => {
+    const seed = validateAgentDefSeed(raw, label);
+    const unknown = unknownAgentDefSeedKeys(raw);
+    if (unknown.length > 0) {
+      warnings.push(
+        `${label}: agent definition "${seed.name}" has ${unknown.length === 1 ? 'a key' : 'keys'} no agent definition has, ignored: ${unknown.join(', ')}`
+      );
+    }
+    return seed;
+  };
   let ontologyStrict: boolean | undefined;
   let hasOntology = false;
   const ontologyTerms: Record<string, unknown>[] = [];
@@ -294,18 +311,16 @@ export function resolveDomainConfig(
       files.push(full);
       if (extname(full).toLowerCase() === '.md') {
         const doc = parseMarkdownFrontmatter(readFileSync(full, 'utf8'), `${sourceLabel}:${rel}`);
-        agentDefs.push(
-          validateAgentDefSeed({ ...doc.frontmatter, instructions: doc.body }, `${sourceLabel}:${rel}`)
-        );
+        agentDefs.push(agentDefSeed({ ...doc.frontmatter, instructions: doc.body }, `${sourceLabel}:${rel}`));
       } else {
         for (const item of asObjectList(readConfigFile(full), 'agentDefs', `${sourceLabel}:${rel}`)) {
-          agentDefs.push(validateAgentDefSeed(item, `${sourceLabel}:${rel}`));
+          agentDefs.push(agentDefSeed(item, `${sourceLabel}:${rel}`));
         }
       }
     }
     for (const item of seeds.agentDefs ?? []) {
       if (!isPlainObject(item)) throw new Error(`${sourceLabel}.domain.seeds.agentDefs: expected objects.`);
-      agentDefs.push(validateAgentDefSeed(item, `${sourceLabel}.domain.seeds.agentDefs`));
+      agentDefs.push(agentDefSeed(item, `${sourceLabel}.domain.seeds.agentDefs`));
     }
 
     for (const rel of seeds.defectDefinitionFiles ?? []) {
@@ -529,6 +544,7 @@ export function resolveDomainConfig(
       trialSuites,
     },
     files,
+    warnings,
   };
 }
 
@@ -578,10 +594,12 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
       kitConfigs: mergedConfigs,
       seeds: emptyResolvedDomainSeeds(),
       files: [],
+      warnings: [],
     };
   }
 
   const allFiles: string[] = [];
+  const allWarnings: string[] = [];
   // What each source gives each section kits take into their config (see domain-sections.ts).
   const sectionSources: Record<DomainSectionName, DomainSectionSource[]> = {
     ontology: [],
@@ -623,6 +641,7 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
 
   for (const { label, bundle } of bundles) {
     allFiles.push(...bundle.files);
+    allWarnings.push(...bundle.warnings);
 
     sectionSources.ontology.push({
       label,
@@ -795,5 +814,6 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
       trialSuites,
     },
     files: [...new Set(allFiles)],
+    warnings: allWarnings,
   };
 }
