@@ -37,6 +37,7 @@ export {
   loadDriverDefinition,
   loadDriversFromProfile,
   mergeProfileBinding,
+  resolveDriverConfigPaths,
   selectNeededDriverPorts,
   type InstantiateDriversOptions,
   type LoadDriversFromProfileOptions,
