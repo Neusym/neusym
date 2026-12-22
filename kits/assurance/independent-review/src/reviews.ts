@@ -116,18 +116,19 @@ export const assertDistinctReviewerModels = async (
  * did not each run on a model of their own, different from the producer's, judged by the models each
  * run used (`RunCheckpoint.usage.modelIds`, read through `tasks@1`, so it works wherever the store
  * is shared). Undefined when they did. Fails closed: a reviewer run that recorded no model fails.
+ * The reviewers are the tasks that gave the verdicts (a replaced reviewer's last task).
  */
 export const distinctModelsViolationAtSettle = async (
   rt: IndependentReviewRuntime,
   ctx: RuntimeContext,
-  reviewerTaskIds: readonly string[],
+  reviewers: readonly { readonly reviewerIndex: number; readonly taskId: string }[],
   producerTaskId: string | undefined
 ): Promise<string | undefined> => {
   const tasks = rt.handles.requirePort<TasksPort>(TASKS_PORT);
   const modelsOf = async (taskId: string): Promise<readonly string[]> =>
     (await tasks.getLatestRunForTask(ctx, taskId))?.checkpoint.usage?.modelIds ?? [];
   const usedBy = new Map<string, number>();
-  for (const [i, taskId] of reviewerTaskIds.entries()) {
+  for (const { reviewerIndex: i, taskId } of reviewers) {
     const models = await modelsOf(taskId);
     if (models.length === 0) return `Reviewer ${i + 1} (task ${taskId}) recorded no model, so its model is unknown.`;
     for (const model of new Set(models)) {

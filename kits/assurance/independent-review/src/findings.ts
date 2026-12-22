@@ -17,7 +17,16 @@ interface FindingsDocument {
   readonly reviewers: readonly {
     readonly reviewerIndex: number;
     readonly verdict: string;
+    /** How the reviewer's last task ended when it gave no valid verdict. */
+    readonly noVerdict?: { readonly status: string; readonly haltCode?: string };
     readonly findings: readonly ReviewFinding[];
+  }[];
+  /** Every reviewer task that ended without a valid verdict and was replaced, with how it ended. */
+  readonly failedAttempts?: readonly {
+    readonly reviewerIndex: number;
+    readonly taskId: string;
+    readonly status: string;
+    readonly haltCode?: string;
   }[];
   /** Set when findings were left out to stay within the size bound (lowest severity first). */
   readonly truncated?: true;
@@ -52,6 +61,7 @@ export async function ensureFindingsArtifact(
   const reviewers = review.reviewerVerdicts.map((v) => ({
     reviewerIndex: v.reviewerIndex,
     verdict: v.verdict,
+    ...(v.noVerdict !== undefined ? { noVerdict: v.noVerdict } : {}),
     // Most severe first: a reader that shows only the start (a retry's bounded detail) sees those.
     findings: [...v.findings]
       .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])
@@ -61,11 +71,18 @@ export async function ensureFindingsArtifact(
         ...(f.ref !== undefined ? { ref: redact(f.ref) } : {}),
       })),
   }));
+  const failedAttempts = (review.failedReviewerTasks ?? []).map((f) => ({
+    reviewerIndex: f.reviewerIndex,
+    taskId: f.taskId,
+    status: f.status,
+    ...(f.haltCode !== undefined ? { haltCode: f.haltCode } : {}),
+  }));
   const content = boundFindings({
     reviewId: review.id,
     status: review.status,
     reviewerCount: review.reviewerCount,
     reviewers,
+    ...(failedAttempts.length > 0 ? { failedAttempts } : {}),
   });
   const saved = await artifacts.saveArtifact(ctx, {
     key,

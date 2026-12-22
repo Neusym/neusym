@@ -11,7 +11,7 @@ import { SCHEDULER_CONTRACT } from '@neusym/contract-scheduler';
 import { TASKS_CONTRACT, TASKS_EVENTS, TASKS_POINTS } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_POINTS } from '@neusym/contract-tools';
 import type { KitDefinition } from '@neusym/sdk';
-import { INDEPENDENT_REVIEW_KIT } from './constants.js';
+import { DEFAULT_NO_RETRY_HALT_CODES, INDEPENDENT_REVIEW_KIT, MAX_REVIEWER_RETRIES } from './constants.js';
 import { createIndependentReviewEvents } from './events.js';
 import { createIndependentReviewGuards } from './guards.js';
 import { createReviewPort } from './port.js';
@@ -54,6 +54,18 @@ export const independentReviewKit: KitDefinition = {
       typeof config.reviewTimeoutMs === 'number' && Number.isFinite(config.reviewTimeoutMs) && config.reviewTimeoutMs > 0
         ? Math.floor(config.reviewTimeoutMs)
         : 0;
+    const reviewerRetries =
+      typeof config.reviewerRetries === 'number' && Number.isInteger(config.reviewerRetries)
+        ? Math.min(MAX_REVIEWER_RETRIES, Math.max(0, config.reviewerRetries))
+        : 1;
+    const noRetryEntries = Array.isArray(config.noRetryHaltCodes)
+      ? (config.noRetryHaltCodes as unknown[]).filter((c): c is string => typeof c === 'string' && c.trim().length > 0).map((c) => c.trim())
+      : DEFAULT_NO_RETRY_HALT_CODES;
+    const noRetryExact = new Set(noRetryEntries.filter((c) => !c.endsWith('*')));
+    const noRetryPrefixes = noRetryEntries.filter((c) => c.endsWith('*')).map((c) => c.slice(0, -1));
+    const isNoRetryHaltCode = (haltCode: string | undefined): boolean =>
+      haltCode !== undefined && (noRetryExact.has(haltCode) || noRetryPrefixes.some((p) => haltCode.startsWith(p)));
+    const onMissingVerdict = config.onMissingVerdict === 'reject' ? 'reject' : 'escalate';
     const reviewerRole =
       typeof config.reviewerRole === 'string' && config.reviewerRole.trim().length > 0
         ? config.reviewerRole.trim()
@@ -78,6 +90,9 @@ export const independentReviewKit: KitDefinition = {
       requireDistinctAgentDefs,
       requireDistinctModels,
       reviewTimeoutMs,
+      reviewerRetries,
+      isNoRetryHaltCode,
+      onMissingVerdict,
       reviewerRole,
       reviewerAgentDefIds,
       defaultArbiterId,
