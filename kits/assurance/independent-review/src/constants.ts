@@ -31,6 +31,12 @@ export const DEFAULT_NO_RETRY_HALT_CODES: readonly string[] = [
   'PROCEDURE_TOOL_NOT_FOUND',
   'REQUEUE_LIMIT_EXCEEDED',
 ];
+/**
+ * Halt codes that say someone stopped the reviewer on purpose: `neusym cancel` and the server's cancel
+ * route, and a review withdrawn while its reviewers were being created. Such a reviewer never gets a
+ * replacement, whatever `noRetryHaltCodes` lists.
+ */
+export const STOPPED_HALT_CODES: ReadonlySet<string> = new Set(['TASK_CANCELLED', 'REVIEW_WITHDRAWN']);
 export const MAX_CAS_ATTEMPTS = 6;
 export const VALID_SUBJECT_KINDS: ReadonlySet<string> = new Set(['task', 'action', 'artifact']);
 

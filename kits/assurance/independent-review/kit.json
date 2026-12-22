@@ -136,7 +136,7 @@
         "default": 1
       },
       "noRetryHaltCodes": {
-        "description": "Halt codes of a reviewer task that get no replacement, because another try cannot help: a spent budget, the kill switch, an unknown agent, and failures that come from how the environment is set up. An entry ending in * matches every code that starts with the text before it.",
+        "description": "Halt codes of a reviewer task that get no replacement, because another try cannot help: a spent budget, the kill switch, an unknown agent, and failures that come from how the environment is set up. An entry ending in * matches every code that starts with the text before it. A reviewer someone stopped (TASK_CANCELLED, REVIEW_WITHDRAWN) never gets one, whatever is listed.",
         "type": "array",
         "items": {
           "type": "string",
