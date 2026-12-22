@@ -465,13 +465,19 @@ describe('@neusym/cli seeds apply', () => {
         ['rel:writer:v2', 'candidate'],
       ]);
 
-      // A skill never released before goes live by a bootstrapped release, as at seeding.
-      changeSeed(dir, 'skill:triage');
-      const skill = await apply(dir, ['skill:triage']);
-      assert.equal(skill.exitCode, 0, JSON.stringify(skill.applied));
-      assert.deepEqual(skill.applied.results.map((r) => [r.outcome, r.ids]), [['applied', ['triage@v2', 'rel:skill.triage:v1']]]);
-      assert.deepEqual(await releasesOf('skill.triage'), [['rel:skill.triage:v1', 'active']]);
-      assert.deepEqual(await driftRefs(dir), ['inactive agent-def:writer']);
+      // A skill and a rule table went live at the first start without a release. Their first release is
+      // still not a first activation, so it waits for its gate too, and the live version stays.
+      for (const [ref, versionId, releaseId] of [
+        ['skill:triage', 'triage@v2', 'rel:skill.triage:v1'],
+        ['rule-table:controls', 'controls@v2', 'rel:rule_table.controls:v1'],
+      ] as const) {
+        changeSeed(dir, ref);
+        const held = await apply(dir, [ref]);
+        assert.equal(held.exitCode, 1, JSON.stringify(held.applied));
+        assert.deepEqual(held.applied.results.map((r) => [r.outcome, r.code, r.ids]), [['pending', 'EVAL_GATE_REQUIRED', [versionId, releaseId]]]);
+        assert.ok((await driftRefs(dir)).includes(`inactive ${ref}`));
+      }
+      assert.deepEqual(await releasesOf('skill.triage'), [['rel:skill.triage:v1', 'candidate']]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
