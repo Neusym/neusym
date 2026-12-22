@@ -53,6 +53,12 @@ Models draft changes; held-out tests gate them before anything goes live.
 
 A trial run (`neusym eval trial-start <dir> <suite> --max-cost <usd>`) turns each case into tasks with the worker role `eval`, charged to a budget scope of their own. Those tasks run only in an environment at `draft` or below (`EVAL_TRIAL_LEVEL_DENIED` otherwise), so a trial never writes live. An attempt is checked on its answer (`expect`), on evidence fields, or by a verify task; `--pair-with` compares it with a baseline, and `neusym eval trial-status` shows the result ([Trial Runs for Evals](../design/sandbox-evaluation.md)).
 
+### Which version a task runs
+
+A task names its agent in one of two ways. `agentDefId` pins an exact version (`writer@v3`): every run of the task uses it, whatever is promoted later, and an evaluation trial always pins one. `agentDefName` names the agent (`writer`): each run, when it starts, uses that name's active version, or the candidate of a canary on that name when the canary's stage takes the task, and records the version and release it pinned on the run. A task with both is refused (`INVALID_TASK_INPUT`); a name with no active version fails the run with `AGENT_DEF_NOT_FOUND`. A run that has started keeps its version across later promotions. A plan's retry reruns a step as a new task, so the rerun resolves the name again and runs the version active then.
+
+So a workspace with several agents (a writer, a checker, a planner) names them by name in its plan steps (`agentDefName`), intake triggers, delegated children and reviewers (`reviewerAgentDefNames` in `independent-review`), and a promotion or a canary of one name reaches the next task that names it, and no task that names another. `neusym run <dir> <prompt> --agent <name>` and `POST /tasks` with `agentDefName` do the same from the outside.
+
 Two one-way suite flags keep the gate honest. A `heldOut` suite cannot be unmarked, automatic capture (`autoCaptureSuite`) never adds to it, and a suite with cases cannot become one. A `locked` suite takes no new cases and no changes. Only the host (the CLI, the server or your code) can change these flags, never a kit or an agent tool. And `proposals` never learns from a case of the held-out suite, so the gate never tests what the draft learned from.
 
 ## Walkthrough
