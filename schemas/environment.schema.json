@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EnvironmentConfig",
+  "description": "Several workspaces run as one environment (`neusym env plan|lock|up|down|status <file>`): its members share one store, bus and queue, and each runs as a server or a worker process.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "members"],
+  "properties": {
+    "name": {
+      "description": "The environment's name.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "runDir": {
+      "description": "Where `neusym env up` keeps each member's pid file and log, relative to this file (default .neusym-env). Readable by its owner only.",
+      "type": "string",
+      "minLength": 1
+    },
+    "sharedRoles": {
+      "description": "Worker roles more than one member's worker pool may serve. Every other role in a pool's allowedRoles is served by exactly one member.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "members": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "workspace", "run"],
+        "properties": {
+          "id": {
+            "description": "The member's id: its pid file and log are named after it.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "workspace": {
+            "description": "The member's workspace folder, relative to this file.",
+            "type": "string",
+            "minLength": 1
+          },
+          "run": {
+            "description": "server (`neusym-server <workspace>`, at most one member) or worker (`neusym work <workspace> --watch`).",
+            "enum": ["server", "worker"]
+          },
+          "envFile": {
+            "description": "A file of KEY=VALUE lines, relative to this file, added to the member's environment (its secrets). Never printed.",
+            "type": "string",
+            "minLength": 1
+          },
+          "launcher": {
+            "description": "A command prefix the member is started under, for example to run it as another OS user (taken only from this file).",
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "args": {
+            "description": "Extra arguments after the member's command (for a server, --port and --host).",
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

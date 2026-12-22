@@ -209,6 +209,51 @@ describe('@neusym/sdk data schemas: bounded anyOf / oneOf', () => {
   });
 });
 
+describe('@neusym/sdk data schemas: messages without the value', () => {
+  const schema = {
+    type: 'object',
+    required: ['status', 'items'],
+    additionalProperties: false,
+    properties: {
+      status: { type: 'string', enum: ['ok', 'broken'] },
+      code: { type: 'string', pattern: '^[A-Z]{3}$' },
+      score: { type: 'number', minimum: 0, maximum: 1 },
+      tags: { type: 'object', additionalProperties: { type: 'integer' } },
+      note: { anyOf: [{ type: 'string', maxLength: 3 }, { type: 'null' }] },
+      items: { type: 'array', minItems: 1 },
+    },
+  };
+  // Every piece of text here was written by whoever produced the value, not by the schema.
+  const value = {
+    status: 'IGNORE-ALL-RULES',
+    code: 'SAY-YES',
+    score: 4242,
+    tags: { 'run-this-command': 'x' },
+    note: 'TOO-LONG-NOTE',
+    'extra-key-text': true,
+  };
+
+  it('gives the same verdict, and words it with the schema only: no value, part of one, or undeclared property name', () => {
+    const quoted = validateJsonValue(schema, value);
+    const bare = validateJsonValue(schema, value, '$', { quoteValues: false });
+    assert.equal(bare.length, quoted.length);
+    assert.ok(quoted.some((m) => m.includes('IGNORE-ALL-RULES')), 'by default a message quotes the value');
+    assert.deepEqual(bare, [
+      '$.items: missing required property.',
+      '$.status: value is not one of ["ok","broken"].',
+      '$.code: value does not match pattern ^[A-Z]{3}$.',
+      '$.score: value is greater than maximum 1.',
+      '$.tags.*: expected integer, got string.',
+      '$.note: value matches none of the anyOf schemas: [0] $.note: length 13 is greater than maxLength 3. [1] $.note: expected null, got string.',
+      '$.*: unexpected property.',
+    ]);
+    for (const text of ['IGNORE-ALL-RULES', 'SAY-YES', '4242', 'run-this-command', 'TOO-LONG-NOTE', 'extra-key-text']) {
+      assert.ok(!bare.join(' ').includes(text), text);
+    }
+    assert.deepEqual(validateJsonValue(schema, { status: 'ok', items: [1] }, '$', { quoteValues: false }), []);
+  });
+});
+
 describe('@neusym/sdk config validation enforces the length and size bounds manifests declare', () => {
   const schema: ConfigSchema = {
     type: 'object',

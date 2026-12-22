@@ -152,6 +152,29 @@
       "allowNetwork": "from-manifest",
       "allowNonDeterminism": true
     },
+    "apps/cli": {
+      "allowImports": [
+        "@neusym/sdk",
+        "@neusym/kernel",
+        "@neusym/loader",
+        "@neusym/operator",
+        "declared:@neusym/contract-*",
+        "declared:@neusym/lib-*",
+        "node:fs",
+        "node:path",
+        "node:url",
+        "node:module",
+        "node:http",
+        "node:https",
+        "node:net",
+        "node:crypto",
+        "node:async_hooks",
+        "node:child_process"
+      ],
+      "allowNetwork": "from-manifest",
+      "allowNonDeterminism": true,
+      "description": "The command line is a host like the server: it opens workspaces through @neusym/loader and @neusym/operator. For `neusym env` it also starts each member of an environment as its own process (node:child_process: the server or `neusym work`, under the member's launcher) and asks the environment's own server whether it answers (GET /livez on the host and port its file names); its manifest declares network for that probe. It loads kits and drivers only by package name through the loader."
+    },
     "apps/tui": {
       "allowImports": [
         "@neusym/loader",
@@ -229,7 +252,7 @@
     ],
     "maxFileLines": 1000,
     "allowFileLines": {
-      "apps/server/src/route-policy.ts": 1560
+      "apps/server/src/route-policy.ts": 1610
     }
   }
 }

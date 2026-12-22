@@ -1,5 +1,6 @@
 import type { ReviewRequestRecord } from '@neusym/contract-review';
 import { compareText, StoreError } from '@neusym/sdk';
+import { REVIEW_TIMEOUT_TIMER_PREFIX } from './constants.js';
 
 export function codedError(code: string, message: string): Error & { code: string } {
   return Object.assign(new Error(message), { code });
@@ -15,3 +16,17 @@ export const pickLatestForBinding = (records: readonly ReviewRequestRecord[]): R
     (a, b) => compareText(b.updatedAt, a.updatedAt) || compareText(b.createdAt, a.createdAt) || compareText(b.id, a.id)
   )[0];
 };
+
+/**
+ * The id of a review's timeout timer. The first is `review-timeout:<reviewId>`; a deadline moved later
+ * (a replacement reviewer, a reviewer waiting for a provider's limit) gets a timer of its own, since a
+ * scheduler keeps one timer per id. A timer that fires before the review's current deadline does nothing.
+ */
+export const timeoutTimerId = (reviewId: string, dueAtMs?: number): string =>
+  dueAtMs === undefined ? `${REVIEW_TIMEOUT_TIMER_PREFIX}${reviewId}` : `${REVIEW_TIMEOUT_TIMER_PREFIX}${reviewId}@${dueAtMs}`;
+
+/** The review a timeout timer is for, or undefined for another timer. */
+export const reviewIdOfTimer = (timerRef: string): string | undefined =>
+  timerRef.startsWith(REVIEW_TIMEOUT_TIMER_PREFIX)
+    ? timerRef.slice(REVIEW_TIMEOUT_TIMER_PREFIX.length).replace(/@\d+$/, '')
+    : undefined;

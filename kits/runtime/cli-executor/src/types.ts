@@ -1,4 +1,9 @@
-import type { HarnessArtifactRef, RedactedCliLiveUpdate, RedactedCliToolCall } from '@neusym/contract-executor';
+import type {
+  HarnessArtifactRef,
+  RedactedCliLiveUpdate,
+  RedactedCliReplyFollowUp,
+  RedactedCliToolCall,
+} from '@neusym/contract-executor';
 import type { ArchiveConflictStrategy, RunnerMountSpec } from '@neusym/contract-runner';
 import type { RuntimeHandles } from '@neusym/sdk';
 import type { STATE_FORMAT } from './constants.js';
@@ -16,6 +21,8 @@ export interface CliExecutorState {
   readonly cliToolCalls?: readonly RedactedCliToolCall[];
   /** What live updates sent into the agent's running turn (`liveUpdateIntervalMs`). */
   readonly liveUpdates?: readonly RedactedCliLiveUpdate[];
+  /** Follow-up prompts sent because the agent's final reply did not fit (`replyFollowUps`). */
+  readonly replyFollowUps?: readonly RedactedCliReplyFollowUp[];
   readonly streamBlobSha256?: string;
   readonly tokenRequeues?: { readonly step: number; readonly count: number };
   readonly leaseRequeues?: { readonly step: number; readonly count: number };
@@ -78,4 +85,6 @@ export interface CliExecutorRuntime {
   readonly limitWaitMs: number;
   /** The longest wait for a provider limit, whatever reset time it gave (`maxLimitWaitMs`). */
   readonly maxLimitWaitMs: number;
+  /** Follow-up prompts a run sends when the final reply does not fit the task's outputSchema (`replyFollowUps`); 0: none. */
+  readonly replyFollowUps: number;
 }

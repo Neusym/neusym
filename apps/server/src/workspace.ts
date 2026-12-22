@@ -16,7 +16,13 @@ import {
   type SecretRefreshSettings,
   type VerifyPackageFn,
 } from '@neusym/loader';
-import { applyDomainSeeds, hasDomainSeeds, type AppliedDomainSeeds } from '@neusym/operator';
+import {
+  applyDomainSeeds,
+  compareDomainSeeds,
+  hasDomainSeeds,
+  type AppliedDomainSeeds,
+  type SeedComparison,
+} from '@neusym/operator';
 import {
   type Clock,
   type IdGenerator,
@@ -67,6 +73,15 @@ export interface OpenServerWorkspaceOptions {
   onDeliveryIssue?: (issue: DeliveryIssue) => void;
   /** How the drivers' `vault:` secrets are kept alive after boot (`@neusym/loader`'s `secretRefresh`). */
   secretRefresh?: SecretRefreshSettings;
+  /**
+   * Told, for each seed tenant once its seeds are applied, when the store holds something other than
+   * the seed files declare (`compareDomainSeeds`; seeds only ever add), or that comparing failed. The
+   * start goes on either way. Without it nothing is compared.
+   */
+  seedDrift?: {
+    onDrift(comparison: SeedComparison): void;
+    onError(tenantId: string, err: unknown): void;
+  };
 }
 
 export interface ServerWorkspace {
@@ -152,6 +167,14 @@ export async function openServerWorkspace(
         for (const tenantId of seedTenants) {
           const seedCtx = kernel.createContext({ tenantId, actorId: 'loader' });
           await applyDomainSeeds(kernel, seedCtx, seeds);
+          if (options.seedDrift) {
+            try {
+              const comparison = await compareDomainSeeds(kernel, seedCtx, seeds);
+              if (comparison.drift > 0) options.seedDrift.onDrift(comparison);
+            } catch (err) {
+              options.seedDrift.onError(tenantId, err);
+            }
+          }
         }
       }
     },

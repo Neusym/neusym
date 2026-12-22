@@ -1,4 +1,4 @@
-import { budgetScopeFor } from '@neusym/contract-budget';
+import { budgetHasRoom, budgetScopeFor } from '@neusym/contract-budget';
 import {
   CODE_PLAN_TRIAL_DENIED,
   EVENT_PLAN_BUDGET_EXHAUSTED,
@@ -24,21 +24,7 @@ export const hasBudgetCapacity = async (rt: PlannerRuntime, ctx: RuntimeContext,
   if (await budget.isKillSwitchEnabled(ctx)) return false;
   const scopeId = budgetScopeFor({ goalId });
   if (!scopeId) return true;
-  const ledger = await budget.getScopeBudget(ctx, scopeId);
-  if (!ledger) return true;
-  const l = ledger.limits;
-  if (l.maxSteps !== undefined && ledger.usedSteps >= l.maxSteps) return false;
-  if (l.maxActions !== undefined && ledger.usedActions >= l.maxActions) return false;
-  if (l.maxTokens !== undefined && ledger.usedTokens >= l.maxTokens) return false;
-  if (l.maxCostUsd !== undefined && ledger.usedCostUsd >= l.maxCostUsd) return false;
-  if (
-    l.maxDurationMs !== undefined &&
-    ledger.firstActivityAtMs !== undefined &&
-    ctx.nowMs() - ledger.firstActivityAtMs >= l.maxDurationMs
-  ) {
-    return false;
-  }
-  return true;
+  return budgetHasRoom(await budget.getScopeBudget(ctx, scopeId), ctx.nowMs());
 };
 
 export const planTransitionEvents = (

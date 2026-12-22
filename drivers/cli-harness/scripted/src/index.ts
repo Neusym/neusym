@@ -2,6 +2,7 @@ import {
   CLI_HARNESS_CONTRACT,
   CODE_CLI_ADAPTER_NOT_FOUND,
   CODE_CLI_INSTRUCTIONS_HASH_MISMATCH,
+  type CliFinalReplyVerdict,
   type CliHarnessAdapterDescriptor,
   type CliHarnessDriver,
   type CliHarnessEvent,
@@ -53,6 +54,9 @@ export interface RecordedCliHarnessCall {
   readonly instructionsSha256: string;
   readonly model?: string;
   readonly effort?: string;
+  /** Set on a turn that answered a follow-up prompt (`finalReplyCheck`): which one (1 for the first). */
+  readonly followUp?: number;
+  /** The run's result, or for a turn that was followed up, that turn's own. */
   readonly result: CliHarnessRunResult;
 }
 
@@ -149,13 +153,23 @@ export class ScriptedCliHarness implements CliHarnessDriver {
       throw new Error('Bound runner@1 driver does not support sessions (execInSession missing).');
     }
 
-    const callIndex = ++this.calls;
-    const turn = this.queue.shift() ?? this.defaultRun;
-    if (!turn) {
-      throw new Error(
-        `ScriptedCliHarness exhausted after ${callIndex - 1} run(s); no scripted run queued for call #${callIndex}.`
-      );
-    }
+    // Each turn takes the next scripted run (a follow-up turn too) and counts as a call.
+    const nextTurn = (): { readonly turn: ScriptedCliTurn; readonly callIndex: number } => {
+      const index = ++this.calls;
+      const next = this.queue.shift() ?? this.defaultRun;
+      if (!next) {
+        throw new Error(
+          `ScriptedCliHarness exhausted after ${index - 1} run(s); no scripted run queued for call #${index}.`
+        );
+      }
+      return { turn: next, callIndex: index };
+    };
+    let { turn, callIndex } = nextTurn();
+    // The request the current turn sees: a follow-up turn's prompt is the follow-up.
+    let turnRequest: CliHarnessRunRequest = request;
+    let followUps = 0;
+    const replyCheck =
+      request.finalReplyCheck !== undefined && request.finalReplyCheck.maxFollowUps > 0 ? request.finalReplyCheck : undefined;
 
     const recordAndReturn = (result: CliHarnessRunResult): CliHarnessRunResult => {
       this.history.push({
@@ -164,10 +178,11 @@ export class ScriptedCliHarness implements CliHarnessDriver {
         ...(request.tenantId !== undefined ? { tenantId: request.tenantId } : {}),
         sessionId: request.sessionId,
         claimEpoch: request.claimEpoch,
-        prompt: request.prompt,
+        prompt: turnRequest.prompt,
         instructionsSha256: request.instructionsSha256,
         ...(request.model !== undefined ? { model: request.model } : {}),
         ...(request.effort !== undefined ? { effort: request.effort } : {}),
+        ...(followUps > 0 ? { followUp: followUps } : {}),
         result,
       });
       return result;
@@ -184,6 +199,7 @@ export class ScriptedCliHarness implements CliHarnessDriver {
         errorCode: 'ABORTED',
         ...(rawStreamLog.length > 0 ? { rawStreamLog } : {}),
         eventCount,
+        ...(followUps > 0 ? { followUps } : {}),
       });
 
     if (request.signal?.aborted) {
@@ -223,6 +239,7 @@ export class ScriptedCliHarness implements CliHarnessDriver {
         errorCode: 'TIMEOUT',
         ...(rawLines.length > 0 ? { rawStreamLog: rawLines.join('\n') } : {}),
         eventCount,
+        ...(followUps > 0 ? { followUps } : {}),
       });
     /**
      * The run's verdict when it was cut short, checked after every step that can take time: the
@@ -236,83 +253,112 @@ export class ScriptedCliHarness implements CliHarnessDriver {
     };
 
     try {
-      let spec: ScriptedCliRun;
-      if (typeof turn === 'function') {
-        const resolved = await raceAbort(Promise.resolve(turn(request, callIndex)), combined.signal);
-        if (resolved === undefined) return interrupted() ?? timedOutResult();
-        spec = resolved;
-      } else {
-        spec = turn;
-      }
-      effectiveModel = spec.effectiveModel ?? request.model;
+      // Events of every turn go on in one stream: a follow-up turn's seq numbers continue past the
+      // highest one already delivered.
+      let seqBase = 0;
+      for (;;) {
+        let spec: ScriptedCliRun;
+        if (typeof turn === 'function') {
+          const resolved = await raceAbort(Promise.resolve(turn(turnRequest, callIndex)), combined.signal);
+          if (resolved === undefined) return interrupted() ?? timedOutResult();
+          spec = resolved;
+        } else {
+          spec = turn;
+        }
+        effectiveModel = spec.effectiveModel ?? request.model;
 
-      // Always exercise execInSession at least once so tenant ownership and claimEpoch fencing
-      // are enforced by the runner even when a scripted run has no explicit shell commands.
-      const commands: readonly ScriptedCliCommand[] =
-        spec.commands && spec.commands.length > 0 ? spec.commands : [{ command: 'true' }];
+        // Always exercise execInSession at least once so tenant ownership and claimEpoch fencing
+        // are enforced by the runner even when a scripted run has no explicit shell commands.
+        const commands: readonly ScriptedCliCommand[] =
+          spec.commands && spec.commands.length > 0 ? spec.commands : [{ command: 'true' }];
 
-      for (const cmd of commands) {
-        const stop = interrupted();
-        if (stop) return stop;
-        try {
-          await this.runner.execInSession({
-            ...(request.tenantId !== undefined ? { tenantId: request.tenantId } : {}),
-            sessionId: request.sessionId,
-            claimEpoch: request.claimEpoch,
-            command: cmd.command,
-            ...(cmd.args !== undefined ? { args: cmd.args } : {}),
-            ...(request.env !== undefined ? { env: request.env } : {}),
-            timeoutMs: request.timeoutMs,
-            signal: combined.signal,
-          });
-        } catch (err) {
-          if (isRunnerSessionError(err)) throw err;
+        for (const cmd of commands) {
           const stop = interrupted();
           if (stop) return stop;
-          throw err;
+          try {
+            await this.runner.execInSession({
+              ...(request.tenantId !== undefined ? { tenantId: request.tenantId } : {}),
+              sessionId: request.sessionId,
+              claimEpoch: request.claimEpoch,
+              command: cmd.command,
+              ...(cmd.args !== undefined ? { args: cmd.args } : {}),
+              ...(request.env !== undefined ? { env: request.env } : {}),
+              timeoutMs: request.timeoutMs,
+              signal: combined.signal,
+            });
+          } catch (err) {
+            if (isRunnerSessionError(err)) throw err;
+            const stop = interrupted();
+            if (stop) return stop;
+            throw err;
+          }
+        }
+        const afterCommands = interrupted();
+        if (afterCommands) return afterCommands;
+
+        if (spec.delayMs !== undefined && spec.delayMs > 0) {
+          await waitAbortable(spec.delayMs, combined.signal);
+          const afterDelay = interrupted();
+          if (afterDelay) return afterDelay;
+        }
+
+        const sortedEvents = [...(spec.events ?? [])]
+          .sort((a, b) => a.seq - b.seq)
+          .map((ev) => (seqBase > 0 ? { ...ev, seq: ev.seq + seqBase } : ev));
+        for (const ev of sortedEvents) {
+          const stop = interrupted();
+          if (stop) return stop;
+          const line = JSON.stringify(ev);
+          const lineBytes = Buffer.byteLength(line, 'utf8') + (rawLines.length > 0 ? 1 : 0);
+          if (maxOutputBytes !== undefined && rawBytes + lineBytes > maxOutputBytes) {
+            streamStatus = 'truncated';
+          } else {
+            rawLines.push(line);
+            rawBytes += lineBytes;
+          }
+          eventCount++;
+          seqBase = Math.max(seqBase, ev.seq);
+          await request.onEvent?.(ev);
+        }
+
+        const atEnd = interrupted();
+        if (atEnd) return atEnd;
+
+        const turnResult: CliHarnessRunResult = {
+          status: spec.result.status,
+          adapter: desc.adapter,
+          adapterVersion: desc.adapterVersion,
+          ...(effectiveModel !== undefined ? { effectiveModel } : {}),
+          streamStatus,
+          exitCode: spec.result.exitCode,
+          ...(spec.result.output !== undefined ? { output: spec.result.output } : {}),
+          ...(spec.result.errorCode !== undefined ? { errorCode: spec.result.errorCode } : {}),
+          ...(spec.result.providerLimit !== undefined ? { providerLimit: spec.result.providerLimit } : {}),
+          ...(rawLines.length > 0 ? { rawStreamLog: rawLines.join('\n') } : {}),
+          eventCount,
+          ...(followUps > 0 ? { followUps } : {}),
+        };
+        // A scripted turn ends normally when its result is `ok`; only then is its reply checked.
+        if (turnResult.status !== 'ok' || replyCheck === undefined || followUps >= replyCheck.maxFollowUps) {
+          return recordAndReturn(turnResult);
+        }
+        let verdict: CliFinalReplyVerdict;
+        try {
+          verdict = await replyCheck.check(turnResult.output ?? '');
+        } catch {
+          return recordAndReturn(turnResult);
+        }
+        if (verdict.fine) return recordAndReturn(turnResult);
+        recordAndReturn(turnResult);
+        followUps++;
+        ({ turn, callIndex } = nextTurn());
+        turnRequest = { ...request, prompt: verdict.followUp };
+        try {
+          await replyCheck.onFollowUp?.({ n: followUps, prompt: verdict.followUp });
+        } catch {
+          // Recording is the caller's: a failure there does not stop the turn.
         }
       }
-      const afterCommands = interrupted();
-      if (afterCommands) return afterCommands;
-
-      if (spec.delayMs !== undefined && spec.delayMs > 0) {
-        await waitAbortable(spec.delayMs, combined.signal);
-        const afterDelay = interrupted();
-        if (afterDelay) return afterDelay;
-      }
-
-      const sortedEvents = [...(spec.events ?? [])].sort((a, b) => a.seq - b.seq);
-      for (const ev of sortedEvents) {
-        const stop = interrupted();
-        if (stop) return stop;
-        const line = JSON.stringify(ev);
-        const lineBytes = Buffer.byteLength(line, 'utf8') + (rawLines.length > 0 ? 1 : 0);
-        if (maxOutputBytes !== undefined && rawBytes + lineBytes > maxOutputBytes) {
-          streamStatus = 'truncated';
-        } else {
-          rawLines.push(line);
-          rawBytes += lineBytes;
-        }
-        eventCount++;
-        await request.onEvent?.(ev);
-      }
-
-      const atEnd = interrupted();
-      if (atEnd) return atEnd;
-
-      return recordAndReturn({
-        status: spec.result.status,
-        adapter: desc.adapter,
-        adapterVersion: desc.adapterVersion,
-        ...(effectiveModel !== undefined ? { effectiveModel } : {}),
-        streamStatus,
-        exitCode: spec.result.exitCode,
-        ...(spec.result.output !== undefined ? { output: spec.result.output } : {}),
-        ...(spec.result.errorCode !== undefined ? { errorCode: spec.result.errorCode } : {}),
-        ...(spec.result.providerLimit !== undefined ? { providerLimit: spec.result.providerLimit } : {}),
-        ...(rawLines.length > 0 ? { rawStreamLog: rawLines.join('\n') } : {}),
-        eventCount,
-      });
     } finally {
       clearTimeout(timeoutTimer);
       request.signal?.removeEventListener('abort', propagateAbort);

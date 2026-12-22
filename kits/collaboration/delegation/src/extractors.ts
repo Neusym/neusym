@@ -57,6 +57,7 @@ export function registerExtractorTools(rt: DelegationRuntime, delegationPort: De
           outputSchema: spec.outputSchema,
           isolatedReader: true,
           ...(spec.agentDefId !== undefined ? { agentDefId: spec.agentDefId } : {}),
+          ...(spec.agentDefName !== undefined ? { agentDefName: spec.agentDefName } : {}),
           ...(env.ctx.runId !== undefined ? { parentRunId: env.ctx.runId } : {}),
           ...(env.callId !== undefined ? { callId: env.callId } : {}),
         });

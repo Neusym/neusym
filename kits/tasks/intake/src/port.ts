@@ -137,6 +137,7 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
         ...(trigger.priority !== undefined ? { priority: trigger.priority } : {}),
         ...(trigger.urgency !== undefined ? { urgency: trigger.urgency } : {}),
         ...(trigger.agentDefId !== undefined ? { agentDefId: trigger.agentDefId } : {}),
+        ...(trigger.agentDefName !== undefined ? { agentDefName: trigger.agentDefName } : {}),
         ...(trigger.procedureInput !== undefined ? { procedureInput: trigger.procedureInput } : {}),
         ...(trigger.outputSchema !== undefined ? { outputSchema: trigger.outputSchema } : {}),
         ...(trigger.scopeId !== undefined ? { scopeId: trigger.scopeId } : {}),

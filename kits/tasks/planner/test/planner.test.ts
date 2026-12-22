@@ -1572,6 +1572,142 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     }
   });
 
+  it('gives a step the text of an earlier step\'s artifact with select "artifactContent", never a binary one', async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['blobs', memoryBlobsDriver]]),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, artifactsKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+      kitConfig: { maxParallelSteps: 4 },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const notes = JSON.stringify({ notes: [{ severity: 'low', summary: 'NOTE_MARKER_51 rename the helper' }] });
+      tasks.registerExecutor(async (runCtx, task) => {
+        if (task.prompt === 'write') {
+          await artifacts.saveArtifact(runCtx, { key: 'notes', kind: 'data', content: notes, contentType: 'application/json', taskId: task.id });
+          await artifacts.saveArtifact(runCtx, { key: 'image', kind: 'evidence', content: new Uint8Array([0, 1, 2]), contentType: 'image/png', taskId: task.id });
+        }
+        return (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task;
+      });
+      const plan = await planner.createPlan(ctx, {
+        goalId: (await goals.createGoal(ctx, { title: 'Read notes', kind: 'finite', requireEvidence: false })).id,
+        steps: [
+          { id: 'write', title: 'Write', prompt: 'write' },
+          { id: 'read', title: 'Read', prompt: 'read', dependsOn: ['write'], contextFromSteps: [{ $fromStep: 'write', select: 'artifactContent', kind: 'data' }] },
+          { id: 'picture', title: 'Picture', prompt: 'picture', dependsOn: ['write'], contextFromSteps: [{ $fromStep: 'write', select: 'artifactContent', kind: 'evidence' }] },
+        ],
+      });
+      const write = (await planner.getPlan(ctx, plan.id))!.steps.find((st) => st.id === 'write')!;
+      await tasks.runTask(ctx, write.taskId!);
+      await h.kernel.drainEvents('t1');
+      const after = (await planner.getPlan(ctx, plan.id))!;
+      const read = (await tasks.getTask(ctx, after.steps.find((st) => st.id === 'read')!.taskId!))!;
+      const item = read.contextItems.find((c) => c.kind === PLAN_STEP_CONTEXT_KIND)!;
+      assert.equal(item.tainted, true);
+      assert.deepEqual(item.content, { fromStep: 'write', select: 'artifactContent', value: notes });
+      // A binary artifact is never put into a context item: the step that asks for one cannot start.
+      const picture = after.steps.find((st) => st.id === 'picture')!;
+      assert.deepEqual([picture.taskId, picture.status, picture.failureCode], [undefined, 'failed', 'STEP_REFERENCE_UNRESOLVED']);
+
+      // Filters apply to both artifact selects, and to no other.
+      const goal = await goals.createGoal(ctx, { title: 'Bad', kind: 'finite', requireEvidence: false });
+      await assert.rejects(
+        () =>
+          planner.createPlan(ctx, {
+            goalId: goal.id,
+            steps: [
+              { id: 'a', title: 'A', prompt: 'a' },
+              { id: 'b', title: 'B', prompt: 'b', dependsOn: ['a'], contextFromSteps: [{ $fromStep: 'a', select: 'output', kind: 'data' }] },
+            ],
+          }),
+        (e: { code?: string }) => e.code === 'INVALID_STEP_REFERENCE'
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('passes a step\'s agent name to each of its tasks, and refuses a step or plan that names its agent twice', async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      driverDefinitions: drivers(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const goal = async () => (await goals.createGoal(ctx, { title: 'Named agents', kind: 'finite', requireEvidence: false })).id;
+      const plan = await planner.createPlan(ctx, {
+        goalId: await goal(),
+        steps: [{ id: 'write', title: 'Write', prompt: 'write', agentDefName: ' writer ' }],
+        replanAgentDefName: 'planner-agent',
+      });
+      assert.equal(plan.steps[0]!.agentDefName, 'writer');
+      assert.equal(plan.replanAgentDefName, 'planner-agent');
+      const task = (await tasks.getTask(ctx, plan.steps[0]!.taskId!))!;
+      assert.deepEqual([task.agentDefName, task.agentDefId], ['writer', undefined]);
+
+      for (const bad of [
+        { steps: [{ id: 'a', title: 'A', prompt: 'a', agentDefName: 'writer', agentDefId: 'writer@v1' }] },
+        { steps: [{ id: 'a', title: 'A', prompt: 'a', agentDefName: 'not a name' }] },
+        { steps: [{ id: 'a', title: 'A', prompt: 'a' }], replanAgentDefName: 'p', replanAgentDefId: 'p@v1' },
+      ]) {
+        await assert.rejects(
+          async () => planner.createPlan(ctx, { goalId: await goal(), ...bad }),
+          (e: { code?: string }) => e.code === 'INVALID_PLAN',
+          JSON.stringify(bad)
+        );
+      }
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('gives every step task the plan\'s own context items first, within bounds', async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      driverDefinitions: drivers(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+      kitConfig: { maxParallelSteps: 2 },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const item = { id: 'request', source: 'admission', tenantId: 't1', kind: 'admission.request', tainted: true, content: { title: 'Untrusted title' } };
+      const goal = async () => (await goals.createGoal(ctx, { title: 'With context', kind: 'finite', requireEvidence: false })).id;
+      const plan = await planner.createPlan(ctx, {
+        goalId: await goal(),
+        steps: [
+          { id: 'a', title: 'A', prompt: 'a', dependsOn: [] },
+          { id: 'b', title: 'B', prompt: 'b', dependsOn: [] },
+        ],
+        contextItems: [item],
+      });
+      for (const step of (await planner.getPlan(ctx, plan.id))!.steps) {
+        const task = await tasks.getTask(ctx, step.taskId!);
+        assert.ok(task, JSON.stringify(step));
+        assert.deepEqual(task.contextItems[0], item, step.id);
+      }
+      await assert.rejects(
+        async () => planner.createPlan(ctx, { goalId: await goal(), steps: [{ id: 'a', title: 'A', prompt: 'a' }], contextItems: Array.from({ length: 9 }, (_, i) => ({ ...item, id: `i${i}` })) }),
+        (e: { code?: string }) => e.code === 'INVALID_PLAN'
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('bounds each contextFromSteps item by its maxChars (4,000 when unset), within fixed bounds', async () => {
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',

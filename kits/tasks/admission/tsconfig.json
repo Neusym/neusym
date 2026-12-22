@@ -1,0 +1,71 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../../core/sdk"
+    },
+    {
+      "path": "../../../contracts/admission"
+    },
+    {
+      "path": "../../../contracts/budget"
+    },
+    {
+      "path": "../../../contracts/goals"
+    },
+    {
+      "path": "../../../contracts/planner"
+    },
+    {
+      "path": "../../../contracts/scheduler"
+    },
+    {
+      "path": "../../../contracts/tasks"
+    },
+    {
+      "path": "../../../contracts/tools"
+    },
+    {
+      "path": "../../../core/testkit"
+    },
+    {
+      "path": "../../../drivers/store/memory"
+    },
+    {
+      "path": "../../../drivers/bus/inproc"
+    },
+    {
+      "path": "../../../drivers/queue/memory"
+    },
+    {
+      "path": "../../tasks/tasks"
+    },
+    {
+      "path": "../../tasks/goals"
+    },
+    {
+      "path": "../../tasks/planner"
+    },
+    {
+      "path": "../../runtime/scheduler"
+    },
+    {
+      "path": "../../safety/budget"
+    },
+    {
+      "path": "../../tools/tool-gateway"
+    },
+    {
+      "path": "../../../contracts/timers"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "kit.json",
+    "test/**/*.ts"
+  ]
+}

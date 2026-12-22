@@ -11,10 +11,13 @@ import contractJson from '../contract.json' with { type: 'json' };
 export {
   EVENT_BUS_DEAD_LETTERED,
   EVENT_GUARD_REFUSED,
+  EVENT_OPERATOR_ACTED,
   KERNEL_EVENT_SOURCE,
   KERNEL_EVENT_TYPES,
   type BusDeadLetteredPayload,
   type GuardRefusedPayload,
+  type OperatorActedPayload,
+  type OperatorActSubject,
 } from '@neusym/sdk';
 
 export const EVENT_RESILIENCE_BREAKER_OPENED = 'resilience.breaker_opened' as const;

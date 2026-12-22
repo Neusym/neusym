@@ -48,7 +48,7 @@ An environment is a world agents work in, the rules they work under, and the che
 | Backends | Where state, files, secrets and sandboxes live: SQLite and Docker on a laptop, Postgres, S3 and OpenBao in production (Firecracker microVMs in preview) | `profile` (`test`, `local`, `self-host`) and `bindingOverrides` |
 | Lock | A SHA-256 digest of every package and domain file, so code that changed after review does not load | `neusym.lock.json`, written by `neusym lock` |
 
-Kits are the parts: each kit adds one rule or capability, and an environment loads only the kits it lists. This repository holds the runtime and the kits, not finished environments. Those belong to one domain each and live in their own repositories ([Domain Packs and Connectors](./docs/guides/domain-packs-and-connectors.md)); `examples/` holds two reference ones.
+Kits are the parts: each kit adds one rule or capability, and an environment loads only the kits it lists. This repository holds the runtime and the kits, not finished environments. Those belong to one domain each and live in their own repositories ([Domain Packs and Connectors](./docs/guides/domain-packs-and-connectors.md)); `examples/` holds three reference ones.
 
 ---
 
@@ -82,7 +82,7 @@ Start with **[docs/README.md](./docs/README.md)**. In order:
 2. [Quickstart](./docs/getting-started/quickstart.md): install and run a governed task offline.
 3. [Build an Environment](./docs/guides/build-an-environment.md): plug kits in and out.
 
-Then the concepts ([Architecture](./docs/concepts/architecture.md) · [Authority and Safety](./docs/concepts/authority-and-safety.md) · [Coordination and Events](./docs/concepts/coordination-and-events.md) · [Knowledge and Learning](./docs/concepts/knowledge-and-learning.md)) and the guides ([Domain Packs and Connectors](./docs/guides/domain-packs-and-connectors.md) · [Deployment and Operations](./docs/operations/deployment-and-api.md) · [Open-Core Editions](./docs/guides/open-core-editions.md)).
+Then the concepts ([Architecture](./docs/concepts/architecture.md) · [Authority and Safety](./docs/concepts/authority-and-safety.md) · [Coordination and Events](./docs/concepts/coordination-and-events.md) · [Knowledge and Learning](./docs/concepts/knowledge-and-learning.md)) and the guides ([Domain Packs and Connectors](./docs/guides/domain-packs-and-connectors.md) · [Deployment and Operations](./docs/operations/deployment-and-api.md) · [Run an Environment Unattended](./docs/guides/run-unattended.md) · [Open-Core Editions](./docs/guides/open-core-editions.md)).
 
 ---
 
@@ -91,10 +91,10 @@ Then the concepts ([Architecture](./docs/concepts/architecture.md) · [Authority
 ```text
 neusym/
 ├── core/        sdk · kernel · loader · operator · testkit   thin runtime; names no kit or product
-├── contracts/   <port>/ · levels/ · points/ · events/        69 open contract packages (Apache-2.0)
+├── contracts/   <port>/ · levels/ · points/ · events/        70 open contract packages (Apache-2.0)
 ├── libs/        <name>/ (@neusym/lib-<name>)                 7 shared libraries: code that kits, drivers and apps import (contracts never do)
-├── drivers/     <port>/<driver>/                             27 drivers across 15 driver ports
-├── kits/        <section>/<kit-id>/                          46 kits in 8 sections:
+├── drivers/     <port>/<driver>/                             28 drivers across 15 driver ports
+├── kits/        <section>/<kit-id>/                          47 kits in 8 sections:
 │                                                               runtime · tasks · knowledge · model · reasoning
 │                                                               safety · tools · collaboration · assurance
 ├── apps/        cli · server · tui · builder · neusym        operator entrypoints and the terminal UI that talks to the server (import core + contracts, never kits/drivers)
@@ -150,7 +150,7 @@ An environment for a real domain lives in its own repository and uses Neusym as 
 
 ## Licensing & Open-Core Editions
 
-Every package is either open source or Enterprise: **160** open source (`Apache-2.0`) and **30** Enterprise (`LICENSE-EE`), besides 3 private examples and test scenarios that are not published. CI keeps the line clean: no open-source package depends on an Enterprise one (`npm run check:licensing`). [Open-Core Editions](./docs/guides/open-core-editions.md) lists every package.
+Every package is either open source or Enterprise: **163** open source (`Apache-2.0`) and **30** Enterprise (`LICENSE-EE`), besides 3 private examples and test scenarios that are not published. CI keeps the line clean: no open-source package depends on an Enterprise one (`npm run check:licensing`). [Open-Core Editions](./docs/guides/open-core-editions.md) lists every package.
 
 - **Open source (`Apache-2.0`, [LICENSE](./LICENSE)):** the core packages, every contract, the shared libraries, the schemas, the CLI, the server, the terminal UI, the environment builder, the `test` and `local` profiles with their drivers, the kits for every level from `review` to `commit`, and both examples.
 - **Enterprise Edition (commercial, `LICENSE-EE`):** the `self-host` profile and its production drivers (Postgres, S3, OpenBao, OIDC, OpenTelemetry, webhook notifier, A2A over HTTP, and Firecracker in preview: its launcher does not start VMs yet), and kits for automated improvement (`proposals`, `release-manager`, `memory-consolidation`), governance and cross-system work (`policy-engine`, `supply-chain`, `saga`, `a2a-bridge`, `event-router`), richer knowledge (`knowledge-graph`, `search-graph`, `lineage`, `digital-twin`), reasoning (`reasoner`, `solver`, `simulation`), models (`model-router`, `model-registry`) and `browser-agent` (which runs a browser driver you provide, such as the Playwright one in `deploy/browser-driver`; its bundled driver is a stand-in that loads no page).

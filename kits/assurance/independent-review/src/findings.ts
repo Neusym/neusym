@@ -17,7 +17,16 @@ interface FindingsDocument {
   readonly reviewers: readonly {
     readonly reviewerIndex: number;
     readonly verdict: string;
+    /** How the reviewer's last task ended when it gave no valid verdict. */
+    readonly noVerdict?: { readonly status: string; readonly haltCode?: string };
     readonly findings: readonly ReviewFinding[];
+  }[];
+  /** Every reviewer task that ended without a valid verdict and was replaced, with how it ended. */
+  readonly failedAttempts?: readonly {
+    readonly reviewerIndex: number;
+    readonly taskId: string;
+    readonly status: string;
+    readonly haltCode?: string;
   }[];
   /** Set when findings were left out to stay within the size bound (lowest severity first). */
   readonly truncated?: true;
@@ -30,17 +39,25 @@ interface FindingsDocument {
  * plan retry that reruns earlier steps gives them this artifact as its untrusted failure detail (the
  * planner reads the failed task's newest `data` artifact).
  *
+ * With `saveFindings: "always"`, an approved review that holds at least one finding is saved the same
+ * way: reviewers that approve attach smaller notes, and a later plan step takes them with
+ * `contextFromSteps` (`select: "artifactContent"`, `kind: "data"`) as untrusted reference.
+ *
  * Saved by the tool in the requesting task's run, when the run sees the settled review, so it exists
- * before that task can end. Returns its id, or undefined when there is none to save: an approved or
- * pending review, or one with no parent task, or a call from another task's context. Looked up by key
- * first, so however often the tool is called again for the review, there is one.
+ * before that task can end. Returns its id, or undefined when there is none to save: a pending review,
+ * an approved one (unless saved always and it has findings), one with no parent task, or a call from
+ * another task's context. Looked up by key first, so however often the tool is called again for the
+ * review, there is one.
  */
 export async function ensureFindingsArtifact(
   rt: IndependentReviewRuntime,
   ctx: RuntimeContext,
   review: ReviewRequestRecord
 ): Promise<string | undefined> {
-  if (review.status === 'approved' || review.status === 'pending') return undefined;
+  if (review.status === 'pending') return undefined;
+  if (review.status === 'approved' && (!rt.saveApprovedFindings || !review.reviewerVerdicts.some((v) => v.findings.length > 0))) {
+    return undefined;
+  }
   if (review.parentTaskId === undefined || ctx.taskId !== review.parentTaskId) return undefined;
   const artifacts = rt.handles.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
   const key = findingsArtifactKey(review.id);
@@ -52,6 +69,7 @@ export async function ensureFindingsArtifact(
   const reviewers = review.reviewerVerdicts.map((v) => ({
     reviewerIndex: v.reviewerIndex,
     verdict: v.verdict,
+    ...(v.noVerdict !== undefined ? { noVerdict: v.noVerdict } : {}),
     // Most severe first: a reader that shows only the start (a retry's bounded detail) sees those.
     findings: [...v.findings]
       .sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity])
@@ -61,11 +79,18 @@ export async function ensureFindingsArtifact(
         ...(f.ref !== undefined ? { ref: redact(f.ref) } : {}),
       })),
   }));
+  const failedAttempts = (review.failedReviewerTasks ?? []).map((f) => ({
+    reviewerIndex: f.reviewerIndex,
+    taskId: f.taskId,
+    status: f.status,
+    ...(f.haltCode !== undefined ? { haltCode: f.haltCode } : {}),
+  }));
   const content = boundFindings({
     reviewId: review.id,
     status: review.status,
     reviewerCount: review.reviewerCount,
     reviewers,
+    ...(failedAttempts.length > 0 ? { failedAttempts } : {}),
   });
   const saved = await artifacts.saveArtifact(ctx, {
     key,

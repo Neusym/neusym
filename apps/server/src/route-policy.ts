@@ -42,6 +42,11 @@ export interface ServerRoutePolicy {
     | 'audit.verify'
     | 'audit.anchor'
     | 'waiting.list'
+    | 'notices.list'
+    | 'notices.ack'
+    | 'admission.list'
+    | 'admission.release'
+    | 'admission.cancel'
     | 'workspace.snapshot'
     | 'workspace.run'
     | 'workspace.task_tree'
@@ -408,6 +413,53 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     auth: 'bearer',
     roles: ['operator', 'approver'],
     access: 'read',
+  },
+  // notifier@1, through a driver whose inbox outlives the process (`durable`); any other answers 501.
+  {
+    id: 'notices.list',
+    method: 'GET',
+    segments: ['notices'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'read',
+    port: 'notifier@1',
+  },
+  {
+    id: 'notices.ack',
+    method: 'POST',
+    segments: ['notices', ':id', 'ack'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'notifier@1',
+  },
+  // admission@1: the queue of work; release and cancel are the principal's own acts.
+  {
+    id: 'admission.list',
+    method: 'GET',
+    segments: ['admission'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'read',
+    port: 'admission@1',
+  },
+  {
+    id: 'admission.release',
+    method: 'POST',
+    segments: ['admission', ':id', 'release'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'admission@1',
+  },
+  {
+    id: 'admission.cancel',
+    method: 'POST',
+    segments: ['admission', ':id', 'cancel'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'admission@1',
   },
   {
     id: 'workspace.snapshot',

@@ -25,6 +25,12 @@ export const CODE_CLI_RUN_TOOLS_UNSUPPORTED = 'CLI_RUN_TOOLS_UNSUPPORTED' as con
 export const CLI_HARNESS_CAPABILITY_STEERING = 'steering' as const;
 /** The driver capability of offering a run's platform tools (`CliHarnessRunRequest.runTools`) to its agent. */
 export const CLI_HARNESS_CAPABILITY_RUN_TOOLS = 'run-tools' as const;
+/**
+ * The driver capability of asking the agent again, in the same session, when its final reply does
+ * not pass the run's check (`CliHarnessRunRequest.finalReplyCheck`). A driver without it ignores the
+ * check: the run ends with the first turn, as before.
+ */
+export const CLI_HARNESS_CAPABILITY_REPLY_FOLLOW_UPS = 'reply-follow-ups' as const;
 /** The agent could not be set to the run's `model` (it offers no way to choose one, or refused the id). */
 export const CODE_CLI_MODEL_NOT_SELECTABLE = 'CLI_MODEL_NOT_SELECTABLE' as const;
 /**
@@ -96,6 +102,31 @@ export interface CliRunTools {
   call(name: string, args: Record<string, unknown>): Promise<CliRunToolResult>;
 }
 
+/** What a final-reply check says of one turn's reply: it will do, or the prompt to send next. */
+export type CliFinalReplyVerdict = { readonly fine: true } | { readonly fine: false; readonly followUp: string };
+
+/**
+ * How a run judges its agent's final reply, and what it asks when the reply does not fit (needs the
+ * `reply-follow-ups` capability). The caller writes the follow-up: the driver sends it as it is.
+ */
+export interface CliFinalReplyCheck {
+  /** The most follow-up prompts one run sends (at least 1). */
+  readonly maxFollowUps: number;
+  /**
+   * Judges the reply of a turn that ended normally, while follow-ups are left. Never called for a
+   * turn that ended in an error, a provider limit, an abort or a timeout, nor for one the agent
+   * stopped for another reason than the end of its turn (a token limit, a refusal): those end the
+   * run as they would without a check. A check that throws ends the run with the reply it had.
+   */
+  check(reply: string): CliFinalReplyVerdict | Promise<CliFinalReplyVerdict>;
+  /**
+   * Called each time a follow-up was sent into the session, before its turn's reply: its number in
+   * the run (1 for the first) and the text sent. The caller records it here, since the agent's stream
+   * need not echo a prompt.
+   */
+  onFollowUp?(followUp: { readonly n: number; readonly prompt: string }): void | Promise<void>;
+}
+
 export interface CliHarnessRunRequest {
   /** Filled by the kernel; the session must belong to this tenant. */
   readonly tenantId?: string;
@@ -135,14 +166,33 @@ export interface CliHarnessRunRequest {
    * running turn and resolves `true` when the agent took it; after the turn it resolves `false`.
    */
   readonly onSteerReady?: (steer: (text: string) => Promise<boolean>) => void;
+  /**
+   * Checks the agent's final reply (needs the `reply-follow-ups` capability; a driver without it
+   * ignores this). When a turn ends normally and the check asks for a follow-up, the driver sends it
+   * as a new prompt in the same session and takes that turn's reply as the run's `output`, at most
+   * `maxFollowUps` times. All turns are one run: usage and events go on in the one `onEvent` stream
+   * (`seq` keeps rising), and `timeoutMs` and `signal` cover every turn together.
+   */
+  readonly finalReplyCheck?: CliFinalReplyCheck;
 }
 
 /** A usage or rate limit the agent's model provider reported (see `CODE_CLI_PROVIDER_LIMIT`). */
 export interface CliProviderLimit {
   /** When the provider said the limit resets (epoch milliseconds); absent when it did not say. */
   readonly resetsAtMs?: number;
-  /** Which of the operator's configured signals matched (`rpc-code:<n>`, `error-message`, `notice`, ...). */
+  /**
+   * How long after the run the limit resets, when it was said as a wait or a time of day rather than
+   * a timestamp ("Resets in 4h23m35s"): the executor adds it to its own clock. Ignored with `resetsAtMs`.
+   */
+  readonly resetsInMs?: number;
+  /** Which of the operator's configured signals matched (`rpc-code:<n>`, `error-message`, `reply-notice:<n>`, ...). */
   readonly signal: string;
+  /**
+   * True when the agent's own final reply said so (an adapter's reply notices), not an error its
+   * provider answered with. A model can write any reply, so such a limit holds back only the run
+   * that met it: it is never recorded for the adapter's other runs.
+   */
+  readonly fromReplyText?: boolean;
 }
 
 export interface CliHarnessRunResult {
@@ -162,6 +212,8 @@ export interface CliHarnessRunResult {
   readonly providerLimit?: CliProviderLimit;
   readonly rawStreamLog?: string;
   readonly eventCount: number;
+  /** How many follow-up prompts the run sent (`finalReplyCheck`); absent when it sent none. */
+  readonly followUps?: number;
 }
 
 export interface CliHarnessAdapterDescriptor {
@@ -183,6 +235,12 @@ export interface CliHarnessContractFixture {
    * Drivers that don't expose this hook still run the abort case with an already-aborted signal.
    */
   prepareSlowRun?(delayMs: number): void;
+  /**
+   * Optional hook for a driver with the `reply-follow-ups` capability: its next run's turns reply
+   * with these texts in order (the first turn the first; the case never asks for more turns than it
+   * lists). The follow-up case runs only with it.
+   */
+  prepareReplies?(replies: readonly string[]): void;
   cleanup?(): Promise<void> | void;
 }
 
@@ -300,6 +358,72 @@ export function buildCliHarnessContractCases(
             });
             assert.equal(res.status, 'aborted');
           }
+        }),
+    },
+    {
+      name: 'a final-reply check that asks again gets the next turn of the same run, up to its limit',
+      run: () =>
+        withFixture(async (f) => {
+          if (f.prepareReplies === undefined) return;
+          const { sessionId } = await f.openSession('t1', 'k-follow-up', 1);
+          const instructions = 'follow-up test';
+          const run = (maxFollowUps: number) => {
+            const checked: string[] = [];
+            const sent: { n: number; prompt: string }[] = [];
+            const seqs: number[] = [];
+            const done = f.driver.run({
+              tenantId: 't1',
+              adapter: f.adapter,
+              sessionId,
+              claimEpoch: 1,
+              prompt: 'answer',
+              instructions,
+              instructionsSha256: sha256Hex(instructions),
+              timeoutMs: 10_000,
+              onEvent: (ev) => {
+                seqs.push(ev.seq);
+              },
+              finalReplyCheck: {
+                maxFollowUps,
+                check: (reply) => {
+                  checked.push(reply);
+                  return reply.includes('FINAL') ? { fine: true } : { fine: false, followUp: `ask again ${checked.length}` };
+                },
+                onFollowUp: (followUp) => {
+                  sent.push({ ...followUp });
+                },
+              },
+            });
+            return done.then((res) => ({ res, checked, sent, seqs }));
+          };
+
+          f.prepareReplies(['', 'still thinking', 'FINAL answer']);
+          const fits = await run(2);
+          assert.equal(fits.res.status, 'ok');
+          assert.equal(fits.res.output, 'FINAL answer');
+          assert.equal(fits.res.followUps, 2);
+          // The last turn's reply is not checked: no follow-up is left to send.
+          assert.deepEqual(fits.checked, ['', 'still thinking']);
+          assert.deepEqual(fits.sent, [
+            { n: 1, prompt: 'ask again 1' },
+            { n: 2, prompt: 'ask again 2' },
+          ]);
+          assert.equal(fits.res.eventCount, fits.seqs.length);
+          for (let i = 1; i < fits.seqs.length; i++) {
+            assert.ok(fits.seqs[i]! > fits.seqs[i - 1]!, `one stream across turns, got ${fits.seqs.join(',')}`);
+          }
+
+          // A reply that passes ends the run; with fewer follow-ups allowed, the last turn's reply
+          // is the output whatever it is.
+          f.prepareReplies(['FINAL at once']);
+          const atOnce = await run(2);
+          assert.deepEqual([atOnce.res.status, atOnce.res.output, atOnce.res.followUps, atOnce.sent.length], ['ok', 'FINAL at once', undefined, 0]);
+          f.prepareReplies(['', 'still thinking']);
+          const capped = await run(1);
+          assert.equal(capped.res.status, 'ok');
+          assert.equal(capped.res.output, 'still thinking');
+          assert.equal(capped.res.followUps, 1);
+          assert.deepEqual(capped.checked, ['']);
         }),
     },
     {

@@ -123,10 +123,59 @@
         "default": false
       },
       "reviewTimeoutMs": {
-        "description": "Optional timeout in milliseconds after which pending reviews transition to timed_out and escalate.",
+        "description": "Optional timeout in milliseconds after which a pending review settles: timed_out for a person to decide, or rejected under onMissingVerdict \"reject\". A replacement reviewer gets the full timeout from when it is created, and a reviewer still queued for a model provider's limit to reset (its task's notBefore) when the deadline passes gets the full timeout from that reset.",
         "type": "integer",
         "minimum": 0,
         "default": 0
+      },
+      "reviewerRetries": {
+        "description": "How many replacement tasks a reviewer gets when its task ends without a valid verdict (no reply, a reply that is not a verdict, a run that failed or halted), before the missing verdict is recorded. Each replacement has the same prompt, context, procedure input, role, agent and goal. 0 turns retries off. Taken from this config only, never from a request.",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 3,
+        "default": 1
+      },
+      "noRetryHaltCodes": {
+        "description": "Halt codes of a reviewer task that get no replacement, because another try cannot help: a spent budget, the kill switch, an unknown agent, and failures that come from how the environment is set up. An entry ending in * matches every code that starts with the text before it. A reviewer someone stopped (TASK_CANCELLED, REVIEW_WITHDRAWN) never gets one, whatever is listed.",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default": [
+          "BUDGET_*",
+          "KILL_SWITCH_ACTIVE",
+          "AGENT_DEF_NOT_FOUND",
+          "RUNNER_IMAGE_UNAVAILABLE",
+          "RUNNER_IMAGE_NOT_ALLOWED",
+          "SESSION_SOURCE_INVALID",
+          "UNKNOWN_RUNNER_WORKSPACE",
+          "CLI_ADAPTER_NOT_FOUND",
+          "CLI_MODEL_NOT_SELECTABLE",
+          "CLI_EFFORT_NOT_SELECTABLE",
+          "CLI_SESSION_MOUNTS_NOT_ALLOWED",
+          "PROCEDURE_NOT_CONFIGURED",
+          "PROCEDURE_TOOL_NOT_FOUND",
+          "REQUEUE_LIMIT_EXCEEDED"
+        ]
+      },
+      "onMissingVerdict": {
+        "description": "What a review settles to when a reviewer still has no valid verdict after its retries, or when it times out: escalate (disagreed or timed_out, for a person or the arbiter to decide) or reject (rejected, with a finding that names the reviewer and its halt code, so nothing waits for a person and the requesting step's retry gets the finding). A review that reaches its quorum of approvals without that reviewer is approved either way. Taken from this config only, never from a request.",
+        "type": "string",
+        "enum": [
+          "escalate",
+          "reject"
+        ],
+        "default": "escalate"
+      },
+      "saveFindings": {
+        "description": "When the reviewers' findings are saved as an untrusted data artifact on the task that asked for the review (one per review, redacted and bounded, its id in the review tool's result): unapproved (a review that was not approved) or always (also an approved review that holds at least one finding, so the notes reviewers attach to an approval reach a later step through contextFromSteps).",
+        "type": "string",
+        "enum": [
+          "unapproved",
+          "always"
+        ],
+        "default": "unapproved"
       },
       "reviewerRole": {
         "description": "Optional workerRole assigned to spawned reviewer tasks.",
@@ -139,6 +188,14 @@
         "items": {
           "type": "string",
           "minLength": 1
+        }
+      },
+      "reviewerAgentDefNames": {
+        "description": "Optional list of agent names assigned round-robin across spawned reviewers, instead of reviewerAgentDefIds: each reviewer task asks for its agent by name, and its run uses that name's active definition, or its canary's candidate, when it starts, so a promoted reviewer reaches the next review.",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,64}$"
         }
       },
       "defaultArbiterId": {

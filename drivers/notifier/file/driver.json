@@ -1,0 +1,40 @@
+{
+  "id": "notifier-file",
+  "version": "0.1.0",
+  "port": "notifier@1",
+  "profile": "local",
+  "network": false,
+  "capabilities": [
+    "inbox",
+    "durable"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "dir"
+    ],
+    "properties": {
+      "dir": {
+        "type": "string",
+        "x-resolvePath": true,
+        "minLength": 1,
+        "description": "Folder the notices are kept in: one file per notice, a folder per tenant. Created readable by its owner only (0700); an existing one that other users can open is refused."
+      },
+      "maxAgeDays": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 30,
+        "description": "A notice older than this many days is dropped, acknowledged or not."
+      },
+      "maxNoticesPerTenant": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 1000,
+        "description": "Notices kept per tenant; past it the oldest acknowledged ones are dropped first, then the oldest."
+      }
+    }
+  },
+  "description": "Notices kept as files in a folder, one file each and a folder per tenant, so they outlive the process."
+}

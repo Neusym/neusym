@@ -1,0 +1,80 @@
+{
+  "level": "draft",
+  "profile": "local",
+  "kits": [
+    "@neusym/kit-tenancy@0.1.0",
+    "@neusym/kit-secrets@0.1.0",
+    "@neusym/kit-injection-guard@0.1.0",
+    "@neusym/kit-budget@0.1.0",
+    "@neusym/kit-tool-gateway@0.1.0",
+    "@neusym/kit-tasks@0.1.0",
+    "@neusym/kit-goals@0.1.0",
+    "@neusym/kit-artifacts@0.1.0",
+    "@neusym/kit-validators@0.1.0",
+    "@neusym/kit-completion-gate@0.1.0",
+    "@neusym/kit-harness@0.1.0",
+    "@neusym/kit-worker-pool@0.1.0"
+  ],
+  "grants": {
+    "systemStore": [
+      "tenancy"
+    ],
+    "contextIssuer": [
+      "worker-pool"
+    ]
+  },
+  "bindingOverrides": {
+    "store": {
+      "config": {
+        "path": "../.state/store.db"
+      }
+    },
+    "blobs": {
+      "config": {
+        "rootDir": "../.state/blobs"
+      }
+    },
+    "notifier": {
+      "config": {
+        "dir": "../.state/notices"
+      }
+    },
+    "model": {
+      "driver": "@neusym/driver-model-scripted@0.1.0",
+      "config": {}
+    }
+  },
+  "kitConfigs": {
+    "tasks": {
+      "allowedCreateRoles": [
+        "*"
+      ]
+    },
+    "completion-gate": {
+      "requireEvidenceArtifacts": false
+    },
+    "worker-pool": {
+      "allowedRoles": [
+        "writer",
+        "reviewer"
+      ],
+      "serveDefaultQueue": false,
+      "maxAttempts": 2,
+      "retryAfterMs": 0
+    }
+  },
+  "domain": {
+    "seeds": {
+      "agentDefs": [
+        {
+          "name": "writer",
+          "instructions": "Write the release note the task asks for, in two sentences."
+        },
+        {
+          "name": "checker",
+          "instructions": "Review the work you are given and answer with a verdict."
+        }
+      ]
+    }
+  }
+}

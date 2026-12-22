@@ -1,0 +1,39 @@
+{
+  "name": "@neusym/contract-admission",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./contract.json": "./contract.json"
+  },
+  "description": "Admission: a queue of work with capacity, started by priority then age when there is room, with per-group limits, per-source daily starts, depth limits and holds.",
+  "dependencies": {
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0",
+    "@neusym/contract-planner": "^0.1.0",
+    "@neusym/contract-goals": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "contracts/admission"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/contracts/admission#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

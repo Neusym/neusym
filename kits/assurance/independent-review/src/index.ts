@@ -11,7 +11,7 @@ import { SCHEDULER_CONTRACT } from '@neusym/contract-scheduler';
 import { TASKS_CONTRACT, TASKS_EVENTS, TASKS_POINTS } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_POINTS } from '@neusym/contract-tools';
 import type { KitDefinition } from '@neusym/sdk';
-import { INDEPENDENT_REVIEW_KIT } from './constants.js';
+import { DEFAULT_NO_RETRY_HALT_CODES, INDEPENDENT_REVIEW_KIT, MAX_REVIEWER_RETRIES, STOPPED_HALT_CODES } from './constants.js';
 import { createIndependentReviewEvents } from './events.js';
 import { createIndependentReviewGuards } from './guards.js';
 import { createReviewPort } from './port.js';
@@ -54,6 +54,20 @@ export const independentReviewKit: KitDefinition = {
       typeof config.reviewTimeoutMs === 'number' && Number.isFinite(config.reviewTimeoutMs) && config.reviewTimeoutMs > 0
         ? Math.floor(config.reviewTimeoutMs)
         : 0;
+    const reviewerRetries =
+      typeof config.reviewerRetries === 'number' && Number.isInteger(config.reviewerRetries)
+        ? Math.min(MAX_REVIEWER_RETRIES, Math.max(0, config.reviewerRetries))
+        : 1;
+    const noRetryEntries = Array.isArray(config.noRetryHaltCodes)
+      ? (config.noRetryHaltCodes as unknown[]).filter((c): c is string => typeof c === 'string' && c.trim().length > 0).map((c) => c.trim())
+      : DEFAULT_NO_RETRY_HALT_CODES;
+    const noRetryExact = new Set(noRetryEntries.filter((c) => !c.endsWith('*')));
+    const noRetryPrefixes = noRetryEntries.filter((c) => c.endsWith('*')).map((c) => c.slice(0, -1));
+    const isNoRetryHaltCode = (haltCode: string | undefined): boolean =>
+      haltCode !== undefined &&
+      (STOPPED_HALT_CODES.has(haltCode) || noRetryExact.has(haltCode) || noRetryPrefixes.some((p) => haltCode.startsWith(p)));
+    const onMissingVerdict = config.onMissingVerdict === 'reject' ? 'reject' : 'escalate';
+    const saveApprovedFindings = config.saveFindings === 'always';
     const reviewerRole =
       typeof config.reviewerRole === 'string' && config.reviewerRole.trim().length > 0
         ? config.reviewerRole.trim()
@@ -61,6 +75,12 @@ export const independentReviewKit: KitDefinition = {
     const reviewerAgentDefIds = Array.isArray(config.reviewerAgentDefIds)
       ? (config.reviewerAgentDefIds as readonly string[]).map((s) => s.trim()).filter(Boolean)
       : [];
+    const reviewerAgentDefNames = Array.isArray(config.reviewerAgentDefNames)
+      ? (config.reviewerAgentDefNames as readonly string[]).map((s) => s.trim()).filter(Boolean)
+      : [];
+    if (reviewerAgentDefIds.length > 0 && reviewerAgentDefNames.length > 0) {
+      throw new Error('independent-review: configure reviewerAgentDefIds or reviewerAgentDefNames, not both.');
+    }
     const defaultArbiterId =
       typeof config.defaultArbiterId === 'string' && config.defaultArbiterId.trim().length > 0
         ? config.defaultArbiterId.trim()
@@ -78,8 +98,13 @@ export const independentReviewKit: KitDefinition = {
       requireDistinctAgentDefs,
       requireDistinctModels,
       reviewTimeoutMs,
+      reviewerRetries,
+      isNoRetryHaltCode,
+      onMissingVerdict,
+      saveApprovedFindings,
       reviewerRole,
       reviewerAgentDefIds,
+      reviewerAgentDefNames,
       defaultArbiterId,
       enforceOnTaskComplete,
       requireReviewForTools,

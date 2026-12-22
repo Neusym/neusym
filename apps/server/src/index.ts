@@ -7,7 +7,7 @@ import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import { WORKER_ROLE_RE } from '@neusym/contract-tasks';
 import type { DeliveryIssue, Kernel } from '@neusym/kernel';
 import { KernelSupervisor, packageRoot, readConfigFile, type ResolvedDomainSeeds } from '@neusym/loader';
-import type { QueuePruneSettings } from '@neusym/operator';
+import { summarizeSeedDrift, type QueuePruneSettings } from '@neusym/operator';
 import {
   createOperatorServer,
   type ServerPrincipal,
@@ -142,6 +142,16 @@ export function normalizeWebhookConfig(
       }
       agentDefId = cfg.agentDefId.trim();
     }
+    let agentDefName: string | undefined;
+    if (cfg.agentDefName !== undefined) {
+      if (typeof cfg.agentDefName !== 'string' || cfg.agentDefName.trim().length === 0) {
+        throw new Error(`Webhook source "${source}" agentDefName must be a non-empty string when provided.`);
+      }
+      if (agentDefId !== undefined) {
+        throw new Error(`Webhook source "${source}" names its agent by agentDefId or by agentDefName, not both.`);
+      }
+      agentDefName = cfg.agentDefName.trim();
+    }
     let mode: 'task' | 'event' | undefined;
     if (cfg.mode !== undefined) {
       if (cfg.mode !== 'task' && cfg.mode !== 'event') {
@@ -159,6 +169,7 @@ export function normalizeWebhookConfig(
         : {}),
       ...(workerRole !== undefined ? { workerRole } : {}),
       ...(agentDefId !== undefined ? { agentDefId } : {}),
+      ...(agentDefName !== undefined ? { agentDefName } : {}),
       ...(mode !== undefined ? { mode } : {}),
       ...(typeof cfg.defaultEventType === 'string' && cfg.defaultEventType.trim().length > 0
         ? { defaultEventType: cfg.defaultEventType.trim() }
@@ -391,6 +402,15 @@ async function main(): Promise<void> {
         // The CLI notifier's notices (alerts, approvals asked for, reviews waiting for arbitration)
         // have no other way out of this process.
         onNoticeLine: (line) => log.info(`notice ${line}`),
+        // Seeds only add at start: one line says when the store holds something other than the files.
+        seedDrift: {
+          onDrift: (comparison) =>
+            log.info(`${summarizeSeedDrift(comparison)} (neusym seeds status shows them)`, {
+              tenantId: comparison.tenantId,
+              seedDrift: comparison.drift,
+            }),
+          onError: (tenantId, err) => log.error('comparing the seeds with the store failed', err, { tenantId }),
+        },
       });
       if (webhooks !== undefined) {
         try {

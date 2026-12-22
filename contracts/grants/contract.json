@@ -7,7 +7,8 @@
   "capabilities": [],
   "hostMembers": [
     "issueStandingSeal",
-    "revokeStandingSeal"
+    "revokeStandingSeal",
+    "replaceStandingSeal"
   ],
   "events": [
     {
@@ -20,7 +21,7 @@
     },
     {
       "type": "standing_seal.changed",
-      "description": "Emitted when a standing seal is issued or revoked. Payload: { sealId, action, workKind, policyVersion, tools, effects }."
+      "description": "Emitted when a standing seal is issued, replaced or revoked. Payload: { sealId, action, workKind, policyVersion, tools, effects }."
     }
   ]
 }

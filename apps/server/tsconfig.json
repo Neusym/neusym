@@ -45,6 +45,9 @@
       "path": "../../contracts/choices"
     },
     {
+      "path": "../../contracts/admission"
+    },
+    {
       "path": "../../contracts/approvals"
     },
     {
@@ -102,6 +105,9 @@
       "path": "../../contracts/model-router"
     },
     {
+      "path": "../../contracts/notifier"
+    },
+    {
       "path": "../../contracts/planner"
     },
     {
@@ -154,6 +160,9 @@
     },
     {
       "path": "../../drivers/identity/local-token"
+    },
+    {
+      "path": "../../drivers/notifier/file"
     }
   ],
   "include": [

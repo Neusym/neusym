@@ -50,6 +50,9 @@ export function validateBatchItem(raw: unknown, index: number): BatchItem {
   if (obj.agentDefId !== undefined && (typeof obj.agentDefId !== 'string' || obj.agentDefId.trim().length === 0)) {
     throw codedError('INVALID_DELEGATION_BATCH', `items[${index}].agentDefId must be a non-empty string.`);
   }
+  if (obj.agentDefName !== undefined && (typeof obj.agentDefName !== 'string' || obj.agentDefName.trim().length === 0)) {
+    throw codedError('INVALID_DELEGATION_BATCH', `items[${index}].agentDefName must be a non-empty string.`);
+  }
   if (obj.workerRole !== undefined && (typeof obj.workerRole !== 'string' || obj.workerRole.trim().length === 0)) {
     throw codedError('INVALID_DELEGATION_BATCH', `items[${index}].workerRole must be a non-empty string.`);
   }
@@ -85,6 +88,7 @@ export function validateBatchItem(raw: unknown, index: number): BatchItem {
     ...(typeof obj.parentRunId === 'string' ? { parentRunId: obj.parentRunId } : {}),
     ...(typeof obj.callId === 'string' ? { callId: obj.callId } : {}),
     ...(typeof obj.agentDefId === 'string' ? { agentDefId: obj.agentDefId.trim() } : {}),
+    ...(typeof obj.agentDefName === 'string' ? { agentDefName: obj.agentDefName.trim() } : {}),
     ...(typeof obj.workerRole === 'string' ? { workerRole: obj.workerRole.trim() } : {}),
     ...(obj.procedureInput !== undefined
       ? { procedureInput: obj.procedureInput as Readonly<Record<string, unknown>> }
@@ -133,6 +137,7 @@ export function parseExtractors(raw: unknown): ExtractorSpec[] {
       inputSchema: (e.inputSchema as JsonSchema | undefined) ?? { type: 'object' },
       outputSchema,
       ...(typeof e.agentDefId === 'string' && e.agentDefId.trim().length > 0 ? { agentDefId: e.agentDefId.trim() } : {}),
+      ...(typeof e.agentDefName === 'string' && e.agentDefName.trim().length > 0 ? { agentDefName: e.agentDefName.trim() } : {}),
     };
   });
 }

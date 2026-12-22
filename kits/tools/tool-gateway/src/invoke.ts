@@ -1,4 +1,4 @@
-import { APPROVAL_SIGNAL_KIND, APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
+import { APPROVAL_SIGNAL_KIND, APPROVALS_PORT, type ApprovalAsker, type ApprovalsPort } from '@neusym/contract-approvals';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   CODE_ACTION_ARGS_CHANGED,
@@ -197,6 +197,7 @@ export const withApprovalWait = async (
   tool: ToolDescriptor,
   request: ToolInvocationRequest,
   refused: ToolInvocationResult,
+  askedBy: readonly ApprovalAsker[],
   targetStateHash?: string
 ): Promise<ToolInvocationResult> => {
   const { handles } = rt;
@@ -211,8 +212,12 @@ export const withApprovalWait = async (
       ...(request.goalId !== undefined ? { goalId: request.goalId } : {}),
       ...(request.goalRevision !== undefined ? { goalRevision: request.goalRevision } : {}),
       ...(targetStateHash !== undefined ? { targetStateHash } : {}),
+      ...(askedBy.length > 0 ? { askedBy } : {}),
     });
-    if (approval.status !== 'pending') return refused;
+    // A request the workspace's decision rule approved as it opened is waited on too: its signal is
+    // already resolved, so the run resumes at once and the call goes through with its grant.
+    const approvedByRule = approval.status === 'approved' && approval.decidedByRule !== undefined && (approval.usedCount ?? 0) === 0;
+    if (approval.status !== 'pending' && !approvedByRule) return refused;
     return { ...refused, wait: { kind: APPROVAL_SIGNAL_KIND, ref: approval.id } };
   } catch (err) {
     // The call still needs approval but has no request to wait on (its goal is no longer active,
@@ -324,6 +329,11 @@ export const invokeTool = async (
       };
     }
     if (auth.decision === 'require_approval') {
+      // Every check that asked, not only the first one the result names: whichever order they run in,
+      // the request says that something besides the authority's grant sent the call to a person.
+      const askedBy = auth.stageOutcomes
+        .filter((o) => o.vote.decision === 'require_approval' && o.kitId !== auth.authorityKit)
+        .map((o) => ({ by: `${o.kitId}:${o.stage}`, code: o.vote.code ?? CODE_APPROVAL_REQUIRED }));
       return withApprovalWait(
         rt,
         ctx,
@@ -335,6 +345,7 @@ export const invokeTool = async (
           reason: auth.reason,
           ...(auth.decidedBy !== undefined ? { decidedBy: auth.decidedBy } : {}),
         },
+        askedBy,
         targetStateHash
       );
     }

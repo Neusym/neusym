@@ -1,5 +1,6 @@
 import {
   assertNoticeTenantId,
+  formatNoticeLine,
   NOTIFIER_CONTRACT,
   type ListNoticesFilter,
   type NoticeInput,
@@ -56,7 +57,7 @@ export function createCliNotifierDriver(options: CliNotifierOptions = {}): Notif
         createdAt: nowIso(),
       };
       inboxOf(input.tenantId).set(id, record);
-      options.writeLine?.(`[${record.kind}${record.urgency !== undefined ? `/${record.urgency}` : ''}] (${record.tenantId}) ${record.ref}: ${record.title} — ${record.summary}`);
+      options.writeLine?.(formatNoticeLine(record));
       return record;
     },
 

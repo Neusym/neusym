@@ -276,6 +276,12 @@ export interface ModelLimitReachedPayload {
   readonly resetsAt?: string;
   /** Until when runs for `adapter` wait (ISO-8601): `resetsAt`, or the executor's own wait when there is none. */
   readonly waitUntil: string;
+  /**
+   * True when the signal was the agent's own reply text (an adapter's reply notices), not an error
+   * from its provider. A model can write such text, so only the run that met it waits: `waitUntil` is
+   * that run's wait, other runs for `adapter` go on, and each such run announces its own.
+   */
+  readonly fromReplyText?: boolean;
 }
 
 export interface ModelCalledPayload {
@@ -384,6 +390,25 @@ export interface RedactedCliLiveUpdate {
   readonly truncated?: boolean;
 }
 
+/**
+ * A follow-up prompt a CLI run sent into the agent's session because its final reply did not fit
+ * the task's output schema (cli-executor `replyFollowUps`). The text is the executor's own words and
+ * bounded schema messages, never the task's or the agent's text.
+ */
+export interface RedactedCliReplyFollowUp {
+  readonly step: number;
+  /** Which follow-up of the run (1 for the first). */
+  readonly n: number;
+  /** Why it was sent: the reply held no JSON value (`no_json`) or its value did not match (`schema_mismatch`). */
+  readonly reason: 'no_json' | 'schema_mismatch';
+  /** How many schema messages the value had, before the prompt's bound. */
+  readonly errorCount?: number;
+  /** sha256 of the exact text sent. */
+  readonly sha256: string;
+  /** The text sent, redacted and cut to a bound; absent when the run's capture level keeps no content. */
+  readonly text?: string;
+}
+
 export interface StepTraceBlobRef {
   readonly step: number;
   readonly blobSha256: string;
@@ -411,6 +436,8 @@ export interface RunTrajectoryRecord {
   readonly cliToolCalls?: readonly RedactedCliToolCall[];
   /** What a CLI run's live updates sent into the agent's running turn, in order. */
   readonly cliLiveUpdates?: readonly RedactedCliLiveUpdate[];
+  /** Follow-up prompts a CLI run sent because the agent's final reply did not fit, in order. */
+  readonly cliReplyFollowUps?: readonly RedactedCliReplyFollowUp[];
   readonly streamBlobSha256?: string;
   readonly stepTraceBlobs?: readonly StepTraceBlobRef[];
   readonly usage: {

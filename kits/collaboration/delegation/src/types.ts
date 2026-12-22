@@ -42,4 +42,5 @@ export interface ExtractorSpec {
   /** Bounded declassification schema, checked at boot. */
   readonly outputSchema: JsonSchema;
   readonly agentDefId?: string;
+  readonly agentDefName?: string;
 }

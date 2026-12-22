@@ -2,7 +2,8 @@
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { executeCommand, SESSION_COMMANDS, SUBCOMMAND_COMMANDS } from './commands.js';
+import { isEnvironmentFile, runEnvCommand, seedsStatusForEnvironment } from './env/command.js';
+import { executeCommand, SEEDLESS_COMMANDS, SESSION_COMMANDS, SUBCOMMAND_COMMANDS } from './commands.js';
 import { extractRecordedModelTurns, loadTrajectoryFile } from './commands/replay.js';
 import {
   canonicalKitRegistryPayload,
@@ -304,6 +305,11 @@ export const USAGE = [
   '  neusym events <dir> --redeliver [--consumer <id>] [--seq n]... [--json]',
   '  neusym work <dir> [--watch] [--interval ms] [--json]',
   '  neusym waiting <dir> [--json]',
+  '  neusym notices list <dir> [--status pending|acknowledged] [--kind k] [--json]',
+  '  neusym notices ack <dir> <noticeId> [--json]',
+  '  neusym env plan|lock|up|down|status <environment-file> [--write] [--json]',
+  '  neusym admission list <dir> [--status s] [--group g] [--json]',
+  '  neusym admission release|cancel <dir> <admissionId> --as <actorId> [--reason text] [--json]',
   '  neusym status <dir> [--role r]... [--json]',
   '  neusym approve <dir> <approvalId> --as <actorId> [--reason text] [--target-state hash] [--json]',
   '  neusym reject <dir> <approvalId> --as <actorId> [--reason text] [--json]',
@@ -311,6 +317,7 @@ export const USAGE = [
   '  neusym audit anchor <dir> [--json]',
   '  neusym audit witness <dir> [--out <file>] [--json]',
   '  neusym audit verify <dir> [--anchor <seq>:<hash>]... [--witness <file>]... [--json]',
+  '  neusym audit decisions <dir> [--rule <id>] [--json]',
   '  neusym proposals list <dir> [--agent-def name] [--target-kind k] [--target-name name] [--state s] [--json]',
   '  neusym proposals get <dir> <proposalId> [--json]',
   '  neusym proposals draft <dir> <agentDefName> [--target-kind agent_def|skill|rule_table|model_route|constraint_set] [--target-name name] [--auto-route] [--trial-max-cost usd] [--max-runs n] [--as actorId] [--json]',
@@ -345,6 +352,8 @@ export const USAGE = [
   '  neusym constraints list|register|activate <dir> ... [--json]',
   '  neusym convergence show|reset <dir> <scopeId> [--as actorId] [--json]',
   '  neusym reversibility list|upsert <dir> ... [--json]',
+  '  neusym seeds status <dir>|<environment-file> [--json] [--fail-on-drift]',
+  '  neusym seeds apply <dir> --only <kind>:<id>... --as <actorId> --reason <text> [--json]',
   '  neusym refine request|history|get|rollback|components|notes|purge <dir> ... [--json]',
   '  neusym trace <dir> (<runId> | --run <runId> | --session <sessionId>) [--export <file>] [--trajectory | --no-trajectory] [--full] [--json]',
   '  neusym replay <dir> <trajectory.json> [--agent-def <id>] [--recorded-turns] [--live] [--json]',
@@ -460,6 +469,17 @@ export async function runCli(
     }
     return { exitCode: 0, stdout: out };
   }
+  // `neusym seeds status <environment-file>`: every member's seed status.
+  if (cmd === 'seeds' && afterCmd[0] === 'status' && afterCmd[1] !== undefined && isEnvironmentFile(afterCmd[1])) {
+    return seedsStatusForEnvironment(afterCmd[1], afterCmd.slice(2), options.env ?? process.env, (workspaceDir, args, env) =>
+      runCli(['seeds', 'status', workspaceDir, ...args], fallbackRoot, { ...options, env })
+    );
+  }
+  if (cmd === 'env') {
+    return runEnvCommand(afterCmd, fallbackRoot, options.env ?? process.env, async (workspaceDir, write) =>
+      (await runCli(['lock', workspaceDir, ...(write ? ['--write'] : [])], fallbackRoot, options)).stdout
+    );
+  }
   if (cmd === 'kit') {
     return runKitCliSubcommand(afterCmd[0], afterCmd.slice(1), options.env ?? process.env, fallbackRoot);
   }
@@ -572,6 +592,7 @@ export async function runCli(
   }
   const session = await openWorkspace(dir, {
     ...options,
+    ...(SEEDLESS_COMMANDS.has(cmd) ? { skipDomainSeeds: true } : {}),
     ...(fallbackRoot !== undefined ? { fallbackRoot } : {}),
     ...(tenantId !== undefined ? { tenantId } : {}),
     ...(capture !== undefined ? { capture } : {}),

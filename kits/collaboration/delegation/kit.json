@@ -177,6 +177,11 @@
               "type": "string",
               "minLength": 1,
               "description": "Agent definition the reader runs as (give it only read tools)."
+            },
+            "agentDefName": {
+              "description": "The agent the extractor's reader task asks for by name: it runs that name's active definition when it starts. Not with agentDefId.",
+              "type": "string",
+              "minLength": 1
             }
           }
         }

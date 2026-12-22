@@ -194,6 +194,11 @@
               "type": "string",
               "minLength": 1
             },
+            "agentDefName": {
+              "description": "The agent the created task asks for by name: it runs that name's active definition, or its canary's candidate, when it starts. Not with agentDefId.",
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]{1,64}$"
+            },
             "procedureInput": {
               "type": "object",
               "additionalProperties": true

@@ -44,6 +44,8 @@ export interface WebhookSourceConfig {
   readonly workerRole?: string;
   /** Optional agent definition id pinned on admitted tasks. */
   readonly agentDefId?: string;
+  /** Optional agent name admitted tasks ask for (resolved when each run starts); not with `agentDefId`. */
+  readonly agentDefName?: string;
   /**
    * Delivery mode for incoming webhooks:
    * - `'task'` (default): calls `intake.admit()` to create one task directly.

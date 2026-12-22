@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import type { GoalKind, GoalsPort } from '@neusym/contract-goals';
 import type { TaskAcceptanceCriterion, TasksPort, TaskUrgency } from '@neusym/contract-tasks';
-import type { EventContract, JsonSchema, PortContract, RuntimeContext } from '@neusym/sdk';
+import type { ContextItem, EventContract, JsonSchema, PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const PLANNER_PORT = 'planner@1' as const;
@@ -139,7 +139,13 @@ export interface StepCondition {
 
 export interface StepContextRef {
   readonly $fromStep: string;
-  readonly select: 'output' | 'structuredOutput' | 'structuredField' | 'artifactId';
+  /**
+   * What the item holds: the step task's `output`, its `structuredOutput`, one field of it
+   * (`structuredField`, with `path`), the id of its newest artifact matching `contentType` / `kind` /
+   * `key` (`artifactId`), or that artifact's text (`artifactContent`: only a text or JSON artifact,
+   * redacted and cut to `maxChars` like every item).
+   */
+  readonly select: 'output' | 'structuredOutput' | 'structuredField' | 'artifactId' | 'artifactContent';
   readonly path?: string;
   readonly label?: string;
   readonly contentType?: string;
@@ -158,6 +164,10 @@ export const DEFAULT_STEP_CONTEXT_CHARS = 4_000 as const;
 /** The bounds of `StepContextRef.maxChars`. */
 export const MIN_STEP_CONTEXT_CHARS = 256 as const;
 export const MAX_STEP_CONTEXT_CHARS = 320_000 as const;
+
+/** At most this many `CreatePlanInput.contextItems`, and this many bytes of them as JSON. */
+export const MAX_PLAN_CONTEXT_ITEMS = 8 as const;
+export const MAX_PLAN_CONTEXT_BYTES = 65_536 as const;
 
 export const STEP_OUTPUT_REF_KEY = '$fromStep' as const;
 export const CODE_INVALID_STEP_REFERENCE = 'INVALID_STEP_REFERENCE' as const;
@@ -240,6 +250,11 @@ export interface PlanStep {
   readonly dependsOn?: readonly string[];
   readonly workerRole?: string;
   readonly agentDefId?: string;
+  /**
+   * The agent the step's tasks ask for by name (`TaskRecord.agentDefName`): each task resolves it
+   * when its run starts, so a rerun of the step (a new task) runs the version active then.
+   */
+  readonly agentDefName?: string;
   readonly procedureInput?: Readonly<Record<string, unknown>>;
   /**
    * The attempt number of this step's latest task (its id ends `-a<attempt>`). A revision that keeps
@@ -298,6 +313,8 @@ export interface PlanStepInput {
   readonly dependsOn?: readonly string[];
   readonly workerRole?: string;
   readonly agentDefId?: string;
+  /** The agent the step's tasks ask for by name; a step names its agent by `agentDefId` or by this, not both. */
+  readonly agentDefName?: string;
   /** Plain JSON for the step's task; may hold `StepOutputRef` values, resolved when the step starts. */
   readonly procedureInput?: Readonly<Record<string, unknown>>;
   readonly mandatory?: boolean;
@@ -370,7 +387,11 @@ export interface PlanRecord {
   /** Maximum live replans allowed (`0..2`, default `2`). */
   readonly maxReplans?: number;
   readonly replanAgentDefId?: string;
+  /** The agent replan tasks ask for by name, instead of `replanAgentDefId`. */
+  readonly replanAgentDefName?: string;
   readonly replanWorkerRole?: string;
+  /** Context every step task of the plan gets first (`CreatePlanInput.contextItems`). */
+  readonly contextItems?: readonly ContextItem[];
   /** Currently running replanning task id when `onExhausted: 'replan'` triggered. */
   readonly activeReplanTaskId?: string;
   readonly nextTimerId?: string;
@@ -401,7 +422,15 @@ export interface CreatePlanInput {
   /** Maximum bounded live replans when a step with `onExhausted: 'replan'` exhausts attempts (`0..2`, default `2`). */
   readonly maxReplans?: number;
   readonly replanAgentDefId?: string;
+  /** The agent replan tasks ask for by name, instead of `replanAgentDefId`. */
+  readonly replanAgentDefName?: string;
   readonly replanWorkerRole?: string;
+  /**
+   * Context every step task of the plan gets first (each step and fan-out shard), for example the
+   * untrusted request the plan was started for. At most `MAX_PLAN_CONTEXT_ITEMS` items and
+   * `MAX_PLAN_CONTEXT_BYTES` as JSON. Only a port caller sets it: the planner tools do not take it.
+   */
+  readonly contextItems?: readonly ContextItem[];
   /**
    * The priority (`0..100`, higher runs first) of every task the planner creates for this plan:
    * its steps, fan-out shards, replan and check tasks; a step's own `priority` overrides it. A

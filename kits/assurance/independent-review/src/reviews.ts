@@ -72,7 +72,7 @@ const DEFAULT_MODEL = '(default model)';
 export const assertDistinctReviewerModels = async (
   rt: IndependentReviewRuntime,
   ctx: RuntimeContext,
-  reviewerAgentDefIds: readonly (string | undefined)[],
+  reviewers: readonly { readonly agentDefId?: string; readonly agentDefName?: string }[],
   producerTaskId: string | undefined
 ): Promise<void> => {
   const executor = rt.handles.getPort<ExecutorPort>(EXECUTOR_PORT);
@@ -90,7 +90,17 @@ export const assertDistinctReviewerModels = async (
     }
     return def.model ?? DEFAULT_MODEL;
   };
-  const reviewerModels = await Promise.all(reviewerAgentDefIds.map(modelOf));
+  // A reviewer named by name runs on that name's active definition (read now; a canary may route a
+  // run to its candidate later).
+  const modelOfSpec = async (spec: { readonly agentDefId?: string; readonly agentDefName?: string }): Promise<string> => {
+    if (spec.agentDefName === undefined) return modelOf(spec.agentDefId);
+    const active = await executor.getActiveAgentDef?.(ctx, spec.agentDefName);
+    if (!active) {
+      throw codedError(CODE_REVIEW_DIVERSITY_UNSATISFIED, `No agent definition named "${spec.agentDefName}" is active, so its model is unknown.`);
+    }
+    return modelOf(active.agentDefId);
+  };
+  const reviewerModels = await Promise.all(reviewers.map(modelOfSpec));
   const seen = new Set<string>();
   for (const model of reviewerModels) {
     if (seen.has(model)) {
@@ -102,7 +112,10 @@ export const assertDistinctReviewerModels = async (
   const tasks = rt.handles.requirePort<TasksPort>(TASKS_PORT);
   const producer = await tasks.getTask(ctx, producerTaskId);
   const pinned = (await tasks.getLatestRunForTask(ctx, producerTaskId))?.checkpoint.agentDefId;
-  const producerModel = await modelOf(pinned ?? producer?.agentDefId);
+  const producerModel =
+    pinned === undefined && producer?.agentDefName !== undefined
+      ? await modelOfSpec({ agentDefName: producer.agentDefName })
+      : await modelOf(pinned ?? producer?.agentDefId);
   if (seen.has(producerModel)) {
     throw codedError(
       CODE_REVIEW_DIVERSITY_UNSATISFIED,
@@ -116,18 +129,19 @@ export const assertDistinctReviewerModels = async (
  * did not each run on a model of their own, different from the producer's, judged by the models each
  * run used (`RunCheckpoint.usage.modelIds`, read through `tasks@1`, so it works wherever the store
  * is shared). Undefined when they did. Fails closed: a reviewer run that recorded no model fails.
+ * The reviewers are the tasks that gave the verdicts (a replaced reviewer's last task).
  */
 export const distinctModelsViolationAtSettle = async (
   rt: IndependentReviewRuntime,
   ctx: RuntimeContext,
-  reviewerTaskIds: readonly string[],
+  reviewers: readonly { readonly reviewerIndex: number; readonly taskId: string }[],
   producerTaskId: string | undefined
 ): Promise<string | undefined> => {
   const tasks = rt.handles.requirePort<TasksPort>(TASKS_PORT);
   const modelsOf = async (taskId: string): Promise<readonly string[]> =>
     (await tasks.getLatestRunForTask(ctx, taskId))?.checkpoint.usage?.modelIds ?? [];
   const usedBy = new Map<string, number>();
-  for (const [i, taskId] of reviewerTaskIds.entries()) {
+  for (const { reviewerIndex: i, taskId } of reviewers) {
     const models = await modelsOf(taskId);
     if (models.length === 0) return `Reviewer ${i + 1} (task ${taskId}) recorded no model, so its model is unknown.`;
     for (const model of new Set(models)) {

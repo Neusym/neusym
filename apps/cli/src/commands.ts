@@ -28,8 +28,11 @@ import {
   defectsCommand,
 } from './commands/inspect.js';
 import { proposalsCommand, releasesCommand, constraintsCommand } from './commands/releases.js';
+import { noticesCommand } from './commands/notices.js';
+import { admissionCommand } from './commands/admission.js';
 import { refineCommand } from './commands/refine.js';
 import { replayTrajectory } from './commands/replay.js';
+import { seedsCommand } from './commands/seeds.js';
 import { runTask, goalsCommand, plansCommand, cancelTask, listTasksCommand } from './commands/tasks.js';
 import { work, showStatus } from './commands/work.js';
 
@@ -38,7 +41,7 @@ export { parseArgs, type CommandResult, type ParsedArgs } from './commands/commo
 
 /** Allowed value flags and boolean switches per command so misspelled flags fail loudly. */
 const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switches: readonly string[] }>> = {
-  run: { values: ['session', 'resume', 'agent-def', 'role', 'goal', 'procedure-input'], switches: ['full', 'json'] },
+  run: { values: ['session', 'resume', 'agent-def', 'agent', 'role', 'goal', 'procedure-input'], switches: ['full', 'json'] },
   cancel: { values: ['as', 'reason'], switches: ['json'] },
   tasks: { values: ['status', 'goal', 'role', 'limit'], switches: ['include-trials', 'json'] },
   runs: { values: ['run', 'status', 'category', 'feedback', 'limit'], switches: ['shadow', 'json'] },
@@ -80,6 +83,11 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   },
   work: { values: ['interval'], switches: ['watch', 'json'] },
   waiting: { values: [], switches: ['json'] },
+  'notices:list': { values: ['status', 'kind'], switches: ['json'] },
+  'notices:ack': { values: [], switches: ['json'] },
+  'admission:list': { values: ['status', 'group'], switches: ['json'] },
+  'admission:release': { values: ['as', 'reason'], switches: ['json'] },
+  'admission:cancel': { values: ['as', 'reason'], switches: ['json'] },
   status: { values: ['role'], switches: ['json'] },
   approve: { values: ['as', 'reason', 'target-state'], switches: ['json'] },
   reject: { values: ['as', 'reason'], switches: ['json'] },
@@ -87,6 +95,7 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   'audit:anchor': { values: [], switches: ['json'] },
   'audit:witness': { values: ['out'], switches: ['json'] },
   'audit:verify': { values: ['anchor', 'witness'], switches: ['json'] },
+  'audit:decisions': { values: ['rule'], switches: ['json'] },
   'proposals:list': { values: ['agent-def', 'target-kind', 'target-name', 'state'], switches: ['json'] },
   'proposals:get': { values: [], switches: ['json'] },
   'proposals:draft': {
@@ -193,6 +202,8 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   'convergence:reset': { values: ['as'], switches: ['json'] },
   'reversibility:list': { values: [], switches: ['active-only', 'json'] },
   'reversibility:upsert': { values: ['file', 'as'], switches: ['json'] },
+  'seeds:status': { values: [], switches: ['fail-on-drift', 'json'] },
+  'seeds:apply': { values: ['only', 'as', 'reason'], switches: ['json'] },
   simulate: { values: ['file', 'get', 'id', 'goal', 'goal-revision', 'as'], switches: ['json'] },
   session: { values: ['limit'], switches: ['full', 'json'] },
   sessions: { values: ['limit'], switches: ['json'] },
@@ -245,12 +256,15 @@ export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
   'memory',
   'kill-switch',
   'retention',
+  'notices',
+  'admission',
   'reviews',
   'choices',
   'constraints',
   'convergence',
   'reversibility',
   'refine',
+  'seeds',
 ]);
 
 /** Commands that open a workspace session. */
@@ -283,6 +297,8 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'memory',
   'kill-switch',
   'retention',
+  'notices',
+  'admission',
   'reviews',
   'choices',
   'constraints',
@@ -294,7 +310,14 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'trace',
   'replay',
   'refine',
+  'seeds',
 ]);
+
+/**
+ * Commands that open the workspace without applying its domain seeds: `neusym seeds` compares them
+ * with the store, and applies only the entries it is told to.
+ */
+export const SEEDLESS_COMMANDS: ReadonlySet<string> = new Set(['seeds']);
 
 /**
  * Runs one command against an open session. `args` excludes the workspace directory (and, for
@@ -366,6 +389,10 @@ export async function executeCommand(
       return killSwitchCommand(session, sub, args);
     case 'retention':
       return retentionCommand(session, sub, args);
+    case 'notices':
+      return noticesCommand(session, sub, args);
+    case 'admission':
+      return admissionCommand(session, sub, args);
     case 'reviews':
       return reviewsCommand(session, sub, args);
     case 'choices':
@@ -388,6 +415,8 @@ export async function executeCommand(
       return replayTrajectory(session, args);
     case 'refine':
       return refineCommand(session, sub, args);
+    case 'seeds':
+      return seedsCommand(session, sub, args);
     default:
       throw new Error(`Unknown command "${command}".`);
   }

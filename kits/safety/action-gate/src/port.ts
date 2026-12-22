@@ -9,6 +9,7 @@ import {
   type GrantStatus,
   type IssueGrantInput,
   type IssueStandingSealInput,
+  type ReplaceStandingSealInput,
   type StandingSealRecord,
 } from '@neusym/contract-grants';
 import type { ActionEffectKind, RuntimeContext } from '@neusym/sdk';
@@ -21,6 +22,33 @@ import {
 } from './constants.js';
 import { isCasConflict, sealChangedEvent } from './helpers.js';
 import type { ActionGateRuntime } from './types.js';
+
+/**
+ * What a standing seal covers, checked: a non-empty label, at least one tool, its effects (default
+ * `execute`), and its policy version. Shared by issuing and replacing a seal.
+ */
+function sealCoverage(input: IssueStandingSealInput): Pick<StandingSealRecord, 'workKind' | 'policyVersion' | 'tools' | 'effects'> {
+  const workKind = typeof input.workKind === 'string' ? input.workKind.trim() : '';
+  if (workKind.length === 0) throw new Error('A standing seal needs a non-empty workKind label.');
+  if (!Array.isArray(input.tools) || input.tools.length === 0 || input.tools.some((t) => typeof t !== 'string' || t.length === 0)) {
+    throw new Error('A standing seal needs at least one tool name.');
+  }
+  const effects: ActionEffectKind[] = input.effects && input.effects.length > 0 ? [...new Set(input.effects)] : ['execute'];
+  // contract review #5: a commit is authorized by a person, through the single-use grant an
+  // approval issues; a standing policy never stands in for that.
+  if (effects.includes('commit')) {
+    throw Object.assign(
+      new Error('A standing seal cannot cover "commit": commits are authorized by a person through an approval.'),
+      { code: CODE_STANDING_SEAL_COMMIT_FORBIDDEN }
+    );
+  }
+  return {
+    workKind,
+    policyVersion: input.policyVersion?.trim() || DEFAULT_POLICY_VERSION,
+    tools: [...input.tools],
+    effects,
+  };
+}
 
 export const revokeGrantInternal = async (
   rt: ActionGateRuntime,
@@ -237,30 +265,14 @@ export function createGrantsPort(rt: ActionGateRuntime): GrantsPort {
     },
 
     async issueStandingSeal(ctx: RuntimeContext, input: IssueStandingSealInput): Promise<StandingSealRecord> {
-      const workKind = typeof input.workKind === 'string' ? input.workKind.trim() : '';
-      if (workKind.length === 0) throw new Error('A standing seal needs a non-empty workKind label.');
-      if (!Array.isArray(input.tools) || input.tools.length === 0 || input.tools.some((t) => typeof t !== 'string' || t.length === 0)) {
-        throw new Error('A standing seal needs at least one tool name.');
-      }
-      const effects: ActionEffectKind[] = input.effects && input.effects.length > 0 ? [...new Set(input.effects)] : ['execute'];
-      // contract review #5: a commit is authorized by a person, through the single-use grant an
-      // approval issues; a standing policy never stands in for that.
-      if (effects.includes('commit')) {
-        throw Object.assign(
-          new Error('A standing seal cannot cover "commit": commits are authorized by a person through an approval.'),
-          { code: CODE_STANDING_SEAL_COMMIT_FORBIDDEN }
-        );
-      }
+      const coverage = sealCoverage(input);
       const store = handles.storeFor(ctx);
       const id = input.id?.trim() || handles.ids.next('seal');
       const now = ctx.nowIso();
       const record: StandingSealRecord = {
         id,
         tenantId: ctx.tenantId,
-        workKind,
-        policyVersion: input.policyVersion?.trim() || DEFAULT_POLICY_VERSION,
-        tools: [...input.tools],
-        effects,
+        ...coverage,
         active: true,
         ...(ctx.actorId !== undefined ? { createdBy: ctx.actorId } : {}),
         createdAt: now,
@@ -279,6 +291,34 @@ export function createGrantsPort(rt: ActionGateRuntime): GrantsPort {
         events: [sealChangedEvent(ctx, record, 'issued')],
       });
       return record;
+    },
+
+    async replaceStandingSeal(ctx: RuntimeContext, input: ReplaceStandingSealInput): Promise<StandingSealRecord> {
+      const coverage = sealCoverage(input);
+      const id = typeof input.id === 'string' ? input.id.trim() : '';
+      const store = handles.storeFor(ctx);
+      const existing = id.length > 0 ? await store.get<StandingSealRecord>(SEALS_COLLECTION, id) : undefined;
+      if (!existing) throw new Error(`Standing seal "${id}" not found.`);
+      // Revoking is a decision against the seal: it stays revoked, and new coverage takes a new id.
+      if (!existing.data.active) throw new Error(`Standing seal "${id}" is revoked; issue the new coverage under a new id.`);
+      const updated: StandingSealRecord = {
+        ...existing.data,
+        ...coverage,
+        updatedAt: ctx.nowIso(),
+      };
+      await store.commit({
+        writes: [
+          {
+            kind: 'put',
+            collection: SEALS_COLLECTION,
+            id,
+            data: updated as unknown as Record<string, unknown>,
+            expectedVersion: existing.version,
+          },
+        ],
+        events: [sealChangedEvent(ctx, updated, 'replaced')],
+      });
+      return updated;
     },
 
     async revokeStandingSeal(ctx: RuntimeContext, sealId: string): Promise<StandingSealRecord> {
