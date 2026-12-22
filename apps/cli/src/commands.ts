@@ -203,6 +203,7 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   'reversibility:list': { values: [], switches: ['active-only', 'json'] },
   'reversibility:upsert': { values: ['file', 'as'], switches: ['json'] },
   'seeds:status': { values: [], switches: ['fail-on-drift', 'json'] },
+  'seeds:apply': { values: ['only', 'as', 'reason'], switches: ['json'] },
   simulate: { values: ['file', 'get', 'id', 'goal', 'goal-revision', 'as'], switches: ['json'] },
   session: { values: ['limit'], switches: ['full', 'json'] },
   sessions: { values: ['limit'], switches: ['json'] },

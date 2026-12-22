@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import type { SeedComparison } from '@neusym/operator';
-import { openServerWorkspace } from '../src/index.js';
+import { openServerWorkspace, SERVER_ROUTES } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
@@ -55,5 +55,12 @@ describe('@neusym/server seeds at start', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('has no route that applies seeds: applying them is an operator command on the host', () => {
+    assert.deepEqual(
+      SERVER_ROUTES.filter((r) => r.id.includes('seed') || r.segments.some((s) => s.includes('seed'))).map((r) => r.id),
+      []
+    );
   });
 });

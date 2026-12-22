@@ -353,6 +353,7 @@ export const USAGE = [
   '  neusym convergence show|reset <dir> <scopeId> [--as actorId] [--json]',
   '  neusym reversibility list|upsert <dir> ... [--json]',
   '  neusym seeds status <dir> [--json] [--fail-on-drift]',
+  '  neusym seeds apply <dir> --only <kind>:<id>... --as <actorId> --reason <text> [--json]',
   '  neusym refine request|history|get|rollback|components|notes|purge <dir> ... [--json]',
   '  neusym trace <dir> (<runId> | --run <runId> | --session <sessionId>) [--export <file>] [--trajectory | --no-trajectory] [--full] [--json]',
   '  neusym replay <dir> <trajectory.json> [--agent-def <id>] [--recorded-turns] [--live] [--json]',

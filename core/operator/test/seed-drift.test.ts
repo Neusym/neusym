@@ -4,14 +4,16 @@ import { BUDGET_PORT, type BudgetLedger, type BudgetPort } from '@neusym/contrac
 import { EXECUTOR_PORT, type AgentDefRecord, type ExecutorPort } from '@neusym/contract-executor';
 import { GRANTS_PORT, type GrantRecord, type GrantsPort, type StandingSealRecord } from '@neusym/contract-grants';
 import type { ResolvedDomainSeeds } from '@neusym/loader';
-import type { RuntimeContext } from '@neusym/sdk';
+import type { OperatorActedPayload, RuntimeContext, StoredEvent } from '@neusym/sdk';
 import {
   applyDomainSeeds,
+  applySeedEntries,
+  parseSeedSelector,
+  type SeedsApplyKernel,
   compareDomainSeeds,
   describeSeedDifference,
   narrowDomainSeeds,
   summarizeSeedDrift,
-  type SeedsKernel,
 } from '../src/index.js';
 
 const NO_SEEDS: ResolvedDomainSeeds = {
@@ -122,8 +124,15 @@ function fakeKernel() {
     },
   };
   const ports: Record<string, unknown> = { [EXECUTOR_PORT]: executor, [BUDGET_PORT]: budget, [GRANTS_PORT]: grantsPort };
-  const kernel: SeedsKernel = { getPort: <T>(port: string) => ports[port] as T | undefined };
-  return { kernel, defs, active, ledgers, seals, grants };
+  const acts: OperatorActedPayload[] = [];
+  const kernel: SeedsApplyKernel = {
+    getPort: <T>(port: string) => ports[port] as T | undefined,
+    async recordOperatorAct(_c, act) {
+      acts.push(act);
+      return { seq: acts.length, id: `ev-${acts.length}` } as StoredEvent;
+    },
+  };
+  return { kernel, defs, active, ledgers, seals, grants, acts };
 }
 
 const SEEDS: ResolvedDomainSeeds = {
@@ -215,5 +224,55 @@ describe('@neusym/operator compareDomainSeeds', () => {
     assert.deepEqual(one.agentDefs.map((d) => d.name), ['checker']);
     assert.deepEqual([one.budgetScopes, one.grants, one.credentialRefs], [[], [], []]);
     assert.deepEqual(narrowDomainSeeds(SEEDS, 'grant', 'nope').grants, []);
+  });
+
+  it('applies the named entries only, as the operator, records it once, and changes nothing the second time', async () => {
+    const f = fakeKernel();
+    await applyDomainSeeds(f.kernel, ctx, { ...SEEDS, credentialRefs: [] });
+    const changed: ResolvedDomainSeeds = {
+      ...SEEDS,
+      agentDefs: [
+        { name: 'writer', instructions: 'Write the change.', effort: 'max', toolAllowlist: ['a.read', 'b.read'] },
+        { name: 'checker', instructions: 'Check the change twice.' },
+      ],
+      budgetScopes: [{ scopeId: 'nightly', maxSteps: 80 }],
+    };
+    const only = ['agent-def:writer', 'budget-scope:nightly'].map(parseSeedSelector);
+    const first = await applySeedEntries(f.kernel, ctx, changed, { only, reason: ' the file was fixed ' });
+    assert.deepEqual(
+      first.results.map((r) => [`${r.kind}:${r.id}`, r.outcome, r.before, r.ids]),
+      [
+        ['agent-def:writer', 'applied', 'changed', ['writer@v2']],
+        ['budget-scope:nightly', 'applied', 'changed', ['nightly']],
+      ]
+    );
+    assert.deepEqual(first.recorded, { eventId: 'ev-1', seq: 1 });
+    assert.deepEqual(f.acts, [
+      {
+        action: 'seeds.apply',
+        reason: 'the file was fixed',
+        subjects: [
+          { ref: 'agent-def:writer', outcome: 'applied', ids: ['writer@v2'] },
+          { ref: 'budget-scope:nightly', outcome: 'applied', ids: ['nightly'] },
+        ],
+      },
+    ]);
+    // checker was not named: it still differs.
+    assert.deepEqual(
+      (await compareDomainSeeds(f.kernel, ctx, changed)).differences.map((d) => `${d.state} ${d.kind}:${d.id}`),
+      ['changed agent-def:checker']
+    );
+    const second = await applySeedEntries(f.kernel, ctx, changed, { only, reason: 'again' });
+    assert.deepEqual(second.results.map((r) => r.outcome), ['unchanged', 'unchanged']);
+    assert.equal(second.recorded, undefined);
+    assert.equal(f.acts.length, 1);
+
+    assert.deepEqual(parseSeedSelector('policy-rule:a:b'), { kind: 'policy-rule', id: 'a:b' });
+    assert.throws(() => parseSeedSelector('agent:writer'), /A seed is named <kind>:<id>/);
+    await assert.rejects(applySeedEntries(f.kernel, ctx, changed, { only, reason: ' ' }), /reason/);
+    await assert.rejects(
+      applySeedEntries(f.kernel, ctx, changed, { only: [parseSeedSelector('grant:other')], reason: 'r' }),
+      /No seed grant:other is declared/
+    );
   });
 });
