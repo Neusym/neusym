@@ -77,7 +77,7 @@ import {
 } from './parsing.js';
 import { buildCliPrompt } from './prompt.js';
 import { createReplyCheck } from './reply-check.js';
-import { activeProviderLimit, recordProviderLimit, requeueForProviderLimit } from './provider-limit.js';
+import { activeProviderLimit, holdForReplyTextLimit, recordProviderLimit, requeueForProviderLimit } from './provider-limit.js';
 import { pinRunManifest } from './run-manifest.js';
 import { buildRunTools } from './run-tools.js';
 import { createLiveUpdates } from './live-updates.js';
@@ -555,6 +555,15 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
       cliRun.streamBlobSha256 = streamArtifact.artifact.sha256;
     }
 
+    if (providerLimit !== undefined && providerLimit.fromReplyText === true) {
+      // The agent's own reply said so: only this task waits (see `holdForReplyTextLimit`).
+      const untilMs = await holdForReplyTextLimit(cliRun, providerLimit);
+      return requeueForProviderLimit(
+        cliRun,
+        untilMs,
+        `CLI harness adapter "${runResult.adapter}" ended its turn with a limit notice (${providerLimit.signal}); this run waits until ${new Date(untilMs).toISOString()}.`
+      );
+    }
     if (providerLimit !== undefined) {
       const untilMs = await recordProviderLimit(cliRun, providerLimit);
       return requeueForProviderLimit(

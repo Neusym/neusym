@@ -180,8 +180,19 @@ export interface CliHarnessRunRequest {
 export interface CliProviderLimit {
   /** When the provider said the limit resets (epoch milliseconds); absent when it did not say. */
   readonly resetsAtMs?: number;
-  /** Which of the operator's configured signals matched (`rpc-code:<n>`, `error-message`, `notice`, ...). */
+  /**
+   * How long after the run the limit resets, when it was said as a wait or a time of day rather than
+   * a timestamp ("Resets in 4h23m35s"): the executor adds it to its own clock. Ignored with `resetsAtMs`.
+   */
+  readonly resetsInMs?: number;
+  /** Which of the operator's configured signals matched (`rpc-code:<n>`, `error-message`, `reply-notice:<n>`, ...). */
   readonly signal: string;
+  /**
+   * True when the agent's own final reply said so (an adapter's reply notices), not an error its
+   * provider answered with. A model can write any reply, so such a limit holds back only the run
+   * that met it: it is never recorded for the adapter's other runs.
+   */
+  readonly fromReplyText?: boolean;
 }
 
 export interface CliHarnessRunResult {
