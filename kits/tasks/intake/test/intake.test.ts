@@ -436,6 +436,36 @@ describe('@neusym/kit-intake (standalone + intake@1 contract suite)', () => {
       await h.stop();
     }
   });
+  it('forwards an agent name from admit and trigger rules', async () => {
+    const created: Array<{ agentDefId?: string; agentDefName?: string }> = [];
+    const fakeTasks = makeFakeTasksPort();
+    const origCreate = fakeTasks.port.createTask;
+    fakeTasks.port.createTask = async (ctx, input) => {
+      created.push({ agentDefId: input.agentDefId, agentDefName: input.agentDefName });
+      return origCreate(ctx, input);
+    };
+    const h = await bootKitInIsolation(intakeKit, {
+      driverDefinitions: drivers(),
+      stubPorts: { [TASKS_PORT]: fakeTasks.port },
+      kitConfig: {
+        requireTrustedProducer: false,
+        triggers: [{ id: 'r1', on: 'intake.accepted', prompt: 'Check {{id}}', where: { 'payload.source': 'hook' }, agentDefName: 'checker' }],
+      },
+    });
+    try {
+      const intake = h.kernel.requirePort<IntakePort>(INTAKE_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const res = await intake.admit(ctx, { source: 'hook', eventId: 'e1', declaredTenantId: 't1', prompt: 'write it', agentDefName: 'writer' });
+      assert.equal(res.status, 'accepted');
+      await h.kernel.drainEvents('t1');
+      assert.deepEqual(created, [
+        { agentDefId: undefined, agentDefName: 'writer' },
+        { agentDefId: undefined, agentDefName: 'checker' },
+      ]);
+    } finally {
+      await h.stop();
+    }
+  });
   it('rejects a trigger whose task the tasks kit would refuse before claiming it, so no accepted event is left without a task', async () => {
     const fakeTasks = makeFakeTasksPort();
     const refuse = (input: CreateTaskInput): void => {

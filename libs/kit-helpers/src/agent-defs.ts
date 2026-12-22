@@ -321,7 +321,7 @@ export const pinRunManifest = async (store: AgentDefStore, ctx: RuntimeContext, 
 };
 
 export interface AgentDefPinInput {
-  readonly task: Pick<TaskRecord, 'id' | 'agentDefId' | 'evalTrial'>;
+  readonly task: Pick<TaskRecord, 'id' | 'agentDefId' | 'agentDefName' | 'evalTrial'>;
   readonly runId: string;
   /** What the run pinned when it started: its run manifest, when it has one. */
   readonly pinned?: Pick<RunManifestRecord, 'agentDefId' | 'releaseId'>;
@@ -340,7 +340,7 @@ export interface AgentDefPinInput {
 
 /**
  * The agent definition a run uses and the release it pins, or the definition that could not be
- * found (the run's failure, `AGENT_DEF_NOT_FOUND`).
+ * found (the run's failure, `AGENT_DEF_NOT_FOUND`): for a task that names its agent, the name.
  */
 export type AgentDefPin =
   | { readonly ok: true; readonly agentDef: AgentDefRecord | undefined; readonly releaseId: string | undefined }
@@ -349,8 +349,11 @@ export type AgentDefPin =
 /**
  * The agent definition a run uses and the release it pins: what the run already pinned (v5-09: an
  * in-flight run keeps its starting agent definition and release across later release promotions),
- * else the task's own, else the default active one. A live task an agent canary's stage takes runs
- * the canary's candidate and pins its release, so the canary is judged on the runs that used it.
+ * else the task's own exact one (`agentDefId`), else the one its name resolves to now
+ * (`agentDefName`: the name's active definition), else the default active one. A live task an agent
+ * canary's stage takes (under the name it asks for, or the default's) runs the canary's candidate and
+ * pins its release, so the canary is judged on the runs that used it. An evaluation trial is never
+ * routed by a canary.
  */
 export const pinAgentDefForRun = async (store: AgentDefReader, ctx: RuntimeContext, input: AgentDefPinInput): Promise<AgentDefPin> => {
   const { task, runId, pinned } = input;
@@ -372,8 +375,24 @@ export const pinAgentDefForRun = async (store: AgentDefReader, ctx: RuntimeConte
     const activeNamed = live ? await getActiveAgentDef(store, agentDef.name) : undefined;
     return { ok: true, agentDef, releaseId: activeNamed?.agentDefId === agentDef.id ? activeNamed.releaseId : undefined };
   }
-  const defaultActive = await getActiveAgentDef(store);
   const releases = live && task.evalTrial === undefined ? input.releases : undefined;
+  if (task.agentDefName !== undefined) {
+    const name = task.agentDefName;
+    const routedNamed = releases?.resolveActiveTargetForTask ? await releases.resolveActiveTargetForTask(ctx, name, task.id) : undefined;
+    if (routedNamed && routedNamed.target.kind === 'agent_def') {
+      const agentDef = await getAgentDef(store, routedNamed.target.id);
+      if (!agentDef) return missing(routedNamed.target.id, `Canary/active agent definition "${routedNamed.target.id}" for "${name}" was not found.`);
+      return { ok: true, agentDef, releaseId: routedNamed.releaseId };
+    }
+    const active = await getActiveAgentDef(store, name);
+    if (!active) {
+      return missing(name, `No agent definition named "${name}" is active, so task "${task.id}" has no agent to run.`);
+    }
+    const agentDef = await getAgentDef(store, active.agentDefId);
+    if (!agentDef) return missing(active.agentDefId, `Active agent definition "${active.agentDefId}" was not found.`);
+    return { ok: true, agentDef, releaseId: live ? active.releaseId : undefined };
+  }
+  const defaultActive = await getActiveAgentDef(store);
   const routed =
     defaultActive && releases?.resolveActiveTargetForTask
       ? await releases.resolveActiveTargetForTask(ctx, defaultActive.name, task.id)

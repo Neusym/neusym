@@ -103,6 +103,22 @@ describe('@neusym/kit-tasks (standalone + tasks@1 contract suite)', () => {
       tasks.registerExecutor(async (runCtx, t) => (await tasks.completeTask(runCtx, t.id, { output: 'done' })).task);
       await tasks.runTask(ctx, task.id);
       assert.deepEqual((seen.at(-1) as { acceptanceCriteria?: unknown }).acceptanceCriteria, criteria);
+
+      // An agent is named by an exact version or by name, never both; a trial pins a version.
+      const named = await tasks.createTask(ctx, { prompt: 'write', agentDefName: ' writer ' });
+      assert.deepEqual([(await tasks.getTask(ctx, named.id))?.agentDefName, named.agentDefId], ['writer', undefined]);
+      for (const bad of [
+        { agentDefName: 'writer', agentDefId: 'writer@v1' },
+        { agentDefName: 'no spaces' },
+        { agentDefName: '' },
+        { agentDefName: 'writer', evalTrial: { evalRunId: 'e', caseId: 'c', attempt: 1 } },
+      ]) {
+        await assert.rejects(
+          () => tasks.createTask(ctx, { prompt: 'bad', ...(bad as object) }),
+          (err: unknown) => (err as { code?: unknown }).code === CODE_INVALID_TASK_INPUT,
+          JSON.stringify(bad)
+        );
+      }
     } finally {
       await h.stop();
     }

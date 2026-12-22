@@ -56,6 +56,7 @@ export interface TriggerRule {
   readonly priority?: number;
   readonly urgency?: 'low' | 'normal' | 'high' | 'critical';
   readonly agentDefId?: string;
+  readonly agentDefName?: string;
   readonly procedureInput?: Readonly<Record<string, unknown>>;
   readonly outputSchema?: JsonSchema;
   /** Dotted path on the event supplying `intentKey` for cross-event out-of-order rejection. */
