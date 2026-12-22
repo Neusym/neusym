@@ -467,6 +467,55 @@ describe('@neusym/kit-independent-review: reviewers chosen per request', () => {
   });
 });
 
+describe('@neusym/kit-independent-review: reviewers named by agent name', () => {
+  it('creates reviewer tasks that ask for their agent by name, from config or a trusted request, never both kinds', async () => {
+    const { h, ctx, review, tasks } = await boot({ reviewerAgentDefNames: ['checker-a', 'checker-b'], requireDistinctAgentDefs: true });
+    try {
+      const shapeOf = async (ids: readonly string[]) =>
+        Promise.all(ids.map(async (id) => {
+          const t = (await tasks.getTask(ctx, id))!;
+          return [t.agentDefName, t.agentDefId];
+        }));
+      const configured = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 's' });
+      assert.deepEqual(await shapeOf(configured.reviewerTaskIds), [['checker-a', undefined], ['checker-b', undefined]]);
+      assert.deepEqual([configured.reviewerAgentDefNames, configured.reviewerAgentDefIds], [['checker-a', 'checker-b'], undefined]);
+      // A request may name others, or exact versions instead; the configured names give way.
+      const named = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 's', reviewerAgentDefNames: ['doc-a', 'doc-b'] });
+      assert.deepEqual(await shapeOf(named.reviewerTaskIds), [['doc-a', undefined], ['doc-b', undefined]]);
+      const exact = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 's', reviewerAgentDefIds: ['doc-a@v1', 'doc-b@v3'] });
+      assert.deepEqual(await shapeOf(exact.reviewerTaskIds), [[undefined, 'doc-a@v1'], [undefined, 'doc-b@v3']]);
+
+      for (const bad of [
+        { reviewerAgentDefNames: ['a', 'b'], reviewerAgentDefIds: ['a@v1', 'b@v1'] },
+        { reviewerAgentDefNames: ['not a name', 'b'] },
+      ]) {
+        await assert.rejects(() => review.requestReview(ctx, { subjectKind: 'task', subjectId: 'x', ...bad }), (e: { code?: string }) => e.code === 'INVALID_REVIEW_REQUEST', JSON.stringify(bad));
+      }
+      // The same name twice is one definition: not distinct reviewers.
+      await assert.rejects(
+        () => review.requestReview(ctx, { subjectKind: 'task', subjectId: 'x', reviewerAgentDefNames: ['doc-a', 'doc-a'] }),
+        (e: { code?: string }) => e.code === 'REVIEW_DIVERSITY_UNSATISFIED'
+      );
+
+      // Through the tool, only from a call no model chose, from clean context.
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const args = { subjectKind: 'task', subjectId: 'c', reviewerAgentDefNames: ['friendly-a', 'friendly-b'] };
+      for (const extra of [{}, { modelFree: true, tainted: true }]) {
+        const refused = await tools.invoke(ctx, { toolName: REVIEW_REQUEST_TOOL, args, ...extra });
+        assert.equal(refused.code, CODE_REVIEWER_INPUT_FORBIDDEN, JSON.stringify(refused));
+      }
+      const ok = await tools.invoke(ctx, { toolName: REVIEW_REQUEST_TOOL, args, modelFree: true, tainted: false });
+      assert.equal(ok.status, 'ok', JSON.stringify(ok));
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('refuses a configuration that names reviewers both ways', async () => {
+    await assert.rejects(() => boot({ reviewerAgentDefIds: ['a@v1'], reviewerAgentDefNames: ['a'] }), /not both/);
+  });
+});
+
 describe('@neusym/kit-independent-review: who may settle a disagreement', () => {
   const mismatch = (err: unknown) => (err as { code?: unknown }).code === 'REVIEW_ARBITER_MISMATCH';
 

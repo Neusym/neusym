@@ -190,6 +190,14 @@
           "minLength": 1
         }
       },
+      "reviewerAgentDefNames": {
+        "description": "Optional list of agent names assigned round-robin across spawned reviewers, instead of reviewerAgentDefIds: each reviewer task asks for its agent by name, and its run uses that name's active definition, or its canary's candidate, when it starts, so a promoted reviewer reaches the next review.",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,64}$"
+        }
+      },
       "defaultArbiterId": {
         "description": "Optional arbiter actor id passed to delegation.raiseDispute on reviewer disagreement; a review that names no arbiter gets this one, and only the arbiter may resolve it.",
         "type": "string",

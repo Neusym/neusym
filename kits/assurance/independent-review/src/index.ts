@@ -74,6 +74,12 @@ export const independentReviewKit: KitDefinition = {
     const reviewerAgentDefIds = Array.isArray(config.reviewerAgentDefIds)
       ? (config.reviewerAgentDefIds as readonly string[]).map((s) => s.trim()).filter(Boolean)
       : [];
+    const reviewerAgentDefNames = Array.isArray(config.reviewerAgentDefNames)
+      ? (config.reviewerAgentDefNames as readonly string[]).map((s) => s.trim()).filter(Boolean)
+      : [];
+    if (reviewerAgentDefIds.length > 0 && reviewerAgentDefNames.length > 0) {
+      throw new Error('independent-review: configure reviewerAgentDefIds or reviewerAgentDefNames, not both.');
+    }
     const defaultArbiterId =
       typeof config.defaultArbiterId === 'string' && config.defaultArbiterId.trim().length > 0
         ? config.defaultArbiterId.trim()
@@ -97,6 +103,7 @@ export const independentReviewKit: KitDefinition = {
       saveApprovedFindings,
       reviewerRole,
       reviewerAgentDefIds,
+      reviewerAgentDefNames,
       defaultArbiterId,
       enforceOnTaskComplete,
       requireReviewForTools,

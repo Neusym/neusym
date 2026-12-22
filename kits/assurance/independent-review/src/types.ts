@@ -18,6 +18,7 @@ export interface IndependentReviewRuntime {
   readonly saveApprovedFindings: boolean;
   readonly reviewerRole: string | undefined;
   readonly reviewerAgentDefIds: string[];
+  readonly reviewerAgentDefNames: string[];
   readonly defaultArbiterId: string | undefined;
   readonly enforceOnTaskComplete: boolean;
   readonly requireReviewForTools: Set<string>;
