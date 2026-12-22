@@ -212,7 +212,7 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
         if (!review && rt.requireReviewOnCleanupWhenUnbound) {
           // Nothing can review the action, so a person approves it instead: a cleanup-tier action
           // never passes unreviewed just because the review kit is not loaded.
-          if (await isApprovedAction(rt, ctx, proposal)) {
+          if (await isApprovedAction(rt, ctx, proposal, CODE_UNDO_TIER_REVIEW_REQUIRED)) {
             return { decision: 'abstain', commitEvents: [evaluatedEvent] };
           }
           return {
@@ -241,7 +241,7 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
       }
 
       // Tier: `no_undo` -> require explicit human approval (the approval is wakeable, even on execute tools)
-      if (await isApprovedAction(rt, ctx, proposal)) {
+      if (await isApprovedAction(rt, ctx, proposal, CODE_UNDO_TIER_NO_UNDO)) {
         return { decision: 'abstain', commitEvents: [evaluatedEvent] };
       }
       return {

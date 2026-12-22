@@ -86,7 +86,18 @@ kitConfigs:
         maxPerDay: 20
 ```
 
-When a request opens and a rule matches, the request is approved as the actor `rule:<id>`: stored like a person's decision with the rule's id (`decidedByRule`), with the same single-use grant for exactly that call, an `approval.decided` event that names the rule, an `approval_decided` notice and, with `audit-ledger`, an audit entry. The held call then runs. A rule only approves, never rejects; it never decides while the kill switch is on, nor a request that needs several approvers; its daily count (UTC) is kept in the store, so processes that share it share the count, and a request over it waits for a person. Expiry and staleness work as for a person's approval. Rules come only from the workspace's config: no seed, tool or route can add or change one, and with none nothing changes. `neusym waiting` lists what rules approved in the last day, and `neusym audit decisions ./my-env [--rule <id>]` lists every decision in the audit chain and who made it.
+When a request opens and a rule matches, the request is approved as the actor `rule:<id>`: stored like a person's decision with the rule's id (`decidedByRule`), with the same single-use grant for exactly that call, an `approval.decided` event that names the rule, an `approval_decided` notice and, with `audit-ledger`, an audit entry. The held call then runs. A rule only approves, never rejects; it never decides while the kill switch is on, nor a request that needs several approvers, nor one that another check sent to a person (next paragraph); its daily count (UTC) is kept in the store, so processes that share it share the count, and a request over it waits for a person. Expiry and staleness work as for a person's approval. Rules come only from the workspace's config: no seed, tool or route can add or change one, and with none nothing changes. `neusym waiting` lists what rules approved in the last day, and `neusym audit decisions ./my-env [--rule <id>]` lists every decision in the audit chain and who made it.
+
+Every `commit` call needs an approval; some need a person for a reason of their own. An undo policy marks the call `no_undo`, a rule table asks for approval, a canary puts a high-risk change live. The request then carries the code of each such check (`escalations`), and a rule that names only the tool leaves it to a person. To let a rule decide those too, write the codes in the rule:
+
+```yaml
+      - id: refunds
+        toolNames: [refund_payment]
+        escalations: [UNDO_TIER_NO_UNDO]
+        maxPerDay: 20
+```
+
+Every code on the request must be in the rule. A check that starts to ask after a rule approved still gets a person, because the rule's approval does not answer it. Under an undo policy every `commit` it covers is `no_undo`, so a rule for such a tool always needs the code.
 
 ## When the outcome of a write is unknown
 

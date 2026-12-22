@@ -146,6 +146,27 @@ describe('@neusym/kit-approvals: decision rules', () => {
     }
   });
 
+  it('leaves a request another check sent to a person, unless the rule names every such code', async () => {
+    const own = { by: 'approvals:commit-approval', code: 'APPROVAL_REQUIRED' };
+    const noUndo = { by: 'reversibility-gate:undo-tier-gate', code: 'UNDO_TIER_NO_UNDO' };
+    // A rule table may use the same code as this kit's own guard: who asked is what counts.
+    const table = { by: 'rules:action-rules', code: 'APPROVAL_REQUIRED' };
+    const status = async (rule: object, askedBy: readonly { by: string; code: string }[]) => {
+      const { h, ctx, approvals } = await boot({ rules: [{ id: 'r', toolNames: ['release.*'], ...rule }] });
+      try {
+        const req = await approvals.ensureApproval(ctx, { toolName: 'release.publish', args: {}, askedBy });
+        return [req.status, req.escalations];
+      } finally {
+        await h.stop();
+      }
+    };
+    assert.deepEqual(await status({}, [own]), ['approved', undefined]);
+    assert.deepEqual(await status({}, [own, noUndo]), ['pending', ['UNDO_TIER_NO_UNDO']]);
+    assert.deepEqual(await status({}, [table, own]), ['pending', ['APPROVAL_REQUIRED']]);
+    assert.deepEqual(await status({ escalations: ['UNDO_TIER_NO_UNDO'] }, [own, noUndo]), ['approved', ['UNDO_TIER_NO_UNDO']]);
+    assert.deepEqual(await status({ escalations: ['UNDO_TIER_NO_UNDO'] }, [noUndo, table]), ['pending', ['UNDO_TIER_NO_UNDO', 'APPROVAL_REQUIRED']]);
+  });
+
   it('changes nothing without rules, and refuses a rule id used twice', async () => {
     const { h, ctx, approvals } = await boot({ rules: [] });
     try {

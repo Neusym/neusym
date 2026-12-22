@@ -162,7 +162,7 @@
         }
       },
       "decisionRules": {
-        "description": "Rules that approve named requests without a person, on the record: when a request opens, the first rule that names its tool (toolNames: exact names or prefix.*), finds every label in goalLabels on the request's goal, and (with requireApprovedReview) finds an approved independent review of exactly this call, approves it as the actor rule:<id>, unless it has made maxPerDay decisions today (UTC, counted in the store so processes share it). A rule never rejects, never decides while the kill switch is on, and never decides a request that needs several approvers. Taken from this config only.",
+        "description": "Rules that approve named requests without a person, on the record: when a request opens, the first rule that names its tool (toolNames: exact names or prefix.*), finds every label in goalLabels on the request's goal, and (with requireApprovedReview) finds an approved independent review of exactly this call, approves it as the actor rule:<id>, unless it has made maxPerDay decisions today (UTC, counted in the store so processes share it). A request another check sent to a person (an action that cannot be undone, a rule table that asks for approval) is decided only by a rule that names that check's code in escalations. A rule never rejects, never decides while the kill switch is on, and never decides a request that needs several approvers. Taken from this config only.",
         "type": "array",
         "items": {
           "type": "object",
@@ -193,6 +193,13 @@
             },
             "requireApprovedReview": {
               "type": "boolean"
+            },
+            "escalations": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             },
             "maxPerDay": {
               "type": "integer",
