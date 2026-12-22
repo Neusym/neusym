@@ -85,6 +85,9 @@ export function createWebhookReceiver(
     if (cfg.agentDefId !== undefined && cfg.agentDefId.trim().length === 0) {
       throw new Error(`Webhook source "${source}" agentDefId must be a non-empty string when configured.`);
     }
+    if (cfg.agentDefName !== undefined && cfg.agentDefName.trim().length === 0) {
+      throw new Error(`Webhook source "${source}" agentDefName must be a non-empty string when configured.`);
+    }
   }
 
   const replayWindowMs = options.webhookReplayWindowMs ?? DEFAULT_REPLAY_WINDOW_MS;
@@ -291,6 +294,7 @@ export function createWebhookReceiver(
       ...(goalId !== undefined ? { goalId } : {}),
       ...(cfg.workerRole !== undefined ? { workerRole: cfg.workerRole } : {}),
       ...(cfg.agentDefId !== undefined ? { agentDefId: cfg.agentDefId.trim() } : {}),
+      ...(cfg.agentDefName !== undefined ? { agentDefName: cfg.agentDefName.trim() } : {}),
       contextItems: [
         {
           id: `webhook:${source}:${eventId}`,

@@ -153,6 +153,14 @@ export function createTaskRoutes(scope: RouteScope) {
         }
         agentDefId = body.agentDefId.trim();
       }
+      // The agent by name, resolved when each run starts; tasks@1 refuses a task with both.
+      let agentDefName: string | undefined;
+      if (body.agentDefName !== undefined) {
+        if (typeof body.agentDefName !== 'string' || body.agentDefName.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_TASK', 'Task agentDefName must be a non-empty string when provided.');
+        }
+        agentDefName = body.agentDefName.trim();
+      }
       let procedureInput: Record<string, unknown> | undefined;
       if (body.procedureInput !== undefined) {
         if (body.procedureInput === null || typeof body.procedureInput !== 'object' || Array.isArray(body.procedureInput)) {
@@ -197,6 +205,7 @@ export function createTaskRoutes(scope: RouteScope) {
             ...(scopeId !== undefined ? { scopeId } : {}),
             ...(workerRole !== undefined ? { workerRole } : {}),
             ...(agentDefId !== undefined ? { agentDefId } : {}),
+            ...(agentDefName !== undefined ? { agentDefName } : {}),
             ...(procedureInput !== undefined ? { procedureInput } : {}),
             ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
           },
