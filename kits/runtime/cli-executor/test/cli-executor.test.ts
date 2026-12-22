@@ -33,6 +33,7 @@ import {
   type ModelCalledPayload,
   type ModelLimitReachedPayload,
   type RedactedCliLiveUpdate,
+  type RedactedCliReplyFollowUp,
 } from '@neusym/contract-executor';
 import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
 import {
@@ -1242,7 +1243,8 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
         },
       },
       kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
-      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+      // No follow-ups: each run is one reply (follow-ups have their own test below).
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' }, replyFollowUps: 0 } },
     });
     try {
       const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
@@ -1277,6 +1279,256 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       assert.equal(plainRes.status, 'completed');
       assert.equal(plainRes.structuredOutput, undefined);
       assert.ok(!prompts[3]!.includes('JSON Schema'), 'a task without a schema gets no output-format note');
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('asks the agent again in the same session when its final reply does not fit the outputSchema, and records each follow-up', async () => {
+    const ws = createTempWorkspace();
+    // Trajectory export needs a redactor; this one changes nothing, so the record is the text sent.
+    const redactorKit: KitDefinition = {
+      manifest: {
+        id: 'plain-redactor',
+        version: '0.1.0',
+        needs: { minLevel: 'draft' },
+        provides: [REDACTOR_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create() {
+        const port: RedactorPort = {
+          async warmTenant() {},
+          redactText: (_c, t) => t,
+          redactValue: (_c, v) => v,
+          containsSecret: () => false,
+        };
+        return { ports: { [REDACTOR_PORT]: port } };
+      },
+    };
+    // Each scripted turn: what it replies, and how long it takes. Calls are turns, follow-ups included.
+    const script: { output: string; delayMs?: number }[] = [];
+    const seen: { prompt: string; hasCheck: boolean }[] = [];
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: makeDrivers(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: (request: CliHarnessRunRequest) => {
+            seen.push({ prompt: request.prompt, hasCheck: request.finalReplyCheck !== undefined });
+            const turn = script.shift() ?? { output: 'unscripted' };
+            return {
+              events: [{ kind: 'usage_observation', seq: 1, modelId: 'm-1', inputTokens: 100, outputTokens: 10, costUsd: 0.01 }],
+              ...(turn.delayMs !== undefined ? { delayMs: turn.delayMs } : {}),
+              result: { status: 'ok', output: turn.output, exitCode: 0 },
+            };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, redactorKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' }, timeoutMs: 2_000 } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const executor = h.kernel.requirePort<ExecutorPort>(EXECUTOR_PORT);
+      const outputSchema = {
+        type: 'object',
+        required: ['answer', 'status'],
+        additionalProperties: false,
+        properties: { answer: { type: 'string' }, status: { type: 'string', enum: ['done', 'blocked'] } },
+      } as const;
+      const followUpsOf = (run: RunRecord) =>
+        (run.checkpoint.executorState as { replyFollowUps?: readonly RedactedCliReplyFollowUp[] }).replyFollowUps ?? [];
+
+      // 1. An empty reply, then a fitting one: completed, one follow-up recorded, both turns charged.
+      script.push({ output: '' }, { output: '{"answer":"42","status":"done"}' });
+      const empty = await tasks.createTask(ctx, { prompt: 'TASK-TEXT find the answer', outputSchema });
+      const emptyRes = await tasks.runTask(ctx, empty.id);
+      assert.equal(emptyRes.status, 'completed', `${emptyRes.haltCode}: ${emptyRes.haltReason}`);
+      assert.deepEqual(emptyRes.structuredOutput, { answer: '42', status: 'done' });
+      assert.deepEqual(seen.map((s) => s.hasCheck), [true, true]);
+      const followUp = seen[1]!.prompt;
+      assert.match(followUp, /^\[follow-up from the platform\] .*the reply was empty\./);
+      assert.doesNotMatch(followUp, /TASK-TEXT/, 'no task text in the follow-up');
+      const emptyRun = (await tasks.getLatestRunForTask(ctx, empty.id))!;
+      const recorded = followUpsOf(emptyRun);
+      assert.equal(recorded.length, 1);
+      assert.deepEqual(
+        { ...recorded[0]!, sha256: undefined },
+        { step: 0, n: 1, reason: 'no_json', sha256: undefined, text: followUp }
+      );
+      assert.equal(recorded[0]!.sha256, crypto.createHash('sha256').update(followUp).digest('hex'));
+      assert.equal(emptyRun.checkpoint.usage?.modelCalls, 2);
+      assert.ok(Math.abs((emptyRun.checkpoint.usage?.costUsd ?? 0) - 0.02) < 1e-9, 'the cost of both turns is charged');
+      const charged = (await h.store.readEvents({ tenantId: 't1', types: [EVENT_MODEL_CALLED] }))
+        .map((e) => e.payload as ModelCalledPayload)
+        .filter((p) => p.taskId === empty.id);
+      assert.equal(charged.length, 2);
+      assert.equal(new Set(charged.map((p) => p.usageKey)).size, 2, 'each turn is its own model call');
+      const trajectory = await executor.exportRunTrajectory!(ctx, emptyRun.id);
+      assert.deepEqual(trajectory?.cliReplyFollowUps, recorded);
+
+      // 2. A wrong value, then a fitting one: the follow-up names what is wrong, in the schema's
+      //    words only: none of the agent's values or property names come back to it.
+      seen.length = 0;
+      script.push({ output: '```json\n{"answer":7,"status":"AGENT-WORDS","AGENT-KEY":1}\n```' }, { output: '{"answer":"7","status":"done"}' });
+      const wrong = await tasks.createTask(ctx, { prompt: 'Find another', outputSchema });
+      const wrongRes = await tasks.runTask(ctx, wrong.id);
+      assert.equal(wrongRes.status, 'completed', `${wrongRes.haltCode}: ${wrongRes.haltReason}`);
+      const wrongFollowUp = seen[1]!.prompt;
+      assert.match(wrongFollowUp, /its JSON value does not match the schema\.\n- \$\.answer: expected string, got integer\.\n- \$\.status: value is not one of \["done","blocked"\]\.\n- \$\.\*: unexpected property\.\n/);
+      assert.doesNotMatch(wrongFollowUp, /AGENT-WORDS|AGENT-KEY/);
+      const wrongRecorded = followUpsOf((await tasks.getLatestRunForTask(ctx, wrong.id))!);
+      assert.deepEqual([wrongRecorded[0]!.reason, wrongRecorded[0]!.errorCount], ['schema_mismatch', 3]);
+
+      // 3. Never fits: failed with OUTPUT_SCHEMA_INVALID after exactly the configured follow-ups (2).
+      seen.length = 0;
+      script.push({ output: 'no' }, { output: 'still no' }, { output: '{"answer":"x"}' }, { output: 'unreached' });
+      const never = await tasks.createTask(ctx, { prompt: 'Never', outputSchema });
+      const neverRes = await tasks.runTask(ctx, never.id);
+      assert.equal(neverRes.status, 'failed');
+      assert.equal(neverRes.haltCode, 'OUTPUT_SCHEMA_INVALID');
+      assert.match(String(neverRes.haltReason), /asked again 2 time\(s\)/);
+      assert.equal(seen.length, 3);
+      assert.equal(followUpsOf((await tasks.getLatestRunForTask(ctx, never.id))!).length, 2);
+      script.length = 0;
+
+      // 4. The run's timeout covers every turn: one that falls in the second turn fails the run.
+      seen.length = 0;
+      script.push({ output: '' }, { output: '{"answer":"late","status":"done"}', delayMs: 5_000 });
+      const slow = await tasks.createTask(ctx, { prompt: 'Slow', outputSchema });
+      const slowRes = await tasks.runTask(ctx, slow.id);
+      assert.equal(slowRes.status, 'failed');
+      assert.equal(slowRes.haltCode, 'CLI_HARNESS_TIMEOUT');
+      assert.equal(seen.length, 2);
+      assert.equal(followUpsOf((await tasks.getLatestRunForTask(ctx, slow.id))!).length, 1);
+      script.length = 0;
+
+      // 5. A task without an outputSchema gets no check.
+      seen.length = 0;
+      script.push({ output: '' });
+      const plain = await tasks.createTask(ctx, { prompt: 'Plain' });
+      await tasks.runTask(ctx, plain.id);
+      assert.deepEqual(seen.map((s) => s.hasCheck), [false]);
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('exports the archive after the last turn, and checks the lease against the files of every turn', async () => {
+    const ws = createTempWorkspace();
+    fs.mkdirSync(path.join(ws.baseDir, 'packages', 'alpha'), { recursive: true });
+    fs.writeFileSync(path.join(ws.baseDir, 'packages', 'alpha', 'index.js'), 'export const a = 1;\n', 'utf8');
+    let secondTurnWrites = 'packages/alpha/second.txt';
+    const write = (file: string) => ({ command: process.execPath, args: ['-e', `require("fs").writeFileSync(${JSON.stringify(file)}, "x\\n")`] });
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: makeDrivers(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          // The first turn writes a file and ends silently; the follow-up turn writes another and answers.
+          defaultRun: (request: CliHarnessRunRequest) =>
+            request.prompt.startsWith('[follow-up')
+              ? { commands: [write(secondTurnWrites)], result: { status: 'ok', output: '{"done":true}', exitCode: 0 } }
+              : { commands: [write('packages/alpha/first.txt')], result: { status: 'ok', output: '', exitCode: 0 } },
+        },
+      },
+      kits: [tasksKit, artifactsKit, blackboardKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const input = {
+        outputSchema: { type: 'object', required: ['done'], properties: { done: { type: 'boolean' } } },
+        procedureInput: { lease: { resourceScope: 'ws:repo', paths: ['packages/alpha'] } },
+      } as const;
+      const archivePaths = async (taskId: string) => {
+        const run = (await tasks.getLatestRunForTask(ctx, taskId))!;
+        const art = (await artifacts.getLatestByKey(ctx, `session/${run.id}`))!;
+        const archive = JSON.parse((await artifacts.getArtifactContent(ctx, art.id))!.text!) as RunnerSessionArchive;
+        return archive.entries.map((e) => e.path).sort();
+      };
+
+      const inLease = await tasks.createTask(ctx, { prompt: 'Write two files', ...input });
+      const inLeaseRes = await tasks.runTask(ctx, inLease.id);
+      assert.equal(inLeaseRes.status, 'completed', `${inLeaseRes.haltCode}: ${inLeaseRes.haltReason}`);
+      assert.deepEqual(await archivePaths(inLease.id), ['packages/alpha/first.txt', 'packages/alpha/second.txt']);
+
+      secondTurnWrites = 'outside.txt';
+      const outside = await tasks.createTask(ctx, { prompt: 'Write outside in the follow-up turn', ...input });
+      const outsideRes = await tasks.runTask(ctx, outside.id);
+      assert.equal(outsideRes.status, 'failed');
+      assert.equal(outsideRes.haltCode, CODE_CLI_LEASE_SCOPE_VIOLATION);
+      assert.match(String(outsideRes.haltReason), /outside\.txt/);
+      assert.deepEqual(await archivePaths(outside.id), ['outside.txt', 'packages/alpha/first.txt']);
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('with a cli-harness driver that cannot ask again, a reply that does not fit fails at once, as before', async () => {
+    const ws = createTempWorkspace();
+    const withoutFollowUps: DriverDefinition = {
+      ...scriptedCliHarnessDriver,
+      manifest: {
+        ...scriptedCliHarnessDriver.manifest,
+        capabilities: (scriptedCliHarnessDriver.manifest.capabilities ?? []).filter((c) => c !== 'reply-follow-ups'),
+      },
+    };
+    let calls = 0;
+    let hadCheck = false;
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: new Map<string, DriverDefinition>([...makeDrivers(), ['cli-harness', withoutFollowUps]]),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: (request: CliHarnessRunRequest) => {
+            calls++;
+            hadCheck ||= request.finalReplyCheck !== undefined;
+            return { result: { status: 'ok', output: calls === 1 ? '' : '{"answer":"x"}', exitCode: 0 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const task = await tasks.createTask(ctx, {
+        prompt: 'Answer',
+        outputSchema: { type: 'object', required: ['answer'], properties: { answer: { type: 'string' } } },
+      });
+      const res = await tasks.runTask(ctx, task.id);
+      assert.equal(res.status, 'failed');
+      assert.equal(res.haltCode, 'OUTPUT_SCHEMA_INVALID');
+      assert.equal(res.haltReason, "The agent's final reply held no JSON value for the task outputSchema.");
+      assert.equal(calls, 1);
+      assert.equal(hadCheck, false);
     } finally {
       await h.stop();
       ws.cleanup();

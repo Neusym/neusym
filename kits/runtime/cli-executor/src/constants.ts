@@ -31,6 +31,7 @@ export const CLI_TOOL_CALL_SPAN = 'cli.tool_call';
 export const CLI_ERROR_SPAN = 'cli.error';
 export const CLI_RUN_SPAN = 'cli.run';
 export const CLI_LIVE_UPDATE_SPAN = 'cli.live_update';
+export const CLI_REPLY_FOLLOW_UP_SPAN = 'cli.reply_follow_up';
 export const ARCHIVE_CONTENT_TYPE = 'application/vnd.neusym.tree-delta+json';
 export const RAW_STREAM_CONTENT_TYPE = 'application/x-ndjson';
 export const MAX_SPAN_TEXT_CHARS = 500;
