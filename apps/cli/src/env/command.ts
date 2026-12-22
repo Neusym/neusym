@@ -65,8 +65,14 @@ export async function runEnvCommand(
     );
   }
   if (sub === 'down') {
-    const stopped = await environmentDown(environment);
-    return out({ stopped }, stopped.length === 0 ? `environment ${environment.name}: nothing was running.` : `environment ${environment.name}: stopped ${stopped.join(', ')}`);
+    const { stopped, stillRunning } = await environmentDown(environment);
+    const lines = [
+      ...(stopped.length > 0 ? [`environment ${environment.name}: stopped ${stopped.join(', ')}`] : []),
+      ...(stillRunning.length > 0
+        ? [`environment ${environment.name}: could not stop ${stillRunning.join(', ')}, still running (a member started as another user is stopped as that user)`]
+        : []),
+    ];
+    return out({ stopped, stillRunning }, lines.length === 0 ? `environment ${environment.name}: nothing was running.` : lines.join('\n'), stillRunning.length > 0 ? 1 : 0);
   }
   const status = await environmentStatus(environment);
   return out(

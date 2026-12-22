@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { loadEnvironment } from '../src/env/environment.js';
+import { environmentDown, processStart } from '../src/env/processes.js';
 import { runCli } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -211,6 +214,43 @@ describe('@neusym/cli env', () => {
       assert.equal(existsSync(join(root, 'run', 'control.pid')), false);
       assert.ok(existsSync(join(root, 'run', 'control.log')));
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('never signals a process that only has the number of an old pid file, and says when it could not stop a member', { skip: process.platform === 'win32' && 'a process start cannot be read on Windows' }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-env-pid-'));
+    const file = join(root, 'env.json');
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
+    const realKill = process.kill;
+    try {
+      workspace(root, 'writer', pool('writer'));
+      writeFileSync(file, JSON.stringify({ name: 'small', runDir: 'run', members: [{ id: 'writer', workspace: 'writer', run: 'worker' }] }));
+      mkdirSync(join(root, 'run'));
+      const pidFile = join(root, 'run', 'writer.pid');
+      const cli = (sub: string) => runCli(['env', sub, file], repoRoot, { env: {} });
+      // The number an ended member had, now another process's: with another start, or none on record.
+      for (const old of [{ processStart: 'an earlier start' }, {}]) {
+        writeFileSync(pidFile, JSON.stringify({ pid: other.pid, startedAt: '2026-01-01T00:00:00.000Z', run: 'worker', ...old }));
+        assert.match((await cli('status')).stdout, /0\/1 running/);
+        assert.match((await cli('down')).stdout, /nothing was running/);
+        assert.equal(existsSync(pidFile), false, 'the old pid file is cleared away');
+        assert.ok(processStart(other.pid!), 'the other process still runs');
+      }
+      // A member this user may not signal: reported, not forgotten.
+      writeFileSync(pidFile, JSON.stringify({ pid: other.pid, startedAt: new Date().toISOString(), run: 'worker', processStart: processStart(other.pid!) }));
+      process.kill = () => {
+        throw Object.assign(new Error('not permitted'), { code: 'EPERM' });
+      };
+      assert.deepEqual(await environmentDown(loadEnvironment(file), { graceMs: 100 }), { stopped: [], stillRunning: ['writer'] });
+      assert.ok(existsSync(pidFile));
+      process.kill = realKill;
+      // The process a member was started as is stopped.
+      assert.deepEqual(await environmentDown(loadEnvironment(file)), { stopped: ['writer'], stillRunning: [] });
+      assert.equal(processStart(other.pid!), undefined);
+    } finally {
+      process.kill = realKill;
+      other.kill('SIGKILL');
       rmSync(root, { recursive: true, force: true });
     }
   });
