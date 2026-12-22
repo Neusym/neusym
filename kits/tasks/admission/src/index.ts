@@ -1,4 +1,5 @@
 import { ADMISSION_CONTRACT, ADMISSION_EVENTS, ADMISSION_PORT } from '@neusym/contract-admission';
+import { BUDGET_CONTRACT, BUDGET_EVENTS } from '@neusym/contract-budget';
 import { GOALS_CONTRACT, GOALS_EVENTS } from '@neusym/contract-goals';
 import { PLANNER_CONTRACT, PLANNER_EVENTS } from '@neusym/contract-planner';
 import { SCHEDULER_CONTRACT } from '@neusym/contract-scheduler';
@@ -16,8 +17,8 @@ export { ADMISSION_KIT } from './constants.js';
 export const admissionKit: KitDefinition = {
   manifest: ADMISSION_KIT,
   contracts: {
-    ports: [ADMISSION_CONTRACT, TASKS_CONTRACT, GOALS_CONTRACT, PLANNER_CONTRACT, TOOLS_CONTRACT, SCHEDULER_CONTRACT],
-    events: [...ADMISSION_EVENTS, ...TASKS_EVENTS, ...GOALS_EVENTS, ...PLANNER_EVENTS],
+    ports: [ADMISSION_CONTRACT, TASKS_CONTRACT, GOALS_CONTRACT, PLANNER_CONTRACT, TOOLS_CONTRACT, SCHEDULER_CONTRACT, BUDGET_CONTRACT],
+    events: [...ADMISSION_EVENTS, ...TASKS_EVENTS, ...GOALS_EVENTS, ...PLANNER_EVENTS, ...BUDGET_EVENTS],
   },
   create(handles, config) {
     const issueContext = handles.issueContext;

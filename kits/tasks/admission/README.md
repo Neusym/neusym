@@ -14,13 +14,13 @@ A queue of work with capacity (`admission@1`). Each piece of work is submitted o
 | **Minimum Level** | `draft` |
 | **Provides Ports** | `admission@1` |
 | **Requires Ports** | `tasks@1`, `goals@1`, `planner@1` |
-| **Optional Ports** | `tools@1`, `scheduler@1` |
+| **Optional Ports** | `tools@1`, `scheduler@1`, `budget@1` |
 | **Requests** | `contextIssuer` (the workspace must grant it: `grants: { contextIssuer: [admission] }`) |
 
 ## Events
 
 - **Publishes:** `admission.waiting`, `admission.started`, `admission.refused`, `admission.finished` (ids, names and codes only; never a title or description)
-- **Listens:** `plan.completed`, `plan.step_failed`, `plan.budget_exhausted`, `goal.status_changed`, `task.changed`, `signal.resolved`
+- **Listens:** `plan.completed`, `plan.step_failed`, `plan.budget_exhausted`, `goal.status_changed`, `task.changed`, `signal.resolved`, `kill_switch.changed`
 
 ## Owned State & Collections
 
@@ -51,6 +51,8 @@ A queue of work with capacity (`admission@1`). Each piece of work is submitted o
 Every change of who holds a place (a start, an end, a cancel) is one commit against the tenant's places document, so hosts that share a store never hold more than `maxActive` places between them, nor more than a group's own limit, nor more starts of a source in a day than it has. A queue pass runs when work is submitted, released or cancelled, and when admitted work ends (its plan's or goal's events, its task's end); it gives back the places of work that ended (also work that ended while no host listened) and starts what waits. With `scheduler@1`, a timer moves the queue on at the next UTC midnight when a source's daily starts held work back. A restart loses nothing: the queue is in the store.
 
 Decision: paused work gives its place back by default, because stopped work that waits for a person would otherwise block everything behind it; resuming such a plan later is a person's act outside the queue.
+
+With `budget@1`, nothing starts while the kill switch is on: waiting work stays waiting. A plan the switch paused (`PLAN_BUDGET_BLOCKED` with room left in its goal's budget) keeps its place, because the planner resumes it by itself when the switch goes off; the queue moves on then too. A plan whose goal has spent its budget gives its place back like other paused work.
 
 ## Releasing and cancelling
 

@@ -17,7 +17,8 @@
   ],
   "optional": [
     "tools@1",
-    "scheduler@1"
+    "scheduler@1",
+    "budget@1"
   ],
   "owns": [
     "admission"
@@ -72,7 +73,8 @@
       "plan.budget_exhausted",
       "goal.status_changed",
       "task.changed",
-      "signal.resolved"
+      "signal.resolved",
+      "kill_switch.changed"
     ]
   },
   "configSchema": {

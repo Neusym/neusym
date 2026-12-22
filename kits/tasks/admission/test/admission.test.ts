@@ -16,6 +16,7 @@ import {
   type AdmissionPort,
   type AdmissionStart,
 } from '@neusym/contract-admission';
+import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { PLANNER_PORT, type PlannerPort } from '@neusym/contract-planner';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
@@ -245,6 +246,83 @@ describe('@neusym/kit-admission', () => {
       const ok = await tools.invoke(ctx, { toolName: ADMISSION_SUBMIT_TOOL, args, modelFree: true, tainted: false });
       assert.equal(ok.status, 'ok', JSON.stringify(ok));
       assert.equal((ok.data as { status: string }).status, 'started');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('starts nothing while the kill switch is on, and runs no more than its capacity once it is off', async () => {
+    const { h, ctx, tasks, admission, planner, runAll, status } = await boot({ ...OPEN, maxActive: 1 });
+    try {
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const ids: string[] = [];
+      for (const key of ['a', 'b', 'c']) ids.push((await admission.submit(ctx, { key, group: 'app', source: 'person', start: planStart(key) })).id);
+      const statuses = () => Promise.all(ids.map(status));
+      await budget.setKillSwitch(ctx, true, 'stop');
+      await h.kernel.drainEvents('t1');
+      ids.push((await admission.submit(ctx, { key: 'd', group: 'app', source: 'person', start: planStart('d') })).id);
+      // The switch halted the first plan's step, so that plan failed; nothing takes its place yet.
+      assert.deepEqual(await statuses(), ['finished', 'waiting', 'waiting', 'waiting']);
+      assert.equal((await admission.getAdmission(ctx, ids[0]!))?.outcome, 'failed');
+      await budget.setKillSwitch(ctx, false, 'go');
+      let most = 0;
+      for (let round = 0; round < 20; round++) {
+        await h.kernel.drainEvents('t1');
+        most = Math.max(most, (await planner.listPlans!(ctx, { status: 'active' })).length);
+        const [next] = await tasks.listTasks!(ctx, { status: 'queued' });
+        if (next === undefined) break;
+        await tasks.runTask(ctx, next.id);
+      }
+      await runAll();
+      assert.equal(most, 1);
+      assert.deepEqual(await statuses(), ['finished', 'finished', 'finished', 'finished']);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('keeps the place of a plan the kill switch paused, and gives back the place of one whose budget is spent', async () => {
+    const { h, ctx, tasks, admission, planner, runAll, status } = await boot({ ...OPEN, maxActive: 1 });
+    try {
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const twoSteps: AdmissionStart = {
+        kind: 'plan',
+        goal: { title: 'Two steps', kind: 'finite', requireEvidence: false },
+        plan: { steps: [{ id: 'one', title: 'One', prompt: 'one' }, { id: 'two', title: 'Two', prompt: 'two', dependsOn: ['one'] }] },
+      };
+      const endFirstStep = async () => {
+        const [step] = await tasks.listTasks!(ctx, { status: 'queued' });
+        await tasks.transitionTask(ctx, step!.id, 'running');
+        return async () => {
+          await tasks.completeTask(ctx, step!.id, { output: 'done' });
+          await h.kernel.drainEvents('t1');
+        };
+      };
+      const a = await admission.submit(ctx, { key: 'a', group: 'app', source: 'person', start: twoSteps });
+      const b = await admission.submit(ctx, { key: 'b', group: 'app', source: 'person', start: twoSteps });
+      const planOf = async (id: string) => planner.getPlan(ctx, (await admission.getAdmission(ctx, id))!.planId!);
+      const finishA = await endFirstStep();
+      await budget.setKillSwitch(ctx, true, 'stop');
+      await finishA();
+      assert.deepEqual([(await planOf(a.id))?.haltCode, await status(a.id), await status(b.id)], ['PLAN_BUDGET_BLOCKED', 'started', 'waiting']);
+      // Off: the same plan runs on in its place, and `b` starts only once it has ended.
+      await budget.setKillSwitch(ctx, false, 'go');
+      await h.kernel.drainEvents('t1');
+      assert.deepEqual([(await planOf(a.id))?.status, await status(a.id), await status(b.id)], ['active', 'started', 'waiting']);
+      const [second] = await tasks.listTasks!(ctx, { status: 'queued' });
+      await tasks.runTask(ctx, second!.id);
+      await h.kernel.drainEvents('t1');
+      assert.deepEqual([await status(a.id), await status(b.id)], ['finished', 'started']);
+
+      // `b`'s goal has spent its budget: its plan waits for a person, so its place is free.
+      const c = await admission.submit(ctx, { key: 'c', group: 'app', source: 'person', start: planStart('c') });
+      const finishB = await endFirstStep();
+      await budget.setScopeBudget(ctx, `${b.id}-goal`, { maxTokens: 1 });
+      await budget.recordModelUsage(ctx, `${b.id}-goal`, { inputTokens: 1, outputTokens: 1, costUsd: 0 }, 'spent');
+      await finishB();
+      assert.deepEqual([(await planOf(b.id))?.haltCode, await status(b.id), await status(c.id)], ['PLAN_BUDGET_BLOCKED', 'finished', 'started']);
+      await runAll();
+      assert.equal(await status(c.id), 'finished');
     } finally {
       await h.stop();
     }

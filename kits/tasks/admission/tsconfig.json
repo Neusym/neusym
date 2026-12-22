@@ -12,6 +12,9 @@
       "path": "../../../contracts/admission"
     },
     {
+      "path": "../../../contracts/budget"
+    },
+    {
       "path": "../../../contracts/goals"
     },
     {

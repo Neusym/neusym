@@ -10,8 +10,9 @@ import {
   type AdmissionRecord,
   type AdmissionStartedPayload,
 } from '@neusym/contract-admission';
+import { BUDGET_PORT, budgetHasRoom, budgetScopeFor, type BudgetPort } from '@neusym/contract-budget';
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
-import { PLANNER_PORT, type PlannerPort } from '@neusym/contract-planner';
+import { PLAN_BUDGET_BLOCKED, PLANNER_PORT, type PlannerPort, type PlanRecord } from '@neusym/contract-planner';
 import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
 import { isTerminalTaskStatus, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { compareText, StoreError, type ContextItem, type EventInput, type RuntimeContext, type WriteOp } from '@neusym/sdk';
@@ -53,10 +54,28 @@ export const workIdsOf = (rec: AdmissionRecord): { readonly goalId: string; read
   taskId: `${rec.id}-task`,
 });
 
+/** With budget@1, whether the tenant's kill switch is on: nothing starts until it is off. */
+const killSwitchOn = async (rt: AdmissionRuntime, ctx: RuntimeContext): Promise<boolean> =>
+  (await rt.handles.getPort<BudgetPort>(BUDGET_PORT)?.isKillSwitchEnabled(ctx)) === true;
+
+/**
+ * Whether the planner runs a paused plan on by itself, so its work has not ended: one the kill switch
+ * stopped, which the planner resumes when the switch goes off. The same halt code also stands for a
+ * goal's spent budget; that plan waits for a person, so the goal's ledger tells the two apart.
+ */
+async function planResumesItself(rt: AdmissionRuntime, ctx: RuntimeContext, plan: PlanRecord): Promise<boolean> {
+  if (plan.haltCode !== PLAN_BUDGET_BLOCKED || plan.stale) return false;
+  const budget = rt.handles.getPort<BudgetPort>(BUDGET_PORT);
+  const scopeId = budgetScopeFor({ goalId: plan.goalId });
+  if (!budget || scopeId === undefined) return false;
+  return budgetHasRoom(await budget.getScopeBudget(ctx, scopeId), ctx.nowMs());
+}
+
 /**
  * How started work ended, or undefined while it runs (or has not been created yet): a task that
  * reached a terminal status; a plan completed, cancelled or paused (a failed step pauses it), or its
- * goal achieved, cancelled or paused. Paused work keeps its place only with `keepsPlaceWhenPaused`.
+ * goal achieved, cancelled or paused. Paused work keeps its place only with `keepsPlaceWhenPaused`, or
+ * when the planner will resume it by itself (`planResumesItself`).
  */
 export async function endedOutcome(rt: AdmissionRuntime, ctx: RuntimeContext, rec: AdmissionRecord): Promise<AdmissionOutcome | undefined> {
   if (rec.start.kind === 'task') {
@@ -72,6 +91,7 @@ export async function endedOutcome(rt: AdmissionRuntime, ctx: RuntimeContext, re
   if (plan?.status === 'completed' || goal?.status === 'achieved') return 'completed';
   if (plan?.status === 'cancelled' || goal?.status === 'cancelled') return 'cancelled';
   if (!rt.keepsPlaceWhenPaused && (plan?.status === 'paused' || goal?.status === 'paused')) {
+    if (plan !== undefined && goal?.status !== 'paused' && (await planResumesItself(rt, ctx, plan))) return undefined;
     return plan?.haltCode !== undefined ? 'failed' : 'paused';
   }
   return undefined;
@@ -230,8 +250,8 @@ async function failStart(rt: AdmissionRuntime, ctx: RuntimeContext, admissionId:
  * work while there is room, by priority, then age. Every change of who holds a place is one commit
  * against the tenant's places document, so processes sharing a store never hold more than
  * `maxActive` places between them (nor more than a group's own limit, nor more starts of a source in
- * a day than it has). Waiting work of a held source stays until it is released. Returns the records
- * it started.
+ * a day than it has). Waiting work of a held source stays until it is released, and nothing starts
+ * while the kill switch is on. Returns the records it started.
  */
 export async function runQueuePass(rt: AdmissionRuntime, ctx: RuntimeContext): Promise<readonly AdmissionRecord[]> {
   const store = rt.handles.storeFor(ctx);
@@ -245,6 +265,7 @@ export async function runQueuePass(rt: AdmissionRuntime, ctx: RuntimeContext): P
     const events: EventInput[] = [];
     const active: Record<string, { group: string; source: string }> = { ...places.active };
     const now = ctx.nowIso();
+    const stopped = await killSwitchOn(rt, ctx);
 
     // 1. Places of work that ended (or of records that are no longer started) are free again.
     const recover: AdmissionRecord[] = [];
@@ -261,6 +282,7 @@ export async function runQueuePass(rt: AdmissionRuntime, ctx: RuntimeContext): P
         writes.push(putRecord(done, doc.version));
         events.push(finishedEvent(ctx, done, outcome));
       } else if (
+        !stopped &&
         doc.data.goalId === undefined &&
         doc.data.taskId === undefined &&
         ctx.nowMs() - Date.parse(doc.data.startedAt ?? doc.data.updatedAt) >= START_RECOVERY_MS
@@ -276,7 +298,7 @@ export async function runQueuePass(rt: AdmissionRuntime, ctx: RuntimeContext): P
       .filter((d) => d.data.held !== true)
       .sort((a, b) => b.data.priority - a.data.priority || compareText(a.data.createdAt, b.data.createdAt) || compareText(a.id, b.id));
     let next: { readonly data: AdmissionRecord; readonly version: number } | undefined;
-    if (Object.keys(active).length < rt.maxActive) {
+    if (!stopped && Object.keys(active).length < rt.maxActive) {
       for (const candidate of waiting) {
         const groupMax = groupPolicy(rt, candidate.data.group)?.maxActive;
         if (groupMax !== undefined && activeIn(candidate.data.group) >= groupMax) continue;
