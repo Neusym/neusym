@@ -364,6 +364,7 @@ export const handleTaskCompletedOrEnded = async (
         goalId: transitioned.goalId,
         prompt: `Replan goal "${transitioned.goalId}" (plan "${transitioned.id}") after step "${claimedReplanSpec.failedStep.id}" exhausted attempts. Preserve frozen steps [${frozenIds.join(', ')}] and mandatory steps [${mandatoryIds.join(', ')}].`,
         ...(transitioned.replanAgentDefId !== undefined ? { agentDefId: transitioned.replanAgentDefId } : {}),
+        ...(transitioned.replanAgentDefName !== undefined ? { agentDefName: transitioned.replanAgentDefName } : {}),
         ...(transitioned.replanWorkerRole !== undefined ? { workerRole: transitioned.replanWorkerRole } : {}),
         ...(transitioned.priority !== undefined ? { priority: transitioned.priority } : {}),
         ...(transitioned.urgency !== undefined ? { urgency: transitioned.urgency } : {}),

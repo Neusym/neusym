@@ -246,6 +246,11 @@ export interface PlanStep {
   readonly dependsOn?: readonly string[];
   readonly workerRole?: string;
   readonly agentDefId?: string;
+  /**
+   * The agent the step's tasks ask for by name (`TaskRecord.agentDefName`): each task resolves it
+   * when its run starts, so a rerun of the step (a new task) runs the version active then.
+   */
+  readonly agentDefName?: string;
   readonly procedureInput?: Readonly<Record<string, unknown>>;
   /**
    * The attempt number of this step's latest task (its id ends `-a<attempt>`). A revision that keeps
@@ -304,6 +309,8 @@ export interface PlanStepInput {
   readonly dependsOn?: readonly string[];
   readonly workerRole?: string;
   readonly agentDefId?: string;
+  /** The agent the step's tasks ask for by name; a step names its agent by `agentDefId` or by this, not both. */
+  readonly agentDefName?: string;
   /** Plain JSON for the step's task; may hold `StepOutputRef` values, resolved when the step starts. */
   readonly procedureInput?: Readonly<Record<string, unknown>>;
   readonly mandatory?: boolean;
@@ -376,6 +383,8 @@ export interface PlanRecord {
   /** Maximum live replans allowed (`0..2`, default `2`). */
   readonly maxReplans?: number;
   readonly replanAgentDefId?: string;
+  /** The agent replan tasks ask for by name, instead of `replanAgentDefId`. */
+  readonly replanAgentDefName?: string;
   readonly replanWorkerRole?: string;
   /** Currently running replanning task id when `onExhausted: 'replan'` triggered. */
   readonly activeReplanTaskId?: string;
@@ -407,6 +416,8 @@ export interface CreatePlanInput {
   /** Maximum bounded live replans when a step with `onExhausted: 'replan'` exhausts attempts (`0..2`, default `2`). */
   readonly maxReplans?: number;
   readonly replanAgentDefId?: string;
+  /** The agent replan tasks ask for by name, instead of `replanAgentDefId`. */
+  readonly replanAgentDefName?: string;
   readonly replanWorkerRole?: string;
   /**
    * The priority (`0..100`, higher runs first) of every task the planner creates for this plan:
