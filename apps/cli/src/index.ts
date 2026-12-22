@@ -2,7 +2,7 @@
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runEnvCommand } from './env/command.js';
+import { isEnvironmentFile, runEnvCommand, seedsStatusForEnvironment } from './env/command.js';
 import { executeCommand, SEEDLESS_COMMANDS, SESSION_COMMANDS, SUBCOMMAND_COMMANDS } from './commands.js';
 import { extractRecordedModelTurns, loadTrajectoryFile } from './commands/replay.js';
 import {
@@ -352,7 +352,7 @@ export const USAGE = [
   '  neusym constraints list|register|activate <dir> ... [--json]',
   '  neusym convergence show|reset <dir> <scopeId> [--as actorId] [--json]',
   '  neusym reversibility list|upsert <dir> ... [--json]',
-  '  neusym seeds status <dir> [--json] [--fail-on-drift]',
+  '  neusym seeds status <dir>|<environment-file> [--json] [--fail-on-drift]',
   '  neusym seeds apply <dir> --only <kind>:<id>... --as <actorId> --reason <text> [--json]',
   '  neusym refine request|history|get|rollback|components|notes|purge <dir> ... [--json]',
   '  neusym trace <dir> (<runId> | --run <runId> | --session <sessionId>) [--export <file>] [--trajectory | --no-trajectory] [--full] [--json]',
@@ -468,6 +468,12 @@ export async function runCli(
       writeFileSync(join(wsDir, 'neusym.lock.json'), out + '\n', 'utf8');
     }
     return { exitCode: 0, stdout: out };
+  }
+  // `neusym seeds status <environment-file>`: every member's seed status.
+  if (cmd === 'seeds' && afterCmd[0] === 'status' && afterCmd[1] !== undefined && isEnvironmentFile(afterCmd[1])) {
+    return seedsStatusForEnvironment(afterCmd[1], afterCmd.slice(2), options.env ?? process.env, (workspaceDir, args, env) =>
+      runCli(['seeds', 'status', workspaceDir, ...args], fallbackRoot, { ...options, env })
+    );
   }
   if (cmd === 'env') {
     return runEnvCommand(afterCmd, fallbackRoot, options.env ?? process.env, async (workspaceDir, write) =>
