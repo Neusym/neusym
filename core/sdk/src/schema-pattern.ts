@@ -302,14 +302,16 @@ export function unsafeSchemaPattern(pattern: string): string | undefined {
 
 /**
  * Checks `value` against a schema `pattern`. Returns the reason it fails (the pattern is unsafe,
- * the value is too long to check, or it does not match), or undefined when it matches.
+ * the value is too long to check, or it does not match), or undefined when it matches. With
+ * `quoteValue` false the reason never quotes the value (see `JsonValidationOptions.quoteValues`).
  */
-export function checkSchemaPattern(pattern: string, value: string): string | undefined {
+export function checkSchemaPattern(pattern: string, value: string, quoteValue = true): string | undefined {
   const { unsafe, re } = verdictFor(pattern);
   if (unsafe === 'invalid regular expression') return `invalid schema pattern ${JSON.stringify(pattern)}`;
   if (unsafe || !re) return `schema pattern ${JSON.stringify(pattern)} cannot be enforced (${unsafe})`;
   if (value.length > MAX_PATTERN_INPUT_LENGTH) {
     return `length ${value.length} is more than the ${MAX_PATTERN_INPUT_LENGTH} characters checked against pattern ${pattern}`;
   }
-  return re.test(value) ? undefined : `value ${JSON.stringify(value)} does not match pattern ${pattern}`;
+  if (re.test(value)) return undefined;
+  return quoteValue ? `value ${JSON.stringify(value)} does not match pattern ${pattern}` : `value does not match pattern ${pattern}`;
 }
