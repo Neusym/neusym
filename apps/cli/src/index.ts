@@ -3,7 +3,7 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runEnvCommand } from './env/command.js';
-import { executeCommand, SESSION_COMMANDS, SUBCOMMAND_COMMANDS } from './commands.js';
+import { executeCommand, SEEDLESS_COMMANDS, SESSION_COMMANDS, SUBCOMMAND_COMMANDS } from './commands.js';
 import { extractRecordedModelTurns, loadTrajectoryFile } from './commands/replay.js';
 import {
   canonicalKitRegistryPayload,
@@ -352,6 +352,7 @@ export const USAGE = [
   '  neusym constraints list|register|activate <dir> ... [--json]',
   '  neusym convergence show|reset <dir> <scopeId> [--as actorId] [--json]',
   '  neusym reversibility list|upsert <dir> ... [--json]',
+  '  neusym seeds status <dir> [--json] [--fail-on-drift]',
   '  neusym refine request|history|get|rollback|components|notes|purge <dir> ... [--json]',
   '  neusym trace <dir> (<runId> | --run <runId> | --session <sessionId>) [--export <file>] [--trajectory | --no-trajectory] [--full] [--json]',
   '  neusym replay <dir> <trajectory.json> [--agent-def <id>] [--recorded-turns] [--live] [--json]',
@@ -584,6 +585,7 @@ export async function runCli(
   }
   const session = await openWorkspace(dir, {
     ...options,
+    ...(SEEDLESS_COMMANDS.has(cmd) ? { skipDomainSeeds: true } : {}),
     ...(fallbackRoot !== undefined ? { fallbackRoot } : {}),
     ...(tenantId !== undefined ? { tenantId } : {}),
     ...(capture !== undefined ? { capture } : {}),
