@@ -159,7 +159,8 @@ async function applyVersioned<TSeed extends { readonly name: string; readonly ac
   seed: TSeed,
   port: VersionedPort<TSeed>,
   reason: string,
-  run: EntryRun
+  run: EntryRun,
+  state: SeedDifferenceState
 ): Promise<EntryOutcome> {
   let version = (await port.list(seed.name)).find((v) => port.differs(seed, v as never).length === 0);
   if (!version) {
@@ -200,8 +201,10 @@ async function applyVersioned<TSeed extends { readonly name: string; readonly ac
     );
   }
   try {
-    // `bootstrap` takes effect only for a name never active before, as when the seed was first applied.
-    const promoted = await releases.promote(ctx, { releaseId: release.id, bootstrap: true });
+    // Only a name with no live version may go live unevaluated, as when a start seeds it. The releases
+    // provider cannot tell by itself: a start puts skills, rule tables, routes and constraint sets live
+    // without a release, so their first release would pass for a first activation.
+    const promoted = await releases.promote(ctx, { releaseId: release.id, ...(state === 'absent' ? { bootstrap: true } : {}) });
     run.wrote = true;
     return { outcome: 'applied', detail: `${versionId} is active (release ${promoted.id})`, ids: [versionId, promoted.id] };
   } catch (err) {
@@ -255,7 +258,7 @@ async function applyEntry(
             setAsDefault: seed.name === 'default' || current === undefined || current.name === seed.name,
           });
         },
-      }, reason, run);
+      }, reason, run, state);
     }
     case 'skill': {
       const skills = kernel.getPort<SkillsPort>(SKILLS_PORT);
@@ -266,7 +269,7 @@ async function applyEntry(
         differs: skillSeedDiffers as VersionedPort<typeof seed>['differs'],
         register: (s) => skills.registerSkill(ctx, skillSeedInput(s)),
         activate: async (skillVersionId) => void (await skills.setActiveSkill(ctx, { skillVersionId })),
-      }, reason, run);
+      }, reason, run, state);
     }
     case 'rule-table': {
       const rules = kernel.getPort<RulesPort>(RULES_PORT);
@@ -277,7 +280,7 @@ async function applyEntry(
         differs: ruleTableSeedDiffers as VersionedPort<typeof seed>['differs'],
         register: (s) => rules.registerRuleTable(ctx, ruleTableSeedInput(s)),
         activate: async (ruleTableVersionId) => void (await rules.setActiveRuleTable(ctx, { ruleTableVersionId })),
-      }, reason, run);
+      }, reason, run, state);
     }
     case 'model-route': {
       const router = kernel.getPort<ModelRouterPort>(MODEL_ROUTER_PORT);
@@ -290,7 +293,7 @@ async function applyEntry(
         differs: modelRouteSeedDiffers as VersionedPort<typeof seed>['differs'],
         register: (s) => router.registerRouteVersion!(ctx, modelRouteSeedInput(s)),
         activate: async (routeVersionId) => void (await router.setActiveRouteVersion!(ctx, { routeVersionId })),
-      }, reason, run);
+      }, reason, run, state);
     }
     case 'constraint-set': {
       const constraints = kernel.getPort<ConstraintsPort>(CONSTRAINTS_PORT);
@@ -302,7 +305,7 @@ async function applyEntry(
         register: (s) => constraints.registerConstraintSet(ctx, constraintSetSeedInput(s)),
         activate: async (constraintSetVersionId) =>
           void (await constraints.setActiveConstraintSet(ctx, { constraintSetVersionId })),
-      }, reason, run);
+      }, reason, run, state);
     }
     case 'policy-rule': {
       const policy = kernel.getPort<PolicyPort>(POLICY_PORT);
