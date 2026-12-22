@@ -42,6 +42,8 @@ export interface ServerRoutePolicy {
     | 'audit.verify'
     | 'audit.anchor'
     | 'waiting.list'
+    | 'notices.list'
+    | 'notices.ack'
     | 'workspace.snapshot'
     | 'workspace.run'
     | 'workspace.task_tree'
@@ -408,6 +410,25 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     auth: 'bearer',
     roles: ['operator', 'approver'],
     access: 'read',
+  },
+  // notifier@1, through a driver whose inbox outlives the process (`durable`); any other answers 501.
+  {
+    id: 'notices.list',
+    method: 'GET',
+    segments: ['notices'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'read',
+    port: 'notifier@1',
+  },
+  {
+    id: 'notices.ack',
+    method: 'POST',
+    segments: ['notices', ':id', 'ack'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'notifier@1',
   },
   {
     id: 'workspace.snapshot',
