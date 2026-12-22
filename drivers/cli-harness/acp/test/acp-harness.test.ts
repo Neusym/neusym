@@ -68,20 +68,29 @@ describe('@neusym/driver-cli-harness-acp (cli-harness@1 contract suite)', () => 
         },
       },
     });
+    let nextReplies: readonly string[] | undefined;
     const origRun = driver.run.bind(driver);
-    driver.run = (req) =>
-      origRun({
+    driver.run = (req) => {
+      const replies = nextReplies;
+      nextReplies = undefined;
+      return origRun({
         ...req,
-        ...(slowDelayMs > 0
-          ? { env: { ...(req.env ?? {}), MOCK_ACP_DELAY_MS: String(slowDelayMs) } }
-          : {}),
+        env: {
+          ...(req.env ?? {}),
+          ...(slowDelayMs > 0 ? { MOCK_ACP_DELAY_MS: String(slowDelayMs) } : {}),
+          ...(replies !== undefined ? { MOCK_ACP_REPLIES: JSON.stringify(replies) } : {}),
+        },
       });
+    };
 
     return {
       driver,
       adapter: 'default',
       prepareSlowRun: (ms) => {
         slowDelayMs = ms;
+      },
+      prepareReplies: (replies) => {
+        nextReplies = replies;
       },
       openSession: async (tenantId, sessionKey, claimEpoch) => {
         const h = await runner.openSession!({ tenantId, sessionKey, claimEpoch, baseDir });
@@ -325,6 +334,140 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         const spoof = await run('limited', { MOCK_ACP_LIMIT_BANNER: banner });
         assert.deepEqual([spoof.status, spoof.errorCode, spoof.providerLimit], ['ok', undefined, undefined]);
         assert.ok(spoof.output?.includes(banner));
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("asks again in the same session when the final reply does not pass the run's check, and takes the new turn's reply", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-follow-up-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({ testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), allowedMountRoots: [tmpRoot] });
+      try {
+        const driver = createAcpCliHarness({ runner, adapters: { agent: { command: process.execPath, args: [MOCK_AGENT_PATH] } } });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-follow-up', claimEpoch: 1, baseDir });
+        const instructions = 'Answer in JSON.';
+        // A check as a caller writes one: the reply must be a JSON object with a string `answer`.
+        const fits = (reply: string): boolean => {
+          try {
+            return typeof (JSON.parse(reply) as { answer?: unknown }).answer === 'string';
+          } catch {
+            return false;
+          }
+        };
+        const run = (
+          env: Record<string, string>,
+          options: { maxFollowUps?: number; timeoutMs?: number; signal?: AbortSignal } = {}
+        ) => {
+          const checked: string[] = [];
+          const sent: { n: number; prompt: string }[] = [];
+          const events: CliHarnessEvent[] = [];
+          return driver
+            .run({
+              tenantId: 't1',
+              adapter: 'agent',
+              sessionId: ses.sessionId,
+              claimEpoch: 1,
+              prompt: 'answer',
+              instructions,
+              instructionsSha256: sha256Hex(instructions),
+              timeoutMs: options.timeoutMs ?? 10_000,
+              env,
+              ...(options.signal !== undefined ? { signal: options.signal } : {}),
+              onEvent: (ev) => {
+                events.push(ev);
+              },
+              finalReplyCheck: {
+                maxFollowUps: options.maxFollowUps ?? 2,
+                check: (reply) => {
+                  checked.push(reply);
+                  return fits(reply) ? { fine: true } : { fine: false, followUp: 'END WITH JSON' };
+                },
+                onFollowUp: (followUp) => {
+                  sent.push({ ...followUp });
+                },
+              },
+            })
+            .then((res) => ({ res, checked, sent, events }));
+        };
+        const costs = (events: readonly CliHarnessEvent[]) =>
+          events.filter((e) => e.kind === 'usage_observation').map((e) => (e as { costUsd?: number }).costUsd);
+
+        // 1. An empty reply, then a fitting one: the follow-up reached the same agent process (its
+        //    second turn), the output is the second reply, and both turns' usage is reported.
+        const empty = await run({ MOCK_ACP_REPLIES: JSON.stringify(['', '{"answer":"turn {turn} heard {prompt}"}']) });
+        assert.equal(empty.res.status, 'ok');
+        assert.equal(empty.res.output, '{"answer":"turn 2 heard END WITH JSON"}');
+        assert.equal(empty.res.followUps, 1);
+        assert.deepEqual(empty.checked, ['', '{"answer":"turn 2 heard END WITH JSON"}']);
+        assert.deepEqual(empty.sent, [{ n: 1, prompt: 'END WITH JSON' }]);
+        assert.deepEqual(costs(empty.events), [0.0012, 0.0012]);
+        const seqs = empty.events.map((e) => e.seq);
+        assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b));
+        assert.equal(new Set(seqs).size, seqs.length, 'one stream: no seq is reused by the second turn');
+        assert.equal(empty.res.eventCount, empty.events.length);
+
+        // 2. A wrong value, then a fitting one.
+        const wrong = await run({ MOCK_ACP_REPLIES: JSON.stringify(['{"answer": 42}', '{"answer":"42"}']) });
+        assert.deepEqual([wrong.res.status, wrong.res.output, wrong.res.followUps], ['ok', '{"answer":"42"}', 1]);
+
+        // 3. Never fits: exactly maxFollowUps follow-ups, and the last reply is the output.
+        const never = await run({ MOCK_ACP_REPLIES: JSON.stringify(['no', 'still no', 'never', 'unreached']) }, { maxFollowUps: 2 });
+        assert.deepEqual([never.res.status, never.res.output, never.res.followUps], ['ok', 'never', 2]);
+        assert.deepEqual(never.checked, ['no', 'still no']);
+        assert.equal(never.sent.length, 2);
+        assert.equal(costs(never.events).length, 3);
+
+        // 4. A reply that fits at once: no follow-up.
+        const first = await run({ MOCK_ACP_REPLIES: JSON.stringify(['{"answer":"ok"}']) });
+        assert.deepEqual([first.res.status, first.res.followUps, first.sent.length], ['ok', undefined, 0]);
+
+        // 5. The run's timeout covers every turn: one that falls in the second turn times the run out.
+        const started = Date.now();
+        const slow = await run({ MOCK_ACP_REPLIES: JSON.stringify(['', '{"answer":"late"}']), MOCK_ACP_TURN_DELAYS_MS: '0,5000' }, { timeoutMs: 1_200 });
+        assert.equal(slow.res.status, 'timed_out');
+        assert.equal(slow.res.followUps, 1);
+        assert.equal(slow.sent.length, 1);
+        assert.ok(Date.now() - started < 4_000, 'the second turn did not get a timeout of its own');
+
+        // 6. So does the abort signal.
+        const controller = new AbortController();
+        const aborting = run({ MOCK_ACP_REPLIES: JSON.stringify(['', '{"answer":"late"}']), MOCK_ACP_TURN_DELAYS_MS: '0,5000' }, { signal: controller.signal });
+        const abortTimer = setTimeout(() => controller.abort('TEST_ABORT'), 400);
+        const aborted = await aborting;
+        clearTimeout(abortTimer);
+        assert.deepEqual([aborted.res.status, aborted.res.followUps], ['aborted', 1]);
+
+        // 7. No follow-up after a turn that did not end normally: an error, a stop for another
+        //    reason, or a timeout in the first turn.
+        const failed = await run({ MOCK_ACP_FAIL_PROMPT: '1' });
+        assert.deepEqual([failed.res.status, failed.checked.length, failed.res.followUps], ['failed', 0, undefined]);
+        for (const reason of ['max_tokens', 'refusal']) {
+          const stopped = await run({ MOCK_ACP_REPLIES: JSON.stringify(['cut']), MOCK_ACP_STOP_REASON: reason });
+          assert.deepEqual([stopped.res.status, stopped.res.output, stopped.checked.length], ['ok', 'cut', 0], reason);
+        }
+        const firstSlow = await run({ MOCK_ACP_REPLIES: JSON.stringify(['']), MOCK_ACP_DELAY_MS: '3000' }, { timeoutMs: 500 });
+        assert.deepEqual([firstSlow.res.status, firstSlow.checked.length], ['timed_out', 0]);
+
+        // 8. Without a check the run ends with its first turn, as before.
+        const plain = await driver.run({
+          tenantId: 't1',
+          adapter: 'agent',
+          sessionId: ses.sessionId,
+          claimEpoch: 1,
+          prompt: 'answer',
+          instructions,
+          instructionsSha256: sha256Hex(instructions),
+          timeoutMs: 10_000,
+          env: { MOCK_ACP_REPLIES: JSON.stringify(['', 'unreached']) },
+        });
+        assert.deepEqual([plain.status, plain.output, plain.followUps], ['ok', '', undefined]);
         await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
       } finally {
         await runner.close?.();
