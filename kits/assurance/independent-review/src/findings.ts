@@ -39,17 +39,25 @@ interface FindingsDocument {
  * plan retry that reruns earlier steps gives them this artifact as its untrusted failure detail (the
  * planner reads the failed task's newest `data` artifact).
  *
+ * With `saveFindings: "always"`, an approved review that holds at least one finding is saved the same
+ * way: reviewers that approve attach smaller notes, and a later plan step takes them with
+ * `contextFromSteps` (`select: "artifactContent"`, `kind: "data"`) as untrusted reference.
+ *
  * Saved by the tool in the requesting task's run, when the run sees the settled review, so it exists
- * before that task can end. Returns its id, or undefined when there is none to save: an approved or
- * pending review, or one with no parent task, or a call from another task's context. Looked up by key
- * first, so however often the tool is called again for the review, there is one.
+ * before that task can end. Returns its id, or undefined when there is none to save: a pending review,
+ * an approved one (unless saved always and it has findings), one with no parent task, or a call from
+ * another task's context. Looked up by key first, so however often the tool is called again for the
+ * review, there is one.
  */
 export async function ensureFindingsArtifact(
   rt: IndependentReviewRuntime,
   ctx: RuntimeContext,
   review: ReviewRequestRecord
 ): Promise<string | undefined> {
-  if (review.status === 'approved' || review.status === 'pending') return undefined;
+  if (review.status === 'pending') return undefined;
+  if (review.status === 'approved' && (!rt.saveApprovedFindings || !review.reviewerVerdicts.some((v) => v.findings.length > 0))) {
+    return undefined;
+  }
   if (review.parentTaskId === undefined || ctx.taskId !== review.parentTaskId) return undefined;
   const artifacts = rt.handles.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
   const key = findingsArtifactKey(review.id);

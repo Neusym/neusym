@@ -14,6 +14,8 @@ export interface IndependentReviewRuntime {
   /** Whether a reviewer task's halt code gets no replacement (`noRetryHaltCodes`). */
   readonly isNoRetryHaltCode: (haltCode: string | undefined) => boolean;
   readonly onMissingVerdict: ReviewMissingVerdictMode;
+  /** Whether an approved review's findings are saved too (`saveFindings: "always"`). */
+  readonly saveApprovedFindings: boolean;
   readonly reviewerRole: string | undefined;
   readonly reviewerAgentDefIds: string[];
   readonly defaultArbiterId: string | undefined;
