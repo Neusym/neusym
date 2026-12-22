@@ -3,7 +3,7 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@neusym/contract-approvals';
+import { APPROVALS_PORT, EVENT_APPROVAL_DECIDED, type ApprovalRecord, type ApprovalsPort } from '@neusym/contract-approvals';
 import {
   AUDIT_PORT,
   parseAuditWitnessPayload,
@@ -68,7 +68,7 @@ export async function showWaiting(session: WorkspaceSession, args: ParsedArgs): 
 
 function renderApproval(approval: ApprovalRecord, hasWorkers: boolean): string {
   return [
-    `approval ${approval.id}: ${approval.status} by ${approval.decidedBy ?? '?'} · tool=${approval.toolName}` +
+    `approval ${approval.id}: ${approval.status} by ${approval.decidedBy ?? '?'}${approval.decidedByRule !== undefined ? ' (a decision rule)' : ''} · tool=${approval.toolName}` +
       (approval.taskId !== undefined ? ` · task=${approval.taskId}` : ''),
     ...(approval.grantId !== undefined ? [`grant ${approval.grantId} (single use, for exactly the approved call)`] : []),
     ...(approval.taskId !== undefined
@@ -225,6 +225,34 @@ export async function auditCommand(session: WorkspaceSession, sub: string | unde
         : `The audit chain of tenant ${ctx.tenantId} is empty: nothing to witness yet.`,
     };
   }
+  if (sub === 'decisions') {
+    // Approval decisions on the record: who decided each, a person or a decision rule (`rule:<id>`).
+    const ruleFilter = one(args, 'rule');
+    const entries = (await audit.listEntries(ctx, { eventType: EVENT_APPROVAL_DECIDED }))
+      .filter((e) => {
+        const by = typeof e.payloadSummary.decidedBy === 'string' ? e.payloadSummary.decidedBy : undefined;
+        return ruleFilter === undefined || by === `rule:${ruleFilter}`;
+      })
+      .map((e) => ({
+        seq: e.seq,
+        approvalId: e.payloadSummary.approvalId,
+        toolName: e.payloadSummary.toolName,
+        decision: e.payloadSummary.decision,
+        decidedBy: e.payloadSummary.decidedBy,
+        byRule: typeof e.payloadSummary.decidedBy === 'string' && e.payloadSummary.decidedBy.startsWith('rule:'),
+        recordedAt: e.recordedAt,
+      }));
+    if (args.switches.has('json')) return json({ decisions: entries });
+    return {
+      exitCode: 0,
+      stdout:
+        entries.length === 0
+          ? `No approval decisions in the audit chain of tenant ${ctx.tenantId}${ruleFilter !== undefined ? ` by rule "${ruleFilter}"` : ''}.`
+          : entries
+              .map((d) => `#${d.seq}  ${String(d.approvalId)}  ${String(d.decision)}  tool=${String(d.toolName)}  by ${String(d.decidedBy ?? '?')}${d.byRule ? ' (a decision rule)' : ''}  ${d.recordedAt}`)
+              .join('\n'),
+    };
+  }
   if (sub === 'verify') {
     const anchors: AuditAnchor[] = all(args, 'anchor').map((raw) => {
       const match = /^([1-9]\d{0,15}):([0-9a-f]{64})$/.exec(raw);
@@ -246,7 +274,9 @@ export async function auditCommand(session: WorkspaceSession, sub: string | unde
         : `audit chain BROKEN at seq ${verification.brokenAtSeq ?? '?'}: ${verification.reason ?? 'invalid'}`,
     };
   }
-  throw new Error('Usage: neusym audit anchor|witness <dir> [--out <file>] [--json] | neusym audit verify <dir> [--anchor <seq>:<hash>]... [--witness <file>]... [--json]');
+  throw new Error(
+    'Usage: neusym audit anchor|witness <dir> [--out <file>] [--json] | neusym audit verify <dir> [--anchor <seq>:<hash>]... [--witness <file>]... [--json] | neusym audit decisions <dir> [--rule <id>] [--json]'
+  );
 }
 
 const MEMORY_KINDS: readonly MemoryClaimKind[] = ['fact', 'episode', 'preference'];
