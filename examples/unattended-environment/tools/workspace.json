@@ -1,0 +1,98 @@
+{
+  "level": "commit",
+  "profile": "local",
+  "kits": [
+    "@neusym/kit-tenancy@0.1.0",
+    "@neusym/kit-secrets@0.1.0",
+    "@neusym/kit-injection-guard@0.1.0",
+    "@neusym/kit-budget@0.1.0",
+    "@neusym/kit-tool-gateway@0.1.0",
+    "@neusym/kit-tasks@0.1.0",
+    "@neusym/kit-goals@0.1.0",
+    "@neusym/kit-artifacts@0.1.0",
+    "@neusym/kit-validators@0.1.0",
+    "@neusym/kit-completion-gate@0.1.0",
+    "@neusym/kit-action-gate@0.1.0",
+    "@neusym/kit-operation-journal@0.1.0",
+    "@neusym/kit-audit-ledger@0.1.0",
+    "@neusym/kit-approvals@0.1.0",
+    "@neusym/kit-independent-review@0.1.0",
+    "@neusym/kit-procedure-executor@0.1.0",
+    "@neusym/kit-worker-pool@0.1.0"
+  ],
+  "grants": {
+    "systemStore": [
+      "tenancy"
+    ],
+    "contextIssuer": [
+      "worker-pool"
+    ]
+  },
+  "bindingOverrides": {
+    "store": {
+      "config": {
+        "path": "../.state/store.db"
+      }
+    },
+    "blobs": {
+      "config": {
+        "rootDir": "../.state/blobs"
+      }
+    },
+    "notifier": {
+      "config": {
+        "dir": "../.state/notices"
+      }
+    }
+  },
+  "kitConfigs": {
+    "tasks": {
+      "allowedCreateRoles": [
+        "*"
+      ]
+    },
+    "completion-gate": {
+      "requireEvidenceArtifacts": false
+    },
+    "procedure-executor": {
+      "tools": {
+        "check": "notes.check",
+        "review": "review.request",
+        "apply": "notes.publish"
+      }
+    },
+    "independent-review": {
+      "defaultReviewerCount": 1,
+      "reviewerRole": "reviewer",
+      "reviewerAgentDefNames": [
+        "checker"
+      ],
+      "reviewerRetries": 1,
+      "onMissingVerdict": "reject"
+    },
+    "approvals": {
+      "decisionRules": [
+        {
+          "id": "publish-admitted-notes",
+          "toolNames": [
+            "notes.publish"
+          ],
+          "goalLabels": {
+            "admission-group": "notes"
+          },
+          "maxPerDay": 10
+        }
+      ]
+    },
+    "worker-pool": {
+      "allowedRoles": [
+        "check",
+        "review",
+        "apply"
+      ],
+      "serveDefaultQueue": false,
+      "maxAttempts": 2,
+      "retryAfterMs": 0
+    }
+  }
+}

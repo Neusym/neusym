@@ -1,0 +1,25 @@
+{
+  "name": "unattended-notes",
+  "runDir": ".neusym-env",
+  "members": [
+    {
+      "id": "control",
+      "workspace": "./control",
+      "run": "server",
+      "args": [
+        "--port",
+        "3270"
+      ]
+    },
+    {
+      "id": "agents",
+      "workspace": "./agents",
+      "run": "worker"
+    },
+    {
+      "id": "tools",
+      "workspace": "./tools",
+      "run": "worker"
+    }
+  ]
+}
