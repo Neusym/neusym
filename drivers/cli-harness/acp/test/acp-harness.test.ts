@@ -539,7 +539,7 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         };
         const run = (
           env: Record<string, string>,
-          options: { maxFollowUps?: number; timeoutMs?: number; signal?: AbortSignal } = {}
+          options: { maxFollowUps?: number; timeoutMs?: number; signal?: AbortSignal; onFollowUp?: () => void } = {}
         ) => {
           const checked: string[] = [];
           const sent: { n: number; prompt: string }[] = [];
@@ -567,6 +567,7 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
                 },
                 onFollowUp: (followUp) => {
                   sent.push({ ...followUp });
+                  options.onFollowUp?.();
                 },
               },
             })
@@ -606,18 +607,18 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
 
         // 5. The run's timeout covers every turn: one that falls in the second turn times the run out.
         const started = Date.now();
-        const slow = await run({ MOCK_ACP_REPLIES: JSON.stringify(['', '{"answer":"late"}']), MOCK_ACP_TURN_DELAYS_MS: '0,5000' }, { timeoutMs: 1_200 });
+        const slow = await run({ MOCK_ACP_REPLIES: JSON.stringify(['', '{"answer":"late"}']), MOCK_ACP_TURN_DELAYS_MS: '0,10000' }, { timeoutMs: 2_500 });
         assert.equal(slow.res.status, 'timed_out');
         assert.equal(slow.res.followUps, 1);
         assert.equal(slow.sent.length, 1);
-        assert.ok(Date.now() - started < 4_000, 'the second turn did not get a timeout of its own');
+        assert.ok(Date.now() - started < 8_000, 'the second turn did not get a timeout of its own');
 
-        // 6. So does the abort signal.
+        // 6. So does the abort signal, given once the second turn is asked for.
         const controller = new AbortController();
-        const aborting = run({ MOCK_ACP_REPLIES: JSON.stringify(['', '{"answer":"late"}']), MOCK_ACP_TURN_DELAYS_MS: '0,5000' }, { signal: controller.signal });
-        const abortTimer = setTimeout(() => controller.abort('TEST_ABORT'), 400);
-        const aborted = await aborting;
-        clearTimeout(abortTimer);
+        const aborted = await run(
+          { MOCK_ACP_REPLIES: JSON.stringify(['', '{"answer":"late"}']), MOCK_ACP_TURN_DELAYS_MS: '0,10000' },
+          { signal: controller.signal, onFollowUp: () => setTimeout(() => controller.abort('TEST_ABORT'), 100) }
+        );
         assert.deepEqual([aborted.res.status, aborted.res.followUps], ['aborted', 1]);
 
         // 7. No follow-up after a turn that did not end normally: an error, a stop for another
