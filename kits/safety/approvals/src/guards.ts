@@ -53,7 +53,12 @@ export function createApprovalsGuards(rt: ApprovalsRuntime): NonNullable<KitInst
       let sawRejected: ApprovalRecord | undefined;
       let sawExpired: ApprovalRecord | undefined;
 
-      for (const doc of candidateDocs) {
+      // A person's approval is used before a rule's: a call both approved was escalated after the rule
+      // decided, so the person's is the one that let it through and must not be left for another call.
+      const byDecider = [...candidateDocs].sort(
+        (x, y) => Number(x.data.decidedByRule !== undefined) - Number(y.data.decidedByRule !== undefined)
+      );
+      for (const doc of byDecider) {
         const a = doc.data;
         if (a.goalId !== undefined && a.goalRevision !== undefined) {
           const callRevision = await revisionFor(a.goalId);

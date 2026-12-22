@@ -27,6 +27,8 @@ export interface ApprovalDecidedPayload {
   readonly toolName: string;
   readonly decision: 'approved' | 'rejected';
   readonly decidedBy?: string;
+  /** The decision rule that decided it (`decidedBy` is then `rule:<id>`), when no person did. */
+  readonly ruleId?: string;
   readonly grantId?: string;
   readonly goalId?: string;
   readonly taskId?: string;
@@ -84,6 +86,12 @@ export interface ApprovalEscalationStep {
   readonly notifyChannel?: string;
 }
 
+/** A check that sent a call to a person: the guard stage (`kit:stage`) and the code it refused with. */
+export interface ApprovalAsker {
+  readonly by: string;
+  readonly code: string;
+}
+
 export interface ApprovalRecord {
   readonly id: string;
   readonly tenantId: string;
@@ -120,6 +128,17 @@ export interface ApprovalRecord {
   /** Number of times this approval has been consumed by an authorized commit action. */
   readonly usedCount?: number;
   readonly decidedBy?: string;
+  /**
+   * The workspace's decision rule that approved the request (`approvals` config `decisionRules`),
+   * when no person did; `decidedBy` is then `rule:<id>`.
+   */
+  readonly decidedByRule?: string;
+  /**
+   * The codes of the checks that sent this call to a person on top of the approval every commit needs
+   * (`UNDO_TIER_NO_UNDO`, a rule table's own code). A decision rule decides such a request only when it
+   * names every one of them.
+   */
+  readonly escalations?: readonly string[];
   readonly decisionReason?: string;
   readonly staleReason?: string;
   readonly expiresAtMs?: number;
@@ -145,6 +164,11 @@ export interface RequestApprovalInput {
   requiredApprovers?: number;
   allowedApproverRoles?: readonly string[];
   escalationSteps?: readonly ApprovalEscalationStep[];
+  /**
+   * The checks that sent this call to a person. Leave out the authority's own need for a grant, which
+   * every commit has; the provider leaves out its own. The rest are stored as `escalations`.
+   */
+  askedBy?: readonly ApprovalAsker[];
 }
 
 export interface DecideApprovalInput {
@@ -158,6 +182,15 @@ export interface ListApprovalsFilter {
   status?: ApprovalStatus;
   goalId?: string;
   taskId?: string;
+}
+
+/**
+ * Whether an approved request answers a check that sends calls to a person with `code`. A person's
+ * decision answers every check. A decision rule's answers only the escalations it was allowed to
+ * decide, so a check that starts to ask after the rule approved still gets a person.
+ */
+export function approvalAnswers(approval: ApprovalRecord, code: string): boolean {
+  return approval.decidedByRule === undefined || (approval.escalations ?? []).includes(code);
 }
 
 export function approvalParamsHash(toolName: string, args: Readonly<Record<string, unknown>>): string {

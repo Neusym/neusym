@@ -3,12 +3,13 @@
 Every built extension point and event is owned by its contract package.
 
 <!-- BEGIN:AUTO:CONTRACTS_CATALOG -->
-> **Inventory:** **69** contract packages (all `Apache-2.0`): **15** driver port contracts, **51** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`.
+> **Inventory:** **70** contract packages (all `Apache-2.0`): **15** driver port contracts, **52** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`.
 
 | Contract | Port | Kind | Rules | Owned Points | Owned Events | Suite |
 |---|---|---|---|---|---|---|
 | [`a2a`](./a2a/README.md) | `a2a@1` | `kit` | — | — | `a2a.task_dispatched`, `a2a.task_settled` | Yes |
 | [`a2a-transport`](./a2a-transport/README.md) | `a2a-transport@1` | `driver` | — | — | — | Yes |
+| [`admission`](./admission/README.md) | `admission@1` | `kit` | — | — | `admission.waiting`, `admission.started`, `admission.refused`, `admission.finished` | No |
 | [`approvals`](./approvals/README.md) | `approvals@1` | `kit` | — | — | `approval.requested`, `approval.decided`, `approval.expired`, `approval.stale` | Yes |
 | [`artifacts`](./artifacts/README.md) | `artifacts@1` | `kit` | — | — | `artifact.created` | Yes |
 | [`audit`](./audit/README.md) | `audit@1` | `kit` | — | — | `audit.witness_failed` | Yes |
@@ -28,7 +29,7 @@ Every built extension point and event is owned by its contract package.
 | [`embedding`](./embedding/README.md) | `embedding@1` | `driver` | — | — | — | Yes |
 | [`evals`](./evals/README.md) | `evals@1` | `kit` | — | — | `eval.completed` | Yes |
 | [`event-router`](./event-router/README.md) | `event-router@1` | `kit` | — | — | `route.decided`, `route.ignored`, `route.escalated` | Yes |
-| [`events`](./events/README.md) | — | `events` | — | — | `guard.refused`, `bus.dead_lettered`, `resilience.breaker_opened`, `resilience.breaker_closed` | No |
+| [`events`](./events/README.md) | — | `events` | — | — | `guard.refused`, `bus.dead_lettered`, `operator.acted`, `resilience.breaker_opened`, `resilience.breaker_closed` | No |
 | [`executor`](./executor/README.md) | `executor@1` | `kit` | — | `context.build`, `context.delta`, `harness.step` | `model.called`, `model.limit_reached`, `agent.tool_called` | Yes |
 | [`goals`](./goals/README.md) | `goals@1` | `kit` | — | — | `goal.revised`, `goal.status_changed` | Yes |
 | [`grants`](./grants/README.md) | `grants@1` | `kit` | — | — | `grant.issued`, `grant.revoked`, `standing_seal.changed` | Yes |

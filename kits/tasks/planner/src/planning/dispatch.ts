@@ -106,6 +106,7 @@ export const spawnCheckOrStepTask = async (
           prompt: s.prompt,
           ...(s.workerRole !== undefined ? { workerRole: s.workerRole } : {}),
           ...(s.agentDefId !== undefined ? { agentDefId: s.agentDefId } : {}),
+          ...(s.agentDefName !== undefined ? { agentDefName: s.agentDefName } : {}),
           ...(s.procedureInput !== undefined ? { procedureInput: s.procedureInput } : {}),
           ...(s.contextFromSteps !== undefined ? { contextFromSteps: s.contextFromSteps } : {}),
           ...(s.blackboardContractsScope !== undefined
@@ -160,7 +161,8 @@ export const spawnCheckOrStepTask = async (
               { id: spec.stepId, title: spec.stepId, prompt: spec.prompt, status: 'pending', procedureInput, ...(spec.workerRole !== undefined ? { workerRole: spec.workerRole } : {}) },
             ]);
           }
-          const stepContextItems: ContextItem[] = [];
+          // What the plan was started with comes first (an admitted request's untrusted text, say).
+          const stepContextItems: ContextItem[] = [...(claimed.contextItems ?? [])];
           if (resolvedInput !== undefined && resolvedInput.taintedFromSteps.length > 0) {
             stepContextItems.push(stepInputTaintItem(ctx, spec.stepId, resolvedInput.taintedFromSteps));
           }
@@ -227,6 +229,7 @@ export const spawnCheckOrStepTask = async (
             goalId: goal.id,
             ...(spec.workerRole !== undefined ? { workerRole: spec.workerRole } : {}),
             ...(spec.agentDefId !== undefined ? { agentDefId: spec.agentDefId } : {}),
+            ...(spec.agentDefName !== undefined ? { agentDefName: spec.agentDefName } : {}),
             ...(procedureInput !== undefined ? { procedureInput } : {}),
             ...(mergedCriteria !== undefined && mergedCriteria.length > 0 ? { acceptanceCriteria: mergedCriteria } : {}),
             ...(stepContextItems.length > 0 ? { contextItems: stepContextItems } : {}),

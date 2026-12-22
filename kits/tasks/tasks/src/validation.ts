@@ -1,4 +1,5 @@
 import {
+  AGENT_DEF_NAME_RE,
   CODE_INVALID_TASK_INPUT,
   CODE_INVALID_WORKER_ROLE,
   CODE_WORKER_ROLE_NOT_CREATABLE,
@@ -87,6 +88,26 @@ export const checkedCreateInput = (
         ),
         { code: CODE_INVALID_TASK_INPUT }
       );
+    }
+  }
+  if (input.agentDefName !== undefined) {
+    if (typeof input.agentDefName !== 'string' || !AGENT_DEF_NAME_RE.test(input.agentDefName.trim())) {
+      throw Object.assign(
+        new Error(`Task agentDefName must be an agent definition's name matching ${AGENT_DEF_NAME_RE.source}, got ${JSON.stringify(input.agentDefName)}.`),
+        { code: CODE_INVALID_TASK_INPUT }
+      );
+    }
+    // One way to name the agent: an exact version, or a name resolved when each run starts.
+    if (input.agentDefId !== undefined) {
+      throw Object.assign(new Error('A task names its agent by agentDefId or by agentDefName, not both.'), {
+        code: CODE_INVALID_TASK_INPUT,
+      });
+    }
+    // An evaluation trial judges one exact version, so it never resolves a name.
+    if (input.evalTrial !== undefined) {
+      throw Object.assign(new Error('An evaluation trial task pins an exact agentDefId, never an agentDefName.'), {
+        code: CODE_INVALID_TASK_INPUT,
+      });
     }
   }
   let workerRole: string | undefined;

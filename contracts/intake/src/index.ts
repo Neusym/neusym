@@ -80,6 +80,11 @@ export interface TriggerInput {
   debounceKey?: string;
   /** Optional pinned agent definition id forwarded to `tasks@1.createTask`. */
   agentDefId?: string;
+  /**
+   * Optional agent name forwarded to `tasks@1.createTask` (`agentDefName`): the task runs that name's
+   * active definition, or its canary's candidate, when it starts. Not with `agentDefId`.
+   */
+  agentDefName?: string;
   /** Optional structured executor input forwarded to `tasks@1.createTask`. */
   procedureInput?: Readonly<Record<string, unknown>>;
   /** Optional JSON Schema enforced by `tasks@1.completeTask` on the created task's structured output. */

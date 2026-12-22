@@ -28,6 +28,7 @@ const TASK_REQUEST_FIELDS = [
   'priority',
   'urgency',
   'agentDefId',
+  'agentDefName',
   'procedureInput',
   'outputSchema',
   'acceptanceCriteria',

@@ -74,6 +74,25 @@ describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', ()
     it(`contract: ${tc.name}`, () => tc.run());
   }
 
+  it('passes a child\'s agent name to its task, resolved when the child\'s run starts', async () => {
+    const h = await bootKitInIsolation(delegationKit, {
+      driverDefinitions: drivers(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit],
+    });
+    try {
+      const delegation = h.kernel.requirePort<DelegationPort>(DELEGATION_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-a' });
+      const parent = await tasks.createTask(ctx, { prompt: 'Parent' });
+      const spawned = await delegation.spawn(ctx, { parentTaskId: parent.id, prompt: 'Child', agentDefName: 'writer' });
+      assert.equal(spawned.admitted, true);
+      const child = (await tasks.getTask(ctx, (spawned as { childTask: { id: string } }).childTask.id))!;
+      assert.deepEqual([child.agentDefName, child.agentDefId], ['writer', undefined]);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('denies spawning when parent scope budget is spent or kill switch is enabled, and propagates taint both ways', async () => {
     const h = await bootKitInIsolation(delegationKit, {
       driverDefinitions: drivers(),

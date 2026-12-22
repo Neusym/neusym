@@ -2,7 +2,7 @@
   "id": "notifier-cli",
   "version": "0.1.0",
   "port": "notifier@1",
-  "profile": "local",
+  "profile": "test",
   "network": false,
   "capabilities": [
     "inbox"

@@ -141,6 +141,7 @@ export function mapDomainError(err: unknown): HttpError {
       return new HttpError(403, code, msg);
     case 'A2A_EXCHANGE_NOT_FOUND':
     case 'A2A_TASK_NOT_FOUND':
+    case 'ADMISSION_NOT_FOUND':
     case 'APPROVAL_NOT_FOUND':
     case 'CHOICE_NOT_FOUND':
     case 'DEFECT_NOT_DEFINED':
@@ -163,6 +164,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'APPROVAL_TARGET_STATE_CHANGED':
     case 'TARGET_STATE_ARGS_REDACTED':
     case 'APPROVAL_NOT_PENDING':
+    case 'ADMISSION_NOT_WAITING':
     case 'CHOICE_NOT_PENDING':
     case 'APPROVAL_EXPIRED':
     case 'BUDGET_DURATION_EXCEEDED':
@@ -214,6 +216,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'INVALID_DISPUTE':
     case 'INVALID_DISPUTE_CHOICE':
     case 'INVALID_APPROVAL_REQUEST':
+    case 'INVALID_ADMISSION':
     case 'INVALID_CHOICE_REQUEST':
     case 'INVALID_GOAL':
     case 'CHOICE_OPTION_UNKNOWN':

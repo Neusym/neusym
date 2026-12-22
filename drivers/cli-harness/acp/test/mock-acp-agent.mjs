@@ -10,6 +10,15 @@ const requestPermKind = process.env.MOCK_ACP_PERM_KIND ?? 'edit';
 const failPrompt = process.env.MOCK_ACP_FAIL_PROMPT === '1';
 const bigTextChars = Number.parseInt(process.env.MOCK_ACP_BIG_TEXT_CHARS ?? '0', 10) || 0;
 const garbageLineBytes = Number.parseInt(process.env.MOCK_ACP_GARBAGE_LINE_BYTES ?? '0', 10) || 0;
+// The reply of each turn of the session, in order (a JSON array of strings; the last one repeats).
+// '' sends no text at all, as an agent that ends its turn silently. `{turn}` is the turn's number in
+// this process and `{prompt}` the prompt it got, so a test can see a follow-up reached the same session.
+const scriptedReplies = process.env.MOCK_ACP_REPLIES ? JSON.parse(process.env.MOCK_ACP_REPLIES) : undefined;
+// Each turn's delay in ms (comma-separated; a turn past the list uses MOCK_ACP_DELAY_MS).
+const turnDelaysMs = (process.env.MOCK_ACP_TURN_DELAYS_MS ?? '').split(',').filter(Boolean).map(Number);
+// The stop reason every turn ends with (default end_turn), such as max_tokens or refusal.
+const stopReason = process.env.MOCK_ACP_STOP_REASON ?? 'end_turn';
+let turnCount = 0;
 
 let cancelled = false;
 let sessionCwd = '';
@@ -198,10 +207,12 @@ rl.on('line', async (line) => {
     const sessionId = msg.params?.sessionId ?? 'acp_ses_mock_1';
     const promptText = msg.params?.prompt?.[0]?.text ?? '';
     turnActive = true;
+    turnCount++;
+    const turnDelayMs = turnDelaysMs[turnCount - 1] ?? delayMs;
 
-    if (delayMs > 0) {
+    if (turnDelayMs > 0) {
       const start = Date.now();
-      while (Date.now() - start < delayMs && !cancelled) {
+      while (Date.now() - start < turnDelayMs && !cancelled) {
         await new Promise((r) => setTimeout(r, 15));
       }
       if (cancelled) {
@@ -326,7 +337,22 @@ rl.on('line', async (line) => {
       });
     }
 
-    send({
+    // MOCK_ACP_REPLY_FILE: while the file exists, every turn replies with its text (as an agent that
+    // reports a limit as an ordinary reply; a test lifts the limit by deleting the file).
+    const replyFile = process.env.MOCK_ACP_REPLY_FILE;
+    const scriptedReply =
+      replyFile && existsSync(replyFile)
+        ? readFileSync(replyFile, 'utf8')
+        : scriptedReplies === undefined
+          ? undefined
+          : String(scriptedReplies[Math.min(turnCount, scriptedReplies.length) - 1] ?? '')
+              .replaceAll('{turn}', String(turnCount))
+              .replaceAll('{prompt}', promptText);
+    if (scriptedReply !== undefined) {
+      if (scriptedReply.length > 0) {
+        send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: scriptedReply } } } });
+      }
+    } else send({
       jsonrpc: '2.0',
       method: 'session/update',
       params: {
@@ -390,7 +416,7 @@ rl.on('line', async (line) => {
       jsonrpc: '2.0',
       id: msg.id,
       result: {
-        stopReason: 'end_turn',
+        stopReason,
         modelId: 'acp-mock-model',
       },
     });

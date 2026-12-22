@@ -22,7 +22,7 @@ import {
   type ReviewStatus,
 } from '@neusym/contract-review';
 import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
-import { EVENT_SIGNAL_RESOLVED, TASKS_PORT, type SignalResolvedPayload, type TasksPort } from '@neusym/contract-tasks';
+import { AGENT_DEF_NAME_RE, EVENT_SIGNAL_RESOLVED, TASKS_PORT, type SignalResolvedPayload, type TasksPort } from '@neusym/contract-tasks';
 import { compareText, sha256Hex, stableJson, type ContextItem, type RuntimeContext } from '@neusym/sdk';
 import {
   COLLECTION,
@@ -33,15 +33,14 @@ import {
   MAX_REVIEWER_PROCEDURE_INPUT_BYTES,
   MAX_SUBJECT_REFS,
   REVIEW_READ_INSTRUCTIONS,
-  REVIEW_TIMEOUT_TIMER_PREFIX,
   VALID_SUBJECT_KINDS,
 } from './constants.js';
-import { codedError, isCasConflict, pickLatestForBinding } from './helpers.js';
+import { codedError, isCasConflict, pickLatestForBinding, timeoutTimerId } from './helpers.js';
 import { assertDistinctReviewerModels, ensureReviewGoal, loadArtifactDigests } from './reviews.js';
 import type { IndependentReviewRuntime } from './types.js';
 
 export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
-  const { handles, defaultReviewerCount, reviewerRole, reviewerAgentDefIds, defaultArbiterId } = rt;
+  const { handles, defaultReviewerCount, reviewerRole, reviewerAgentDefIds, reviewerAgentDefNames, defaultArbiterId } = rt;
   const reviewPort: ReviewPort = {
     async requestReview(ctx: RuntimeContext, input: RequestReviewInput): Promise<ReviewRequestRecord> {
       if (!VALID_SUBJECT_KINDS.has(input.subjectKind)) {
@@ -71,14 +70,29 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
       ) {
         throw codedError('INVALID_REVIEW_REQUEST', 'reviewerAgentDefIds must be an array of agent definition ids.');
       }
-      const candidateDefs = (input.reviewerAgentDefIds ?? reviewerAgentDefIds)
+      if (
+        input.reviewerAgentDefNames !== undefined &&
+        (!Array.isArray(input.reviewerAgentDefNames) ||
+          input.reviewerAgentDefNames.some((d) => typeof d !== 'string' || !AGENT_DEF_NAME_RE.test(d.trim())))
+      ) {
+        throw codedError('INVALID_REVIEW_REQUEST', 'reviewerAgentDefNames must be an array of agent definition names.');
+      }
+      if (input.reviewerAgentDefIds !== undefined && input.reviewerAgentDefNames !== undefined) {
+        throw codedError('INVALID_REVIEW_REQUEST', 'A review names its reviewers by reviewerAgentDefIds or by reviewerAgentDefNames, not both.');
+      }
+      // Reviewers by name ask for their agent by name, resolved when each run starts.
+      const byName =
+        input.reviewerAgentDefNames !== undefined || (input.reviewerAgentDefIds === undefined && reviewerAgentDefNames.length > 0);
+      const candidateDefs = (byName ? (input.reviewerAgentDefNames ?? reviewerAgentDefNames) : (input.reviewerAgentDefIds ?? reviewerAgentDefIds))
         .map((s) => s.trim())
         .filter(Boolean);
+      // Two different names always resolve to two different definitions (a definition has one name),
+      // so names are distinct exactly when the definitions they resolve to are.
       const distinctDefs = [...new Set(candidateDefs)];
       if (requireDistinct && reviewerCount > 1 && distinctDefs.length < reviewerCount) {
         throw codedError(
           CODE_REVIEW_DIVERSITY_UNSATISFIED,
-          `Review diversity policy requires ${reviewerCount} distinct reviewerAgentDefIds, but only ${distinctDefs.length} distinct definition(s) were configured.`
+          `Review diversity policy requires ${reviewerCount} distinct ${byName ? 'reviewerAgentDefNames' : 'reviewerAgentDefIds'}, but only ${distinctDefs.length} distinct ${byName ? 'name' : 'definition'}(s) were configured.`
         );
       }
       const assignedDefs = requireDistinct ? distinctDefs.slice(0, reviewerCount) : candidateDefs;
@@ -225,13 +239,21 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
       // up) is saved before any reviewer can start and finish.
       const reviewerTaskIds: string[] = [];
       const usedAgentDefIds: string[] = [];
-      const reviewerSpecs: { readonly id: string; readonly agentDefId?: string }[] = [];
+      const usedAgentDefNames: string[] = [];
+      const reviewerSpecs: { readonly id: string; readonly agentDefId?: string; readonly agentDefName?: string }[] = [];
       for (let idx = 0; idx < reviewerCount; idx++) {
-        const agentDefId = assignedDefs.length > 0 ? assignedDefs[idx % assignedDefs.length] : undefined;
-        if (agentDefId !== undefined) usedAgentDefIds.push(agentDefId);
+        const assigned = assignedDefs.length > 0 ? assignedDefs[idx % assignedDefs.length] : undefined;
         const id = `${reviewId}-r${idx + 1}`;
         reviewerTaskIds.push(id);
-        reviewerSpecs.push({ id, ...(agentDefId !== undefined ? { agentDefId } : {}) });
+        if (assigned === undefined) {
+          reviewerSpecs.push({ id });
+        } else if (byName) {
+          usedAgentDefNames.push(assigned);
+          reviewerSpecs.push({ id, agentDefName: assigned });
+        } else {
+          usedAgentDefIds.push(assigned);
+          reviewerSpecs.push({ id, agentDefId: assigned });
+        }
       }
 
       const parentTaskId =
@@ -284,12 +306,17 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         reviewerCount,
         reviewerTaskIds,
         ...(usedAgentDefIds.length > 0 ? { reviewerAgentDefIds: usedAgentDefIds } : {}),
+        ...(usedAgentDefNames.length > 0 ? { reviewerAgentDefNames: usedAgentDefNames } : {}),
         ...(requestRole !== undefined ? { reviewerRole: requestRole } : {}),
         quorumMode,
         ...(minApproveCount !== undefined ? { minApproveCount } : {}),
         ...(requireDistinct ? { requireDistinctAgentDefs: true } : {}),
         ...(requireDistinctModels ? { requireDistinctModels: true, distinctModelsCheckedAt: checkModelsAtRequest ? ('request' as const) : ('settle' as const) } : {}),
-        ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
+        ...(expiresAtMs !== undefined ? { expiresAtMs, reviewTimeoutMs: timeoutMs } : {}),
+        // How a reviewer without a verdict is handled comes from the kit's config only, kept on the
+        // review so whichever process settles it follows the rules it was requested under.
+        reviewerRetries: rt.reviewerRetries,
+        onMissingVerdict: rt.onMissingVerdict,
         reviewerVerdicts: [],
         status: 'pending',
         createdAt: now,
@@ -297,7 +324,7 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
       };
 
       if (requireDistinctModels && checkModelsAtRequest) {
-        await assertDistinctReviewerModels(rt, ctx, reviewerSpecs.map((r) => r.agentDefId), parentTaskId);
+        await assertDistinctReviewerModels(rt, ctx, reviewerSpecs, parentTaskId);
       }
       const store = handles.storeFor(ctx);
       await store.commit({
@@ -325,6 +352,7 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
             ...(reviewGoalId !== undefined ? { goalId: reviewGoalId } : {}),
             ...(requestRole !== undefined ? { workerRole: requestRole } : {}),
             ...(spec.agentDefId !== undefined ? { agentDefId: spec.agentDefId } : {}),
+            ...(spec.agentDefName !== undefined ? { agentDefName: spec.agentDefName } : {}),
           });
           created.push(child.id);
         }
@@ -352,7 +380,7 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
       if (scheduler && expiresAtMs !== undefined) {
         await scheduler
           .scheduleTimer(ctx, {
-            id: `${REVIEW_TIMEOUT_TIMER_PREFIX}${record.id}`,
+            id: timeoutTimerId(record.id),
             dueAtMs: expiresAtMs,
             purpose: 'independent-review-timeout',
           })

@@ -5,7 +5,7 @@ Kits are the parts an environment is built from. Each kit adds one rule or capab
 Section folders organize the repository only—kits are always loaded by npm package name (`@neusym/kit-<id>`).
 
 <!-- BEGIN:AUTO:KITS_CATALOG -->
-> **Inventory:** **46** built kits = **46** kits across **8** sections (all `Apache-2.0`).
+> **Inventory:** **47** built kits = **47** kits across **8** sections (all `Apache-2.0`).
 
 | Section | Kit | Status | Edition | Min Level | Provides |
 |---|---|---|---|---|---|
@@ -19,6 +19,7 @@ Section folders organize the repository only—kits are always loaded by npm pac
 | `runtime` | [`scheduler`](./runtime/scheduler/README.md) | Built | Apache-2.0 | `review` | `scheduler@1`, `timers@1` |
 | `runtime` | [`worker-pool`](./runtime/worker-pool/README.md) | Built | Apache-2.0 | `review` | `workers@1`, `jobs@1` |
 | `runtime` | [`working-state`](./runtime/working-state/README.md) | Built | Apache-2.0 | `review` | `working-state@1` |
+| `tasks` | [`admission`](./tasks/admission/README.md) | Built | Apache-2.0 | `draft` | `admission@1` |
 | `tasks` | [`goals`](./tasks/goals/README.md) | Built | Apache-2.0 | `draft` | `goals@1` |
 | `tasks` | [`intake`](./tasks/intake/README.md) | Built | Apache-2.0 | `review` | `intake@1` |
 | `tasks` | [`planner`](./tasks/planner/README.md) | Built | Apache-2.0 | `draft` | `planner@1` |

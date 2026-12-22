@@ -100,7 +100,7 @@ One row per section folder under `kits/`, with one kit package per folder (`@neu
 | Section (`kits/<section>/`) | Kits | Built | Designed, not built | Optional or shelved |
 |---|---:|---|---|---|
 | `runtime` (Runtime) | 10 | `cli-executor`, `convergence`, `harness`, `operation-journal`, `procedure-executor`, `resilience`, `sandbox`, `scheduler`, `worker-pool`, `working-state` | — | — |
-| `tasks` (Tasks) | 4 | `goals`, `intake`, `planner`, `tasks` | — | — |
+| `tasks` (Tasks) | 5 | `admission`, `goals`, `intake`, `planner`, `tasks` | — | — |
 | `knowledge` (Knowledge) | 7 | `ingestion`, `memory`, `ontology`, `retrieval`, `search-keyword`, `search-vector`, `skills` | — | — |
 | `model` (Model) | 0 | — | — | — |
 | `reasoning` (Reasoning) | 2 | `constraints`, `rules` | — | — |
@@ -109,7 +109,7 @@ One row per section folder under `kits/`, with one kit package per folder (`@neu
 | `collaboration` (Collaboration) | 5 | `artifacts`, `blackboard`, `choices`, `delegation`, `workspace-ui` | — | — |
 | `assurance` (Assurance) | 7 | `alerts`, `audit-ledger`, `diagnostics`, `evals`, `harness-refinement`, `independent-review`, `observability` | — | — |
 
-**Catalog accounting (auto-checked):** **46** kits built + **0** designed + **0** optional or shelved = **46** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **49** total v5 catalog entries.
+**Catalog accounting (auto-checked):** **47** kits built + **0** designed + **0** optional or shelved = **47** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **50** total v5 catalog entries.
 <!-- END:AUTO:KITS -->
 
 ---
@@ -122,7 +122,7 @@ Workspaces declare `level`; the kernel checks cumulative level sockets (`Z5–Z8
 | Level | Required sockets (cumulative, kernel-checked) | Kits available from this level (`"needs.minLevel"`) | Target scenarios (catalog) | Proven by an acceptance test |
 |---|---|---|---|---|
 | `review` | ports: `store@1`, `bus@1`, `tasks@1`, `tools@1`, `scopes@1`, `budget@1`, `secrets@1`, `redactor@1` · phases: `action.authorize[guard]:{budget,taint,tenant}`, when run: `context.build[filter]:{redact,isolate,taint}`, `output.release[guard]:{secret-leak,tenant-dlp}`, `harness.step[guard]:budget`, `trigger.admit[guard]:identity` | `convergence`, `harness`, `procedure-executor`, `resilience`, `scheduler`, `worker-pool`, `working-state`, `intake`, `tasks`, `ingestion`, `memory`, `ontology`, `retrieval`, `search-keyword`, `search-vector`, `skills`, `constraints`, `rules`, `budget`, `injection-guard`, `secrets`, `tenancy`, `tool-gateway`, `blackboard`, `delegation`, `workspace-ui`, `alerts`, `diagnostics`, `evals`, `harness-refinement`, `observability` | `v5-06`, `v5-07`, `v5-08`, `v5-10`, `v5-13`, `v5-23`, `v5-24`, `v5-25`, `v5-29`, `v5-30`, `v5-32`, `v5-33`, `v5-34`, `v5-35` | `v5-06`, `v5-07`, `v5-08`, `v5-10`, `v5-13`, `v5-23`, `v5-24`, `v5-25`, `v5-29`, `v5-30`, `v5-32`, `v5-33`, `v5-34`, `v5-35` |
-| `draft` | ports: `goals@1`, `artifacts@1` · authority: `task.complete` · phases: `task.complete[guard]:{authority,validate}`, `action.authorize[guard]:validate` | `cli-executor`, `sandbox`, `goals`, `planner`, `completion-gate`, `validators`, `mcp-bridge`, `artifacts`, `choices`, `independent-review` | `v5-20`, `v5-22`, `v5-26`, `v5-31` | `v5-20`, `v5-22`, `v5-26`, `v5-31` |
+| `draft` | ports: `goals@1`, `artifacts@1` · authority: `task.complete` · phases: `task.complete[guard]:{authority,validate}`, `action.authorize[guard]:validate` | `cli-executor`, `sandbox`, `admission`, `goals`, `planner`, `completion-gate`, `validators`, `mcp-bridge`, `artifacts`, `choices`, `independent-review` | `v5-20`, `v5-22`, `v5-26`, `v5-31` | `v5-20`, `v5-22`, `v5-26`, `v5-31` |
 | `execute` | ports: `grants@1`, `operations@1`, `audit@1` · authority: `action.authorize` · phases: `action.authorize[guard]:{precheck,authority}`, `action.execute[intercept]:journal`, `task.complete[guard]:precheck` | `operation-journal`, `action-gate`, `reversibility-gate`, `audit-ledger` | `v5-04`, `v5-14`, `v5-15`, `v5-16`, `v5-17`, `v5-21`, `v5-28` | `v5-04`, `v5-14`, `v5-15`, `v5-16`, `v5-17`, `v5-21`, `v5-28` |
 | `commit` | ports: `approvals@1`, `notifier@1` · phases: `action.authorize[guard]:approval` | `approvals` | `v5-03`, `v5-05` | `v5-03`, `v5-05` |
 
@@ -144,7 +144,7 @@ Workspaces declare `level`; the kernel checks cumulative level sockets (`Z5–Z8
 | `identity@1` | `identity-local-token` (local) | none | — | — |
 | `mcp-transport@1` | `mcp-transport-http` (by-need)<br>`mcp-transport-scripted` (test)<br>`mcp-transport-stdio` (by-need) | `mcp-transport-http` | — | — |
 | `model@1` | `model-ai-sdk` (by-need)<br>`model-claude-cli` (by-need)<br>`model-openai-compat` (local)<br>`model-scripted` (test) | `model-ai-sdk`, `model-claude-cli`, `model-openai-compat` | — | — |
-| `notifier@1` | `notifier-cli` (local) | none | — | — |
+| `notifier@1` | `notifier-cli` (test)<br>`notifier-file` (local) | none | — | — |
 | `queue@1` | `queue-memory` (test)<br>`queue-sqlite` (local) | none | `queue-sqlite` → `store@1` [dialect:sqlite] | — |
 | `runner@1` | `runner-docker` (local)<br>`runner-process` (test-only) | none | — | — |
 | `search-index@1` | `search-index-local-fts` (local)<br>`search-index-memory` (test) | none | — | — |

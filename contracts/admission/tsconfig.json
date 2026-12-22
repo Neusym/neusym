@@ -1,0 +1,26 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../core/sdk"
+    },
+    {
+      "path": "../tasks"
+    },
+    {
+      "path": "../planner"
+    },
+    {
+      "path": "../goals"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "contract.json"
+  ]
+}

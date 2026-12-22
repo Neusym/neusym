@@ -192,6 +192,13 @@
         "minimum": 1000,
         "default": 86400000
       },
+      "replyFollowUps": {
+        "description": "For a task with an outputSchema: how many times the agent is asked again, in the same session, when its final reply holds no JSON value that fits the schema (0 turns it off). The follow-up is the executor's own text with at most ten schema messages, worded without the agent's value; the turns are one run, sharing its timeout, budget and lease. Needs a cli-harness@1 driver with the reply-follow-ups capability; with another driver the first reply stands, as with 0.",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 5,
+        "default": 2
+      },
       "requireBlackboardLease": {
         "description": "When true, fail closed at boot if blackboard@1 is unbound and refuse tasks lacking procedureInput.lease.",
         "type": "boolean",

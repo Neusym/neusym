@@ -103,6 +103,9 @@ export async function exportCliTrajectory(
       ? { cliToolCalls: scrub([...state.cliToolCalls]) }
       : {}),
     ...(state.liveUpdates && state.liveUpdates.length > 0 ? { cliLiveUpdates: scrub([...state.liveUpdates]) } : {}),
+    ...(state.replyFollowUps && state.replyFollowUps.length > 0
+      ? { cliReplyFollowUps: scrub([...state.replyFollowUps]) }
+      : {}),
     ...(state.streamBlobSha256 !== undefined ? { streamBlobSha256: state.streamBlobSha256 } : {}),
     usage: {
       inputTokens: usage.inputTokens,

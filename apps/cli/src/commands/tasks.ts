@@ -71,6 +71,7 @@ async function createTask(
     readonly goalId?: string;
     readonly workerRole?: string;
     readonly agentDefId?: string;
+    readonly agentDefName?: string;
     readonly procedureInput?: Readonly<Record<string, unknown>>;
   } = {}
 ): Promise<TaskRecord> {
@@ -86,6 +87,7 @@ async function createTask(
         ...(opts.goalId !== undefined ? { goalId: opts.goalId } : {}),
         ...(opts.workerRole !== undefined ? { workerRole: opts.workerRole } : {}),
         ...(opts.agentDefId !== undefined ? { agentDefId: opts.agentDefId } : {}),
+        ...(opts.agentDefName !== undefined ? { agentDefName: opts.agentDefName } : {}),
         ...(opts.procedureInput !== undefined ? { procedureInput: opts.procedureInput } : {}),
       },
       { producer: session.taskProducer, ids: { next: (prefix) => ctx.nextId(prefix) }, eventId: ctx.nextId('cli-event') }
@@ -104,7 +106,7 @@ async function createTask(
   }
 }
 
-/** `neusym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--procedure-input <json|@path>] [--full] [--json]` */
+/** `neusym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id> | --agent <name>] [--role <r>] [--goal <id>] [--procedure-input <json|@path>] [--full] [--json]` */
 export async function runTask(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   const tasks = requirePort<TasksPort>(session, TASKS_PORT);
   const resume = one(args, 'resume');
@@ -117,6 +119,14 @@ export async function runTask(session: WorkspaceSession, args: ParsedArgs): Prom
   const agentDefId = one(args, 'agent-def');
   if (agentDefId !== undefined && agentDefId.trim().length === 0) {
     throw new Error('--agent-def must be a non-empty string.');
+  }
+  // `--agent <name>`: the task runs that name's active definition (or its canary's) when it starts.
+  const agentDefName = one(args, 'agent');
+  if (agentDefName !== undefined && agentDefName.trim().length === 0) {
+    throw new Error('--agent must be a non-empty string.');
+  }
+  if (agentDefId !== undefined && agentDefName !== undefined) {
+    throw new Error('Give --agent-def <id> or --agent <name>, not both.');
   }
   const goalId = one(args, 'goal');
   if (goalId !== undefined && goalId.trim().length === 0) {
@@ -136,6 +146,7 @@ export async function runTask(session: WorkspaceSession, args: ParsedArgs): Prom
           ...(goalId !== undefined ? { goalId: goalId.trim() } : {}),
           ...(workerRole !== undefined ? { workerRole } : {}),
           ...(agentDefId !== undefined ? { agentDefId: agentDefId.trim() } : {}),
+          ...(agentDefName !== undefined ? { agentDefName: agentDefName.trim() } : {}),
           ...(procedureInput !== undefined ? { procedureInput } : {}),
         })
       : undefined;

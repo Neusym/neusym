@@ -1,4 +1,4 @@
-import type { DeclarativeRuleCondition, DeclarativeRuleTable } from '@neusym/contract-rules';
+import type { DeclarativeRule, DeclarativeRuleCondition, DeclarativeRuleTable } from '@neusym/contract-rules';
 import { CODE_TRIAL_TARGET_NOT_FOUND } from '@neusym/contract-tasks';
 import type { GuardVote, RuntimeContext } from '@neusym/sdk';
 import { effectiveTablesFor } from './store.js';
@@ -10,11 +10,16 @@ export const evaluate = async <T>(
   ctx: RuntimeContext,
   input: T,
   matcher: (when: DeclarativeRuleCondition | undefined, ctx: RuntimeContext, value: T) => boolean,
-  fallbackTaskId?: string
+  options: {
+    /** The task the input is about, when the run context names none. */
+    readonly taskId?: string;
+    /** Whether the input already holds an approval that answers a rule asking with this code. */
+    readonly approved?: (code: string) => Promise<boolean>;
+  } = {}
 ): Promise<GuardVote> => {
   let tables: readonly DeclarativeRuleTable[];
   try {
-    tables = await effectiveTablesFor(rt, ctx, fallbackTaskId);
+    tables = await effectiveTablesFor(rt, ctx, options.taskId);
   } catch (err) {
     if (err && typeof err === 'object' && (err as { code?: unknown }).code === CODE_TRIAL_TARGET_NOT_FOUND) {
       return {
@@ -27,7 +32,7 @@ export const evaluate = async <T>(
   }
   const matchingRules = tables.flatMap((t) => t.rules.filter((r) => r.point === point));
   // Hard deny always takes precedence over require_approval regardless of table order
-  let approvalVote: GuardVote | undefined;
+  const asking: DeclarativeRule[] = [];
   for (const rule of matchingRules) {
     if (matcher(rule.when, ctx, input)) {
       if (rule.decision === 'deny') {
@@ -37,14 +42,14 @@ export const evaluate = async <T>(
           reason: rule.reason,
         };
       }
-      if (!approvalVote) {
-        approvalVote = {
-          decision: 'require_approval',
-          code: rule.code,
-          reason: rule.reason,
-        };
-      }
+      asking.push(rule);
     }
   }
-  return approvalVote ?? { decision: 'abstain' };
+  // Every rule that asks needs its answer: an approval that answers one says nothing of the next.
+  for (const rule of asking) {
+    if (!(await options.approved?.(rule.code))) {
+      return { decision: 'require_approval', code: rule.code, reason: rule.reason };
+    }
+  }
+  return { decision: 'abstain' };
 };

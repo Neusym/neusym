@@ -1000,4 +1000,50 @@ domain:
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('warns about a key in an agent definition no agent definition has, which is dropped as before', () => {
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-agentdef-keys-'));
+    try {
+      mkdirSync(join(wsDir, 'agents'));
+      writeFileSync(
+        join(wsDir, 'agents', 'writer.md'),
+        '---\nname: writer\nmodel: m-1\nefort: high\ndescription: Writes things\n---\nWrite the change.\n',
+        'utf8'
+      );
+      writeFileSync(join(wsDir, 'agents', 'checker.md'), '---\nname: checker\neffort: low\n---\nCheck the change.\n', 'utf8');
+      writeFileSync(
+        join(wsDir, 'workspace.yaml'),
+        `level: review
+profile: test
+kits: []
+domain:
+  seeds:
+    agentDefFiles:
+      - ./agents/writer.md
+      - ./agents/checker.md
+    agentDefs:
+      - name: reviewer-a
+        instructions: Review the change.
+        maxStep: 4
+`,
+        'utf8'
+      );
+      const resolved = resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: loadWorkspaceConfig(wsDir), kits: [] });
+      // The seeds read as before: the unknown keys are dropped.
+      assert.deepEqual(
+        resolved.seeds.agentDefs.map((d) => [d.name, d.effort, d.maxSteps]),
+        [
+          ['writer', undefined, undefined],
+          ['checker', 'low', undefined],
+          ['reviewer-a', undefined, undefined],
+        ]
+      );
+      assert.deepEqual(resolved.warnings, [
+        'workspace:./agents/writer.md: agent definition "writer" has keys no agent definition has, ignored: description, efort',
+        'workspace.domain.seeds.agentDefs: agent definition "reviewer-a" has a key no agent definition has, ignored: maxStep',
+      ]);
+    } finally {
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
 });

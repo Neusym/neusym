@@ -1,4 +1,4 @@
-import { approvalParamsHash, APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
+import { approvalAnswers, approvalParamsHash, APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
 import { ARTIFACT_METADATA_PRODUCED_BY_TOOL, ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   maxUndoTier,
@@ -268,7 +268,11 @@ export const namedEvidenceCovers = (
 ): boolean =>
   archiveIds.length > 0 && archiveIds.every((id) => evidence.some((e) => accepts(e) && e.archiveIds.has(id)));
 
-export const isApprovedAction = async (rt: ReversibilityGateRuntime, ctx: RuntimeContext, proposal: ActionAuthorizeInput): Promise<boolean> => {
+/**
+ * Whether exactly this call holds an unused approval that answers the check asking with `code`: a
+ * person's always does, a decision rule's only when it was allowed to decide that code.
+ */
+export const isApprovedAction = async (rt: ReversibilityGateRuntime, ctx: RuntimeContext, proposal: ActionAuthorizeInput, code: string): Promise<boolean> => {
   const { handles } = rt;
   const approvals = handles.getPort<ApprovalsPort>(APPROVALS_PORT);
   if (!approvals || proposal.effect === 'read') return false;
@@ -281,6 +285,7 @@ export const isApprovedAction = async (rt: ReversibilityGateRuntime, ctx: Runtim
   return approved.some(
     (a) =>
       a.toolName === proposal.toolName &&
+      approvalAnswers(a, code) &&
       (a.effect ?? 'commit') === proposal.effect &&
       a.paramsHash === paramsHash &&
       (a.usedCount ?? 0) === 0 &&

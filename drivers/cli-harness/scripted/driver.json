@@ -9,6 +9,7 @@
     "multi-adapter",
     "run-tools",
     "steering",
+    "reply-follow-ups",
     "test-only"
   ],
   "requires": [

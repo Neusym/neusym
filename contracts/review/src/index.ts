@@ -162,6 +162,34 @@ export interface ReviewerVerdictRecord {
   readonly verdict: ReviewVerdictValue;
   readonly findings: readonly ReviewFinding[];
   readonly recordedAt: string;
+  /**
+   * Set when the reviewer gave no valid verdict: how its last task ended (after any replacements,
+   * listed in `ReviewRequestRecord.failedReviewerTasks`), or `INDEPENDENT_REVIEW_TIMED_OUT` when the
+   * review timed out before it answered. The verdict is then `escalate`, and it never counts towards
+   * an approval.
+   */
+  readonly noVerdict?: { readonly status: string; readonly haltCode?: string };
+}
+
+/**
+ * What a review does with a reviewer that gave no valid verdict once its replacements are used, and
+ * with a review that timed out: `escalate` settles it `disagreed` (or `timed_out`) for a person or the
+ * arbiter to decide; `reject` settles it `rejected`, so nothing waits for a person and the requesting
+ * work gets the findings. A review that reaches its quorum of approvals without that reviewer is
+ * approved in both modes.
+ */
+export type ReviewMissingVerdictMode = 'escalate' | 'reject';
+
+/** A reviewer task that ended without a valid verdict. */
+export interface FailedReviewerTaskRecord {
+  readonly reviewerIndex: number;
+  readonly taskId: string;
+  /** The status it ended with (`completed` when its output was not a valid verdict). */
+  readonly status: string;
+  readonly haltCode?: string;
+  readonly endedAt: string;
+  /** The task created in its place for the same reviewer, when one was. */
+  readonly replacedBy?: string;
 }
 
 export interface ReviewRequestRecord {
@@ -179,10 +207,28 @@ export interface ReviewRequestRecord {
   readonly goalId?: string;
   readonly instructions?: string;
   readonly reviewerCount: number;
+  /**
+   * The current task of each reviewer, by reviewer index: the first one, or the last replacement of a
+   * reviewer whose task ended without a valid verdict (the earlier ones are in `failedReviewerTasks`).
+   */
   readonly reviewerTaskIds: readonly string[];
+  /**
+   * Every reviewer task that ended without a valid verdict, in the order they ended, with the
+   * replacement created for each (`reviewerRetries`). With `reviewerTaskIds`, every task the review
+   * created.
+   */
+  readonly failedReviewerTasks?: readonly FailedReviewerTaskRecord[];
+  /** How many replacements each reviewer may get, from the kit's config when the review was requested. */
+  readonly reviewerRetries?: number;
+  /** What a missing verdict or a timeout settles to, from the kit's config when the review was requested. */
+  readonly onMissingVerdict?: ReviewMissingVerdictMode;
+  /** The timeout each reviewer is given, when the review has one (`expiresAtMs` is its current deadline). */
+  readonly reviewTimeoutMs?: number;
   /** The goal the reviewer tasks run under, and so the budget scope they spend on (`reviewerGoalIdFor`). */
   readonly reviewerGoalId?: string;
   readonly reviewerAgentDefIds?: readonly string[];
+  /** The agent names the reviewer tasks ask for (each resolved when its run starts), when they were named. */
+  readonly reviewerAgentDefNames?: readonly string[];
   /** The worker role the reviewer tasks were created with, when they had one. */
   readonly reviewerRole?: string;
   readonly quorumMode?: ReviewQuorumMode;
@@ -236,6 +282,12 @@ export interface RequestReviewInput {
    * `review.request` tool takes it only from a call no model chose, from clean context.
    */
   readonly reviewerAgentDefIds?: readonly string[];
+  /**
+   * The agents the reviewer tasks ask for by name (`TaskRecord.agentDefName`, resolved when each
+   * run starts, so a promoted reviewer reaches the next review), for this request; else the kit's
+   * configured names. Trusted code only, as `reviewerAgentDefIds`, and never with it.
+   */
+  readonly reviewerAgentDefNames?: readonly string[];
   /**
    * The worker role of the reviewer tasks, for this request (else the kit's `reviewerRole`): one kit
    * can ask one set of reviewers to judge a document and another a change. Stored on the review,

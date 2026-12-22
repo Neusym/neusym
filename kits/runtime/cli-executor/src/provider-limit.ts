@@ -1,7 +1,9 @@
 import { CODE_CLI_PROVIDER_LIMIT, type CliProviderLimit } from '@neusym/contract-cli-harness';
+import { EVENT_MODEL_LIMIT_REACHED, type ModelLimitReachedPayload } from '@neusym/contract-executor';
 import type { TaskRecord } from '@neusym/contract-tasks';
 import {
   activeProviderLimit as readActiveLimit,
+  MIN_PROVIDER_LIMIT_WAIT_MS,
   recordProviderLimit as writeLimit,
   type StoredProviderLimit,
 } from '@neusym/lib-kit-helpers';
@@ -23,10 +25,11 @@ export const activeProviderLimit = (cliRun: CliRun): Promise<StoredProviderLimit
 export const recordProviderLimit = (cliRun: CliRun, limit: CliProviderLimit): Promise<number> => {
   const { ctx, task, run } = cliRun;
   const { handles, adapter, limitWaitMs, maxLimitWaitMs } = cliRun.rt;
+  const resetsAtMs = resetTimeOf(limit, ctx.nowMs());
   return writeLimit(handles.storeFor(ctx), ctx, {
     adapter,
     signal: limit.signal,
-    ...(limit.resetsAtMs !== undefined ? { resetsAtMs: limit.resetsAtMs } : {}),
+    ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
     waitMs: limitWaitMs,
     maxWaitMs: maxLimitWaitMs,
     code: CODE_CLI_PROVIDER_LIMIT,
@@ -36,6 +39,40 @@ export const recordProviderLimit = (cliRun: CliRun, limit: CliProviderLimit): Pr
     ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
     ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
   });
+};
+
+/** When `limit` resets (epoch ms) by the executor's clock, when it said. */
+const resetTimeOf = (limit: CliProviderLimit, nowMs: number): number | undefined =>
+  limit.resetsAtMs ?? (limit.resetsInMs !== undefined ? nowMs + Math.max(0, limit.resetsInMs) : undefined);
+
+/**
+ * The wait for a limit the agent's own reply announced (`fromReplyText`), and its `model.limit_reached`
+ * event. Nothing is written to `provider_limits`: a model can be talked into writing such a notice,
+ * so it may hold back its own task, never the adapter's other runs. The wait is bounded as any
+ * limit's is (`limitWaitMs` without a reset time, never more than `maxLimitWaitMs`), and the requeue
+ * that follows counts toward `maxLimitRequeues`.
+ */
+export const holdForReplyTextLimit = async (cliRun: CliRun, limit: CliProviderLimit): Promise<number> => {
+  const { ctx, task, run } = cliRun;
+  const { handles, adapter, limitWaitMs, maxLimitWaitMs } = cliRun.rt;
+  const nowMs = ctx.nowMs();
+  const resetsAtMs = resetTimeOf(limit, nowMs);
+  const untilMs = Math.min(nowMs + maxLimitWaitMs, Math.max(nowMs + MIN_PROVIDER_LIMIT_WAIT_MS, resetsAtMs ?? nowMs + limitWaitMs));
+  const payload: ModelLimitReachedPayload = {
+    taskId: task.id,
+    runId: run.id,
+    ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
+    ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
+    adapter,
+    code: CODE_CLI_PROVIDER_LIMIT,
+    ...(resetsAtMs !== undefined ? { resetsAt: new Date(resetsAtMs).toISOString() } : {}),
+    waitUntil: new Date(untilMs).toISOString(),
+    fromReplyText: true,
+  };
+  await handles.storeFor(ctx).commit({
+    events: [{ type: EVENT_MODEL_LIMIT_REACHED, source: CLI_EXECUTOR_KIT.id, traceId: ctx.traceId, payload }],
+  });
+  return untilMs;
 };
 
 /**

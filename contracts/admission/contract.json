@@ -1,0 +1,34 @@
+{
+  "port": "admission@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": false,
+  "description": "Admission: a queue of work with capacity. Each piece of work is submitted once per group under a key, waits while the group or the whole queue is full, its source has used its starts for the day, or its source is held, and starts (a goal and its plan, or one task) by priority, then age, when there is room.",
+  "capabilities": [],
+  "hostMembers": [
+    "releaseAdmission",
+    "cancelAdmission"
+  ],
+  "readMembers": [
+    "getAdmission",
+    "listAdmissions"
+  ],
+  "events": [
+    {
+      "type": "admission.waiting",
+      "description": "Emitted when submitted work is recorded and waits for room (or for a release, when its source is held). Payload carries ids and names only: { admissionId, group, source, priority, held }."
+    },
+    {
+      "type": "admission.started",
+      "description": "Emitted when waiting work starts. Payload: { admissionId, group, source, goalId?, planId?, taskId? }."
+    },
+    {
+      "type": "admission.refused",
+      "description": "Emitted when a submission is refused. Payload: { admissionId, group, source, code }; never its title or description."
+    },
+    {
+      "type": "admission.finished",
+      "description": "Emitted when started work ends and gives its place back, or waiting work is cancelled. Payload: { admissionId, group, source, outcome }."
+    }
+  ]
+}

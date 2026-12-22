@@ -25,6 +25,7 @@
     "@neusym/contract-grants": "^0.1.0",
     "@neusym/contract-intake": "^0.1.0",
     "@neusym/contract-model-router": "^0.1.0",
+    "@neusym/contract-notifier": "^0.1.0",
     "@neusym/contract-operations": "^0.1.0",
     "@neusym/contract-policy": "^0.1.0",
     "@neusym/contract-queue": "^0.1.0",

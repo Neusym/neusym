@@ -1,0 +1,68 @@
+{
+  "level": "draft",
+  "profile": "local",
+  "kits": [
+    "@neusym/kit-tenancy@0.1.0",
+    "@neusym/kit-secrets@0.1.0",
+    "@neusym/kit-injection-guard@0.1.0",
+    "@neusym/kit-budget@0.1.0",
+    "@neusym/kit-tool-gateway@0.1.0",
+    "@neusym/kit-tasks@0.1.0",
+    "@neusym/kit-goals@0.1.0",
+    "@neusym/kit-artifacts@0.1.0",
+    "@neusym/kit-validators@0.1.0",
+    "@neusym/kit-completion-gate@0.1.0",
+    "@neusym/kit-scheduler@0.1.0",
+    "@neusym/kit-planner@0.1.0",
+    "@neusym/kit-admission@0.1.0"
+  ],
+  "grants": {
+    "systemStore": [
+      "tenancy"
+    ],
+    "contextIssuer": [
+      "scheduler",
+      "admission"
+    ]
+  },
+  "bindingOverrides": {
+    "store": {
+      "config": {
+        "path": "../.state/store.db"
+      }
+    },
+    "blobs": {
+      "config": {
+        "rootDir": "../.state/blobs"
+      }
+    },
+    "notifier": {
+      "config": {
+        "dir": "../.state/notices"
+      }
+    }
+  },
+  "kitConfigs": {
+    "tasks": {
+      "allowedCreateRoles": [
+        "*"
+      ]
+    },
+    "completion-gate": {
+      "requireEvidenceArtifacts": false
+    },
+    "admission": {
+      "maxActive": 1,
+      "groups": {
+        "notes": {}
+      },
+      "sources": {
+        "person": {},
+        "agent": {
+          "startsPerDay": 5,
+          "maxDepth": 1
+        }
+      }
+    }
+  }
+}

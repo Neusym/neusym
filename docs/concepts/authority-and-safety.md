@@ -69,6 +69,35 @@ At `commit` level, `approvals` puts every `commit` call in front of a person. Th
 | `defaultAllowedApproverRoles`, `approverRolesByActor` | none | Only people with one of these roles may approve (`APPROVER_ROLE_FORBIDDEN`). Roles also come from `role:<name>` scopes. |
 | `expireAfterMs` | 72 hours | An undecided request expires (`APPROVAL_EXPIRED`); `0` means never. With `scheduler` loaded, a timer expires it on time and wakes the task. |
 | `escalationSteps` | none | After `afterMs`, the step's `escalateToRoles` join the approver roles and the notifier is told. Needs `scheduler`. |
+| `decisionRules` | none | Rules in the workspace's config that approve named requests without a person (below). |
+
+### Approval rules
+
+An environment that runs unattended can let its own config decide some approvals, on the record, instead of a person or a helper with full operator rights. Each rule in `decisionRules` names the tools it decides (`toolNames`: exact names or `prefix.*`) and, optionally, labels the request's goal must hold (`goalLabels`), an approved independent review of exactly the same call (`requireApprovedReview`), and a daily cap (`maxPerDay`):
+
+```yaml
+kitConfigs:
+  approvals:
+    decisionRules:
+      - id: reviewed-merges
+        toolNames: [change.merge]
+        goalLabels: { lane: auto }
+        requireApprovedReview: true
+        maxPerDay: 20
+```
+
+When a request opens and a rule matches, the request is approved as the actor `rule:<id>`: stored like a person's decision with the rule's id (`decidedByRule`), with the same single-use grant for exactly that call, an `approval.decided` event that names the rule, an `approval_decided` notice and, with `audit-ledger`, an audit entry. The held call then runs. A rule only approves, never rejects; it never decides while the kill switch is on, nor a request that needs several approvers, nor one that another check sent to a person (next paragraph); its daily count (UTC) is kept in the store, so processes that share it share the count, and a request over it waits for a person. Expiry and staleness work as for a person's approval. Rules come only from the workspace's config: no seed, tool or route can add or change one, and with none nothing changes. `neusym waiting` lists what rules approved in the last day, and `neusym audit decisions ./my-env [--rule <id>]` lists every decision in the audit chain and who made it.
+
+Every `commit` call needs an approval; some need a person for a reason of their own. An undo policy marks the call `no_undo`, a rule table asks for approval, a canary puts a high-risk change live. The request then carries the code of each such check (`escalations`), and a rule that names only the tool leaves it to a person. To let a rule decide those too, write the codes in the rule:
+
+```yaml
+      - id: refunds
+        toolNames: [refund_payment]
+        escalations: [UNDO_TIER_NO_UNDO]
+        maxPerDay: 20
+```
+
+Every code on the request must be in the rule. A check that starts to ask after a rule approved still gets a person, because the rule's approval does not answer it. Under an undo policy every `commit` it covers is `no_undo`, so a rule for such a tool always needs the code.
 
 ## When the outcome of a write is unknown
 
@@ -133,7 +162,7 @@ domain:
 
 ## Independent review
 
-`independent-review` (from `draft` up) has other agents check work before it counts. A review starts 1 to 5 reviewer tasks (default 2) that see only the subject: artifact digests, trusted evidence, a digest of the call's arguments and the instructions, never the conversation that produced it. Verdicts settle by `quorumMode`: `unanimous` (default), `majority` or `threshold`. If reviewers disagree or time out, a person decides with `neusym reviews resolve <dir> <reviewId> --decision approved|rejected --as <actorId>`; when the review names an arbiter, only that person may.
+`independent-review` (from `draft` up) has other agents check work before it counts. A review starts 1 to 5 reviewer tasks (default 2) that see only the subject: artifact digests, trusted evidence, a digest of the call's arguments and the instructions, never the conversation that produced it. Verdicts settle by `quorumMode`: `unanimous` (default), `majority` or `threshold`. If reviewers disagree or time out, a person decides with `neusym reviews resolve <dir> <reviewId> --decision approved|rejected --as <actorId>`; when the review names an arbiter, only that person may. A reviewer whose run ends without a verdict (no reply, a provider limit, a crash) is not a disagreement: it is asked again with a replacement task (`reviewerRetries`, default 1), and with `onMissingVerdict: "reject"` a verdict that never comes, or a review that times out, rejects the work instead of waiting for a person, so the step that asked gets the findings.
 
 `requireReviewForTools` holds the listed tools until an approved review is bound to the exact call (`INDEPENDENT_REVIEW_REQUIRED`); `enforceOnTaskComplete` holds a task's completion until its artifacts are reviewed. Agents ask for reviews with the `review.request` tool. Its result tells the caller only the verdicts and the severity of each finding, never the reviewers' words; when a review is not approved, the findings are saved as an untrusted artifact on the task that asked, so a plan step rerun after the rejection sees them. Who reviews (`reviewerRole`, `reviewerAgentDefIds`) can be chosen per request, but only by a call no model chose: the agent under review cannot pick its reviewers.
 

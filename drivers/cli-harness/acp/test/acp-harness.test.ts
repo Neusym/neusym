@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -28,6 +28,7 @@ import tasksKit from '@neusym/kit-tasks';
 import { EMPTY_CONFIG_SCHEMA, sha256Hex, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import acpCliHarnessDriver, { createAcpCliHarness } from '../src/index.js';
+import { matchReplyNotice, replyResetWaitMs } from '../src/provider-limit.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MOCK_AGENT_PATH = resolve(HERE, '../../test/mock-acp-agent.mjs');
@@ -36,6 +37,58 @@ const DOCKER_ACP_IMAGE = 'node:22-alpine';
 function dockerImageAvailable(image: string): boolean {
   const probe = spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore', timeout: 5_000 });
   return probe.status === 0;
+}
+
+/** A guard that lets every task complete, for workspaces with no completion authority of their own. */
+const allowCompleteKit: KitDefinition = {
+  manifest: {
+    id: 'allow-acp-complete',
+    version: '0.1.0',
+    needs: { minLevel: 'draft' },
+    provides: [],
+    requires: [],
+    optional: [],
+    owns: [],
+    collections: [],
+    runs: [],
+    authorityFor: [POINT_TASK_COMPLETE],
+    contributes: [{ point: POINT_TASK_COMPLETE, kind: 'guard', stage: 'allow', phase: 'authority' }],
+    events: { publishes: [], listens: [] },
+    configSchema: EMPTY_CONFIG_SCHEMA,
+  },
+  contracts: { points: TASKS_POINTS },
+  create: () => ({ guards: { allow: () => ({ decision: 'allow' as const }) } }),
+};
+
+/**
+ * A workspace that runs tasks through `cli-executor` and this driver on the mock agent, as an
+ * operator profile binds them: one adapter, `default`, with `adapter` merged into its config.
+ */
+async function startExecutorWorkspace(
+  tmpRoot: string,
+  adapter: Record<string, unknown>,
+  executorConfig: Record<string, unknown> = {}
+): Promise<Awaited<ReturnType<typeof createBaseplateHarness>>> {
+  const baseDir = join(tmpRoot, 'base');
+  mkdirSync(baseDir, { recursive: true });
+  writeFileSync(join(baseDir, 'README.txt'), 'baseline\n', 'utf8');
+  return createBaseplateHarness({
+    level: 'draft',
+    levelRules: [],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
+      ['blobs', memoryBlobsDriver],
+      ['runner', processRunnerDriver],
+      ['cli-harness', acpCliHarnessDriver],
+    ]),
+    bindingOverrides: {
+      runner: { config: { testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), workspaces: { main: { baseDir } } } },
+      'cli-harness': { config: { adapters: { default: { command: process.execPath, args: [MOCK_AGENT_PATH], ...adapter } } } },
+    },
+    kits: [tasksKit, artifactsKit, cliExecutorKit, allowCompleteKit],
+    kitConfigs: { 'cli-executor': { adapter: 'default', defaultSession: { workspace: 'main' }, ...executorConfig } },
+  });
 }
 
 const dockerSkip = dockerImageAvailable(DOCKER_ACP_IMAGE)
@@ -68,20 +121,29 @@ describe('@neusym/driver-cli-harness-acp (cli-harness@1 contract suite)', () => 
         },
       },
     });
+    let nextReplies: readonly string[] | undefined;
     const origRun = driver.run.bind(driver);
-    driver.run = (req) =>
-      origRun({
+    driver.run = (req) => {
+      const replies = nextReplies;
+      nextReplies = undefined;
+      return origRun({
         ...req,
-        ...(slowDelayMs > 0
-          ? { env: { ...(req.env ?? {}), MOCK_ACP_DELAY_MS: String(slowDelayMs) } }
-          : {}),
+        env: {
+          ...(req.env ?? {}),
+          ...(slowDelayMs > 0 ? { MOCK_ACP_DELAY_MS: String(slowDelayMs) } : {}),
+          ...(replies !== undefined ? { MOCK_ACP_REPLIES: JSON.stringify(replies) } : {}),
+        },
       });
+    };
 
     return {
       driver,
       adapter: 'default',
       prepareSlowRun: (ms) => {
         slowDelayMs = ms;
+      },
+      prepareReplies: (replies) => {
+        nextReplies = replies;
       },
       openSession: async (tenantId, sessionKey, claimEpoch) => {
         const h = await runner.openSession!({ tenantId, sessionKey, claimEpoch, baseDir });
@@ -325,6 +387,264 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         const spoof = await run('limited', { MOCK_ACP_LIMIT_BANNER: banner });
         assert.deepEqual([spoof.status, spoof.errorCode, spoof.providerLimit], ['ok', undefined, undefined]);
         assert.ok(spoof.output?.includes(banner));
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('reads a limit notice only from a short whole reply that starts with its pattern, and its reset as a wait', () => {
+    // As one agent CLI reports a spent subscription window: an ordinary reply and a normal end of turn.
+    const signals = {
+      replyNotices: [
+        { pattern: '\\d+-hour (?:third-party )?usage limit reached', resetPattern: 'resets in (\\S+)' },
+        { pattern: "you've hit your limit", resetPattern: 'resets (.+)$', maxChars: 80 },
+      ],
+    };
+    const now = Date.parse('2026-12-15T10:00:00.000Z');
+    const notice = '5-hour third-party usage limit reached for this account. Resets in 4h23m35s.';
+    assert.deepEqual(matchReplyNotice(signals, `  ${notice}\n`, now), {
+      signal: 'reply-notice:0',
+      fromReplyText: true,
+      resetsInMs: ((4 * 60 + 23) * 60 + 35) * 1000,
+    });
+    // The pattern must match from the start of the whole reply, which must be short.
+    assert.equal(matchReplyNotice(signals, `Done with the change. ${notice}`, now), undefined);
+    assert.equal(matchReplyNotice(signals, `${notice} ${'More text. '.repeat(40)}`, now), undefined);
+    assert.equal(matchReplyNotice(signals, "You've hit your limit · resets 3pm and here is a long tail".padEnd(90, '.'), now), undefined, 'maxChars');
+    assert.equal(matchReplyNotice({}, notice, now), undefined);
+    assert.equal(matchReplyNotice(undefined, notice, now), undefined);
+    // Case does not matter; a reset the pattern cannot read leaves it to the executor's wait.
+    assert.deepEqual(matchReplyNotice(signals, '5-HOUR USAGE LIMIT REACHED.', now), { signal: 'reply-notice:0', fromReplyText: true });
+
+    // Waits, times of day (in a named zone, or the host's) and timestamps.
+    const wait = (text: string) => replyResetWaitMs(text, 'resets (?:in |at )?(.+)$', now);
+    assert.equal(wait('resets in 45m'), 45 * 60_000);
+    assert.equal(wait('resets in 2 hours 5 minutes.'), (2 * 60 + 5) * 60_000);
+    assert.equal(wait('resets in 1d 2h'), 26 * 3_600_000);
+    assert.equal(wait('resets 3pm (UTC)'), 5 * 3_600_000);
+    assert.equal(wait('resets at 9:30 AM (UTC)'), (23 * 60 + 30) * 60_000, 'a time already past today is tomorrow');
+    assert.equal(wait('resets 15:30 (Europe/Istanbul)'), (2 * 60 + 30) * 60_000, 'Istanbul is UTC+3');
+    assert.equal(wait('resets 2026-12-15T12:00:00Z'), 2 * 3_600_000);
+    assert.equal(wait('resets 3'), undefined, 'a bare number is neither a wait nor a time');
+    assert.equal(wait('resets 3pm (Not/AZone)'), undefined);
+    assert.equal(wait('resets soon'), undefined);
+    assert.equal(wait('no reset here'), undefined);
+  });
+
+  it("ends a run whose agent announced a limit as its whole reply with CLI_PROVIDER_LIMIT, marked as reply text, before any follow-up", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-reply-notice-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({ testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), allowedMountRoots: [tmpRoot] });
+      try {
+        const limitSignals = { replyNotices: [{ pattern: '\\d+-hour (?:third-party )?usage limit reached', resetPattern: 'resets in (\\S+)' }] };
+        assert.throws(
+          () => createAcpCliHarness({ runner, adapters: { broken: { command: process.execPath, args: [MOCK_AGENT_PATH], limitSignals: { replyNotices: [{ pattern: '([' }] } } } }),
+          /adapter "broken": limitSignals\.replyNotices\[0\]\.pattern is not a valid regular expression/
+        );
+        const driver = createAcpCliHarness({
+          runner,
+          adapters: {
+            limited: { command: process.execPath, args: [MOCK_AGENT_PATH], limitSignals },
+            unconfigured: { command: process.execPath, args: [MOCK_AGENT_PATH] },
+          },
+        });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-reply-notice', claimEpoch: 1, baseDir });
+        const instructions = 'Notices.';
+        const notice = '5-hour third-party usage limit reached. Resets in 4h23m35s.';
+        const run = (adapter: string, env: Record<string, string>, withCheck = false) => {
+          const checked: string[] = [];
+          return driver
+            .run({
+              tenantId: 't1',
+              adapter,
+              sessionId: ses.sessionId,
+              claimEpoch: 1,
+              prompt: 'work',
+              instructions,
+              instructionsSha256: sha256Hex(instructions),
+              timeoutMs: 10_000,
+              env,
+              ...(withCheck
+                ? {
+                    finalReplyCheck: {
+                      maxFollowUps: 2,
+                      check: (reply: string) => {
+                        checked.push(reply);
+                        return reply.startsWith('{') ? { fine: true as const } : { fine: false as const, followUp: 'END WITH JSON' };
+                      },
+                    },
+                  }
+                : {}),
+            })
+            .then((res) => ({ res, checked }));
+        };
+        const replies = (...texts: string[]) => ({ MOCK_ACP_REPLIES: JSON.stringify(texts) });
+        const asLimit = { signal: 'reply-notice:0', fromReplyText: true, resetsInMs: ((4 * 60 + 23) * 60 + 35) * 1000 };
+
+        // 1. The notice as the whole reply of a normal turn: a limit, with the reply as the output.
+        const limited = await run('limited', replies(notice));
+        assert.deepEqual([limited.res.status, limited.res.errorCode, limited.res.output], ['failed', CODE_CLI_PROVIDER_LIMIT, notice]);
+        assert.deepEqual(limited.res.providerLimit, asLimit);
+
+        // 2. It is looked for before the final-reply check: no follow-up is asked for a notice...
+        const beforeCheck = await run('limited', replies(notice), true);
+        assert.deepEqual([beforeCheck.res.errorCode, beforeCheck.checked.length, beforeCheck.res.followUps], [CODE_CLI_PROVIDER_LIMIT, 0, undefined]);
+        // ...and a notice that answers a follow-up ends the run as a limit too.
+        const onFollowUp = await run('limited', replies('', notice), true);
+        assert.deepEqual([onFollowUp.res.errorCode, onFollowUp.res.followUps], [CODE_CLI_PROVIDER_LIMIT, 1]);
+        assert.deepEqual(onFollowUp.res.providerLimit, asLimit);
+
+        // 3. Not a limit: a long reply holding the same words, a turn with a tool call, a turn that
+        //    ended for another reason, or an adapter with no reply notices.
+        const long = await run('limited', replies(`${notice} ${'I kept working on the change. '.repeat(20)}`));
+        assert.deepEqual([long.res.status, long.res.providerLimit], ['ok', undefined]);
+        const withTool = await run('limited', { ...replies(notice), MOCK_ACP_WRITE_FILE: 'touched.txt' });
+        assert.deepEqual([withTool.res.status, withTool.res.providerLimit], ['ok', undefined]);
+        const cut = await run('limited', { ...replies(notice), MOCK_ACP_STOP_REASON: 'max_tokens' });
+        assert.deepEqual([cut.res.status, cut.res.providerLimit], ['ok', undefined]);
+        const unconfigured = await run('unconfigured', replies(notice));
+        assert.deepEqual([unconfigured.res.status, unconfigured.res.providerLimit], ['ok', undefined]);
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("asks again in the same session when the final reply does not pass the run's check, and takes the new turn's reply", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-follow-up-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({ testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), allowedMountRoots: [tmpRoot] });
+      try {
+        const driver = createAcpCliHarness({ runner, adapters: { agent: { command: process.execPath, args: [MOCK_AGENT_PATH] } } });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-follow-up', claimEpoch: 1, baseDir });
+        const instructions = 'Answer in JSON.';
+        // A check as a caller writes one: the reply must be a JSON object with a string `answer`.
+        const fits = (reply: string): boolean => {
+          try {
+            return typeof (JSON.parse(reply) as { answer?: unknown }).answer === 'string';
+          } catch {
+            return false;
+          }
+        };
+        const run = (
+          env: Record<string, string>,
+          options: { maxFollowUps?: number; timeoutMs?: number; signal?: AbortSignal; onFollowUp?: () => void } = {}
+        ) => {
+          const checked: string[] = [];
+          const sent: { n: number; prompt: string }[] = [];
+          const events: CliHarnessEvent[] = [];
+          return driver
+            .run({
+              tenantId: 't1',
+              adapter: 'agent',
+              sessionId: ses.sessionId,
+              claimEpoch: 1,
+              prompt: 'answer',
+              instructions,
+              instructionsSha256: sha256Hex(instructions),
+              timeoutMs: options.timeoutMs ?? 10_000,
+              env,
+              ...(options.signal !== undefined ? { signal: options.signal } : {}),
+              onEvent: (ev) => {
+                events.push(ev);
+              },
+              finalReplyCheck: {
+                maxFollowUps: options.maxFollowUps ?? 2,
+                check: (reply) => {
+                  checked.push(reply);
+                  return fits(reply) ? { fine: true } : { fine: false, followUp: 'END WITH JSON' };
+                },
+                onFollowUp: (followUp) => {
+                  sent.push({ ...followUp });
+                  options.onFollowUp?.();
+                },
+              },
+            })
+            .then((res) => ({ res, checked, sent, events }));
+        };
+        const costs = (events: readonly CliHarnessEvent[]) =>
+          events.filter((e) => e.kind === 'usage_observation').map((e) => (e as { costUsd?: number }).costUsd);
+
+        // 1. An empty reply, then a fitting one: the follow-up reached the same agent process (its
+        //    second turn), the output is the second reply, and both turns' usage is reported.
+        const empty = await run({ MOCK_ACP_REPLIES: JSON.stringify(['', '{"answer":"turn {turn} heard {prompt}"}']) });
+        assert.equal(empty.res.status, 'ok');
+        assert.equal(empty.res.output, '{"answer":"turn 2 heard END WITH JSON"}');
+        assert.equal(empty.res.followUps, 1);
+        assert.deepEqual(empty.checked, ['', '{"answer":"turn 2 heard END WITH JSON"}']);
+        assert.deepEqual(empty.sent, [{ n: 1, prompt: 'END WITH JSON' }]);
+        assert.deepEqual(costs(empty.events), [0.0012, 0.0012]);
+        const seqs = empty.events.map((e) => e.seq);
+        assert.deepEqual(seqs, [...seqs].sort((a, b) => a - b));
+        assert.equal(new Set(seqs).size, seqs.length, 'one stream: no seq is reused by the second turn');
+        assert.equal(empty.res.eventCount, empty.events.length);
+
+        // 2. A wrong value, then a fitting one.
+        const wrong = await run({ MOCK_ACP_REPLIES: JSON.stringify(['{"answer": 42}', '{"answer":"42"}']) });
+        assert.deepEqual([wrong.res.status, wrong.res.output, wrong.res.followUps], ['ok', '{"answer":"42"}', 1]);
+
+        // 3. Never fits: exactly maxFollowUps follow-ups, and the last reply is the output.
+        const never = await run({ MOCK_ACP_REPLIES: JSON.stringify(['no', 'still no', 'never', 'unreached']) }, { maxFollowUps: 2 });
+        assert.deepEqual([never.res.status, never.res.output, never.res.followUps], ['ok', 'never', 2]);
+        assert.deepEqual(never.checked, ['no', 'still no']);
+        assert.equal(never.sent.length, 2);
+        assert.equal(costs(never.events).length, 3);
+
+        // 4. A reply that fits at once: no follow-up.
+        const first = await run({ MOCK_ACP_REPLIES: JSON.stringify(['{"answer":"ok"}']) });
+        assert.deepEqual([first.res.status, first.res.followUps, first.sent.length], ['ok', undefined, 0]);
+
+        // 5. The run's timeout covers every turn: one that falls in the second turn times the run out.
+        const started = Date.now();
+        const slow = await run({ MOCK_ACP_REPLIES: JSON.stringify(['', '{"answer":"late"}']), MOCK_ACP_TURN_DELAYS_MS: '0,10000' }, { timeoutMs: 2_500 });
+        assert.equal(slow.res.status, 'timed_out');
+        assert.equal(slow.res.followUps, 1);
+        assert.equal(slow.sent.length, 1);
+        assert.ok(Date.now() - started < 8_000, 'the second turn did not get a timeout of its own');
+
+        // 6. So does the abort signal, given once the second turn is asked for.
+        const controller = new AbortController();
+        const aborted = await run(
+          { MOCK_ACP_REPLIES: JSON.stringify(['', '{"answer":"late"}']), MOCK_ACP_TURN_DELAYS_MS: '0,10000' },
+          { signal: controller.signal, onFollowUp: () => setTimeout(() => controller.abort('TEST_ABORT'), 100) }
+        );
+        assert.deepEqual([aborted.res.status, aborted.res.followUps], ['aborted', 1]);
+
+        // 7. No follow-up after a turn that did not end normally: an error, a stop for another
+        //    reason, or a timeout in the first turn.
+        const failed = await run({ MOCK_ACP_FAIL_PROMPT: '1' });
+        assert.deepEqual([failed.res.status, failed.checked.length, failed.res.followUps], ['failed', 0, undefined]);
+        for (const reason of ['max_tokens', 'refusal']) {
+          const stopped = await run({ MOCK_ACP_REPLIES: JSON.stringify(['cut']), MOCK_ACP_STOP_REASON: reason });
+          assert.deepEqual([stopped.res.status, stopped.res.output, stopped.checked.length], ['ok', 'cut', 0], reason);
+        }
+        const firstSlow = await run({ MOCK_ACP_REPLIES: JSON.stringify(['']), MOCK_ACP_DELAY_MS: '3000' }, { timeoutMs: 500 });
+        assert.deepEqual([firstSlow.res.status, firstSlow.checked.length], ['timed_out', 0]);
+
+        // 8. Without a check the run ends with its first turn, as before.
+        const plain = await driver.run({
+          tenantId: 't1',
+          adapter: 'agent',
+          sessionId: ses.sessionId,
+          claimEpoch: 1,
+          prompt: 'answer',
+          instructions,
+          instructionsSha256: sha256Hex(instructions),
+          timeoutMs: 10_000,
+          env: { MOCK_ACP_REPLIES: JSON.stringify(['', 'unreached']) },
+        });
+        assert.deepEqual([plain.status, plain.output, plain.followUps], ['ok', '', undefined]);
         await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
       } finally {
         await runner.close?.();
@@ -882,6 +1202,87 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
       } finally {
         await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('through cli-executor, a task whose agent first replies with nothing completes after one follow-up, and pays for both turns', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-e2e-follow-up-'));
+    try {
+      const h = await startExecutorWorkspace(tmpRoot, {
+        staticEnv: { MOCK_ACP_REPLIES: JSON.stringify(['', '```json\n{"answer":"42"}\n```']), MOCK_ACP_WRITE_FILE: 'out.txt' },
+      });
+      try {
+        const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+        const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+        const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+        const task = await tasks.createTask(ctx, {
+          prompt: 'Answer',
+          outputSchema: { type: 'object', required: ['answer'], properties: { answer: { type: 'string' } } },
+        });
+        const done = await tasks.runTask(ctx, task.id);
+        assert.equal(done.status, 'completed', `${done.haltCode}: ${done.haltReason}`);
+        assert.deepEqual(done.structuredOutput, { answer: '42' });
+        const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
+        const followUps = (run.checkpoint.executorState as { replyFollowUps?: readonly { n: number; reason: string }[] }).replyFollowUps ?? [];
+        assert.deepEqual(followUps.map((f) => [f.n, f.reason]), [[1, 'no_json']]);
+        assert.equal(run.checkpoint.usage?.modelCalls, 2);
+        assert.ok(Math.abs((run.checkpoint.usage?.costUsd ?? 0) - 0.0024) < 1e-9, String(run.checkpoint.usage?.costUsd));
+        // The archive was exported after the last turn: the mock rewrites out.txt with the start of
+        // each turn's prompt, and the archive holds the follow-up turn's.
+        const archiveArt = (await artifacts.getLatestByKey(ctx, `session/${run.id}`))!;
+        const archive = JSON.parse((await artifacts.getArtifactContent(ctx, archiveArt.id))!.text!) as {
+          entries: Array<{ path: string; contentBase64?: string }>;
+        };
+        assert.deepEqual(archive.entries.map((e) => e.path), ['out.txt']);
+        assert.match(Buffer.from(archive.entries[0]!.contentBase64 ?? '', 'base64').toString('utf8'), /^written-by-acp:\[follow-up from the platform\]/);
+      } finally {
+        await h.stop();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("through cli-executor, a limit notice in the agent's reply queues its task until the reset, while another task for the adapter runs", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-e2e-reply-notice-'));
+    try {
+      const noticeFile = join(tmpRoot, 'notice.txt');
+      writeFileSync(noticeFile, '5-hour third-party usage limit reached. Resets in 4h23m35s.', 'utf8');
+      const h = await startExecutorWorkspace(tmpRoot, {
+        staticEnv: { MOCK_ACP_REPLY_FILE: noticeFile },
+        limitSignals: { replyNotices: [{ pattern: '\\d+-hour (?:third-party )?usage limit reached', resetPattern: 'resets in (\\S+)' }] },
+      });
+      try {
+        const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+        const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+        const resetMs = ((4 * 60 + 23) * 60 + 35) * 1000;
+        const until = new Date(h.clock.nowMs() + resetMs).toISOString();
+
+        // 1. The notice: the task is queued until the reset the reply gave.
+        const first = await tasks.createTask(ctx, { prompt: 'First' });
+        const waiting = await tasks.runTask(ctx, first.id);
+        assert.deepEqual([waiting.status, waiting.haltCode, waiting.notBefore], ['queued', CODE_CLI_PROVIDER_LIMIT, until]);
+        // cli-executor's `model.limit_reached`, marked as read from reply text.
+        const events = await h.store.readEvents({ tenantId: 't1', types: ['model.limit_reached'] });
+        assert.equal(events.length, 1);
+        assert.equal((events[0]!.payload as { fromReplyText?: boolean }).fromReplyText, true);
+
+        // 2. During the wait, a second task for the same adapter opens its own session and completes.
+        unlinkSync(noticeFile);
+        const second = await tasks.createTask(ctx, { prompt: 'Second' });
+        const secondRes = await tasks.runTask(ctx, second.id);
+        assert.equal(secondRes.status, 'completed', `${secondRes.haltCode}: ${secondRes.haltReason}`);
+        assert.ok((await tasks.getLatestRunForTask(ctx, second.id))!.checkpoint.step > 0, 'the second task ran its own session');
+
+        // 3. After the reset, the first task runs and completes.
+        h.clock.advance(resetMs + 1);
+        const done = await tasks.runTask(ctx, first.id);
+        assert.equal(done.status, 'completed', `${done.haltCode}: ${done.haltReason}`);
+      } finally {
+        await h.stop();
       }
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });

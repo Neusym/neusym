@@ -156,7 +156,7 @@ function resolveSchemaPaths(schema: SchemaNode | undefined, value: unknown, base
 }
 
 /** A driver's validated config with the paths its `configSchema` marks resolved against `baseDir`. */
-function resolveDriverConfigPaths(
+export function resolveDriverConfigPaths(
   config: Record<string, unknown>,
   configSchema: DriverManifest['configSchema'],
   baseDir: string | undefined

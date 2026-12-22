@@ -19,7 +19,7 @@ import {
   type StepExhaustedAction,
   type StepForEachSpec,
 } from '@neusym/contract-planner';
-import { CODE_INVALID_PROCEDURE_INPUT, describeInvalidTaskCriteria, TASK_URGENCIES, type TaskUrgency } from '@neusym/contract-tasks';
+import { AGENT_DEF_NAME_RE, CODE_INVALID_PROCEDURE_INPUT, describeInvalidTaskCriteria, TASK_URGENCIES, type TaskUrgency } from '@neusym/contract-tasks';
 import { EVIDENCE_FIELD_PATH_RE, findUnsupportedJsonSchema, type JsonSchema } from '@neusym/sdk';
 import { MAX_STEP_ATTEMPTS, STEP_OUTPUT_REF_FIELDS, TREE_DELTA_CONTENT_TYPE } from '../constants.js';
 import { codedError } from '../helpers.js';
@@ -146,6 +146,16 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
         throw codedError('INVALID_PLAN', `Plan step "${id}" agentDefId must be a non-empty string.`);
       }
       agentDefId = s.agentDefId.trim();
+    }
+    let agentDefName: string | undefined;
+    if (s.agentDefName !== undefined) {
+      if (typeof s.agentDefName !== 'string' || !AGENT_DEF_NAME_RE.test(s.agentDefName.trim())) {
+        throw codedError('INVALID_PLAN', `Plan step "${id}" agentDefName must be an agent definition's name matching ${AGENT_DEF_NAME_RE.source}.`);
+      }
+      if (agentDefId !== undefined) {
+        throw codedError('INVALID_PLAN', `Plan step "${id}" names its agent by agentDefId or by agentDefName, not both.`);
+      }
+      agentDefName = s.agentDefName.trim();
     }
 
     let procedureInput: Readonly<Record<string, unknown>> | undefined;
@@ -339,11 +349,12 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
           r.select !== 'output' &&
           r.select !== 'structuredOutput' &&
           r.select !== 'structuredField' &&
-          r.select !== 'artifactId'
+          r.select !== 'artifactId' &&
+          r.select !== 'artifactContent'
         ) {
           throw codedError(
             CODE_INVALID_STEP_REFERENCE,
-            `Plan step "${id}" contextFromSteps[${cIdx}].select must be output, structuredOutput, structuredField, or artifactId.`
+            `Plan step "${id}" contextFromSteps[${cIdx}].select must be output, structuredOutput, structuredField, artifactId, or artifactContent.`
           );
         }
         if (r.select === 'structuredField') {
@@ -361,10 +372,10 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
         }
         for (const fk of ['contentType', 'kind', 'key'] as const) {
           if (r[fk] !== undefined) {
-            if (r.select !== 'artifactId') {
+            if (r.select !== 'artifactId' && r.select !== 'artifactContent') {
               throw codedError(
                 CODE_INVALID_STEP_REFERENCE,
-                `Plan step "${id}" contextFromSteps[${cIdx}].${fk} only applies to select "artifactId".`
+                `Plan step "${id}" contextFromSteps[${cIdx}].${fk} only applies to select "artifactId" or "artifactContent".`
               );
             }
             if (typeof r[fk] !== 'string' || (r[fk] as string).length === 0) {
@@ -422,6 +433,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
       ...(dependsOn !== undefined ? { dependsOn } : {}),
       ...(workerRole !== undefined ? { workerRole } : {}),
       ...(agentDefId !== undefined ? { agentDefId } : {}),
+      ...(agentDefName !== undefined ? { agentDefName } : {}),
       ...(procedureInput !== undefined ? { procedureInput } : {}),
       ...(s.mandatory === true ? { mandatory: true } : {}),
       ...(when !== undefined ? { when } : {}),
