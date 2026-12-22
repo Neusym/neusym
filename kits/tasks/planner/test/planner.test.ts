@@ -1671,6 +1671,43 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     }
   });
 
+  it('gives every step task the plan\'s own context items first, within bounds', async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      driverDefinitions: drivers(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+      kitConfig: { maxParallelSteps: 2 },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const item = { id: 'request', source: 'admission', tenantId: 't1', kind: 'admission.request', tainted: true, content: { title: 'Untrusted title' } };
+      const goal = async () => (await goals.createGoal(ctx, { title: 'With context', kind: 'finite', requireEvidence: false })).id;
+      const plan = await planner.createPlan(ctx, {
+        goalId: await goal(),
+        steps: [
+          { id: 'a', title: 'A', prompt: 'a', dependsOn: [] },
+          { id: 'b', title: 'B', prompt: 'b', dependsOn: [] },
+        ],
+        contextItems: [item],
+      });
+      for (const step of (await planner.getPlan(ctx, plan.id))!.steps) {
+        const task = await tasks.getTask(ctx, step.taskId!);
+        assert.ok(task, JSON.stringify(step));
+        assert.deepEqual(task.contextItems[0], item, step.id);
+      }
+      await assert.rejects(
+        async () => planner.createPlan(ctx, { goalId: await goal(), steps: [{ id: 'a', title: 'A', prompt: 'a' }], contextItems: Array.from({ length: 9 }, (_, i) => ({ ...item, id: `i${i}` })) }),
+        (e: { code?: string }) => e.code === 'INVALID_PLAN'
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('bounds each contextFromSteps item by its maxChars (4,000 when unset), within fixed bounds', async () => {
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',

@@ -1,6 +1,8 @@
 import {
   CODE_PLAN_MANDATORY_STEP_DROPPED,
   HALT_PLAN_CANCELLED,
+  MAX_PLAN_CONTEXT_BYTES,
+  MAX_PLAN_CONTEXT_ITEMS,
   MAX_PLAN_REPLANS,
   PLAN_BUDGET_LIMIT_EXCEEDED,
   PLAN_CLOSED,
@@ -95,6 +97,20 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         }
       }
 
+      if (input.contextItems !== undefined) {
+        if (
+          !Array.isArray(input.contextItems) ||
+          input.contextItems.length > MAX_PLAN_CONTEXT_ITEMS ||
+          input.contextItems.some((c) => c === null || typeof c !== 'object' || typeof c.id !== 'string' || typeof c.kind !== 'string') ||
+          Buffer.byteLength(JSON.stringify(input.contextItems), 'utf8') > MAX_PLAN_CONTEXT_BYTES
+        ) {
+          throw codedError(
+            'INVALID_PLAN',
+            `contextItems must be at most ${MAX_PLAN_CONTEXT_ITEMS} context items with a string id and kind, at most ${MAX_PLAN_CONTEXT_BYTES} bytes as JSON.`
+          );
+        }
+      }
+
       const planPriority = validatePriority('The plan', input);
       // A finite plan keeps its place in its event chain: its steps are dispatched from there, not
       // one hop below the step before (a continuous plan's checks come from its timers, which keep
@@ -117,6 +133,7 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         ...(input.replanAgentDefId !== undefined ? { replanAgentDefId: input.replanAgentDefId.trim() } : {}),
         ...(input.replanAgentDefName !== undefined ? { replanAgentDefName: input.replanAgentDefName.trim() } : {}),
         ...(input.replanWorkerRole !== undefined ? { replanWorkerRole: input.replanWorkerRole.trim() } : {}),
+        ...(input.contextItems !== undefined && input.contextItems.length > 0 ? { contextItems: [...input.contextItems] } : {}),
         ...(interval !== undefined ? { checkIntervalMs: interval } : {}),
         ...(goal.kind === 'continuous' && subtaskWindowMs !== undefined ? { subtaskWindowMs } : {}),
         ...(goal.kind === 'continuous' ? { checkPrompt: input.checkPrompt?.trim() || goal.title } : {}),
