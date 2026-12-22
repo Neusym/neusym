@@ -1,3 +1,4 @@
+import { EVENT_KILL_SWITCH_CHANGED, type KillSwitchChangedPayload } from '@neusym/contract-budget';
 import { EVENT_GOAL_STATUS_CHANGED } from '@neusym/contract-goals';
 import { EVENT_PLAN_BUDGET_EXHAUSTED, EVENT_PLAN_COMPLETED, EVENT_PLAN_STEP_FAILED } from '@neusym/contract-planner';
 import { TIMER_SIGNAL_KIND } from '@neusym/contract-scheduler';
@@ -18,8 +19,8 @@ const isAdmittedWork = (id: unknown): boolean => typeof id === 'string' && /^adm
 
 /**
  * What moves the queue without anyone running a command: the end of admitted work (its plan
- * completed or failed, its goal settled, its task finished), and the start of a new day for sources
- * with a daily limit. Each runs a queue pass, which gives back places of work that ended and starts
+ * completed or failed, its goal settled, its task finished), the kill switch going off, and the start
+ * of a new day for sources with a daily limit. Each runs a queue pass, which gives back places of work that ended and starts
  * what waits.
  */
 export function createAdmissionEvents(rt: AdmissionRuntime): NonNullable<KitInstance['events']> {
@@ -36,6 +37,9 @@ export function createAdmissionEvents(rt: AdmissionRuntime): NonNullable<KitInst
       if (payload.status === undefined || !isTerminalTaskStatus(payload.status)) return;
       // An admitted task that ended, or a step of an admitted plan (a cancelled plan's steps end).
       if (isAdmittedWork(payload.taskId) || isAdmittedWork(payload.goalId)) await runQueuePass(rt, ctx);
+    },
+    [EVENT_KILL_SWITCH_CHANGED]: async (ev, ctx) => {
+      if (((ev.payload ?? {}) as Partial<KillSwitchChangedPayload>).enabled === false) await runQueuePass(rt, ctx);
     },
     [EVENT_SIGNAL_RESOLVED]: async (ev, ctx) => {
       const signal = (ev.payload ?? {}) as Partial<SignalResolvedPayload>;

@@ -67,6 +67,20 @@ export function budgetScopeFor(target: BudgetTarget): string | undefined {
   return namedId(target.goalId) ?? namedId(target.scopeId) ?? namedId(target.taskId);
 }
 
+/**
+ * Whether a scope has room for more work: no ledger (nothing charged or limited yet) or no limit
+ * reached. The kill switch is not part of it (`isKillSwitchEnabled`).
+ */
+export function budgetHasRoom(ledger: BudgetLedger | undefined, nowMs: number): boolean {
+  if (!ledger) return true;
+  const l = ledger.limits;
+  if (l.maxSteps !== undefined && ledger.usedSteps >= l.maxSteps) return false;
+  if (l.maxActions !== undefined && ledger.usedActions >= l.maxActions) return false;
+  if (l.maxTokens !== undefined && ledger.usedTokens >= l.maxTokens) return false;
+  if (l.maxCostUsd !== undefined && ledger.usedCostUsd >= l.maxCostUsd) return false;
+  return !(l.maxDurationMs !== undefined && ledger.firstActivityAtMs !== undefined && nowMs - ledger.firstActivityAtMs >= l.maxDurationMs);
+}
+
 /** Halt codes a `budget@1` provider's step guard refuses a step with. */
 export const HALT_KILL_SWITCH_ACTIVE = 'KILL_SWITCH_ACTIVE' as const;
 /**
