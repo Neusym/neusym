@@ -254,6 +254,9 @@
       "path": "./drivers/notifier/cli"
     },
     {
+      "path": "./drivers/notifier/file"
+    },
+    {
       "path": "./kits/safety/approvals"
     },
     {
