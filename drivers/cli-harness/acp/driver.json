@@ -139,7 +139,7 @@
             "limitSignals": {
               "type": "object",
               "additionalProperties": false,
-              "description": "How this agent reports that its model provider refused the turn for a usage or rate limit; only its error answer to session/prompt is looked at, never its message text. A match ends the run with CLI_PROVIDER_LIMIT (and the reset time, when found) so the executor waits instead of failing the task. For Claude Code's adapter: {\"errorCodes\": [-32003], \"errorDataFields\": [{\"path\": \"errorKind\", \"values\": [\"rate_limit\", \"overloaded\"]}], \"resetTimeFields\": [\"resetsAt\", \"rateLimit.resetsAt\"]}.",
+              "description": "How this agent reports that its model provider refused the turn for a usage or rate limit: its error answer to session/prompt, and for an agent that reports a limit as an ordinary reply, replyNotices. A match ends the run with CLI_PROVIDER_LIMIT (and the reset time, when found) so the executor waits instead of failing the task; a reply notice holds back only that run. For Claude Code's adapter: {\"errorCodes\": [-32003], \"errorDataFields\": [{\"path\": \"errorKind\", \"values\": [\"rate_limit\", \"overloaded\"]}], \"resetTimeFields\": [\"resetsAt\", \"rateLimit.resetsAt\"]}.",
               "properties": {
                 "errorCodes": { "type": "array", "items": { "type": "integer" }, "description": "JSON-RPC error codes that mean a limit." },
                 "errorDataFields": {
@@ -156,7 +156,21 @@
                   }
                 },
                 "errorMessages": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Case-insensitive substrings of the error's message." },
-                "resetTimeFields": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Dotted paths in the error's data holding the reset time, tried in order: ISO-8601, or epoch seconds (below 10^11) or milliseconds." }
+                "resetTimeFields": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Dotted paths in the error's data holding the reset time, tried in order: ISO-8601, or epoch seconds (below 10^11) or milliseconds." },
+                "replyNotices": {
+                  "type": "array",
+                  "description": "Short final replies that mean a limit, for an agent that reports its limit as an ordinary reply and a normal end of turn. A reply is one only when its turn ended normally (stop reason end_turn) with no tool call, the whole trimmed reply is shorter than maxChars, and pattern (a case-insensitive regular expression) matches from its start; it is checked before the executor's final-reply check. resetPattern (case-insensitive) finds the reset in the reply: its first capture group, else the whole match, is a wait (4h23m35s, 45m, 2 hours), a time of day (3pm, 15:30, with an IANA time zone in parentheses after it, else the host's), or an ISO-8601 timestamp; without it the executor's limitWaitMs applies. A model can write any reply, so such a limit holds back only the run that met it, never the adapter's other runs.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["pattern"],
+                    "properties": {
+                      "pattern": { "type": "string", "minLength": 1, "maxLength": 512 },
+                      "resetPattern": { "type": "string", "minLength": 1, "maxLength": 512 },
+                      "maxChars": { "type": "integer", "minimum": 1, "maximum": 2000, "default": 400 }
+                    }
+                  }
+                }
               }
             },
             "maxLineBytes": {

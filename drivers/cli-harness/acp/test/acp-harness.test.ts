@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -28,6 +28,7 @@ import tasksKit from '@neusym/kit-tasks';
 import { EMPTY_CONFIG_SCHEMA, sha256Hex, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import acpCliHarnessDriver, { createAcpCliHarness } from '../src/index.js';
+import { matchReplyNotice, replyResetWaitMs } from '../src/provider-limit.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MOCK_AGENT_PATH = resolve(HERE, '../../test/mock-acp-agent.mjs');
@@ -386,6 +387,129 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         const spoof = await run('limited', { MOCK_ACP_LIMIT_BANNER: banner });
         assert.deepEqual([spoof.status, spoof.errorCode, spoof.providerLimit], ['ok', undefined, undefined]);
         assert.ok(spoof.output?.includes(banner));
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('reads a limit notice only from a short whole reply that starts with its pattern, and its reset as a wait', () => {
+    // As one agent CLI reports a spent subscription window: an ordinary reply and a normal end of turn.
+    const signals = {
+      replyNotices: [
+        { pattern: '\\d+-hour (?:third-party )?usage limit reached', resetPattern: 'resets in (\\S+)' },
+        { pattern: "you've hit your limit", resetPattern: 'resets (.+)$', maxChars: 80 },
+      ],
+    };
+    const now = Date.parse('2026-12-15T10:00:00.000Z');
+    const notice = '5-hour third-party usage limit reached for this account. Resets in 4h23m35s.';
+    assert.deepEqual(matchReplyNotice(signals, `  ${notice}\n`, now), {
+      signal: 'reply-notice:0',
+      fromReplyText: true,
+      resetsInMs: ((4 * 60 + 23) * 60 + 35) * 1000,
+    });
+    // The pattern must match from the start of the whole reply, which must be short.
+    assert.equal(matchReplyNotice(signals, `Done with the change. ${notice}`, now), undefined);
+    assert.equal(matchReplyNotice(signals, `${notice} ${'More text. '.repeat(40)}`, now), undefined);
+    assert.equal(matchReplyNotice(signals, "You've hit your limit · resets 3pm and here is a long tail".padEnd(90, '.'), now), undefined, 'maxChars');
+    assert.equal(matchReplyNotice({}, notice, now), undefined);
+    assert.equal(matchReplyNotice(undefined, notice, now), undefined);
+    // Case does not matter; a reset the pattern cannot read leaves it to the executor's wait.
+    assert.deepEqual(matchReplyNotice(signals, '5-HOUR USAGE LIMIT REACHED.', now), { signal: 'reply-notice:0', fromReplyText: true });
+
+    // Waits, times of day (in a named zone, or the host's) and timestamps.
+    const wait = (text: string) => replyResetWaitMs(text, 'resets (?:in |at )?(.+)$', now);
+    assert.equal(wait('resets in 45m'), 45 * 60_000);
+    assert.equal(wait('resets in 2 hours 5 minutes.'), (2 * 60 + 5) * 60_000);
+    assert.equal(wait('resets in 1d 2h'), 26 * 3_600_000);
+    assert.equal(wait('resets 3pm (UTC)'), 5 * 3_600_000);
+    assert.equal(wait('resets at 9:30 AM (UTC)'), (23 * 60 + 30) * 60_000, 'a time already past today is tomorrow');
+    assert.equal(wait('resets 15:30 (Europe/Istanbul)'), (2 * 60 + 30) * 60_000, 'Istanbul is UTC+3');
+    assert.equal(wait('resets 2026-12-15T12:00:00Z'), 2 * 3_600_000);
+    assert.equal(wait('resets 3'), undefined, 'a bare number is neither a wait nor a time');
+    assert.equal(wait('resets 3pm (Not/AZone)'), undefined);
+    assert.equal(wait('resets soon'), undefined);
+    assert.equal(wait('no reset here'), undefined);
+  });
+
+  it("ends a run whose agent announced a limit as its whole reply with CLI_PROVIDER_LIMIT, marked as reply text, before any follow-up", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-reply-notice-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const runner = createProcessRunnerDriver({ testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), allowedMountRoots: [tmpRoot] });
+      try {
+        const limitSignals = { replyNotices: [{ pattern: '\\d+-hour (?:third-party )?usage limit reached', resetPattern: 'resets in (\\S+)' }] };
+        assert.throws(
+          () => createAcpCliHarness({ runner, adapters: { broken: { command: process.execPath, args: [MOCK_AGENT_PATH], limitSignals: { replyNotices: [{ pattern: '([' }] } } } }),
+          /adapter "broken": limitSignals\.replyNotices\[0\]\.pattern is not a valid regular expression/
+        );
+        const driver = createAcpCliHarness({
+          runner,
+          adapters: {
+            limited: { command: process.execPath, args: [MOCK_AGENT_PATH], limitSignals },
+            unconfigured: { command: process.execPath, args: [MOCK_AGENT_PATH] },
+          },
+        });
+        const ses = await runner.openSession!({ tenantId: 't1', sessionKey: 'acp-reply-notice', claimEpoch: 1, baseDir });
+        const instructions = 'Notices.';
+        const notice = '5-hour third-party usage limit reached. Resets in 4h23m35s.';
+        const run = (adapter: string, env: Record<string, string>, withCheck = false) => {
+          const checked: string[] = [];
+          return driver
+            .run({
+              tenantId: 't1',
+              adapter,
+              sessionId: ses.sessionId,
+              claimEpoch: 1,
+              prompt: 'work',
+              instructions,
+              instructionsSha256: sha256Hex(instructions),
+              timeoutMs: 10_000,
+              env,
+              ...(withCheck
+                ? {
+                    finalReplyCheck: {
+                      maxFollowUps: 2,
+                      check: (reply: string) => {
+                        checked.push(reply);
+                        return reply.startsWith('{') ? { fine: true as const } : { fine: false as const, followUp: 'END WITH JSON' };
+                      },
+                    },
+                  }
+                : {}),
+            })
+            .then((res) => ({ res, checked }));
+        };
+        const replies = (...texts: string[]) => ({ MOCK_ACP_REPLIES: JSON.stringify(texts) });
+        const asLimit = { signal: 'reply-notice:0', fromReplyText: true, resetsInMs: ((4 * 60 + 23) * 60 + 35) * 1000 };
+
+        // 1. The notice as the whole reply of a normal turn: a limit, with the reply as the output.
+        const limited = await run('limited', replies(notice));
+        assert.deepEqual([limited.res.status, limited.res.errorCode, limited.res.output], ['failed', CODE_CLI_PROVIDER_LIMIT, notice]);
+        assert.deepEqual(limited.res.providerLimit, asLimit);
+
+        // 2. It is looked for before the final-reply check: no follow-up is asked for a notice...
+        const beforeCheck = await run('limited', replies(notice), true);
+        assert.deepEqual([beforeCheck.res.errorCode, beforeCheck.checked.length, beforeCheck.res.followUps], [CODE_CLI_PROVIDER_LIMIT, 0, undefined]);
+        // ...and a notice that answers a follow-up ends the run as a limit too.
+        const onFollowUp = await run('limited', replies('', notice), true);
+        assert.deepEqual([onFollowUp.res.errorCode, onFollowUp.res.followUps], [CODE_CLI_PROVIDER_LIMIT, 1]);
+        assert.deepEqual(onFollowUp.res.providerLimit, asLimit);
+
+        // 3. Not a limit: a long reply holding the same words, a turn with a tool call, a turn that
+        //    ended for another reason, or an adapter with no reply notices.
+        const long = await run('limited', replies(`${notice} ${'I kept working on the change. '.repeat(20)}`));
+        assert.deepEqual([long.res.status, long.res.providerLimit], ['ok', undefined]);
+        const withTool = await run('limited', { ...replies(notice), MOCK_ACP_WRITE_FILE: 'touched.txt' });
+        assert.deepEqual([withTool.res.status, withTool.res.providerLimit], ['ok', undefined]);
+        const cut = await run('limited', { ...replies(notice), MOCK_ACP_STOP_REASON: 'max_tokens' });
+        assert.deepEqual([cut.res.status, cut.res.providerLimit], ['ok', undefined]);
+        const unconfigured = await run('unconfigured', replies(notice));
+        assert.deepEqual([unconfigured.res.status, unconfigured.res.providerLimit], ['ok', undefined]);
         await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
       } finally {
         await runner.close?.();
@@ -1113,6 +1237,49 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         };
         assert.deepEqual(archive.entries.map((e) => e.path), ['out.txt']);
         assert.match(Buffer.from(archive.entries[0]!.contentBase64 ?? '', 'base64').toString('utf8'), /^written-by-acp:\[follow-up from the platform\]/);
+      } finally {
+        await h.stop();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("through cli-executor, a limit notice in the agent's reply queues its task until the reset, while another task for the adapter runs", async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-e2e-reply-notice-'));
+    try {
+      const noticeFile = join(tmpRoot, 'notice.txt');
+      writeFileSync(noticeFile, '5-hour third-party usage limit reached. Resets in 4h23m35s.', 'utf8');
+      const h = await startExecutorWorkspace(tmpRoot, {
+        staticEnv: { MOCK_ACP_REPLY_FILE: noticeFile },
+        limitSignals: { replyNotices: [{ pattern: '\\d+-hour (?:third-party )?usage limit reached', resetPattern: 'resets in (\\S+)' }] },
+      });
+      try {
+        const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+        const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+        const resetMs = ((4 * 60 + 23) * 60 + 35) * 1000;
+        const until = new Date(h.clock.nowMs() + resetMs).toISOString();
+
+        // 1. The notice: the task is queued until the reset the reply gave.
+        const first = await tasks.createTask(ctx, { prompt: 'First' });
+        const waiting = await tasks.runTask(ctx, first.id);
+        assert.deepEqual([waiting.status, waiting.haltCode, waiting.notBefore], ['queued', CODE_CLI_PROVIDER_LIMIT, until]);
+        // cli-executor's `model.limit_reached`, marked as read from reply text.
+        const events = await h.store.readEvents({ tenantId: 't1', types: ['model.limit_reached'] });
+        assert.equal(events.length, 1);
+        assert.equal((events[0]!.payload as { fromReplyText?: boolean }).fromReplyText, true);
+
+        // 2. During the wait, a second task for the same adapter opens its own session and completes.
+        unlinkSync(noticeFile);
+        const second = await tasks.createTask(ctx, { prompt: 'Second' });
+        const secondRes = await tasks.runTask(ctx, second.id);
+        assert.equal(secondRes.status, 'completed', `${secondRes.haltCode}: ${secondRes.haltReason}`);
+        assert.ok((await tasks.getLatestRunForTask(ctx, second.id))!.checkpoint.step > 0, 'the second task ran its own session');
+
+        // 3. After the reset, the first task runs and completes.
+        h.clock.advance(resetMs + 1);
+        const done = await tasks.runTask(ctx, first.id);
+        assert.equal(done.status, 'completed', `${done.haltCode}: ${done.haltReason}`);
       } finally {
         await h.stop();
       }

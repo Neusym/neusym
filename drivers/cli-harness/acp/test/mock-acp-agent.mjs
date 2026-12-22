@@ -337,12 +337,17 @@ rl.on('line', async (line) => {
       });
     }
 
+    // MOCK_ACP_REPLY_FILE: while the file exists, every turn replies with its text (as an agent that
+    // reports a limit as an ordinary reply; a test lifts the limit by deleting the file).
+    const replyFile = process.env.MOCK_ACP_REPLY_FILE;
     const scriptedReply =
-      scriptedReplies === undefined
-        ? undefined
-        : String(scriptedReplies[Math.min(turnCount, scriptedReplies.length) - 1] ?? '')
-            .replaceAll('{turn}', String(turnCount))
-            .replaceAll('{prompt}', promptText);
+      replyFile && existsSync(replyFile)
+        ? readFileSync(replyFile, 'utf8')
+        : scriptedReplies === undefined
+          ? undefined
+          : String(scriptedReplies[Math.min(turnCount, scriptedReplies.length) - 1] ?? '')
+              .replaceAll('{turn}', String(turnCount))
+              .replaceAll('{prompt}', promptText);
     if (scriptedReply !== undefined) {
       if (scriptedReply.length > 0) {
         send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: scriptedReply } } } });
