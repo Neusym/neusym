@@ -324,21 +324,31 @@ export const resolveStepContextItems = async (
           `Plan step "${stepId}" contextFromSteps[${idx}]: artifactId requires artifacts@1.`
         );
       }
+      // `artifactContent` reads only text a context item can hold: a text or JSON artifact, never a
+      // binary one or an archive, of a size the planner reads for retry detail too.
+      const wantsText = ref.select === 'artifactContent';
       const matches = (await artifacts.listArtifacts(ctx, { taskId: from.taskId }))
         .filter(
           (a) =>
             (ref.contentType === undefined || a.contentType === ref.contentType) &&
             (ref.kind === undefined || a.kind === ref.kind) &&
-            (ref.key === undefined || a.key === ref.key)
+            (ref.key === undefined || a.key === ref.key) &&
+            (!wantsText || (isReadableTextContentType(a.contentType) && a.sizeBytes <= MAX_RETRY_ARTIFACT_BYTES))
         )
         .sort((a, b) => compareText(b.createdAt, a.createdAt) || b.version - a.version || compareText(b.id, a.id));
       if (!matches[0]) {
         throw codedError(
           CODE_STEP_REFERENCE_UNRESOLVED,
-          `Plan step "${stepId}" contextFromSteps[${idx}]: step "${ref.$fromStep}" has no matching artifact.`
+          `Plan step "${stepId}" contextFromSteps[${idx}]: step "${ref.$fromStep}" has no matching ${wantsText ? 'text ' : ''}artifact.`
         );
       }
-      rawText = matches[0].id;
+      if (wantsText) {
+        const loaded = await artifacts.getArtifactContent(ctx, matches[0].id);
+        rawText = loaded?.text ?? (loaded ? new TextDecoder('utf-8', { fatal: false }).decode(loaded.content) : '');
+        contentType = matches[0].contentType.split(';', 1)[0]!.trim().toLowerCase() === 'application/json' ? 'application/json' : 'text/plain';
+      } else {
+        rawText = matches[0].id;
+      }
     }
     const bounded = boundRetryPayload(redact(rawText), contentType, ref.maxChars ?? DEFAULT_STEP_CONTEXT_CHARS);
     const fromStep = from.id;

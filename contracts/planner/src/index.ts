@@ -139,7 +139,13 @@ export interface StepCondition {
 
 export interface StepContextRef {
   readonly $fromStep: string;
-  readonly select: 'output' | 'structuredOutput' | 'structuredField' | 'artifactId';
+  /**
+   * What the item holds: the step task's `output`, its `structuredOutput`, one field of it
+   * (`structuredField`, with `path`), the id of its newest artifact matching `contentType` / `kind` /
+   * `key` (`artifactId`), or that artifact's text (`artifactContent`: only a text or JSON artifact,
+   * redacted and cut to `maxChars` like every item).
+   */
+  readonly select: 'output' | 'structuredOutput' | 'structuredField' | 'artifactId' | 'artifactContent';
   readonly path?: string;
   readonly label?: string;
   readonly contentType?: string;
