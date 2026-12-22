@@ -1,4 +1,4 @@
-import { StoreError } from '@neusym/sdk';
+import { EVENT_OPERATOR_ACTED, KERNEL_EVENT_SOURCE, StoreError } from '@neusym/sdk';
 import type {
   ObserveSettings,
   DeploymentInfo,
@@ -17,6 +17,8 @@ import type {
   IdGenerator,
   InterceptNext,
   KitDefinition,
+  OperatorActedPayload,
+  OperatorActSubject,
   PortContract,
   ProfileManifest,
   PruneEventsOptions,
@@ -435,6 +437,47 @@ export class Kernel {
     items: readonly ContextItem[]
   ): Promise<readonly ContextItem[]> {
     return this.executor.runContextFilters(point, ctx, input, items);
+  }
+
+  /**
+   * Puts an operator's act on the tenant's event log as `operator.acted` (source `kernel`, which no
+   * kit may publish), stamped with `ctx`'s actor: a host records there a change a person made through
+   * it outside any run, such as `neusym seeds apply`, so the act is on the log (and in the audit
+   * ledger, which records every event) beside the changes the ports themselves record. Only a host
+   * holds the kernel, so no run can write one. The payload is copied field by field: codes and ids,
+   * and the operator's reason.
+   */
+  async recordOperatorAct(ctx: RuntimeContext, act: OperatorActedPayload): Promise<StoredEvent> {
+    const text = (value: unknown, what: string): string => {
+      if (typeof value !== 'string' || value.trim().length === 0) {
+        throw new Error(`An operator act's ${what} must be a non-empty string.`);
+      }
+      return value.trim();
+    };
+    const subjects: readonly OperatorActSubject[] = act.subjects;
+    if (!Array.isArray(subjects)) throw new Error("An operator act's subjects must be an array.");
+    const payload: OperatorActedPayload = {
+      action: text(act.action, 'action'),
+      subjects: subjects.map((s: OperatorActSubject) => ({
+        ref: text(s.ref, 'subject ref'),
+        outcome: text(s.outcome, 'subject outcome'),
+        ...(s.ids !== undefined ? { ids: s.ids.map((id: string) => text(id, 'subject id')) } : {}),
+      })),
+      ...(act.reason !== undefined ? { reason: text(act.reason, 'reason') } : {}),
+    };
+    const result = await this.store.commit({
+      tenantId: ctx.tenantId,
+      events: [
+        {
+          type: EVENT_OPERATOR_ACTED,
+          source: KERNEL_EVENT_SOURCE,
+          traceId: ctx.traceId,
+          payload,
+          ...this.contexts.eventRunContextFor(ctx),
+        },
+      ],
+    });
+    return result.events[0]!;
   }
 
   /**
