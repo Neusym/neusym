@@ -1,3 +1,6 @@
+import { REVIEW_CONTRACT } from '@neusym/contract-review';
+import { BUDGET_CONTRACT } from '@neusym/contract-budget';
+import { ARTIFACTS_CONTRACT } from '@neusym/contract-artifacts';
 import {
   APPROVALS_CONTRACT,
   APPROVALS_EVENTS,
@@ -27,7 +30,7 @@ import {
   type AudienceTargetDescriptor,
 } from './lifecycle.js';
 import { createApprovalsPort } from './port.js';
-import type { ApprovalsRuntime } from './types.js';
+import type { ApprovalDecisionRule, ApprovalsRuntime } from './types.js';
 
 export { APPROVAL_EXPIRY_TIMER_PREFIX, APPROVALS_KIT } from './constants.js';
 
@@ -53,6 +56,9 @@ export const approvalsKit: KitDefinition = {
       SCHEDULER_CONTRACT,
       SCOPES_CONTRACT,
       REDACTOR_CONTRACT,
+      BUDGET_CONTRACT,
+      REVIEW_CONTRACT,
+      ARTIFACTS_CONTRACT,
     ],
     points: [...TOOLS_POINTS],
     events: [...APPROVALS_EVENTS, ...GOALS_EVENTS, ...TASKS_EVENTS],
@@ -82,6 +88,13 @@ export const approvalsKit: KitDefinition = {
       ? (config.escalationSteps as readonly ApprovalEscalationStep[])
       : [];
 
+    const decisionRules = Array.isArray(config.decisionRules) ? (config.decisionRules as readonly ApprovalDecisionRule[]) : [];
+    const ruleIds = new Set<string>();
+    for (const rule of decisionRules) {
+      if (ruleIds.has(rule.id)) throw new Error(`approvals: decision rule id "${rule.id}" is used twice.`);
+      ruleIds.add(rule.id);
+    }
+
     const rt: ApprovalsRuntime = {
       handles,
       allowSelfApprove,
@@ -90,6 +103,7 @@ export const approvalsKit: KitDefinition = {
       defaultAllowedApproverRoles,
       approverRolesByActor,
       defaultEscalationSteps,
+      decisionRules,
     };
     const approvalsPort = createApprovalsPort(rt);
 

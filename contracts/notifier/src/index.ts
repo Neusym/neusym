@@ -25,7 +25,9 @@ export type NoticeKind =
   /** A stop or refusal an operator should know about (a spent budget, a failed plan step, a blocked write), forwarded by rule. */
   | 'alert'
   /** A question with closed options awaits an answer (`choices@1`); the notice carries ids only. */
-  | 'choice_requested';
+  | 'choice_requested'
+  /** A request a workspace's decision rule approved without a person (`approvals` `decisionRules`). */
+  | 'approval_decided';
 
 /** Every kind once: a kind added to `NoticeKind` and not here does not compile. */
 const NOTICE_KIND_SET: Readonly<Record<NoticeKind, true>> = {
@@ -37,6 +39,7 @@ const NOTICE_KIND_SET: Readonly<Record<NoticeKind, true>> = {
   audit_witness: true,
   alert: true,
   choice_requested: true,
+  approval_decided: true,
 };
 export const NOTICE_KINDS: readonly NoticeKind[] = Object.freeze(Object.keys(NOTICE_KIND_SET) as NoticeKind[]);
 
