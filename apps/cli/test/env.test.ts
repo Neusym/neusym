@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import { runCli } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
+const hasReleaseManager = existsSync(join(repoRoot, 'kits/assurance/release-manager/src'));
 
 const BASE_KITS = [
   '@neusym/kit-tenancy@0.1.0',
@@ -22,13 +23,17 @@ const BASE_KITS = [
 ];
 
 /** A workspace folder: `extraKits` on the base set, with its kit configs, seeds and binding overrides. */
-function workspace(root: string, name: string, opts: { extraKits?: string[]; kitConfigs?: object; budgetScopes?: object[]; bindingOverrides?: object } = {}): string {
+function workspace(
+  root: string,
+  name: string,
+  opts: { extraKits?: string[]; kitConfigs?: object; budgetScopes?: object[]; bindingOverrides?: object; level?: string } = {}
+): string {
   const dir = join(root, name);
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     join(dir, 'workspace.json'),
     JSON.stringify({
-      level: 'draft',
+      level: opts.level ?? 'draft',
       profile: 'test',
       kits: [...BASE_KITS, ...(opts.extraKits ?? [])],
       grants: { systemStore: ['tenancy'], ...((opts.extraKits ?? []).some((k) => k.includes('worker-pool')) ? { contextIssuer: ['worker-pool'] } : {}) },
@@ -109,6 +114,59 @@ describe('@neusym/cli env', () => {
 
       // A set that does not plan is never started.
       await assert.rejects(runCli(['env', 'up', join(root, 'servers.env.json')], repoRoot, { env: {} }), /does not plan, so nothing was started/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('checks that canaries and eval trials reach the members that run agents', { skip: !hasReleaseManager && 'EE release-manager kit not present in OSS checkout' }, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-env-routing-'));
+    try {
+      workspace(root, 'control', {
+        extraKits: ['@neusym/kit-independent-review@0.1.0'],
+        kitConfigs: { 'independent-review': { reviewerRole: 'checker' } },
+      });
+      workspace(root, 'writer', pool('writer'));
+      workspace(root, 'checker', pool('checker'));
+      const envFile = (name: string, members: object[]) => {
+        const file = join(root, `${name}.env.json`);
+        writeFileSync(file, JSON.stringify({ name, members }));
+        return file;
+      };
+      const plan = async (file: string) => {
+        const res = await runCli(['env', 'plan', file, '--json'], repoRoot, { env: {} });
+        return { exitCode: res.exitCode, plan: JSON.parse(res.stdout) as { ok: boolean; findings: { check: string; members: string[]; message: string }[] } };
+      };
+      const checksOf = async (file: string) => (await plan(file)).plan.findings.map((f) => f.check);
+      const control = { id: 'control', workspace: 'control', run: 'server' };
+      const writer = { id: 'writer', workspace: 'writer', run: 'worker' };
+      const checker = { id: 'checker', workspace: 'checker', run: 'worker' };
+
+      // A member that runs agents with no releases@1 while another starts canaries; trials served only above draft.
+      workspace(root, 'releaser', {
+        extraKits: ['@neusym/kit-harness@0.1.0', '@neusym/kit-evals@0.1.0', '@neusym/kit-release-manager@0.1.0'],
+        kitConfigs: { evals: { trialRole: 'eval' } },
+      });
+      workspace(root, 'agents', {
+        extraKits: ['@neusym/kit-harness@0.1.0', '@neusym/kit-worker-pool@0.1.0'],
+        kitConfigs: { 'worker-pool': { allowedRoles: ['eval'] } },
+      });
+      const agentsMember = { id: 'agents', workspace: 'agents', run: 'worker' };
+      const releaser = { id: 'releaser', workspace: 'releaser', run: 'worker' };
+      assert.deepEqual(await checksOf(envFile('routing', [control, writer, checker, releaser, agentsMember])), ['release_routing']);
+      // The agents load release-manager, as they must; the trials then need a member at draft or below.
+      const agentsKits = ['@neusym/kit-harness@0.1.0', '@neusym/kit-worker-pool@0.1.0', '@neusym/kit-evals@0.1.0', '@neusym/kit-release-manager@0.1.0'];
+      workspace(root, 'agents-routed', { extraKits: agentsKits, kitConfigs: { 'worker-pool': { allowedRoles: ['eval'] } } });
+      assert.deepEqual(await checksOf(envFile('routed', [control, writer, checker, releaser, { id: 'agents', workspace: 'agents-routed', run: 'worker' }])), []);
+      workspace(root, 'agents-commit', {
+        level: 'commit',
+        extraKits: [...agentsKits, '@neusym/kit-action-gate@0.1.0', '@neusym/kit-operation-journal@0.1.0', '@neusym/kit-audit-ledger@0.1.0', '@neusym/kit-approvals@0.1.0'],
+        kitConfigs: { 'worker-pool': { allowedRoles: ['eval'] } },
+      });
+      const atCommit = await plan(envFile('trials', [control, writer, checker, releaser, { id: 'agents', workspace: 'agents-commit', run: 'worker' }]));
+      assert.deepEqual(atCommit.plan.findings.map((f) => f.check), ['trial_role_served', 'trial_role_served'], JSON.stringify(atCommit.plan.findings));
+      assert.match(atCommit.plan.findings[0]!.message, /"agents" runs at commit/);
+
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

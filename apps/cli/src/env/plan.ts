@@ -18,7 +18,20 @@ import { memberEnv, type Environment, type EnvironmentMember } from './environme
 /** The ports every member must bind the same way: the shared store, bus and queue. */
 export const SHARED_PORTS = ['store', 'bus', 'queue'] as const;
 
-export type EnvironmentCheck = 'member_plan' | 'shared_binding' | 'one_server' | 'role_served_once' | 'reviewer_role_served' | 'seed_conflict';
+export type EnvironmentCheck =
+  | 'member_plan'
+  | 'shared_binding'
+  | 'one_server'
+  | 'role_served_once'
+  | 'reviewer_role_served'
+  | 'seed_conflict'
+  | 'release_routing'
+  | 'trial_role_served';
+
+/** The collection an executor that runs agents by definition owns (its runs pin a version). */
+const AGENT_DEFS_COLLECTION = 'agent_defs';
+/** The level above which an evaluation trial may not run. */
+const TRIAL_LEVELS: ReadonlySet<string> = new Set(['observe', 'review', 'draft']);
 
 export interface EnvironmentFinding {
   readonly check: EnvironmentCheck;
@@ -44,6 +57,12 @@ interface MemberFacts {
   readonly bindings: ReadonlyMap<string, { readonly driver: string; readonly config: string; readonly secrets: string }>;
   readonly roles: readonly string[];
   readonly reviewerRoles: readonly string[];
+  /** Whether a kit provides `releases@1` here (a canary can take this member's runs). */
+  readonly releases: boolean;
+  /** Whether an executor here runs agents by definition (owns `agent_defs`). */
+  readonly runsAgents: boolean;
+  /** The worker role this member's evals give trial tasks, when it loads evals. */
+  readonly trialRole?: string;
   /** `<kind>:<id>` -> digest of the declared seed. */
   readonly seeds: ReadonlyMap<string, string>;
 }
@@ -92,6 +111,8 @@ function factsOf(member: EnvironmentMember, fallbackDirs: readonly string[], hos
   const roles = Array.isArray(pool?.allowedRoles) ? (pool!.allowedRoles as unknown[]).filter((r): r is string => typeof r === 'string') : [];
   const review = configOf('independent-review');
   const reviewerRoles = typeof review?.reviewerRole === 'string' ? [review.reviewerRole] : [];
+  const evals = configOf('evals');
+  const trialRole = evals !== undefined ? (typeof evals.trialRole === 'string' ? evals.trialRole : 'eval') : undefined;
   const seeds = new Map<string, string>();
   for (const [kind, list] of Object.entries(domain.seeds)) {
     for (const seed of list as readonly Record<string, unknown>[]) {
@@ -99,7 +120,18 @@ function factsOf(member: EnvironmentMember, fallbackDirs: readonly string[], hos
       if (id !== undefined) seeds.set(`${kind}:${id}`, digest(stableJson(seed)));
     }
   }
-  return { member, level: ws.level, kits: ws.kits.length, bindings, roles, reviewerRoles, seeds };
+  return {
+    member,
+    level: ws.level,
+    kits: ws.kits.length,
+    bindings,
+    roles,
+    reviewerRoles,
+    releases: kitManifests.some((k) => k.provides.includes('releases@1')),
+    runsAgents: kitManifests.some((k) => k.collections.some((c) => c.name === AGENT_DEFS_COLLECTION)),
+    ...(trialRole !== undefined ? { trialRole } : {}),
+    seeds,
+  };
 }
 
 /**
@@ -178,6 +210,32 @@ export async function planEnvironment(
           message: `The reviewers of member "${f.member.id}" (role "${role}") are served by no member's worker pool.`,
         });
       }
+    }
+  }
+
+  // A run resolves its agent's name through its own workspace's releases@1: a member that runs agents
+  // without one is never taken by a canary that another member started.
+  if (facts.some((f) => f.releases)) {
+    for (const f of facts) {
+      if (f.runsAgents && !f.releases) {
+        findings.push({
+          check: 'release_routing',
+          members: [f.member.id],
+          message: `Member "${f.member.id}" runs agents but loads no releases@1 provider, so a canary started in this environment never takes its tasks; load release-manager there too.`,
+        });
+      }
+    }
+  }
+  // An evaluation trial runs only at draft or below: its role must be served by such a member.
+  for (const f of facts) {
+    if (f.trialRole === undefined) continue;
+    const servers = facts.filter((o) => o.roles.includes(f.trialRole!));
+    if (!servers.some((o) => TRIAL_LEVELS.has(o.level))) {
+      findings.push({
+        check: 'trial_role_served',
+        members: [f.member.id, ...servers.map((o) => o.member.id)],
+        message: `The eval trials of member "${f.member.id}" (role "${f.trialRole}") are served by no member at draft or below${servers.length > 0 ? ` (${servers.map((o) => `"${o.member.id}" runs at ${o.level}`).join(', ')})` : ''}; a trial refuses to run above draft.`,
+      });
     }
   }
 
