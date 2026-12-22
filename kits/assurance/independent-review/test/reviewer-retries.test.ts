@@ -296,6 +296,38 @@ describe('@neusym/kit-independent-review: a reviewer whose run failed is asked a
     }
   });
 
+  it('never replaces a reviewer someone stopped, nor one another actor ended, whose rights a replacement would get', async () => {
+    const { h, ctx, tasks, review } = await boot({ defaultReviewerCount: 1, noRetryHaltCodes: ['ONLY_THIS'] });
+    try {
+      const operator = h.kernel.createContext({ tenantId: 't1', actorId: 'root-operator' });
+      for (const [by, haltCode] of [[operator, 'TASK_CANCELLED'], [ctx, 'TASK_CANCELLED'], [operator, 'STALLED']] as const) {
+        const req = await review.requestReview(ctx, { subjectKind: 'task', subjectId: `${by.actorId}-${haltCode}` });
+        await tasks.transitionTask(by, `${req.id}-r1`, 'halted', { haltCode });
+        await h.kernel.drainEvents('t1');
+        const done = (await review.getReview(ctx, req.id))!;
+        assert.deepEqual([done.status, done.failedReviewerTasks, done.reviewerVerdicts[0]?.noVerdict?.haltCode], ['disagreed', undefined, haltCode]);
+        assert.equal(await tasks.getTask(ctx, `${req.id}-r1-a2`), undefined);
+      }
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('gives a replacement the failed task\'s actor and capture', async () => {
+    const { h, tasks, review, scripts } = await boot({ defaultReviewerCount: 1 });
+    try {
+      const agent = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-writer', capture: 'metadata' });
+      scripts.set(0, [{ fail: 'CRASH' }]);
+      const req = await review.requestReview(agent, { subjectKind: 'task', subjectId: 'c' });
+      await tasks.runTask(agent, `${req.id}-r1`);
+      await h.kernel.drainEvents('t1');
+      const second = await tasks.getTask(agent, `${req.id}-r1-a2`);
+      assert.deepEqual([second?.status, second?.actorId, second?.capture], ['queued', 'agent-writer', 'metadata']);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('takes the retry rules from the config only, never from a review.request call', async () => {
     const { h, ctx } = await boot({ defaultReviewerCount: 1 });
     try {

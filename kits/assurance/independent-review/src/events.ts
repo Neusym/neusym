@@ -27,7 +27,7 @@ import {
   type TaskRecord,
   type TasksPort,
 } from '@neusym/contract-tasks';
-import { validateJsonValue, type KitInstance, type RuntimeContext } from '@neusym/sdk';
+import { narrowestCapture, validateJsonValue, type KitInstance, type RuntimeContext } from '@neusym/sdk';
 import { COLLECTION, INDEPENDENT_REVIEW_KIT, MAX_CAS_ATTEMPTS } from './constants.js';
 import { isCasConflict, reviewIdOfTimer, timeoutTimerId } from './helpers.js';
 import type { IndependentReviewRuntime } from './types.js';
@@ -232,12 +232,19 @@ export function createIndependentReviewEvents(rt: IndependentReviewRuntime): Non
   /**
    * Creates the task that takes a failed reviewer's place: the same prompt, context, procedure input,
    * role, agent and goal (so its spend goes to the same review goal), under the id the review already
-   * lists. A task already there (this ran before, or another process got here first) is kept.
+   * lists. A task already there (this ran before, or another process got here first) is kept. The task
+   * belongs to the failed one's session and captures no more than it did.
    */
   const createReplacement = async (ctx: RuntimeContext, failed: TaskRecord, replacementId: string): Promise<void> => {
     const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
+    const { sessionId: _endedIn, ...rest } = ctx;
+    const createCtx: RuntimeContext = {
+      ...rest,
+      capture: narrowestCapture(ctx.capture, failed.capture),
+      ...(failed.sessionId !== undefined ? { sessionId: failed.sessionId } : {}),
+    };
     try {
-      await tasks.createTask(ctx, {
+      await tasks.createTask(createCtx, {
         id: replacementId,
         prompt: failed.prompt,
         contextItems: failed.contextItems,
@@ -261,7 +268,9 @@ export function createIndependentReviewEvents(rt: IndependentReviewRuntime): Non
   /**
    * Gives a reviewer whose task ended without a valid verdict a replacement task, when the review
    * allows one more (`reviewerRetries`) and the halt code is not one another try cannot help
-   * (`noRetryHaltCodes`). The review is updated first, so a replacement that ends quickly always
+   * (`noRetryHaltCodes`, `STOPPED_HALT_CODES`). A task acts for the actor whose context creates it, so
+   * one ended by another actor (an operator, a sweep) is not replaced: its replacement would run with
+   * that actor's rights. The review is updated first, so a replacement that ends quickly always
    * finds itself listed; a task that cannot be created is recorded as that reviewer's missing verdict.
    */
   const replaceReviewer = async (
@@ -271,6 +280,7 @@ export function createIndependentReviewEvents(rt: IndependentReviewRuntime): Non
     ended: { readonly taskId: string; readonly status: string; readonly haltCode?: string }
   ): Promise<ReplaceOutcome> => {
     if (failed === undefined || rt.isNoRetryHaltCode(ended.haltCode)) return 'not_replaced';
+    if (failed.actorId !== ctx.actorId) return 'not_replaced';
     const store = handles.storeFor(ctx);
     for (let attempt = 1; ; attempt++) {
       const doc = await store.get<ReviewRequestRecord>(COLLECTION, reviewId);
