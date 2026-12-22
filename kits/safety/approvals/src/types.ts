@@ -13,6 +13,11 @@ export interface ApprovalDecisionRule {
   /** Labels the request's goal must hold, every one. */
   readonly goalLabels?: Readonly<Record<string, string>>;
   readonly requireApprovedReview?: boolean;
+  /**
+   * Codes of the checks whose escalations it may also decide (`UNDO_TIER_NO_UNDO`). Without them it
+   * leaves a request another check sent to a person for that person.
+   */
+  readonly escalations?: readonly string[];
   readonly maxPerDay?: number;
 }
 

@@ -39,7 +39,7 @@ In `cli-executor`, `replyFollowUps` (default 2) asks an agent again, in the same
 
 ## 6. Decide named approvals by rule
 
-List the approvals your environment may decide itself in `approvals` `decisionRules`: by tool, by the labels of the request's goal, after an approved review of the same call, and at most so many a day. A rule approves as `rule:<id>`, on the record, never rejects, and stops while the kill switch is on; everything else still waits for a person:
+List the approvals your environment may decide itself in `approvals` `decisionRules`: by tool, by the labels of the request's goal, after an approved review of the same call, and at most so many a day. A rule approves as `rule:<id>`, on the record, never rejects, and stops while the kill switch is on; everything else still waits for a person. So does a call another check sent to a person, such as one that cannot be undone, unless the rule lists that check's code in `escalations`:
 
 ```yaml
 kitConfigs:

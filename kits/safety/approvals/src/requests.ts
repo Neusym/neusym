@@ -176,6 +176,10 @@ export const buildRequest = async (rt: ApprovalsRuntime, ctx: RuntimeContext, in
     const taskId = input.taskId ?? ctx.taskId;
     const runId = input.runId ?? ctx.runId;
     const now = ctx.nowIso();
+    // This kit's own guard asks for every commit; only another check's asking is an escalation.
+    const escalations = [
+      ...new Set((input.askedBy ?? []).filter((a) => !a.by.startsWith(`${APPROVALS_KIT.id}:`)).map((a) => a.code)),
+    ];
 
     const record: ApprovalRecord = {
       id,
@@ -195,6 +199,7 @@ export const buildRequest = async (rt: ApprovalsRuntime, ctx: RuntimeContext, in
       policyVersion: input.policyVersion?.trim() || DEFAULT_POLICY_VERSION,
       ...(ctx.actorId !== undefined ? { requestedBy: ctx.actorId } : {}),
       ...(safeReason !== undefined ? { reason: safeReason } : {}),
+      ...(escalations.length > 0 ? { escalations } : {}),
       ...((input.requiredApprovers ?? rt.defaultRequiredApprovers) > 1
         ? {
             requiredApprovers: Math.min(

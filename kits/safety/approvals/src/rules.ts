@@ -49,6 +49,7 @@ const whyNot = async (
   args: Readonly<Record<string, unknown>>
 ): Promise<string | undefined> => {
   if (!ruleNamesTool(rule, record.toolName)) return 'tool';
+  if ((record.escalations ?? []).some((code) => !(rule.escalations ?? []).includes(code))) return 'escalation';
   if (rule.goalLabels !== undefined && Object.keys(rule.goalLabels).length > 0) {
     const goal = record.goalId !== undefined ? await rt.handles.getPort<GoalsPort>(GOALS_PORT)?.getGoal(ctx, record.goalId) : undefined;
     const labels = goal?.labels ?? {};
@@ -88,7 +89,9 @@ const countWriteFor = async (rt: ApprovalsRuntime, ctx: RuntimeContext, rule: Ap
  * Applies the workspace's decision rules to a request that just opened: the first rule that names
  * the request's tool, finds every label it asks for on the request's goal, and (when it asks for one)
  * an approved independent review of exactly this call, approves it as the actor `rule:<id>`, unless
- * the rule has reached `maxPerDay` today. Nothing is decided while the kill switch is on, nor a request
+ * the rule has reached `maxPerDay` today. A request another check sent to a person (its `escalations`,
+ * such as an action that cannot be undone) is decided only by a rule that names every such code in its
+ * own `escalations`: naming a tool never overrides a check that singled this call out. Nothing is decided while the kill switch is on, nor a request
  * that needs several approvers (a rule is one approver, never several). A rule only approves: a request
  * no rule decides, or one whose decision fails (it went stale meanwhile), waits for a person as before.
  * Returns the request as it stands.

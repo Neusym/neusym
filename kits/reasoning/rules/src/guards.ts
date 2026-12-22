@@ -11,14 +11,11 @@ export function createRulesGuards(rt: RulesRuntime): NonNullable<KitInstance['gu
   return {
     'admission-rules': ({ ctx }, input: TriggerAdmitInput) =>
       evaluate(rt, POINT_TRIGGER_ADMIT, ctx, input, matchesTriggerRule),
-    'action-rules': async ({ ctx }, proposal: ActionAuthorizeInput) => {
-      const vote = await evaluate(rt, POINT_ACTION_AUTHORIZE, ctx, proposal, matchesActionRule);
-      if (vote.decision === 'require_approval' && (await isApprovedCall(rt, ctx, proposal))) {
-        return { decision: 'abstain' };
-      }
-      return vote;
-    },
+    'action-rules': ({ ctx }, proposal: ActionAuthorizeInput) =>
+      evaluate(rt, POINT_ACTION_AUTHORIZE, ctx, proposal, matchesActionRule, {
+        approved: (code) => isApprovedCall(rt, ctx, proposal, code),
+      }),
     'completion-rules': ({ ctx }, input: TaskCompleteInput) =>
-      evaluate(rt, POINT_TASK_COMPLETE, ctx, input, matchesCompletionRule, input.taskId),
+      evaluate(rt, POINT_TASK_COMPLETE, ctx, input, matchesCompletionRule, { taskId: input.taskId }),
   };
 }

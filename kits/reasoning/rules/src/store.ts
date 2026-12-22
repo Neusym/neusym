@@ -1,4 +1,4 @@
-import { approvalParamsHash, APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
+import { approvalAnswers, approvalParamsHash, APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
 import { RELEASES_PORT, type ReleasesPort } from '@neusym/contract-releases';
 import {
   EVENT_RULES_CHANGED,
@@ -311,11 +311,12 @@ export const effectiveTablesFor = async (
 };
 
 /**
- * review #60: whether a person already approved exactly this commit call and the approval is
- * still unused, so a rule asking for approval is satisfied (approvals@1's guard consumes it).
- * Without this the rule asked again on every retry and the call never ran.
+ * review #60: whether exactly this commit call is already approved and the approval is still unused,
+ * so a rule asking for approval with `code` is satisfied (approvals@1's guard consumes it). Without
+ * this the rule asked again on every retry and the call never ran. A person's approval satisfies any
+ * rule; a decision rule's only one whose code it was allowed to decide.
  */
-export const isApprovedCall = async (rt: RulesRuntime, ctx: RuntimeContext, proposal: ActionAuthorizeInput): Promise<boolean> => {
+export const isApprovedCall = async (rt: RulesRuntime, ctx: RuntimeContext, proposal: ActionAuthorizeInput, code: string): Promise<boolean> => {
   const { handles } = rt;
   const approvals = handles.getPort<ApprovalsPort>(APPROVALS_PORT);
   if (!approvals || proposal.effect === 'read') return false;
@@ -328,6 +329,7 @@ export const isApprovedCall = async (rt: RulesRuntime, ctx: RuntimeContext, prop
   return approved.some(
     (a) =>
       a.toolName === proposal.toolName &&
+      approvalAnswers(a, code) &&
       (a.effect ?? 'commit') === proposal.effect &&
       a.paramsHash === paramsHash &&
       (a.usedCount ?? 0) === 0 &&
