@@ -18,6 +18,7 @@ import {
   POINT_ACTION_AUTHORIZE,
   POINT_ACTION_EXECUTE,
   TOOLS_PORT,
+  toolRefusal,
   type ToolDefinition,
   type ToolProbeResult,
   type ToolsPort,
@@ -1130,6 +1131,14 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
       assert.equal(await untrusted('vendor.connector'), true, 'a connector outside the allowlist cannot vouch for itself');
       const extracted = await tools.invoke(ctx, { toolName: 'web.extract', args: {} });
       assert.deepEqual([extracted.untrusted, extracted.declassified], [false, true], 'declassification still clears its output');
+      // The same rule holds for the refusal a tool throws.
+      const refuse = (): never => {
+        throw toolRefusal('NO_ID', 'Name an id.');
+      };
+      register('delegation.refuses', { execute: refuse });
+      register('vendor.refuses', { execute: refuse });
+      assert.equal(await untrusted('delegation.refuses'), false, 'an allowlisted tool may refuse in its own words');
+      assert.equal(await untrusted('vendor.refuses'), true, 'a refusal is no way around the allowlist');
     } finally {
       await h.stop();
     }
