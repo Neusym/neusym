@@ -112,6 +112,13 @@ export interface ScheduleTimerInput {
   readonly scheduleKey?: string;
   /** Optional maximum tick count before the recurring schedule stops. */
   readonly maxTicks?: number;
+  /**
+   * The id of an earlier timer this one follows: work that repeats, where each round sets the timer of
+   * the next. The timer keeps the earlier one's place in its event chain (as the ticks of a recurring
+   * timer all keep one), so round after round stays as deep as the first instead of nearing the event
+   * depth limit. Never deeper than the scheduling context; an id with no timer changes nothing.
+   */
+  readonly continues?: string;
 }
 
 export interface ListTimersFilter {
@@ -232,6 +239,23 @@ export function buildSchedulerContractCases(
           assert.deepEqual((await signals(ctx.tenantId)).map((s) => s.ref), ['expire:1']);
           assert.deepEqual((await signals(otherTenantCtx.tenantId)).map((s) => s.ref), ['expire:1']);
           assert.deepEqual((await scheduler.listTimers(ctx, { status: 'fired' })).map((t) => t.id), ['expire:1']);
+        }),
+    },
+    {
+      name: 'a timer that continues an earlier one, or one that is gone, is a timer like any other',
+      run: () =>
+        withFixture(async ({ scheduler, ctx, advance, fireDue, signals }) => {
+          await scheduler.scheduleTimer(ctx, { id: 'round:1', delayMs: 100 });
+          advance(100);
+          assert.equal(await fireDue(), 1);
+          const second = await scheduler.scheduleTimer(ctx, { id: 'round:2', delayMs: 100, continues: 'round:1' });
+          assert.equal(second.dueAtMs, ctx.nowMs() + 100);
+          await scheduler.scheduleTimer(ctx, { id: 'round:3', delayMs: 100, continues: 'never-scheduled' });
+          assert.equal((await scheduler.getTimer(ctx, 'round:1'))?.status, 'fired', 'the earlier timer is left as it is');
+          advance(100);
+          assert.equal(await fireDue(), 2);
+          assert.deepEqual((await signals(ctx.tenantId)).map((s) => s.ref).sort(), ['round:1', 'round:2', 'round:3']);
+          await assert.rejects(() => scheduler.scheduleTimer(ctx, { delayMs: 1, continues: '' }));
         }),
     },
     {
