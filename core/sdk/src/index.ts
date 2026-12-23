@@ -4,6 +4,7 @@ export * from './manifests.js';
 export * from './store.js';
 export * from './bus.js';
 export * from './context.js';
+export * from './event-chains.js';
 export * from './capture.js';
 export * from './extensions.js';
 export * from './rules.js';

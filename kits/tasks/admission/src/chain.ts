@@ -1,10 +1,5 @@
 import type { AdmissionRecord } from '@neusym/contract-admission';
-import {
-  CODE_EVENT_CHAIN_ANCHOR_NOT_FOUND,
-  CODE_EVENT_CHAIN_BUDGET_SPENT,
-  MAX_EVENT_CHAIN_ANCHOR_BUDGET,
-  type RuntimeContext,
-} from '@neusym/sdk';
+import { MAX_EVENT_CHAIN_ANCHOR_BUDGET, resumeEventChain, type RuntimeContext } from '@neusym/sdk';
 import type { AdmissionRuntime } from './types.js';
 
 /**
@@ -21,23 +16,10 @@ export const anchorChain = async (rt: AdmissionRuntime, ctx: RuntimeContext): Pr
  * Runs `fn` one hop below where `rec` was submitted. As it is, with `ctx`: outside any event chain, or
  * when the record has no place kept (or none left). Errors of `fn` itself pass through.
  */
-export async function inChainOf<T>(
+export const inChainOf = <T>(
   rt: AdmissionRuntime,
   ctx: RuntimeContext,
   rec: Pick<AdmissionRecord, 'chainAnchorId'>,
   fn: (ctx: RuntimeContext) => Promise<T>
-): Promise<T> {
-  const chains = rt.handles.eventChains;
-  if (chains === undefined || rec.chainAnchorId === undefined || (ctx.eventDepth ?? 0) === 0) return fn(ctx);
-  let entered = false;
-  try {
-    return await chains.resume(ctx, rec.chainAnchorId, (anchored) => {
-      entered = true;
-      return fn(anchored);
-    });
-  } catch (err) {
-    const code = (err as { code?: unknown } | null)?.code;
-    if (!entered && (code === CODE_EVENT_CHAIN_BUDGET_SPENT || code === CODE_EVENT_CHAIN_ANCHOR_NOT_FOUND)) return fn(ctx);
-    throw err;
-  }
-}
+): Promise<T> =>
+  (ctx.eventDepth ?? 0) === 0 ? fn(ctx) : resumeEventChain(rt.handles.eventChains, ctx, rec.chainAnchorId, fn);

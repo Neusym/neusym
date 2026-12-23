@@ -1,10 +1,5 @@
 import { MAX_PLAN_REPLANS, PLAN_EVENT_DEPTH_EXCEEDED, type PlanRecord } from '@neusym/contract-planner';
-import {
-  CODE_EVENT_CHAIN_ANCHOR_NOT_FOUND,
-  CODE_EVENT_CHAIN_BUDGET_SPENT,
-  MAX_EVENT_CHAIN_ANCHOR_BUDGET,
-  type RuntimeContext,
-} from '@neusym/sdk';
+import { MAX_EVENT_CHAIN_ANCHOR_BUDGET, resumeEventChain, type RuntimeContext } from '@neusym/sdk';
 import { PLANS_COLLECTION } from '../constants.js';
 import { mutatePlan } from '../store.js';
 import type { PlannerRuntime } from '../types.js';
@@ -37,26 +32,12 @@ export async function anchorPlanChain(rt: PlannerRuntime, ctx: RuntimeContext): 
  * Runs `fn` from the plan's place in its event chain when it has one with budget left, else with
  * `ctx` as it is (as plans always did). Errors of `fn` itself pass through.
  */
-export async function withPlanChain<T>(
+export const withPlanChain = <T>(
   rt: PlannerRuntime,
   ctx: RuntimeContext,
   plan: Pick<PlanRecord, 'chainAnchorId'>,
   fn: (ctx: RuntimeContext) => Promise<T>
-): Promise<T> {
-  const chains = rt.handles.eventChains;
-  if (plan.chainAnchorId === undefined || chains === undefined) return fn(ctx);
-  let entered = false;
-  try {
-    return await chains.resume(ctx, plan.chainAnchorId, (anchored) => {
-      entered = true;
-      return fn(anchored);
-    });
-  } catch (err) {
-    const code = (err as { code?: unknown } | null)?.code;
-    if (!entered && (code === CODE_EVENT_CHAIN_BUDGET_SPENT || code === CODE_EVENT_CHAIN_ANCHOR_NOT_FOUND)) return fn(ctx);
-    throw err;
-  }
-}
+): Promise<T> => resumeEventChain(rt.handles.eventChains, ctx, plan.chainAnchorId, fn);
 
 /**
  * The work that follows task `taskId` was refused for the kernel's event depth limit: its delivery
