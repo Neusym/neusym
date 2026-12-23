@@ -6,7 +6,7 @@ import { GOALS_PORT } from '@neusym/contract-goals';
 import { GRANTS_PORT, type GrantRecord, type GrantsPort, type IssueGrantInput } from '@neusym/contract-grants';
 import { NOTIFIER_PORT, type NotifierDriver } from '@neusym/contract-notifier';
 import { computeReviewBindingHash, REVIEW_PORT } from '@neusym/contract-review';
-import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import { CODE_APPROVAL_USED, POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import cliNotifierDriver from '@neusym/driver-notifier-cli';
 import memoryStoreDriver from '@neusym/driver-store-memory';
@@ -96,6 +96,11 @@ describe('@neusym/kit-approvals: decision rules', () => {
       // The approved call is the exact one asked for: the guard lets it through once.
       const allowed = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, { toolName: 'release.publish', effect: 'commit', args, goalId: 'goal-auto' });
       assert.notEqual(allowed.decision, 'require_approval');
+      // It never passes a rule's approval off as a person's.
+      assert.match(
+        allowed.stageOutcomes.find((o) => o.vote.code === CODE_APPROVAL_USED)?.vote.reason ?? '',
+        /^Rule "ship-labelled" in the workspace config approved this call before it ran; no person did/
+      );
 
       // Another tool, or a goal without the labels, waits for a person.
       const otherTool = await approvals.ensureApproval(ctx, { toolName: 'bank.wire', args: { n: 1 }, goalId: 'goal-auto' });

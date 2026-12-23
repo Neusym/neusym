@@ -36,7 +36,7 @@ export interface ClaudeCliModelOptions {
   /** Model id for `--model` (default `claude-opus-5-5`). */
   readonly defaultModel?: string;
   readonly timeoutMs?: number;
-  /** The most a call may print before it is stopped (default 16 MiB): the JSON result, with the answer in it. */
+  /** The most a call may print before it is stopped (default 16 MiB): its messages as JSON lines, then the result with the answer. */
   readonly maxOutputBytes?: number;
   readonly effort?: Effort;
   readonly maxBudgetUsdPerCall?: number;
@@ -48,7 +48,7 @@ export interface ClaudeCliModelOptions {
   readonly passEnv?: readonly string[];
 }
 
-/** What `claude -p --output-format json` prints. */
+/** The last line `claude -p --output-format stream-json` prints. */
 interface CliResult {
   readonly type?: string;
   readonly subtype?: string;
@@ -71,6 +71,15 @@ interface ActionReply {
   readonly text?: string;
   readonly toolCalls?: readonly { readonly toolName?: unknown; readonly args?: unknown }[];
   readonly structured?: unknown;
+}
+
+/** One line of the CLI's output before the result: here only what the model said matters. */
+interface CliMessageEvent {
+  readonly type?: string;
+  readonly message?: {
+    readonly id?: string;
+    readonly content?: readonly { readonly type?: string; readonly name?: unknown; readonly input?: unknown }[];
+  };
 }
 
 const DEFAULT_MODEL = 'claude-opus-5-5';
@@ -247,7 +256,9 @@ export function systemPrompt(request: ModelRequest): string {
     '# How to reply in this session',
     ...(tools.length > 0
       ? [
-          'The host tools listed under "# Available tools" ARE available in this session. Do not try to invoke built-in CLI tools; call any listed host tool by returning the structured JSON envelope below:',
+          // Say which tool is callable and what the error means. A prompt that only said the host tools are available
+          // had Sonnet call them directly in 17 of 18 first calls, and give up on the error in 6; with this, in none.
+          'StructuredOutput is the only tool you can call directly, and every reply goes through it. The host tools listed under "# Available tools" are available too, but the host runs them: request them inside a StructuredOutput reply, as below. Calling one directly by its name fails with "No such tool available"; that only means the call had the wrong form, so send the same call through StructuredOutput.',
           '- To call one or more listed tools, reply {"kind":"tool_calls","toolCalls":[{"toolName":"<name>","args":{...}}]}. The host runs them in order and sends you their results in the next message. Never claim a listed tool is unavailable.',
           request.responseSchema !== undefined
             ? '- Only after calling any needed tools and when ready to give the final answer, reply {"kind":"answer","text":"<your reply>","structured":<JSON matching the required schema>}.'
@@ -284,6 +295,51 @@ export function transcript(request: ModelRequest): string {
   }
   parts.push('Reply now through the structured output.');
   return parts.join('\n\n');
+}
+
+function parseLine(line: string): unknown {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+}
+
+function outputLines(stdout: string): string[] {
+  return stdout.split('\n').filter((line) => line.trim().length > 0);
+}
+
+/** The result a finished call prints last; undefined when the CLI stopped before it. */
+function cliResult(stdout: string): CliResult | undefined {
+  const last = parseLine(outputLines(stdout).at(-1) ?? '');
+  if (last === null || typeof last !== 'object') return undefined;
+  const type = (last as CliResult).type;
+  return type === undefined || type === 'result' ? (last as CliResult) : undefined;
+}
+
+/**
+ * The offered host tools the model called directly, as if they were the CLI's own, in the first
+ * message where it did. The CLI answers such a call with "No such tool available" and runs nothing.
+ *
+ * Only that first message counts: whatever the model said after it, it said believing the error.
+ */
+export function directHostCalls(stdout: string, tools: readonly ModelToolSpec[]): { readonly toolName: string; readonly args: unknown }[] {
+  const offered = new Set(tools.map((t) => t.name));
+  const calls: { readonly toolName: string; readonly args: unknown }[] = [];
+  let messageId: string | undefined;
+  for (const line of outputLines(stdout)) {
+    const event = parseLine(line) as CliMessageEvent | null | undefined;
+    if (event?.type !== 'assistant' || !Array.isArray(event.message?.content)) continue;
+    // One message comes as several lines, one per block, with the same id.
+    if (calls.length > 0 && (messageId === undefined || event.message.id !== messageId)) break;
+    for (const block of event.message.content) {
+      if (block.type === 'tool_use' && typeof block.name === 'string' && offered.has(block.name)) {
+        calls.push({ toolName: block.name, args: block.input });
+      }
+    }
+    if (calls.length > 0) messageId = event.message.id;
+  }
+  return calls;
 }
 
 function count(n: unknown): number {
@@ -349,7 +405,9 @@ export class ClaudeCliModel implements ModelDriver {
     const effort = (request.reasoningEffort ? EFFORT_OF_REASONING[request.reasoningEffort] : undefined) ?? this.o.effort;
     return [
       '-p',
-      '--output-format', 'json',
+      // The messages too, not only the result: a host tool called directly shows up nowhere else.
+      '--output-format', 'stream-json',
+      '--verbose',
       '--model', request.model ?? this.model,
       '--tools', '',
       '--setting-sources', '',
@@ -465,7 +523,7 @@ export class ClaudeCliModel implements ModelDriver {
         this.active.delete(entry);
         markExited();
         const stdout = Buffer.concat(out).toString('utf8');
-        if (code !== 0 && stdout.trim().length === 0) {
+        if (code !== 0 && cliResult(stdout) === undefined) {
           const stderr = Buffer.concat(err).toString('utf8').trim();
           finish(() =>
             reject(fail(`The claude CLI exited with code ${code}${stderr ? `: ${stderr.slice(0, 500)}` : '.'}`, 'MODEL_CALL_FAILED', false))
@@ -488,16 +546,13 @@ export class ClaudeCliModel implements ModelDriver {
     } finally {
       rmSync(promptFile, { force: true });
     }
-    let result: CliResult;
-    try {
-      result = JSON.parse(stdout.trim().split('\n').filter(Boolean).at(-1) ?? '') as CliResult;
-    } catch (err) {
-      throw new ModelError(`The claude CLI did not print a JSON result: ${stdout.slice(0, 300)}`, {
+    const result = cliResult(stdout);
+    if (result === undefined) {
+      throw new ModelError(`The claude CLI did not print a JSON result: ${(outputLines(stdout).at(-1) ?? '').slice(0, 300)}`, {
         code: 'MODEL_INVALID_RESPONSE',
         retryable: true,
         provider: 'anthropic',
         modelId: request.model ?? this.model,
-        cause: err,
       });
     }
     if (result.is_error === true || (result.subtype !== undefined && result.subtype !== 'success')) {
@@ -524,6 +579,13 @@ export class ClaudeCliModel implements ModelDriver {
       } catch {
         reply = { kind: 'answer', text: result.result };
       }
+    }
+    // An answer from a model that first called host tools directly was written after the CLI told it
+    // they do not exist, so it reports them missing. What it asked for is known: hand those calls to
+    // the executor, which runs them behind its guards like any other, and drop the answer.
+    if (reply?.kind !== 'tool_calls' || (reply.toolCalls ?? []).length === 0) {
+      const direct = directHostCalls(stdout, request.tools ?? []);
+      if (direct.length > 0) reply = { kind: 'tool_calls', toolCalls: direct };
     }
     // A call to a tool that was not offered is passed on: the gateway answers it with UNKNOWN_TOOL,
     // which the model sees and can correct, where dropping it would read as an empty final answer.

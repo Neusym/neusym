@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -20,6 +19,7 @@ import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@
 import memoryBlobsDriver from '@neusym/driver-blobs-memory';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import { createDockerRunnerDriver } from '@neusym/driver-runner-docker';
+import { LOADED_DAEMON_TIMEOUT_MS, probeDockerSuite } from '@neusym/driver-runner-docker/testing';
 import processRunnerDriver, { createProcessRunnerDriver } from '@neusym/driver-runner-process';
 import memoryStoreDriver from '@neusym/driver-store-memory';
 import artifactsKit from '@neusym/kit-artifacts';
@@ -33,11 +33,6 @@ import { matchReplyNotice, replyResetWaitMs } from '../src/provider-limit.js';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MOCK_AGENT_PATH = resolve(HERE, '../../test/mock-acp-agent.mjs');
 const DOCKER_ACP_IMAGE = 'node:22-alpine';
-
-function dockerImageAvailable(image: string): boolean {
-  const probe = spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore', timeout: 5_000 });
-  return probe.status === 0;
-}
 
 /** A guard that lets every task complete, for workspaces with no completion authority of their own. */
 const allowCompleteKit: KitDefinition = {
@@ -91,9 +86,8 @@ async function startExecutorWorkspace(
   });
 }
 
-const dockerSkip = dockerImageAvailable(DOCKER_ACP_IMAGE)
-  ? false
-  : `Docker daemon or ${DOCKER_ACP_IMAGE} image not available locally`;
+// Fails instead of skipping when the run requires Docker, and gives a loaded daemon time to answer.
+const docker = probeDockerSuite(DOCKER_ACP_IMAGE, 'The ACP session in a Docker container');
 
 describe('@neusym/driver-cli-harness-acp (cli-harness@1 contract suite)', () => {
   for (const tc of buildCliHarnessContractCases(() => {
@@ -1386,7 +1380,7 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
 
   it(
     'runs bidirectional ACP v2 over real Docker spawnInSession container stdio and exports archive delta',
-    { skip: dockerSkip },
+    { skip: docker.available ? false : docker.skipReason },
     async () => {
       const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-docker-'));
       try {
@@ -1436,7 +1430,7 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
             prompt: 'hello docker acp',
             instructions,
             instructionsSha256: sha256Hex(instructions),
-            timeoutMs: 25_000,
+            timeoutMs: LOADED_DAEMON_TIMEOUT_MS,
             onEvent: (ev) => {
               events.push(ev);
             },
