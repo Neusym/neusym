@@ -7,6 +7,8 @@ import {
   CODE_INDEPENDENT_REVIEW_TIMED_OUT,
   computeReviewBindingHash,
   isReviewerGoalId,
+  reviewGateReason,
+  type ReviewGateSubject,
   type ReviewRequestRecord,
 } from '@neusym/contract-review';
 import type { TaskCompleteInput } from '@neusym/contract-tasks';
@@ -20,48 +22,25 @@ import type { IndependentReviewRuntime } from './types.js';
 export const evaluateBindingGuard = async (
   store: { query<T>(collection: string, query: { index: string; values: readonly unknown[] }): Promise<readonly { data: T }[]> },
   bindingHash: string,
-  subjectLabel: string
+  subject: ReviewGateSubject
 ) => {
   const docs = await store.query<ReviewRequestRecord>(COLLECTION, {
     index: 'by_binding',
     values: [bindingHash],
   });
   const latest = pickLatestForBinding(docs.map((d) => d.data));
+  const reason = reviewGateReason(subject, latest);
   if (!latest || latest.status === 'pending') {
     return {
       decision: 'deny' as const,
       code: CODE_INDEPENDENT_REVIEW_REQUIRED,
-      reason: `${subjectLabel} requires an approved independent review (binding ${bindingHash.slice(0, 12)}).`,
+      reason,
     };
   }
-  if (latest.status === 'rejected') {
-    return {
-      decision: 'deny' as const,
-      code: CODE_INDEPENDENT_REVIEW_REJECTED,
-      reason: `Independent review "${latest.id}" rejected ${subjectLabel}.`,
-    };
-  }
-  if (latest.status === 'disagreed') {
-    return {
-      decision: 'deny' as const,
-      code: CODE_INDEPENDENT_REVIEW_DISAGREED,
-      reason: `Independent review "${latest.id}" disagreed on ${subjectLabel} and awaits human arbitration.`,
-    };
-  }
-  if (latest.status === 'timed_out') {
-    return {
-      decision: 'deny' as const,
-      code: CODE_INDEPENDENT_REVIEW_TIMED_OUT,
-      reason: `Independent review "${latest.id}" timed out on ${subjectLabel} and awaits human arbitration.`,
-    };
-  }
-  if (latest.status !== 'approved') {
-    return {
-      decision: 'deny' as const,
-      code: CODE_INDEPENDENT_REVIEW_REQUIRED,
-      reason: `${subjectLabel} requires an approved independent review.`,
-    };
-  }
+  if (latest.status === 'rejected') return { decision: 'deny' as const, code: CODE_INDEPENDENT_REVIEW_REJECTED, reason };
+  if (latest.status === 'disagreed') return { decision: 'deny' as const, code: CODE_INDEPENDENT_REVIEW_DISAGREED, reason };
+  if (latest.status === 'timed_out') return { decision: 'deny' as const, code: CODE_INDEPENDENT_REVIEW_TIMED_OUT, reason };
+  if (latest.status !== 'approved') return { decision: 'deny' as const, code: CODE_INDEPENDENT_REVIEW_REQUIRED, reason };
   return { decision: 'abstain' as const };
 };
 
@@ -82,7 +61,7 @@ export function createIndependentReviewGuards(rt: IndependentReviewRuntime): Non
           artifactDigests,
           argsHash: sha256Hex(stableJson(proposal.args ?? {})),
         });
-        return evaluateBindingGuard(store, bindingHash, `Action "${proposal.toolName}"`);
+        return evaluateBindingGuard(store, bindingHash, { kind: 'action', toolName: proposal.toolName });
       }
 
       const completeInput = input as TaskCompleteInput;
@@ -107,7 +86,11 @@ export function createIndependentReviewGuards(rt: IndependentReviewRuntime): Non
         subjectId: completeInput.taskId,
         artifactDigests: digests,
       });
-      return evaluateBindingGuard(store, bindingHash, `Task "${completeInput.taskId}"`);
+      return evaluateBindingGuard(store, bindingHash, {
+        kind: 'task',
+        taskId: completeInput.taskId,
+        artifactIds: digests.map((d) => d.artifactId),
+      });
     },
   };
 }
