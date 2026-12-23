@@ -451,6 +451,17 @@ export interface EvalTrialRef {
   readonly target?: EvalTrialTargetRef;
 }
 
+/** An answer released to people but not accepted as a task's completion (`TaskRecord.refusedAnswer`). */
+export interface RefusedAnswer {
+  readonly output?: string;
+  readonly structuredOutput?: unknown;
+  /** The refusing guard's code and reason. */
+  readonly code: string;
+  readonly reason: string;
+  /** When it was refused (ISO-8601). */
+  readonly at: string;
+}
+
 export interface TaskRecord {
   id: string;
   tenantId: string;
@@ -484,6 +495,13 @@ export interface TaskRecord {
   structuredOutput?: unknown;
   haltReason?: string;
   haltCode?: string;
+  /**
+   * The last answer that passed the `output.release` guards but was refused as the task's completion
+   * by a `task.complete` guard, and why. It is what the agent said about work that does not meet the
+   * task's checks, for a person to read next to `haltReason`: never the task's result. Written only by
+   * `completeTask`, and dropped when the task completes.
+   */
+  refusedAnswer?: RefusedAnswer;
   /**
    * What a `waiting` task waits for. A `signal.resolved` with the same kind and ref (and task id, if it
    * names one) wakes it: it goes back to `queued`, keeping its open run, and is resumed from there.
@@ -613,8 +631,8 @@ export interface CompleteTaskResult {
   completed: boolean;
   /**
    * The task after the call: `completed`; `blocked_output` when release was refused; `reconciling`
-   * when a `task.complete` guard denied with `COMPLETION_NEEDS_RECONCILIATION`; else unchanged
-   * (`running`).
+   * when a `task.complete` guard denied with `COMPLETION_NEEDS_RECONCILIATION`; else still `running`,
+   * holding the answer a `task.complete` guard refused (`refusedAnswer`).
    */
   task: TaskRecord;
   reason?: string;

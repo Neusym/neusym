@@ -15,6 +15,8 @@ export interface TaskRow {
   readonly output?: string;
   readonly haltReason?: string;
   readonly haltCode?: string;
+  /** The agent's last answer when it was refused as the task's completion: to read, never the result. */
+  readonly refusedAnswer?: { readonly output?: string; readonly structuredOutput?: unknown; readonly code: string; readonly reason: string; readonly at: string };
   readonly waitingFor?: { readonly kind: string; readonly ref: string };
   readonly procedureInput?: Readonly<Record<string, unknown>>;
   readonly createdAt?: string;
