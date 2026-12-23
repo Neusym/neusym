@@ -236,4 +236,34 @@ describe('Review 2026-11-23 · approval and grant binding (Lane E)', () => {
       await h.stop();
     }
   });
+
+  it('the result of a held call says a person approved it; a call that needed no approval says nothing', async () => {
+    const { h, tools, sent, approvals, agent, approver } = await bootCommit();
+    try {
+      const ctx = agent('task-1');
+      const call = { toolName: 'payout.send', args: { amount: 40 } };
+      const approvalId = approvalIdOf(await tools.invoke(ctx, call));
+      await approvals.decideApproval(approver, approvalId, { decision: 'approved' });
+
+      const done = await tools.invoke(ctx, call);
+      assert.deepEqual([done.status, done.data], ['ok', { sent: true }]);
+      assert.equal(done.reason, `A person approved this call before it ran (approval "${approvalId}").`);
+      // It is why the call ran, not a refusal: the result carries no code, and names no approver.
+      assert.equal(done.code, undefined);
+      assert.ok(!JSON.stringify(done).includes('human-cfo'), 'the result names the approver');
+      assert.equal(sent.length, 1);
+
+      tools.registerTool({
+        name: 'payout.list',
+        description: 'List payouts.',
+        effect: 'read',
+        inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+        execute: () => ({ untrusted: false, data: { count: sent.length } }),
+      });
+      const listed = await tools.invoke(ctx, { toolName: 'payout.list', args: {} });
+      assert.deepEqual([listed.status, listed.reason], ['ok', undefined]);
+    } finally {
+      await h.stop();
+    }
+  });
 });

@@ -76,6 +76,12 @@ export const CODE_ACTION_DENIED = 'ACTION_DENIED' as const;
  * no code of its own; the approvals guard answers with it too.
  */
 export const CODE_APPROVAL_REQUIRED = 'APPROVAL_REQUIRED' as const;
+/**
+ * The code of the vote (`abstain` or `allow`) of an `action.authorize` guard that used up an approval
+ * to let the call through. The vote's `reason` says who approved it; the `tools@1` provider passes it
+ * on with the `ok` result, so an agent whose call was held learns that it was approved.
+ */
+export const CODE_APPROVAL_USED = 'APPROVAL_USED' as const;
 /** A tool that threw an error carrying no code of its own. */
 export const CODE_TOOL_EXECUTION_ERROR = 'TOOL_EXECUTION_ERROR' as const;
 /** The state a write would change could not be read, so the call is not authorized against it. */
@@ -618,6 +624,7 @@ export type ToolInvocationStatus =
 export interface ToolInvocationResult {
   status: ToolInvocationStatus;
   code?: string;
+  /** Why the call did not end `ok`; on an `ok` call that needed an approval, who gave it. */
   reason?: string;
   data?: Record<string, unknown>;
   /** When the connector fetched `data`, if it said (`ToolRawResult.fetchedAtMs`). */

@@ -1,6 +1,6 @@
 import { approvalParamsHash, type ApprovalRecord } from '@neusym/contract-approvals';
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
-import { CODE_APPROVAL_REQUIRED, type ActionAuthorizeInput } from '@neusym/contract-tools';
+import { CODE_APPROVAL_REQUIRED, CODE_APPROVAL_USED, type ActionAuthorizeInput } from '@neusym/contract-tools';
 import type { KitInstance } from '@neusym/sdk';
 import { APPROVALS_COLLECTION } from './constants.js';
 import type { ApprovalsRuntime } from './types.js';
@@ -107,6 +107,11 @@ export function createApprovalsGuards(rt: ApprovalsRuntime): NonNullable<KitInst
             };
             return {
               decision: 'abstain',
+              code: CODE_APPROVAL_USED,
+              reason:
+                a.decidedByRule !== undefined
+                  ? `Rule "${a.decidedByRule}" in the workspace config approved this call before it ran; no person did (approval "${a.id}").`
+                  : `A person approved this call before it ran (approval "${a.id}").`,
               commitWrites: [
                 {
                   kind: 'put',
