@@ -9,7 +9,7 @@ import {
   type RunnerSessionArchive,
 } from '@neusym/contract-runner';
 import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
-import type { ToolsPort } from '@neusym/contract-tools';
+import { CODE_INVALID_TOOL_ARGS, toolRefusal, type ToolsPort } from '@neusym/contract-tools';
 import { diffExportedSymbols } from '@neusym/lib-workspace-merge';
 import { captureAllows } from '@neusym/sdk';
 import {
@@ -86,10 +86,7 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
           multiRaw.length === 0 ||
           !multiRaw.every((x) => typeof x === 'string' && x.trim().length > 0)
         ) {
-          throw Object.assign(
-            new Error('sandbox.integrate_archives requires a non-empty archiveArtifactIds array of strings.'),
-            { code: CODE_INVALID_ARCHIVE_ARTIFACT }
-          );
+          throw toolRefusal(CODE_INVALID_ARCHIVE_ARTIFACT, 'sandbox.integrate_archives requires a non-empty archiveArtifactIds array of strings.');
         }
         const archiveIds = (multiRaw as readonly string[]).map((x) => x.trim());
 
@@ -100,12 +97,7 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
             args.conflictStrategy !== 'text-merge-3way' &&
             args.conflictStrategy !== 'ast-merge-3way'
           ) {
-            throw Object.assign(
-              new Error(
-                'sandbox.integrate_archives conflictStrategy must be "fail", "text-merge-3way", or "ast-merge-3way".'
-              ),
-              { code: CODE_INVALID_ARCHIVE_ARTIFACT }
-            );
+            throw toolRefusal(CODE_INVALID_ARCHIVE_ARTIFACT, 'sandbox.integrate_archives conflictStrategy must be "fail", "text-merge-3way", or "ast-merge-3way".');
           }
           conflictStrategy = args.conflictStrategy;
         }
@@ -113,10 +105,10 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
         const command = args.command as string;
         const baseDir = typeof args.baseDir === 'string' ? args.baseDir.trim() : undefined;
         if (baseDir !== undefined && args.workspace !== undefined) {
-          throw new Error('sandbox.integrate_archives cannot specify both "workspace" and "baseDir".');
+          throw toolRefusal(CODE_INVALID_TOOL_ARGS, 'sandbox.integrate_archives cannot specify both "workspace" and "baseDir".');
         }
         if (baseDir !== undefined && !allowBaseDir) {
-          throw new Error('sandbox.integrate_archives baseDir is disabled (configure allowBaseDir: true).');
+          throw toolRefusal(CODE_INVALID_TOOL_ARGS, 'sandbox.integrate_archives baseDir is disabled (configure allowBaseDir: true).');
         }
         const workspace =
           baseDir !== undefined
@@ -127,7 +119,7 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
         if (workspace !== undefined) {
           assertSafeWorkspaceName(workspace);
           if (allowedWorkspaces && !allowedWorkspaces.has(workspace)) {
-            throw new Error(`Workspace "${workspace}" is not on the sandbox allowedWorkspaces list.`);
+            throw toolRefusal(CODE_INVALID_TOOL_ARGS, `Workspace "${workspace}" is not on the sandbox allowedWorkspaces list.`);
           }
         }
         const cwd = typeof args.cwd === 'string' ? args.cwd : undefined;
@@ -138,30 +130,28 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
         if (image !== undefined) {
           assertSafeImageRef(image);
           if (!allowedImages || !allowedImages.has(image)) {
-            throw new Error(`Image "${image}" is not on the sandbox allowedImages list.`);
+            throw toolRefusal(CODE_INVALID_TOOL_ARGS, `Image "${image}" is not on the sandbox allowedImages list.`);
           }
         }
         const cmdArgs: string[] = [];
         if (Array.isArray(args.args)) {
           for (const item of args.args as unknown[]) {
             if (typeof item !== 'string') {
-              throw new Error('Sandbox integrate_archives args must be an array of strings.');
+              throw toolRefusal(CODE_INVALID_TOOL_ARGS, 'Sandbox integrate_archives args must be an array of strings.');
             }
             cmdArgs.push(item);
           }
         }
         const requested: VerifyInvocation = { command, args: cmdArgs, ...(cwd !== undefined ? { cwd } : {}) };
         if (!allowedVerifications.some((allowed) => sameInvocation(allowed, requested))) {
-          throw Object.assign(
-            new Error(
-              `Verification ${JSON.stringify([command, ...cmdArgs])}${cwd !== undefined ? ` in "${cwd}"` : ''} is not on the sandbox allowedVerifyCommands list.`
-            ),
-            { code: CODE_SANDBOX_VERIFY_COMMAND_NOT_ALLOWED }
+          throw toolRefusal(
+            CODE_SANDBOX_VERIFY_COMMAND_NOT_ALLOWED,
+            `Verification ${JSON.stringify([command, ...cmdArgs])}${cwd !== undefined ? ` in "${cwd}"` : ''} is not on the sandbox allowedVerifyCommands list.`
           );
         }
         const timeoutMs = typeof args.timeoutMs === 'number' ? args.timeoutMs : defaultTimeoutMs;
         if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maxTimeoutMs) {
-          throw new Error(`Sandbox timeoutMs (${timeoutMs}) exceeds configured maxTimeoutMs (${maxTimeoutMs}).`);
+          throw toolRefusal(CODE_INVALID_TOOL_ARGS, `Sandbox timeoutMs (${timeoutMs}) exceeds configured maxTimeoutMs (${maxTimeoutMs}).`);
         }
 
         const checkSymbolDrift = args.checkSymbolDrift !== false;
@@ -182,9 +172,7 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
         for (const id of archiveIds) {
           const loaded = await artifacts.getArtifactContent(env.ctx, id);
           if (!loaded) {
-            throw Object.assign(new Error(`Archive artifact "${id}" was not found.`), {
-              code: CODE_ARCHIVE_ARTIFACT_NOT_FOUND,
-            });
+            throw toolRefusal(CODE_ARCHIVE_ARTIFACT_NOT_FOUND, `Archive artifact "${id}" was not found.`);
           }
           const mime = loaded.artifact.contentType.split(';', 1)[0]!.trim().toLowerCase();
           if (mime !== TREE_DELTA_CONTENT_TYPE) {

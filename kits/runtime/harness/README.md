@@ -53,7 +53,7 @@ Native multi-step LLM agent executor (`executor@1`) supporting versioned `agent_
 | `maxContextTokens` | `integer` | `0` | No | Soft token budget for outbound model prompts; when exceeded, older seen turns are folded into a compact summary while checkpoints retain full history (0 derives 75% of model contextWindow when known). *(min: 0)* |
 | `keepRecentTurns` | `integer` | `2` | No | Number of most recent assistant+tool turns kept intact during token-budget context compaction. *(min: 1)* |
 | `watchdogIntervalMs` | `integer` | `5000` | No | How often (ms) an in-flight model call polls the kill switch, shared budget scope, and run claim epoch to abort mid-flight via AbortSignal (0 disables polling). *(min: 0)* |
-| `maxCompletionRetries` | `integer` | `0` | No | How many times a non-terminal task.complete refusal (e.g. TASK_CRITERIA_UNMET, GOAL_CRITERIA_UNMET, MISSING_COMPUTED_EVIDENCE) is fed back to the model for another attempt while steps remain (0 keeps legacy terminal fail). *(min: 0)* |
+| `maxCompletionRetries` | `integer` | `2` | No | How many times a refused task.complete (e.g. TASK_CRITERIA_UNMET, GOAL_CRITERIA_UNMET, MISSING_COMPUTED_EVIDENCE) is told to the model, with the reason, for another attempt while steps remain. The run ends sooner when the model answers without calling a tool and is refused for the same reason again. 0 ends the run as failed on the first refusal. *(min: 0)* |
 
 ## Provider Limits
 

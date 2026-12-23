@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { renderDiff, Screen } from '@neusym/lib-tui-primitives';
 import { SCREENS, type Modal, type Model } from '../src/model.js';
 import { MIN_COLS, MIN_ROWS, view } from '../src/views.js';
-import { NOW, loaded } from './fixtures.js';
+import { NOW, TASKS, loaded } from './fixtures.js';
 
 const text = (m: Model): string => view(m).screen.lines().join('\n');
 const SIZES: readonly [number, number][] = [
@@ -164,7 +164,15 @@ describe('dialogs', () => {
   it('draws the task dialog with prompt, output and halt reason, scrolled', () => {
     const t = text(loaded({ modal: { kind: 'task', taskId: 'task_6', scroll: 0 } }));
     assert.ok(t.includes('rotate the keys') && t.includes('HALTED TOOL_FAILED') && t.includes('vault refused'));
+    assert.ok(!t.includes('NOT ACCEPTED'));
     assert.ok(text(loaded({ modal: { kind: 'task', taskId: 'gone', scroll: 0 } })).includes('This task is gone.'));
+  });
+
+  it("shows a refused answer in the task dialog, marked as not the task's result", () => {
+    const refusedAnswer = { output: 'I could not run the tests.', code: 'TASK_CRITERIA_UNMET', reason: 'no test run', at: '2026-11-30T12:00:00Z' };
+    const tasks = TASKS.map((t) => (t.id === 'task_6' ? { ...t, refusedAnswer } : t));
+    const t = text(loaded({ tasks, modal: { kind: 'task', taskId: 'task_6', scroll: 0 } }));
+    assert.ok(t.includes('ANSWER, NOT ACCEPTED AS THE RESULT') && t.includes('I could not run the tests.'));
   });
 
   it('puts the cursor in the field being typed into', () => {

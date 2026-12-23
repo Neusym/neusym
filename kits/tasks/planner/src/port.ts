@@ -14,6 +14,7 @@ import {
   type RevisePlanInput,
 } from '@neusym/contract-planner';
 import { AGENT_DEF_NAME_RE } from '@neusym/contract-tasks';
+import { toolRefusal } from '@neusym/contract-tools';
 import type { RuntimeContext } from '@neusym/sdk';
 import { PLAN_GOAL_CLAIMS_COLLECTION, PLANS_COLLECTION, VALID_PLAN_STATUSES } from './constants.js';
 import { codedError, isCasConflict, isSubtaskAllowanceExhausted } from './helpers.js';
@@ -38,14 +39,14 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
       await assertNotTrialContext(rt, ctx);
       const goalId = typeof input.goalId === 'string' ? input.goalId.trim() : '';
       if (goalId.length === 0) {
-        throw codedError('INVALID_PLAN', 'Plan requires a non-empty goalId.');
+        throw toolRefusal('INVALID_PLAN', 'Plan requires a non-empty goalId.');
       }
       const goal = await goals.getGoal(ctx, goalId);
       if (!goal) {
-        throw codedError('GOAL_NOT_FOUND', `Goal "${goalId}" not found.`);
+        throw toolRefusal('GOAL_NOT_FOUND', `Goal "${goalId}" not found.`);
       }
       if (goal.status === 'cancelled') {
-        throw codedError('GOAL_CANCELLED', `Goal "${goalId}" is cancelled.`);
+        throw toolRefusal('GOAL_CANCELLED', `Goal "${goalId}" is cancelled.`);
       }
 
       // The goal's claim is read before its plans: a createPlan that commits after this read moves
@@ -59,12 +60,12 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         values: [goal.id],
       });
       if (existingDocs.some((d) => d.data.status === 'active' || d.data.status === 'paused')) {
-        throw codedError('PLAN_ALREADY_EXISTS', `Goal "${goal.id}" already has an open plan.`);
+        throw toolRefusal('PLAN_ALREADY_EXISTS', `Goal "${goal.id}" already has an open plan.`);
       }
 
       const steps = normalizeSteps(input.steps);
       if (goal.kind === 'finite' && steps.length === 0) {
-        throw codedError('INVALID_PLAN', 'A finite goal plan must declare at least one step.');
+        throw toolRefusal('INVALID_PLAN', 'A finite goal plan must declare at least one step.');
       }
       await checkStepsCreatable(rt, ctx, goal.id, steps);
 
@@ -75,25 +76,25 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
             ? defaultCheckIntervalMs
             : undefined;
       if (interval !== undefined && (!Number.isInteger(interval) || interval < 1_000)) {
-        throw codedError('INVALID_PLAN', 'checkIntervalMs must be an integer >= 1000.');
+        throw toolRefusal('INVALID_PLAN', 'checkIntervalMs must be an integer >= 1000.');
       }
       const subtaskWindowMs = input.subtaskWindowMs;
       if (subtaskWindowMs !== undefined && (!Number.isInteger(subtaskWindowMs) || subtaskWindowMs < 1_000)) {
-        throw codedError('INVALID_PLAN', 'subtaskWindowMs must be an integer >= 1000.');
+        throw toolRefusal('INVALID_PLAN', 'subtaskWindowMs must be an integer >= 1000.');
       }
       if (
         input.maxReplans !== undefined &&
         (!Number.isInteger(input.maxReplans) || input.maxReplans < 0 || input.maxReplans > MAX_PLAN_REPLANS)
       ) {
-        throw codedError('INVALID_PLAN', `maxReplans must be an integer from 0 to ${MAX_PLAN_REPLANS}.`);
+        throw toolRefusal('INVALID_PLAN', `maxReplans must be an integer from 0 to ${MAX_PLAN_REPLANS}.`);
       }
 
       if (input.replanAgentDefName !== undefined) {
         if (typeof input.replanAgentDefName !== 'string' || !AGENT_DEF_NAME_RE.test(input.replanAgentDefName.trim())) {
-          throw codedError('INVALID_PLAN', `replanAgentDefName must be an agent definition's name matching ${AGENT_DEF_NAME_RE.source}.`);
+          throw toolRefusal('INVALID_PLAN', `replanAgentDefName must be an agent definition's name matching ${AGENT_DEF_NAME_RE.source}.`);
         }
         if (input.replanAgentDefId !== undefined) {
-          throw codedError('INVALID_PLAN', 'A plan names its replan agent by replanAgentDefId or by replanAgentDefName, not both.');
+          throw toolRefusal('INVALID_PLAN', 'A plan names its replan agent by replanAgentDefId or by replanAgentDefName, not both.');
         }
       }
 
@@ -104,7 +105,7 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
           input.contextItems.some((c) => c === null || typeof c !== 'object' || typeof c.id !== 'string' || typeof c.kind !== 'string') ||
           Buffer.byteLength(JSON.stringify(input.contextItems), 'utf8') > MAX_PLAN_CONTEXT_BYTES
         ) {
-          throw codedError(
+          throw toolRefusal(
             'INVALID_PLAN',
             `contextItems must be at most ${MAX_PLAN_CONTEXT_ITEMS} context items with a string id and kind, at most ${MAX_PLAN_CONTEXT_BYTES} bytes as JSON.`
           );
@@ -223,7 +224,7 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
       await assertNotTrialContext(rt, ctx);
       const existing = await plannerPort.getPlan(ctx, planId);
       if (!existing) {
-        throw codedError('PLAN_NOT_FOUND', `Plan "${planId}" not found.`);
+        throw toolRefusal('PLAN_NOT_FOUND', `Plan "${planId}" not found.`);
       }
       const goal = await goals.getGoal(ctx, existing.goalId);
       if (!goal) {
@@ -233,7 +234,7 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         patch.checkIntervalMs !== undefined &&
         (!Number.isInteger(patch.checkIntervalMs) || patch.checkIntervalMs < 1_000)
       ) {
-        throw codedError('INVALID_PLAN', 'checkIntervalMs must be an integer >= 1000.');
+        throw toolRefusal('INVALID_PLAN', 'checkIntervalMs must be an integer >= 1000.');
       }
 
       const preserveFrozen = patch.preserveFrozen !== false;
@@ -339,7 +340,7 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
       }
       const existing = await plannerPort.getPlan(ctx, planId);
       if (!existing) {
-        throw codedError('PLAN_NOT_FOUND', `Plan "${planId}" not found.`);
+        throw toolRefusal('PLAN_NOT_FOUND', `Plan "${planId}" not found.`);
       }
       if (existing.status === 'completed' || existing.status === 'cancelled') {
         if (existing.status === status) return existing;

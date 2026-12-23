@@ -419,6 +419,7 @@ describe('@neusym/kit-sandbox (standalone isolation)', () => {
         });
         assert.equal(deniedCmd.status, 'error');
         assert.equal(deniedCmd.code, CODE_SANDBOX_VERIFY_COMMAND_NOT_ALLOWED);
+        assert.equal(deniedCmd.untrusted, false, 'a refusal in the kit\'s own words does not taint the run');
 
         // The allowlisted command with free arguments or another working directory is refused too:
         // otherwise `node -e 0` would mint a trusted passed: true.

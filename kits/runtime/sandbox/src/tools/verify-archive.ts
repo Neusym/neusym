@@ -8,7 +8,7 @@ import {
   type RunnerSessionArchive,
 } from '@neusym/contract-runner';
 import { REDACTOR_PORT, type RedactorPort } from '@neusym/contract-redactor';
-import type { ToolsPort } from '@neusym/contract-tools';
+import { CODE_INVALID_TOOL_ARGS, toolRefusal, type ToolsPort } from '@neusym/contract-tools';
 import { captureAllows } from '@neusym/sdk';
 import {
   CODE_ARCHIVE_ARTIFACT_NOT_FOUND,
@@ -74,26 +74,18 @@ export function registerVerifyArchiveTool(rt: SandboxRuntime, tools: ToolsPort, 
         const singleId = typeof args.archiveArtifactId === 'string' ? args.archiveArtifactId.trim() : undefined;
         const multiRaw = args.archiveArtifactIds;
         if (singleId !== undefined && multiRaw !== undefined) {
-          throw Object.assign(
-            new Error('sandbox.verify_archive cannot specify both archiveArtifactId and archiveArtifactIds.'),
-            { code: CODE_INVALID_ARCHIVE_ARTIFACT }
-          );
+          throw toolRefusal(CODE_INVALID_ARCHIVE_ARTIFACT, 'sandbox.verify_archive cannot specify both archiveArtifactId and archiveArtifactIds.');
         }
         let archiveIds: string[];
         if (singleId !== undefined) {
           if (singleId.length === 0) {
-            throw Object.assign(new Error('sandbox.verify_archive archiveArtifactId must be non-empty.'), {
-              code: CODE_INVALID_ARCHIVE_ARTIFACT,
-            });
+            throw toolRefusal(CODE_INVALID_ARCHIVE_ARTIFACT, 'sandbox.verify_archive archiveArtifactId must be non-empty.');
           }
           archiveIds = [singleId];
         } else if (Array.isArray(multiRaw) && multiRaw.length > 0 && multiRaw.every((x) => typeof x === 'string' && x.trim().length > 0)) {
           archiveIds = (multiRaw as readonly string[]).map((x) => x.trim());
         } else {
-          throw Object.assign(
-            new Error('sandbox.verify_archive requires archiveArtifactId or a non-empty archiveArtifactIds array.'),
-            { code: CODE_INVALID_ARCHIVE_ARTIFACT }
-          );
+          throw toolRefusal(CODE_INVALID_ARCHIVE_ARTIFACT, 'sandbox.verify_archive requires archiveArtifactId or a non-empty archiveArtifactIds array.');
         }
 
         let conflictStrategy: ArchiveConflictStrategy | undefined;
@@ -103,20 +95,17 @@ export function registerVerifyArchiveTool(rt: SandboxRuntime, tools: ToolsPort, 
             args.conflictStrategy !== 'text-merge-3way' &&
             args.conflictStrategy !== 'ast-merge-3way'
           ) {
-            throw Object.assign(
-              new Error('sandbox.verify_archive conflictStrategy must be "fail", "text-merge-3way", or "ast-merge-3way".'),
-              { code: CODE_INVALID_ARCHIVE_ARTIFACT }
-            );
+            throw toolRefusal(CODE_INVALID_ARCHIVE_ARTIFACT, 'sandbox.verify_archive conflictStrategy must be "fail", "text-merge-3way", or "ast-merge-3way".');
           }
           conflictStrategy = args.conflictStrategy;
         }
         const command = args.command as string;
         const baseDir = typeof args.baseDir === 'string' ? args.baseDir.trim() : undefined;
         if (baseDir !== undefined && args.workspace !== undefined) {
-          throw new Error('sandbox.verify_archive cannot specify both "workspace" and "baseDir".');
+          throw toolRefusal(CODE_INVALID_TOOL_ARGS, 'sandbox.verify_archive cannot specify both "workspace" and "baseDir".');
         }
         if (baseDir !== undefined && !allowBaseDir) {
-          throw new Error('sandbox.verify_archive baseDir is disabled (configure allowBaseDir: true).');
+          throw toolRefusal(CODE_INVALID_TOOL_ARGS, 'sandbox.verify_archive baseDir is disabled (configure allowBaseDir: true).');
         }
         const workspace =
           baseDir !== undefined
@@ -127,7 +116,7 @@ export function registerVerifyArchiveTool(rt: SandboxRuntime, tools: ToolsPort, 
         if (workspace !== undefined) {
           assertSafeWorkspaceName(workspace);
           if (allowedWorkspaces && !allowedWorkspaces.has(workspace)) {
-            throw new Error(`Workspace "${workspace}" is not on the sandbox allowedWorkspaces list.`);
+            throw toolRefusal(CODE_INVALID_TOOL_ARGS, `Workspace "${workspace}" is not on the sandbox allowedWorkspaces list.`);
           }
         }
         const cwd = typeof args.cwd === 'string' ? args.cwd : undefined;
@@ -138,30 +127,28 @@ export function registerVerifyArchiveTool(rt: SandboxRuntime, tools: ToolsPort, 
         if (image !== undefined) {
           assertSafeImageRef(image);
           if (!allowedImages || !allowedImages.has(image)) {
-            throw new Error(`Image "${image}" is not on the sandbox allowedImages list.`);
+            throw toolRefusal(CODE_INVALID_TOOL_ARGS, `Image "${image}" is not on the sandbox allowedImages list.`);
           }
         }
         const cmdArgs: string[] = [];
         if (Array.isArray(args.args)) {
           for (const item of args.args as unknown[]) {
             if (typeof item !== 'string') {
-              throw new Error('Sandbox verify_archive args must be an array of strings.');
+              throw toolRefusal(CODE_INVALID_TOOL_ARGS, 'Sandbox verify_archive args must be an array of strings.');
             }
             cmdArgs.push(item);
           }
         }
         const requested: VerifyInvocation = { command, args: cmdArgs, ...(cwd !== undefined ? { cwd } : {}) };
         if (!allowedVerifications.some((allowed) => sameInvocation(allowed, requested))) {
-          throw Object.assign(
-            new Error(
-              `Verification ${JSON.stringify([command, ...cmdArgs])}${cwd !== undefined ? ` in "${cwd}"` : ''} is not on the sandbox allowedVerifyCommands list.`
-            ),
-            { code: CODE_SANDBOX_VERIFY_COMMAND_NOT_ALLOWED }
+          throw toolRefusal(
+            CODE_SANDBOX_VERIFY_COMMAND_NOT_ALLOWED,
+            `Verification ${JSON.stringify([command, ...cmdArgs])}${cwd !== undefined ? ` in "${cwd}"` : ''} is not on the sandbox allowedVerifyCommands list.`
           );
         }
         const timeoutMs = typeof args.timeoutMs === 'number' ? args.timeoutMs : defaultTimeoutMs;
         if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maxTimeoutMs) {
-          throw new Error(`Sandbox timeoutMs (${timeoutMs}) exceeds configured maxTimeoutMs (${maxTimeoutMs}).`);
+          throw toolRefusal(CODE_INVALID_TOOL_ARGS, `Sandbox timeoutMs (${timeoutMs}) exceeds configured maxTimeoutMs (${maxTimeoutMs}).`);
         }
 
         const secrets = handles.getPort<RedactorPort>(REDACTOR_PORT);
@@ -180,10 +167,7 @@ export function registerVerifyArchiveTool(rt: SandboxRuntime, tools: ToolsPort, 
         for (const id of archiveIds) {
           const loaded = await artifacts.getArtifactContent(env.ctx, id);
           if (!loaded) {
-            throw Object.assign(
-              new Error(`Archive artifact "${id}" was not found.`),
-              { code: CODE_ARCHIVE_ARTIFACT_NOT_FOUND }
-            );
+            throw toolRefusal(CODE_ARCHIVE_ARTIFACT_NOT_FOUND, `Archive artifact "${id}" was not found.`);
           }
           const mime = loaded.artifact.contentType.split(';', 1)[0]!.trim().toLowerCase();
           if (mime !== TREE_DELTA_CONTENT_TYPE) {

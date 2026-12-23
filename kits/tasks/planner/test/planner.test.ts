@@ -1968,7 +1968,13 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
       ]) {
         const refused = await tools.invoke(ctx, { toolName: PLANNER_CREATE_PLAN_TOOL, args });
         assert.equal(refused.code, CODE_PLAN_PRIORITY_FORBIDDEN, JSON.stringify(refused));
+        assert.equal(refused.untrusted, false, 'a refusal in the kit\'s own words does not taint the run');
       }
+      const unknownStep = await tools.invoke(ctx, {
+        toolName: PLANNER_CREATE_PLAN_TOOL,
+        args: { goalId: g1.id, steps: [{ id: 'a', title: 'A', prompt: 'a', dependsOn: ['nope'] }] },
+      });
+      assert.deepEqual([unknownStep.code, unknownStep.untrusted], ['INVALID_PLAN_DEPENDENCY', false]);
       assert.equal(await planner.getPlanForGoal(ctx, g1.id), undefined);
       const trusted = await tools.invoke(ctx, {
         toolName: PLANNER_CREATE_PLAN_TOOL,

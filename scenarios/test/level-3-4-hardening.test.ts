@@ -108,7 +108,7 @@ describe('Cross-kit hardening (pure OSS)', () => {
       kits: [tasksKit, goalsKit, artifactsKit, completionGateKit, toolGatewayKit, actionGateKit, harnessKit],
       kitConfigs: {
         'completion-gate': { requireEvidenceArtifacts: false, requireTrustedEvidence: true },
-        harness: { maxSteps: 5, maxCompletionRetries: 2, synthesizeOnMaxSteps: true },
+        harness: { maxSteps: 5, synthesizeOnMaxSteps: true },
       },
       driverDefinitions: new Map<string, DriverDefinition>([
         ['store', memoryStoreDriver],
@@ -149,6 +149,8 @@ describe('Cross-kit hardening (pure OSS)', () => {
       const finished = await tasks.runTask(ctx, t1.id);
       assert.equal(finished.status, 'completed');
       assert.equal(modelTurn, 3);
+      assert.equal(finished.output, 'Verified and complete');
+      assert.equal(finished.refusedAnswer, undefined, 'the answer refused on the way is gone once the task completes');
     } finally {
       await h.stop();
     }
@@ -221,6 +223,61 @@ describe('Cross-kit hardening (pure OSS)', () => {
       assert.equal(halted.haltCode, HALT_MAX_STEPS_EXCEEDED);
     } finally {
       await h2.stop();
+    }
+  });
+
+  it('a run that ends on a refused completion keeps what the agent said, and a dead goal gets no second try', async () => {
+    const asked: string[] = [];
+    let turn = 0;
+    const h = await createBaseplateHarness({
+      level: 'execute',
+      levelRules: [],
+      kits: [tasksKit, goalsKit, artifactsKit, completionGateKit, toolGatewayKit, actionGateKit, harnessKit],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['blobs', memoryBlobsDriver],
+        ['model', scriptedModelDriver],
+      ]),
+      runtimeOverrides: {
+        model: {
+          turns: Array.from({ length: 6 }, (): ScriptedTurn => (req) => {
+            asked.push(String([...req.messages].reverse().find((m) => m.role === 'user')?.content));
+            return {
+              text: `The tests cannot run here (${++turn}).`,
+              toolCalls: [],
+              usage: { inputTokens: 10, outputTokens: 5, costUsd: 0 },
+              modelId: 'm1',
+              finishReason: 'stop',
+            };
+          }),
+        },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const goal = await goals.createGoal(ctx, { title: 'Say the tests pass' });
+
+      const failed = await tasks.runTask(ctx, (await tasks.createTask(ctx, { prompt: 'Say they pass', goalId: goal.id })).id);
+      assert.equal(failed.status, 'failed');
+      assert.equal(failed.haltCode, 'MISSING_COMPUTED_EVIDENCE');
+      assert.equal(turn, 2, 'refused again for the same reason with no tool call in between: not asked a third time');
+      assert.match(asked[1]!, /MISSING_COMPUTED_EVIDENCE/);
+      assert.match(asked[1]!, /what is missing and why/, 'the agent is offered an honest way out');
+      // Never the task's result, but not lost either.
+      assert.equal(failed.output, undefined);
+      assert.equal(failed.refusedAnswer?.output, 'The tests cannot run here (2).');
+      assert.equal(failed.refusedAnswer?.code, 'MISSING_COMPUTED_EVIDENCE');
+
+      const late = await tasks.createTask(ctx, { prompt: 'Too late', goalId: goal.id });
+      await goals.setGoalStatus(ctx, goal.id, 'cancelled');
+      const dead = await tasks.runTask(ctx, late.id);
+      assert.equal(dead.haltCode, 'GOAL_NOT_ACTIVE');
+      assert.equal(turn, 3, 'nothing the agent does brings the goal back');
+    } finally {
+      await h.stop();
     }
   });
 

@@ -297,6 +297,7 @@ describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', ()
     });
     assert.equal(malformed.status, 'error');
     assert.equal(malformed.code, 'INVALID_DELEGATION_BATCH');
+    assert.equal(malformed.untrusted, false, 'a refusal in the kit\'s own words does not taint the run');
 
     // A tainted parent checkpoint refuses too, even when the call does not say it is tainted.
     tasks.registerExecutor(async (execCtx, task, run) => {

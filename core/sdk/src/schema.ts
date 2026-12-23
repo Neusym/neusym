@@ -581,6 +581,11 @@ export interface EvidenceFieldCheck {
   readonly equals: string | number | boolean;
 }
 
+/**
+ * `ok` says that a call ran, not what it found. When the criterion also checks evidence fields, an
+ * observation whose own `evidence` (the tool's declared `evidenceFields`) reports another value for
+ * one of them does not count: a test run with `passed: false` is no proof of `passed: true`.
+ */
 export interface ToolObservationRequirement {
   readonly toolName: string;
   /** Minimum number of matching `ok` observations required (default 1). */

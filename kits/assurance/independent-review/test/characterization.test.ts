@@ -377,6 +377,59 @@ describe('@neusym/kit-independent-review characterization: guards and tool', () 
     }
   });
 
+  it('a refused call says how to ask for its review, and then where that review stands', async () => {
+    const { h, ctx, review, settle, artifacts } = await boot({ requireReviewForTools: ['ship.it'], enforceOnTaskComplete: true }, { requireEvidenceArtifacts: false });
+    try {
+      const args = { version: 3 };
+      const gate = async () => (await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, { toolName: 'ship.it', effect: 'draft', args })).reason!;
+      assert.match(await gate(), /Call review\.request with subjectKind "action", subjectId "ship\.it" and args set to exactly the arguments/);
+      const first = await review.requestReview(ctx, { subjectKind: 'action', subjectId: 'ship.it', args });
+      assert.match(await gate(), new RegExp(`Review "${first.id}" of it has no verdict yet`));
+      await settle(first.reviewerTaskIds, [{ verdict: 'reject', findings: [] }]);
+      assert.match(await gate(), new RegExp(`review "${first.id}" rejected it\\. Fix what the reviewers found`));
+      const split = await review.requestReview(ctx, { subjectKind: 'action', subjectId: 'ship.it', args });
+      await settle(split.reviewerTaskIds, [approve, { verdict: 'escalate', findings: [] }]);
+      assert.match(await gate(), new RegExp(`review "${split.id}" ended without agreement: a person has to settle it`));
+
+      // A task's review must name the artifacts the gate binds it to, so the reason lists them.
+      const made = await artifacts.saveArtifact(ctx, { key: 'report.md', kind: 'report', taskId: 'task-1', content: 'x', contentType: 'text/markdown' });
+      const denied = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+        taskId: 'task-1',
+        output: 'x',
+        evidenceIds: ['o1'],
+        observations: [{ id: 'o1', toolName: 'check.run', effect: 'read' as const, status: 'ok' as const, untrusted: false, step: 0 }],
+      });
+      assert.equal(denied.code, CODE_INDEPENDENT_REVIEW_REQUIRED);
+      assert.ok(denied.reason!.includes(`subjectKind "task", subjectId "task-1" and artifactIds set to ["${made.artifact.id}"]`));
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('review.request gives the reviewers the newest trusted evidence of the task when the agent names none', async () => {
+    const { h, ctx, review, artifacts, tasks } = await boot();
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const task = await tasks.createTask(ctx, { prompt: 'fix it' });
+      const save = async (n: number, trusted: boolean) =>
+        (await artifacts.saveArtifact(ctx, {
+          key: `evidence/${n}.json`, kind: 'evidence', taskId: task.id, content: `{"passed":true,"n":${n}}`, contentType: 'application/json', trusted,
+        })).artifact.id;
+      const trusted = [await save(1, true), await save(2, true)];
+      await save(3, false);
+      const evidenceOf = async (args: Record<string, unknown>) => {
+        const res = await tools.invoke({ ...ctx, taskId: task.id }, { toolName: REVIEW_REQUEST_TOOL, args: { subjectKind: 'action', subjectId: 'ship.it', ...args } });
+        assert.equal(res.status, 'ok');
+        return [...((await review.getReview(ctx, (res.data as { reviewId: string }).reviewId))!.evidenceArtifactIds ?? [])].sort();
+      };
+      assert.deepEqual(await evidenceOf({ args: { n: 1 } }), [...trusted].sort());
+      assert.deepEqual(await evidenceOf({ args: { n: 2 }, evidenceArtifactIds: [trusted[0]] }), [trusted[0]]);
+      assert.deepEqual(await evidenceOf({ args: { n: 3 }, evidenceArtifactIds: [] }), [], 'an agent that says there is none is taken at its word');
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('gives reviewer tasks the procedureInput trusted code chose, and refuses it from a call a model may have chosen', async () => {
     const { h, ctx, review, tasks } = await boot();
     try {
@@ -399,7 +452,13 @@ describe('@neusym/kit-independent-review characterization: guards and tool', () 
       for (const refused of [await call({}), await call({ modelFree: true, tainted: true })]) {
         assert.notEqual(refused.status, 'ok');
         assert.equal(refused.code, CODE_REVIEWER_INPUT_FORBIDDEN, JSON.stringify(refused));
+        assert.equal(refused.untrusted, false, 'a refusal in the kit\'s own words does not taint the run');
       }
+      const noArtifact = await tools.invoke(ctx, {
+        toolName: REVIEW_REQUEST_TOOL,
+        args: { subjectKind: 'artifact', subjectId: 'subject-c', artifactIds: ['art-missing'] },
+      });
+      assert.deepEqual([noArtifact.code, noArtifact.untrusted], ['ARTIFACT_NOT_FOUND', false]);
       // A caller that cannot wait (a command-line agent's run tool) starts no reviewers.
       const before = (await review.listReviews(ctx, { subjectId: 'subject-c' })).length;
       const noWait = await tools.invoke(ctx, { toolName: REVIEW_REQUEST_TOOL, args: { subjectKind: 'task', subjectId: 'subject-c' }, noWait: true });
