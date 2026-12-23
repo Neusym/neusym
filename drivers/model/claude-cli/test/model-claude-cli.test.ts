@@ -12,7 +12,7 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
 
 /**
  * A stand-in for the claude CLI: it saves its argv, stdin, cwd and environment to $FAKE_RECORD and
- * prints the result $FAKE_MODE names, the way `claude -p --output-format json` does.
+ * prints the messages and result $FAKE_MODE names, the way `claude -p --output-format stream-json` does.
  */
 const FAKE = join(scratch, 'fake-claude.mjs');
 writeFileSync(
@@ -32,6 +32,35 @@ process.stdin.on('end', () => {
   const mode = process.env.FAKE_MODE;
   if (mode === 'tools') console.log(JSON.stringify({ ...base, structured_output: { kind: 'tool_calls', text: 'Reading it.', toolCalls: [{ toolName: 'read_item', args: { id: '42' } }, { toolName: 'not_offered', args: {} }] } }));
   else if (mode === 'answer') console.log(JSON.stringify({ ...base, structured_output: { kind: 'answer', text: 'Item 42 is fine.' } }));
+  else if (mode === 'direct' || mode === 'direct-then-asked' || mode === 'direct-not-offered') {
+    // The model calls tools itself; the CLI refuses each, and the model answers believing that.
+    const say = (id, ...content) => console.log(JSON.stringify({ type: 'assistant', message: { id, content } }));
+    const call = (name, input) => ({ type: 'tool_use', id: 'toolu_' + name, name, input });
+    const refused = (name) => console.log(JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', is_error: true, content: '<tool_use_error>Error: No such tool available: ' + name + '</tool_use_error>' }] } }));
+    console.log(JSON.stringify({ type: 'system', subtype: 'init', tools: ['StructuredOutput'] }));
+    if (mode === 'direct-not-offered') {
+      say('msg_1', call('Bash', { command: 'ls' }));
+      refused('Bash');
+    } else {
+      say('msg_1', { type: 'text', text: 'Reading both.' });
+      say('msg_1', call('read_item', { id: '42' }));
+      refused('read_item');
+      say('msg_1', call('read_item', { id: '43' }));
+      refused('read_item');
+      say('msg_2', call('read_item', { id: 'retry' }));
+      refused('read_item');
+    }
+    const asked = { kind: 'tool_calls', toolCalls: [{ toolName: 'read_item', args: { id: 'asked' } }] };
+    const gaveUp = { kind: 'answer', text: 'read_item is not available.', structured: { verdict: 'escalate' } };
+    const reply = mode === 'direct-then-asked' ? asked : gaveUp;
+    say('msg_3', call('StructuredOutput', reply));
+    console.log(JSON.stringify({ ...base, structured_output: reply }));
+  }
+  else if (mode === 'crash-midway') {
+    console.log(JSON.stringify({ type: 'system', subtype: 'init', tools: ['StructuredOutput'] }));
+    process.stderr.write('lost the connection');
+    process.exitCode = 1;
+  }
   else if (mode === 'result-only') console.log(JSON.stringify({ ...base, result: '\`\`\`json\\n{"kind":"answer","text":"from result"}\\n\`\`\`' }));
   else if (mode === 'error') console.log(JSON.stringify({ ...base, subtype: 'error_during_execution', is_error: true, api_error_status: 429, result: 'Usage limit reached.' }));
   else if (mode === 'hang') setTimeout(() => {}, 60000);
@@ -135,7 +164,8 @@ describe('@neusym/driver-model-claude-cli', () => {
     for (const flag of ['-p', '--no-session-persistence', '--strict-mcp-config']) assert.ok(argv.includes(flag), flag);
     assert.equal(argv[argv.indexOf('--tools') + 1], '');
     assert.equal(argv[argv.indexOf('--setting-sources') + 1], '');
-    assert.equal(argv[argv.indexOf('--output-format') + 1], 'json');
+    assert.equal(argv[argv.indexOf('--output-format') + 1], 'stream-json');
+    assert.ok(argv.includes('--verbose'), 'print mode streams its messages only with --verbose');
     assert.equal(argv[argv.indexOf('--model') + 1], 'claude-opus-5-5');
     const promptFile = argv[argv.indexOf('--system-prompt-file') + 1]!;
     assert.ok(!argv.includes('--system-prompt'), 'the system prompt is not on the command line');
@@ -167,6 +197,30 @@ describe('@neusym/driver-model-claude-cli', () => {
     assert.deepEqual(JSON.parse(a.seen().argv[a.seen().argv.indexOf('--json-schema') + 1]!).properties.kind.enum, ['answer']);
     const b = model('result-only');
     assert.equal((await b.m.propose({ messages: [{ role: 'user', content: 'hi' }] }, ctx())).text, 'from result');
+  });
+
+  it('hands host tools the model called directly to the executor, instead of its answer that they are missing', async () => {
+    const ask: ModelRequest = { messages: [{ role: 'user', content: 'Read 42 and 43' }], tools };
+    const res = await model('direct').m.propose(ask, ctx());
+    // The calls of the first message only: the retry was made believing the tool does not exist.
+    assert.deepEqual(res.toolCalls, [
+      { id: 'call_1', toolName: 'read_item', args: { id: '42' } },
+      { id: 'call_2', toolName: 'read_item', args: { id: '43' } },
+    ]);
+    assert.equal(res.finishReason, 'tool_calls');
+    assert.equal(res.text, undefined, 'the mistaken answer is dropped');
+    assert.equal(res.structured, undefined, 'and so is its structured part');
+    assert.deepEqual(res.usage, { inputTokens: 1110, outputTokens: 50, costUsd: 0.0123, cachedInputTokens: 1000 });
+
+    // A model that then asked the right way is taken at its word.
+    const asked = await model('direct-then-asked').m.propose(ask, ctx());
+    assert.deepEqual(asked.toolCalls, [{ id: 'call_1', toolName: 'read_item', args: { id: 'asked' } }]);
+
+    // A tool of the CLI's own is off on purpose, so the answer stands.
+    const other = await model('direct-not-offered').m.propose(ask, ctx());
+    assert.deepEqual(other.toolCalls, []);
+    assert.equal(other.text, 'read_item is not available.');
+    assert.equal(other.finishReason, 'stop');
   });
 
   it('passes effort and a per-call budget, and keeps API keys only when asked', async () => {
@@ -234,6 +288,7 @@ describe('@neusym/driver-model-claude-cli', () => {
   it('reports CLI failures, crashes, a missing CLI and time-outs as errors', async () => {
     await assert.rejects(model('error').m.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx()), /failed \(error_during_execution, status 429\): Usage limit reached\./);
     await assert.rejects(model('crash').m.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx()), /exited with code 3: boom/);
+    await assert.rejects(model('crash-midway').m.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx()), /exited with code 1: lost the connection/);
     await assert.rejects(model('hang', {}, 1000).m.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx()), /did not answer within 1000ms/);
     const missing = createClaudeCliModel({ command: join(scratch, 'no-such-cli'), baseEnv: {} });
     await assert.rejects(missing.propose({ messages: [{ role: 'user', content: 'x' }] }, ctx()), /Could not start the claude CLI/);
@@ -318,7 +373,8 @@ describe('@neusym/driver-model-claude-cli', () => {
       responseSchema: { type: 'object', properties: { verdict: { type: 'string' } } },
     });
     assert.match(promptWithTools, /# Available tools/);
-    assert.match(promptWithTools, /ARE available in this session/);
+    assert.match(promptWithTools, /StructuredOutput is the only tool you can call directly/);
+    assert.match(promptWithTools, /only means the call had the wrong form/);
     assert.doesNotMatch(promptWithTools, /You have no tools of your own/);
     assert.match(promptWithTools, /Only after calling any needed tools/);
 

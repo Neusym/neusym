@@ -35,7 +35,7 @@
         "type": "integer",
         "minimum": 1024,
         "default": 16777216,
-        "description": "A call that prints more than this (the JSON result, with the answer in it) is stopped."
+        "description": "A call that prints more than this (its messages as JSON lines, then the result with the answer) is stopped."
       },
       "effort": {
         "type": "string",

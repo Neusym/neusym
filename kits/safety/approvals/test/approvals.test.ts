@@ -9,7 +9,7 @@ import { EVENT_GOAL_REVISED, GOALS_EVENTS } from '@neusym/contract-goals';
 import { GRANTS_PORT, type GrantRecord, type GrantsPort } from '@neusym/contract-grants';
 import { NOTIFIER_CONTRACT, NOTIFIER_PORT, type NotifierDriver, type NotifierKitPort } from '@neusym/contract-notifier';
 import { EVENT_SIGNAL_RESOLVED } from '@neusym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import { CODE_APPROVAL_USED, POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import cliNotifierDriver from '@neusym/driver-notifier-cli';
 import memoryStoreDriver from '@neusym/driver-store-memory';
@@ -183,6 +183,9 @@ describe('@neusym/kit-approvals (standalone isolation & approvals@1 contract)', 
         args: { to: 'acct-1', amount: 1000 },
       });
       assert.equal(exactAllowed.decision, 'allow');
+      // The vote says the call ran on a person's approval, without naming the person.
+      const used = exactAllowed.stageOutcomes.find((o) => o.vote.code === CODE_APPROVAL_USED)?.vote;
+      assert.equal(used?.reason, `A person approved this call before it ran (approval "${pending.id}").`);
 
       // Replaying the exact same commit action after Phase 2 approval consumption requires a fresh approval
       const replayAttempt = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, requester, {

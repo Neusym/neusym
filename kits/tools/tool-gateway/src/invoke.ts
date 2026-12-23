@@ -4,6 +4,7 @@ import {
   CODE_ACTION_ARGS_CHANGED,
   CODE_ACTION_DENIED,
   CODE_APPROVAL_REQUIRED,
+  CODE_APPROVAL_USED,
   CODE_CONTRACT_BREAKING_PAYLOAD,
   CODE_DECLASSIFICATION_SCHEMA_FAILED,
   CODE_FUTURE_FETCH_TIMESTAMP,
@@ -350,6 +351,9 @@ export const invokeTool = async (
       );
     }
 
+    // The run may have waited for this approval: without it, all the agent sees is that the call ran.
+    const approvedBy = auth.stageOutcomes.find((o) => o.vote.code === CODE_APPROVAL_USED)?.vote.reason;
+
     // 3. Execute mediated through `action.execute` intercepts with short-lived credential lease
     const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
     try {
@@ -564,6 +568,7 @@ export const invokeTool = async (
         !rt.requireAllowlistForTrustedRead || matchesToolPattern(tool.name, rt.trustedReadAllowlist);
       return {
         status: 'ok',
+        ...(approvedBy !== undefined ? { reason: approvedBy } : {}),
         data: safeData,
         ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}),
         ...(wait !== undefined ? { wait } : {}),
