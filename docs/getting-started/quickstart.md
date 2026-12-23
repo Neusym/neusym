@@ -112,22 +112,26 @@ Each `guard` line is a checkpoint where kits vote before something happens. In t
 ```bash
 demo=examples/demo-product/status-report
 neusym run "$demo" "Inspect item-1" --model-turns "$demo/turns/matching.json"
+neusym run "$demo" "Inspect item-1" --model-turns "$demo/turns/corrected.json"
 neusym run "$demo" "Inspect item-1" --model-turns "$demo/turns/contradicting.json"
 ```
 
-The first run completes. In the second, the tool says `healthy` but the scripted model answers `item-1 is offline.`. The guard refuses, and the command exits with code 1:
+The first run completes. In the second, the tool says `healthy` but the scripted model answers `item-1 is offline.`. The guard refuses, the model is told why, and its next answer is right, so the task completes. In the third the model repeats its answer and is refused for the same reason, so the task fails and the command exits with code 1:
 
 ```text
 task task_… · run run_… · failed (STATUS_CONTRADICTED)
 session ses_…
 reason: The item or status differs from the latest inspection.
+
+answer (not accepted as the task's result):
+  item-1 is offline.
 …
-└─ ✗ step 1  failed  STATUS_CONTRADICTED  51ms
+└─ ✗ step 2  failed  STATUS_CONTRADICTED  5ms
    …
-   └─ guard task.complete  deny  STATUS_CONTRADICTED  by status-report:verify-status  12ms
+   └─ guard task.complete  deny  STATUS_CONTRADICTED  by status-report:verify-status  0ms
 ```
 
-The model proposes an answer, and deterministic code decides whether it stands. The [demo README](../../examples/demo-product/README.md) lists the kit's other refusals, such as `STATUS_UNVERIFIED` for missing or stale evidence.
+The model proposes an answer, and deterministic code decides whether it stands. A refused answer is kept on the task as `refusedAnswer`, so you can read what the agent said, but it is never the task's `output`. `maxCompletionRetries` of the `harness` kit (default 2) limits how often a model may try again. The [demo README](../../examples/demo-product/README.md) lists the kit's other refusals, such as `STATUS_UNVERIFIED` for missing or stale evidence.
 
 To make an environment of your own, start from seven kits and plug in what your job needs: [Build an Environment](../guides/build-an-environment.md).
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
@@ -24,6 +25,8 @@ async function report(options: {
   tool?: ToolDefinition;
   clock?: FakeClock;
   prompt?: string;
+  /** The guard's verdicts are what most cases check, so one refusal ends their run. */
+  maxCompletionRetries?: number;
 }) {
   const kits = await Promise.all(workspace.kits.map((spec) => loadKitDefinition(spec, dir)));
   const profile = loadProfileBySpec(workspace.profile, dir);
@@ -40,7 +43,8 @@ async function report(options: {
   });
   const kernel = await bootKernel({
     level: workspace.level, levelRules: PLATFORM_LEVEL_RULES, profile, clock, ids, kits: installed,
-    drivers: loaded.drivers, driverOrder: loaded.orderedPorts, grants: workspace.grants, kitConfigs: workspace.kitConfigs,
+    drivers: loaded.drivers, driverOrder: loaded.orderedPorts, grants: workspace.grants,
+    kitConfigs: { ...workspace.kitConfigs, harness: { maxCompletionRetries: options.maxCompletionRetries ?? 0 } },
   });
   try {
     kernel.requirePort<ToolsPort>(TOOLS_PORT).registerTool(options.tool ?? createDemoTools()[0]!);
@@ -90,6 +94,16 @@ describe('verified item status', () => {
       });
     }
   }
+
+  it('lets the model correct a refused answer, and keeps the last one of a model that does not', async () => {
+    const run = (name: string) =>
+      report({ turns: JSON.parse(readFileSync(resolve(dir, 'turns', `${name}.json`), 'utf8')) as ScriptedTurn[], maxCompletionRetries: 2 });
+    const { task: corrected } = await run('corrected');
+    assert.deepEqual([corrected.status, corrected.output, corrected.refusedAnswer], ['completed', 'item-1 is healthy.', undefined]);
+    const { task: wrong } = await run('contradicting');
+    assert.deepEqual([wrong.status, wrong.haltCode, wrong.output], ['failed', 'STATUS_CONTRADICTED', undefined]);
+    assert.equal(wrong.refusedAnswer?.output, 'item-1 is offline.');
+  });
 
   it('accepts a different observed status and refuses evidence for another item', async () => {
     const tool = createDemoTools({ items: { 'item-1': { status: 'offline', summary: 'Under maintenance' } } })[0]!;

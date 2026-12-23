@@ -267,6 +267,8 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
               ],
             },
             { text: 'Stopped after taint denial.' },
+            // Asked again because nothing proves the work, it can only say the same.
+            { text: 'Stopped after taint denial.' },
           ],
         },
       },
