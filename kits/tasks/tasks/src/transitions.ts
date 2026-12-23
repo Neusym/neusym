@@ -9,7 +9,13 @@ import {
   type TaskRecord,
   type TaskStatus,
 } from '@neusym/contract-tasks';
-import { narrowestCapture, type FenceCheck, type RuntimeContext, type WriteOp } from '@neusym/sdk';
+import {
+  MAX_EVENT_CHAIN_ANCHOR_BUDGET,
+  narrowestCapture,
+  type FenceCheck,
+  type RuntimeContext,
+  type WriteOp,
+} from '@neusym/sdk';
 import { ALLOWED_TRANSITIONS, PENDING_STATUSES, SIGNAL_WAITS, TASK_STATUS_CHANGED, TASKS_KIT } from './constants.js';
 import { isCasConflict, isUnconsumed, keyOf, runFenceScope, signalWaitId } from './helpers.js';
 import type { SignalWait, TaskPatch, TasksRuntime } from './types.js';
@@ -18,6 +24,12 @@ export const claimFence = (runtime: TasksRuntime, ctx: RuntimeContext, runId: st
   const { claims } = runtime;
   const epoch = claims.get(keyOf(ctx.tenantId, runId));
   return epoch === undefined ? undefined : { scope: runFenceScope(runId), epoch };
+};
+
+/** The place in its event chain a task keeps when it first waits (see `wakeTask`). None without `handles.eventChains`. */
+const placeInChain = async (runtime: TasksRuntime, ctx: RuntimeContext): Promise<TaskRecord['chain']> => {
+  const anchorId = await runtime.handles.eventChains?.anchor(ctx, { budget: MAX_EVENT_CHAIN_ANCHOR_BUDGET });
+  return anchorId === undefined ? undefined : { anchorId, depth: ctx.eventDepth ?? 0 };
 };
 
 /**
@@ -96,6 +108,13 @@ export const applyTransition = async (
       data: nextWait as unknown as Record<string, unknown>,
       expectedVersion: waitDoc?.version ?? 0,
     };
+  }
+
+  // Parked: the task keeps its place in its event chain, which its wakes continue from. Taken before
+  // the commit: a refused commit leaves an unused anchor, nothing else.
+  if ((target === 'waiting' || target === 'reconciling') && existing.data.chain === undefined) {
+    const chain = await placeInChain(runtime, ctx);
+    if (chain !== undefined) effectivePatch = { ...effectivePatch, chain };
   }
 
   const updated: TaskRecord = {

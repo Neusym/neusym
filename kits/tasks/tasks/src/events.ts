@@ -14,9 +14,10 @@ import {
 } from '@neusym/contract-operations';
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload, type TaskRecord } from '@neusym/contract-tasks';
 import { narrowestCapture, type KitInstance, type RuntimeContext } from '@neusym/sdk';
+import { wakeTask } from './chain.js';
 import { HALT_BUDGET_EXCEEDED, SIGNAL_WAITS, TASK_STATUS_CHANGED } from './constants.js';
 import { retryOnCasConflict, signalWaitId } from './helpers.js';
-import { applyTransition, haltPending } from './transitions.js';
+import { haltPending } from './transitions.js';
 import type { SignalResolution, SignalWait, TasksRuntime } from './types.js';
 
 export function createTasksEvents(runtime: TasksRuntime): NonNullable<KitInstance['events']> {
@@ -42,7 +43,7 @@ export function createTasksEvents(runtime: TasksRuntime): NonNullable<KitInstanc
       const ops = await operations.listOperations(ctx, { taskId: changed.taskId });
       if (ops.some((op) => op.status === 'UNKNOWN' || op.status === 'PREPARED')) return;
       try {
-        await applyTransition(runtime, ctx, changed.taskId, 'queued', {}, undefined, ['reconciling']);
+        await wakeTask(runtime, ctx, task, {}, ['reconciling']);
       } catch (err) {
         // Moved on meanwhile (resumed or halted by hand, or by a concurrent delivery): leave it.
         if ((err as { code?: unknown }).code !== TASK_STATUS_CHANGED) throw err;
@@ -117,11 +118,10 @@ export function createTasksEvents(runtime: TasksRuntime): NonNullable<KitInstanc
           capture: narrowestCapture(ctx.capture, doc.data.capture),
         };
         try {
-          await applyTransition(
+          await wakeTask(
             runtime,
             wakeCtx,
-            doc.data.id,
-            'queued',
+            doc.data,
             {
               waitingFor: undefined,
               signal: {
@@ -132,7 +132,6 @@ export function createTasksEvents(runtime: TasksRuntime): NonNullable<KitInstanc
                 resolutionId: ev.id,
               },
             },
-            undefined,
             ['waiting']
           );
         } catch (err) {
