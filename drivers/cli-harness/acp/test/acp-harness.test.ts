@@ -1404,6 +1404,8 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
                 command: 'node',
                 args: ['/workspace/.acp-agent.mjs'],
                 protocolVersion: 'auto',
+                // The handshake waits for the container to start, which a loaded daemon can take longer over than the default 15 s.
+                startupTimeoutMs: LOADED_DAEMON_TIMEOUT_MS,
                 permissionPolicy: 'allow-workspace',
                 staticEnv: {
                   MOCK_ACP_MODE: 'v2',
@@ -1436,7 +1438,7 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
             },
           });
 
-          assert.equal(res.status, 'ok', res.errorCode ?? JSON.stringify(res));
+          assert.equal(res.status, 'ok', `${res.errorCode}: ${res.output}`);
           assert.ok(res.output?.includes('acp(v2)'), res.output ?? '');
           assert.ok(events.some((e) => e.kind === 'usage_observation' && e.inputTokens === 150));
 
