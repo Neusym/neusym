@@ -14,6 +14,7 @@ import {
   GOALS_CONTRACT,
   GOALS_PORT,
   readOwnDottedPath,
+  type EvidenceFieldCheck,
   type GoalCriterion,
   type GoalRecord,
   type GoalsPort,
@@ -24,6 +25,7 @@ import {
   TASKS_POINTS,
   type TaskAcceptanceCriterion,
   type TaskCompleteInput,
+  type ToolObservation,
 } from '@neusym/contract-tasks';
 import { compareText, type KitDefinition, type KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
@@ -41,6 +43,13 @@ const MAX_EVIDENCE_CANDIDATES = 20;
 function isJsonContentType(contentType: string): boolean {
   const mime = contentType.split(';', 1)[0]!.trim().toLowerCase();
   return mime === 'application/json' || mime.endsWith('+json');
+}
+
+/** Whether a call's own result (the `evidence` its tool declares) reports another value for a checked field. */
+function contradictsFieldChecks(observation: ToolObservation, checks: readonly EvidenceFieldCheck[] | undefined): boolean {
+  const reported = observation.evidence;
+  if (reported === undefined || checks === undefined) return false;
+  return checks.some((check) => Object.hasOwn(reported, check.path) && reported[check.path] !== check.equals);
 }
 
 export const completionGateKit: KitDefinition = {
@@ -231,17 +240,23 @@ export const completionGateKit: KitDefinition = {
                       if (isMutating) lastMutIdx = i;
                     }
                   }
-                  const matching = persistedObservations.filter((o, idx) => {
+                  const observed = persistedObservations.filter((o, idx) => {
                     if (o.status !== 'ok' || o.toolName !== req.toolName) return false;
                     if (req.trustedOnly === true && o.untrusted !== false) return false;
                     if (req.afterLastMutatingTool === true && idx <= lastMutIdx) return false;
                     return true;
                   });
+                  // `ok` says the call ran, not what it found. A result that itself reports another
+                  // value for a field this criterion checks (`passed: false`) proves nothing: without
+                  // this, a test run that failed after the last edit would count next to the evidence
+                  // of one that passed before it.
+                  const matching = observed.filter((o) => !contradictsFieldChecks(o, criterion.requiredEvidenceFields));
                   const minCount = req.minCount ?? 1;
                   if (matching.length < minCount) {
                     reasons.push(
                       `${owner} criterion "${criterion.id}" requires at least ${minCount} ok observation(s) of "${req.toolName}"` +
-                        `${req.trustedOnly ? ' (trusted)' : ''}${req.afterLastMutatingTool ? ' after last mutating tool' : ''}; found ${matching.length}.`
+                        `${req.trustedOnly ? ' (trusted)' : ''}${req.afterLastMutatingTool ? ' after last mutating tool' : ''}; found ${matching.length}` +
+                        `${matching.length < observed.length ? ` (${observed.length - matching.length} more did not report ${(criterion.requiredEvidenceFields ?? []).map((c) => `${c.path} = ${JSON.stringify(c.equals)}`).join(', ')})` : ''}.`
                     );
                   }
                 }
