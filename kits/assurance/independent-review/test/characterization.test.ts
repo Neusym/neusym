@@ -406,6 +406,30 @@ describe('@neusym/kit-independent-review characterization: guards and tool', () 
     }
   });
 
+  it('review.request gives the reviewers the newest trusted evidence of the task when the agent names none', async () => {
+    const { h, ctx, review, artifacts, tasks } = await boot();
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const task = await tasks.createTask(ctx, { prompt: 'fix it' });
+      const save = async (n: number, trusted: boolean) =>
+        (await artifacts.saveArtifact(ctx, {
+          key: `evidence/${n}.json`, kind: 'evidence', taskId: task.id, content: `{"passed":true,"n":${n}}`, contentType: 'application/json', trusted,
+        })).artifact.id;
+      const trusted = [await save(1, true), await save(2, true)];
+      await save(3, false);
+      const evidenceOf = async (args: Record<string, unknown>) => {
+        const res = await tools.invoke({ ...ctx, taskId: task.id }, { toolName: REVIEW_REQUEST_TOOL, args: { subjectKind: 'action', subjectId: 'ship.it', ...args } });
+        assert.equal(res.status, 'ok');
+        return [...((await review.getReview(ctx, (res.data as { reviewId: string }).reviewId))!.evidenceArtifactIds ?? [])].sort();
+      };
+      assert.deepEqual(await evidenceOf({ args: { n: 1 } }), [...trusted].sort());
+      assert.deepEqual(await evidenceOf({ args: { n: 2 }, evidenceArtifactIds: [trusted[0]] }), [trusted[0]]);
+      assert.deepEqual(await evidenceOf({ args: { n: 3 }, evidenceArtifactIds: [] }), [], 'an agent that says there is none is taken at its word');
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('gives reviewer tasks the procedureInput trusted code chose, and refuses it from a call a model may have chosen', async () => {
     const { h, ctx, review, tasks } = await boot();
     try {

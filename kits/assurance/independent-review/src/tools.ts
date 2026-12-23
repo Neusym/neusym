@@ -1,3 +1,4 @@
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   CODE_REVIEWER_INPUT_FORBIDDEN,
   REVIEW_REQUEST_TOOL,
@@ -8,6 +9,7 @@ import {
 } from '@neusym/contract-review';
 import { CODE_TOOL_WAIT_UNSUPPORTED, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import type { RuntimeContext } from '@neusym/sdk';
+import { MAX_DEFAULT_EVIDENCE } from './constants.js';
 import { ensureFindingsArtifact } from './findings.js';
 import { codedError } from './helpers.js';
 import type { IndependentReviewRuntime } from './types.js';
@@ -46,6 +48,17 @@ function formatReviewToolResult(review: ReviewRequestRecord, findingsArtifactId?
   };
 }
 
+/**
+ * The calling task's newest trusted evidence, for a request that names none: reviewers who see no
+ * evidence of tests can only escalate, and the review then waits for a person.
+ */
+async function newestTaskEvidenceIds(rt: IndependentReviewRuntime, ctx: RuntimeContext): Promise<string[]> {
+  if (ctx.taskId === undefined) return [];
+  const artifacts = rt.handles.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+  const newest = await artifacts.listArtifacts(ctx, { taskId: ctx.taskId, kind: 'evidence', limit: MAX_DEFAULT_EVIDENCE });
+  return newest.filter((a) => a.trusted === true).map((a) => a.id);
+}
+
 /** The tool's result for `review`, with its findings artifact saved first when it was not approved. */
 async function reviewToolResult(rt: IndependentReviewRuntime, ctx: RuntimeContext, review: ReviewRequestRecord) {
   return formatReviewToolResult(review, await ensureFindingsArtifact(rt, ctx, review));
@@ -58,7 +71,7 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
   tools.registerTool({
     name: REVIEW_REQUEST_TOOL,
     description:
-      'Request an independent context-isolated review bound to target artifacts or action arguments; parks on a wakeable review signal until settled. `instructions` reach the reviewers as untrusted notes, not as their instructions; `reviewerCount` can add reviewers but never go below the configured count.',
+      'Request an independent review and wait for its verdict. For a tool call that needs one: `subjectKind` "action", `subjectId` the tool\'s name, and `args` exactly the arguments you will call it with, since the approval holds for that call only. For a task or an artifact: name what is reviewed in `artifactIds`. Name your test evidence in `evidenceArtifactIds`; without any, the newest trusted evidence of this task is given to the reviewers. `instructions` reach the reviewers as untrusted notes, not as their instructions; `reviewerCount` can add reviewers but never go below the configured count. Leave out `reviewerProcedureInput`, `reviewerRole`, `reviewerAgentDefIds` and `reviewerAgentDefNames`: only a procedure may set them.',
     effect: 'draft',
     inputSchema: {
       type: 'object',
@@ -129,9 +142,9 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
         subjectKind: args.subjectKind as ReviewSubjectKind,
         subjectId,
         ...(Array.isArray(args.artifactIds) ? { artifactIds: args.artifactIds as string[] } : {}),
-        ...(Array.isArray(args.evidenceArtifactIds)
-          ? { evidenceArtifactIds: args.evidenceArtifactIds as string[] }
-          : {}),
+        evidenceArtifactIds: Array.isArray(args.evidenceArtifactIds)
+          ? (args.evidenceArtifactIds as string[])
+          : await newestTaskEvidenceIds(rt, env.ctx),
         ...(args.args !== undefined && typeof args.args === 'object' && args.args !== null
           ? { args: args.args as Record<string, unknown> }
           : {}),
