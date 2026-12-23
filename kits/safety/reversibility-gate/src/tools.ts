@@ -3,7 +3,7 @@ import {
   REVERSIBILITY_EVALUATE_TOOL,
   type ReversibilityPort,
 } from '@neusym/contract-reversibility';
-import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { TOOLS_PORT, toolRefusal, type ToolsPort } from '@neusym/contract-tools';
 import type { ReversibilityGateRuntime } from './types.js';
 
 /**
@@ -36,9 +36,7 @@ export function registerReversibilityTools(rt: ReversibilityGateRuntime, port: R
       const toolName = args.toolName as string;
       const target = tools.getTool(toolName);
       if (!target) {
-        throw Object.assign(new Error(`Tool "${toolName}" is not registered, so its effect and tier are unknown.`), {
-          code: CODE_REVERSIBILITY_UNKNOWN_TOOL,
-        });
+        throw toolRefusal(CODE_REVERSIBILITY_UNKNOWN_TOOL, `Tool "${toolName}" is not registered, so its effect and tier are unknown.`);
       }
       const callArgs = (args.args as Record<string, unknown> | undefined) ?? {};
       const evaluation = await port.evaluateAction(env.ctx, { toolName, effect: target.effect, args: callArgs });

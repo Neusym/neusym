@@ -20,9 +20,9 @@ import {
   type StepForEachSpec,
 } from '@neusym/contract-planner';
 import { AGENT_DEF_NAME_RE, CODE_INVALID_PROCEDURE_INPUT, describeInvalidTaskCriteria, TASK_URGENCIES, type TaskUrgency } from '@neusym/contract-tasks';
+import { toolRefusal } from '@neusym/contract-tools';
 import { EVIDENCE_FIELD_PATH_RE, findUnsupportedJsonSchema, type JsonSchema } from '@neusym/sdk';
 import { MAX_STEP_ATTEMPTS, STEP_OUTPUT_REF_FIELDS, TREE_DELTA_CONTENT_TYPE } from '../constants.js';
-import { codedError } from '../helpers.js';
 import { ancestorIds, causalRerunSet } from './dag.js';
 
 export function isReadableTextContentType(contentType: string): boolean {
@@ -72,10 +72,10 @@ export function validatePriority(
 ): { readonly priority?: number; readonly urgency?: TaskUrgency } {
   const { priority, urgency } = input;
   if (priority !== undefined && (typeof priority !== 'number' || !Number.isInteger(priority) || priority < 0 || priority > 100)) {
-    throw codedError('INVALID_PLAN', `${what} priority must be an integer from 0 to 100.`);
+    throw toolRefusal('INVALID_PLAN', `${what} priority must be an integer from 0 to 100.`);
   }
   if (urgency !== undefined && !TASK_URGENCIES.includes(urgency as TaskUrgency)) {
-    throw codedError('INVALID_PLAN', `${what} urgency must be one of ${TASK_URGENCIES.join(', ')}.`);
+    throw toolRefusal('INVALID_PLAN', `${what} urgency must be one of ${TASK_URGENCIES.join(', ')}.`);
   }
   return {
     ...(priority !== undefined ? { priority: priority as number } : {}),
@@ -89,11 +89,11 @@ export function validatePriority(
  */
 function validateOutputSchema(stepId: string, schema: unknown): JsonSchema {
   if (schema === null || typeof schema !== 'object' || Array.isArray(schema)) {
-    throw codedError('INVALID_PLAN', `Plan step "${stepId}" outputSchema must be a JSON Schema object.`);
+    throw toolRefusal('INVALID_PLAN', `Plan step "${stepId}" outputSchema must be a JSON Schema object.`);
   }
   const issues = findUnsupportedJsonSchema(schema);
   if (issues.length > 0) {
-    throw codedError('INVALID_PLAN', `Plan step "${stepId}" outputSchema cannot be enforced: ${issues.join(' ')}`);
+    throw toolRefusal('INVALID_PLAN', `Plan step "${stepId}" outputSchema cannot be enforced: ${issues.join(' ')}`);
   }
   return structuredClone(schema) as JsonSchema;
 }
@@ -103,28 +103,28 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
   const seen = new Set<string>();
   const steps: PlanStep[] = rawSteps.map((s, idx) => {
     if (s === null || typeof s !== 'object' || Array.isArray(s)) {
-      throw codedError('INVALID_PLAN', `Plan step at index ${idx} must be an object.`);
+      throw toolRefusal('INVALID_PLAN', `Plan step at index ${idx} must be an object.`);
     }
     const id = typeof s.id === 'string' && s.id.trim().length > 0 ? s.id.trim() : `step-${idx + 1}`;
     const title = typeof s.title === 'string' ? s.title.trim() : '';
     const prompt = typeof s.prompt === 'string' ? s.prompt.trim() : '';
     if (title.length === 0 || prompt.length === 0) {
-      throw codedError('INVALID_PLAN', `Plan step "${id}" must have non-empty title and prompt.`);
+      throw toolRefusal('INVALID_PLAN', `Plan step "${id}" must have non-empty title and prompt.`);
     }
     if (seen.has(id)) {
-      throw codedError('INVALID_PLAN', `Duplicate plan step id "${id}".`);
+      throw toolRefusal('INVALID_PLAN', `Duplicate plan step id "${id}".`);
     }
     seen.add(id);
 
     let dependsOn: string[] | undefined;
     if (s.dependsOn !== undefined) {
       if (!Array.isArray(s.dependsOn)) {
-        throw codedError(CODE_INVALID_PLAN_DEPENDENCY, `Plan step "${id}" dependsOn must be an array of step ids.`);
+        throw toolRefusal(CODE_INVALID_PLAN_DEPENDENCY, `Plan step "${id}" dependsOn must be an array of step ids.`);
       }
       const cleanedDeps: string[] = [];
       for (const dep of s.dependsOn) {
         if (typeof dep !== 'string' || dep.trim().length === 0) {
-          throw codedError(CODE_INVALID_PLAN_DEPENDENCY, `Plan step "${id}" contains an empty dependency id.`);
+          throw toolRefusal(CODE_INVALID_PLAN_DEPENDENCY, `Plan step "${id}" contains an empty dependency id.`);
         }
         const d = dep.trim();
         if (!cleanedDeps.includes(d)) cleanedDeps.push(d);
@@ -135,7 +135,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
     let workerRole: string | undefined;
     if (s.workerRole !== undefined) {
       if (typeof s.workerRole !== 'string' || s.workerRole.trim().length === 0) {
-        throw codedError('INVALID_PLAN', `Plan step "${id}" workerRole must be a non-empty string.`);
+        throw toolRefusal('INVALID_PLAN', `Plan step "${id}" workerRole must be a non-empty string.`);
       }
       workerRole = s.workerRole.trim();
     }
@@ -143,17 +143,17 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
     let agentDefId: string | undefined;
     if (s.agentDefId !== undefined) {
       if (typeof s.agentDefId !== 'string' || s.agentDefId.trim().length === 0) {
-        throw codedError('INVALID_PLAN', `Plan step "${id}" agentDefId must be a non-empty string.`);
+        throw toolRefusal('INVALID_PLAN', `Plan step "${id}" agentDefId must be a non-empty string.`);
       }
       agentDefId = s.agentDefId.trim();
     }
     let agentDefName: string | undefined;
     if (s.agentDefName !== undefined) {
       if (typeof s.agentDefName !== 'string' || !AGENT_DEF_NAME_RE.test(s.agentDefName.trim())) {
-        throw codedError('INVALID_PLAN', `Plan step "${id}" agentDefName must be an agent definition's name matching ${AGENT_DEF_NAME_RE.source}.`);
+        throw toolRefusal('INVALID_PLAN', `Plan step "${id}" agentDefName must be an agent definition's name matching ${AGENT_DEF_NAME_RE.source}.`);
       }
       if (agentDefId !== undefined) {
-        throw codedError('INVALID_PLAN', `Plan step "${id}" names its agent by agentDefId or by agentDefName, not both.`);
+        throw toolRefusal('INVALID_PLAN', `Plan step "${id}" names its agent by agentDefId or by agentDefName, not both.`);
       }
       agentDefName = s.agentDefName.trim();
     }
@@ -161,7 +161,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
     let procedureInput: Readonly<Record<string, unknown>> | undefined;
     if (s.procedureInput !== undefined) {
       if (s.procedureInput === null || typeof s.procedureInput !== 'object' || Array.isArray(s.procedureInput)) {
-        throw codedError(
+        throw toolRefusal(
           CODE_INVALID_PROCEDURE_INPUT,
           `Plan step "${id}" procedureInput must be a plain JSON object.`
         );
@@ -170,14 +170,14 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
       try {
         procedureInput = JSON.parse(JSON.stringify(s.procedureInput)) as Readonly<Record<string, unknown>>;
       } catch {
-        throw codedError(CODE_INVALID_PROCEDURE_INPUT, `Plan step "${id}" procedureInput must be plain JSON.`);
+        throw toolRefusal(CODE_INVALID_PROCEDURE_INPUT, `Plan step "${id}" procedureInput must be plain JSON.`);
       }
     }
 
     let acceptanceCriteria: PlanStep['acceptanceCriteria'];
     if (s.acceptanceCriteria !== undefined) {
       const invalid = describeInvalidTaskCriteria(s.acceptanceCriteria);
-      if (invalid !== undefined) throw codedError('INVALID_PLAN', `Plan step "${id}" ${invalid}`);
+      if (invalid !== undefined) throw toolRefusal('INVALID_PLAN', `Plan step "${id}" ${invalid}`);
       acceptanceCriteria = structuredClone(s.acceptanceCriteria);
     }
 
@@ -185,21 +185,21 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
     if (s.retry !== undefined) {
       const r = s.retry as unknown as Record<string, unknown> | null;
       if (r === null || typeof r !== 'object' || Array.isArray(r)) {
-        throw codedError(CODE_INVALID_STEP_RETRY, `Plan step "${id}" retry must be an object.`);
+        throw toolRefusal(CODE_INVALID_STEP_RETRY, `Plan step "${id}" retry must be an object.`);
       }
       const max = r.maxAttempts;
       if (!Number.isInteger(max) || (max as number) < 2 || (max as number) > MAX_STEP_ATTEMPTS) {
-        throw codedError(CODE_INVALID_STEP_RETRY, `Plan step "${id}" retry.maxAttempts must be an integer from 2 to ${MAX_STEP_ATTEMPTS}.`);
+        throw toolRefusal(CODE_INVALID_STEP_RETRY, `Plan step "${id}" retry.maxAttempts must be an integer from 2 to ${MAX_STEP_ATTEMPTS}.`);
       }
       let rerun: string[] | undefined;
       if (r.rerun !== undefined) {
         if (!Array.isArray(r.rerun) || r.rerun.some((x) => typeof x !== 'string' || x.trim().length === 0)) {
-          throw codedError(CODE_INVALID_STEP_RETRY, `Plan step "${id}" retry.rerun must be an array of step ids.`);
+          throw toolRefusal(CODE_INVALID_STEP_RETRY, `Plan step "${id}" retry.rerun must be an array of step ids.`);
         }
         rerun = [...new Set((r.rerun as string[]).map((x) => x.trim()))];
       }
       if (r.onExhausted !== undefined && r.onExhausted !== 'pause' && r.onExhausted !== 'replan') {
-        throw codedError(CODE_INVALID_STEP_RETRY, `Plan step "${id}" retry.onExhausted must be "pause" or "replan".`);
+        throw toolRefusal(CODE_INVALID_STEP_RETRY, `Plan step "${id}" retry.onExhausted must be "pause" or "replan".`);
       }
       retry = {
         maxAttempts: max as number,
@@ -211,7 +211,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
     let onExhausted: StepExhaustedAction | undefined;
     if (s.onExhausted !== undefined) {
       if (s.onExhausted !== 'pause' && s.onExhausted !== 'replan') {
-        throw codedError(CODE_INVALID_STEP_RETRY, `Plan step "${id}" onExhausted must be "pause" or "replan".`);
+        throw toolRefusal(CODE_INVALID_STEP_RETRY, `Plan step "${id}" onExhausted must be "pause" or "replan".`);
       }
       onExhausted = s.onExhausted;
     }
@@ -220,18 +220,18 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
     if (s.forEach !== undefined) {
       const fe = s.forEach as unknown as Record<string, unknown> | null;
       if (fe === null || typeof fe !== 'object' || Array.isArray(fe)) {
-        throw codedError(CODE_INVALID_STEP_FOREACH, `Plan step "${id}" forEach must be an object.`);
+        throw toolRefusal(CODE_INVALID_STEP_FOREACH, `Plan step "${id}" forEach must be an object.`);
       }
       for (const k of Object.keys(fe)) {
         if (!['$fromStep', 'path', 'maxItems', 'itemVar', 'contextOnly'].includes(k)) {
-          throw codedError(CODE_INVALID_STEP_FOREACH, `Plan step "${id}" forEach has unknown field "${k}".`);
+          throw toolRefusal(CODE_INVALID_STEP_FOREACH, `Plan step "${id}" forEach has unknown field "${k}".`);
         }
       }
       if (typeof fe.$fromStep !== 'string' || fe.$fromStep.trim().length === 0) {
-        throw codedError(CODE_INVALID_STEP_FOREACH, `Plan step "${id}" forEach.$fromStep must be a non-empty string.`);
+        throw toolRefusal(CODE_INVALID_STEP_FOREACH, `Plan step "${id}" forEach.$fromStep must be a non-empty string.`);
       }
       if (typeof fe.path !== 'string' || !EVIDENCE_FIELD_PATH_RE.test(fe.path)) {
-        throw codedError(
+        throw toolRefusal(
           CODE_INVALID_STEP_FOREACH,
           `Plan step "${id}" forEach.path "${String(fe.path)}" must match ${EVIDENCE_FIELD_PATH_RE}.`
         );
@@ -239,7 +239,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
       let maxItems: number | undefined;
       if (fe.maxItems !== undefined) {
         if (!Number.isInteger(fe.maxItems) || (fe.maxItems as number) < 1 || (fe.maxItems as number) > MAX_FOREACH_ITEMS) {
-          throw codedError(
+          throw toolRefusal(
             CODE_INVALID_STEP_FOREACH,
             `Plan step "${id}" forEach.maxItems must be an integer from 1 to ${MAX_FOREACH_ITEMS}.`
           );
@@ -249,7 +249,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
       let itemVar: string | undefined;
       if (fe.itemVar !== undefined) {
         if (typeof fe.itemVar !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(fe.itemVar)) {
-          throw codedError(
+          throw toolRefusal(
             CODE_INVALID_STEP_FOREACH,
             `Plan step "${id}" forEach.itemVar must be a valid identifier.`
           );
@@ -257,7 +257,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
         itemVar = fe.itemVar;
       }
       if (fe.contextOnly !== undefined && typeof fe.contextOnly !== 'boolean') {
-        throw codedError(CODE_INVALID_STEP_FOREACH, `Plan step "${id}" forEach.contextOnly must be a boolean.`);
+        throw toolRefusal(CODE_INVALID_STEP_FOREACH, `Plan step "${id}" forEach.contextOnly must be a boolean.`);
       }
       forEach = {
         $fromStep: fe.$fromStep.trim(),
@@ -269,25 +269,25 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
     }
 
     if (s.mandatory !== undefined && typeof s.mandatory !== 'boolean') {
-      throw codedError('INVALID_PLAN', `Plan step "${id}" mandatory must be a boolean.`);
+      throw toolRefusal('INVALID_PLAN', `Plan step "${id}" mandatory must be a boolean.`);
     }
 
     let when: StepCondition | undefined;
     if (s.when !== undefined) {
       const w = s.when as unknown as Record<string, unknown> | null;
       if (w === null || typeof w !== 'object' || Array.isArray(w)) {
-        throw codedError(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when must be an object.`);
+        throw toolRefusal(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when must be an object.`);
       }
       for (const k of Object.keys(w)) {
         if (!['$fromStep', 'path', 'equals', 'notEquals', 'exists'].includes(k)) {
-          throw codedError(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when has unknown field "${k}".`);
+          throw toolRefusal(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when has unknown field "${k}".`);
         }
       }
       if (typeof w.$fromStep !== 'string' || w.$fromStep.trim().length === 0) {
-        throw codedError(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when.$fromStep must be a non-empty string.`);
+        throw toolRefusal(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when.$fromStep must be a non-empty string.`);
       }
       if (typeof w.path !== 'string' || !EVIDENCE_FIELD_PATH_RE.test(w.path)) {
-        throw codedError(
+        throw toolRefusal(
           CODE_INVALID_STEP_CONDITION,
           `Plan step "${id}" when.path "${String(w.path)}" must match ${EVIDENCE_FIELD_PATH_RE}.`
         );
@@ -295,16 +295,16 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
       const isPrimitiveOrNull = (v: unknown): v is string | number | boolean | null =>
         v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v));
       if (w.equals !== undefined && !isPrimitiveOrNull(w.equals)) {
-        throw codedError(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when.equals must be a primitive or null.`);
+        throw toolRefusal(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when.equals must be a primitive or null.`);
       }
       if (w.notEquals !== undefined && !isPrimitiveOrNull(w.notEquals)) {
-        throw codedError(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when.notEquals must be a primitive or null.`);
+        throw toolRefusal(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when.notEquals must be a primitive or null.`);
       }
       if (w.exists !== undefined && typeof w.exists !== 'boolean') {
-        throw codedError(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when.exists must be a boolean.`);
+        throw toolRefusal(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when.exists must be a boolean.`);
       }
       if (w.equals === undefined && w.notEquals === undefined && w.exists === undefined) {
-        throw codedError(
+        throw toolRefusal(
           CODE_INVALID_STEP_CONDITION,
           `Plan step "${id}" when must define at least one of equals, notEquals, or exists.`
         );
@@ -321,26 +321,26 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
     let contextFromSteps: StepContextRef[] | undefined;
     if (s.contextFromSteps !== undefined) {
       if (!Array.isArray(s.contextFromSteps)) {
-        throw codedError(CODE_INVALID_STEP_REFERENCE, `Plan step "${id}" contextFromSteps must be an array.`);
+        throw toolRefusal(CODE_INVALID_STEP_REFERENCE, `Plan step "${id}" contextFromSteps must be an array.`);
       }
       contextFromSteps = s.contextFromSteps.map((raw, cIdx) => {
         const r = raw as unknown as Record<string, unknown> | null;
         if (r === null || typeof r !== 'object' || Array.isArray(r)) {
-          throw codedError(
+          throw toolRefusal(
             CODE_INVALID_STEP_REFERENCE,
             `Plan step "${id}" contextFromSteps[${cIdx}] must be an object.`
           );
         }
         for (const k of Object.keys(r)) {
           if (!['$fromStep', 'select', 'path', 'label', 'contentType', 'kind', 'key', 'maxChars'].includes(k)) {
-            throw codedError(
+            throw toolRefusal(
               CODE_INVALID_STEP_REFERENCE,
               `Plan step "${id}" contextFromSteps[${cIdx}] has unknown field "${k}".`
             );
           }
         }
         if (typeof r.$fromStep !== 'string' || r.$fromStep.trim().length === 0) {
-          throw codedError(
+          throw toolRefusal(
             CODE_INVALID_STEP_REFERENCE,
             `Plan step "${id}" contextFromSteps[${cIdx}].$fromStep must be a non-empty string.`
           );
@@ -352,20 +352,20 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
           r.select !== 'artifactId' &&
           r.select !== 'artifactContent'
         ) {
-          throw codedError(
+          throw toolRefusal(
             CODE_INVALID_STEP_REFERENCE,
             `Plan step "${id}" contextFromSteps[${cIdx}].select must be output, structuredOutput, structuredField, artifactId, or artifactContent.`
           );
         }
         if (r.select === 'structuredField') {
           if (typeof r.path !== 'string' || !EVIDENCE_FIELD_PATH_RE.test(r.path)) {
-            throw codedError(
+            throw toolRefusal(
               CODE_INVALID_STEP_REFERENCE,
               `Plan step "${id}" contextFromSteps[${cIdx}].path must match ${EVIDENCE_FIELD_PATH_RE}.`
             );
           }
         } else if (r.path !== undefined) {
-          throw codedError(
+          throw toolRefusal(
             CODE_INVALID_STEP_REFERENCE,
             `Plan step "${id}" contextFromSteps[${cIdx}].path only applies to select "structuredField".`
           );
@@ -373,13 +373,13 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
         for (const fk of ['contentType', 'kind', 'key'] as const) {
           if (r[fk] !== undefined) {
             if (r.select !== 'artifactId' && r.select !== 'artifactContent') {
-              throw codedError(
+              throw toolRefusal(
                 CODE_INVALID_STEP_REFERENCE,
                 `Plan step "${id}" contextFromSteps[${cIdx}].${fk} only applies to select "artifactId" or "artifactContent".`
               );
             }
             if (typeof r[fk] !== 'string' || (r[fk] as string).length === 0) {
-              throw codedError(
+              throw toolRefusal(
                 CODE_INVALID_STEP_REFERENCE,
                 `Plan step "${id}" contextFromSteps[${cIdx}].${fk} must be a non-empty string.`
               );
@@ -387,7 +387,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
           }
         }
         if (r.label !== undefined && (typeof r.label !== 'string' || r.label.trim().length === 0)) {
-          throw codedError(
+          throw toolRefusal(
             CODE_INVALID_STEP_REFERENCE,
             `Plan step "${id}" contextFromSteps[${cIdx}].label must be a non-empty string.`
           );
@@ -399,7 +399,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
             r.maxChars < MIN_STEP_CONTEXT_CHARS ||
             r.maxChars > MAX_STEP_CONTEXT_CHARS)
         ) {
-          throw codedError(
+          throw toolRefusal(
             CODE_INVALID_STEP_REFERENCE,
             `Plan step "${id}" contextFromSteps[${cIdx}].maxChars must be an integer from ${MIN_STEP_CONTEXT_CHARS} to ${MAX_STEP_CONTEXT_CHARS}.`
           );
@@ -420,7 +420,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
     let blackboardContractsScope: string | undefined;
     if (s.blackboardContractsScope !== undefined) {
       if (typeof s.blackboardContractsScope !== 'string' || s.blackboardContractsScope.trim().length === 0) {
-        throw codedError('INVALID_PLAN', `Plan step "${id}" blackboardContractsScope must be a non-empty string.`);
+        throw toolRefusal('INVALID_PLAN', `Plan step "${id}" blackboardContractsScope must be a non-empty string.`);
       }
       blackboardContractsScope = s.blackboardContractsScope.trim();
     }
@@ -455,10 +455,10 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
   for (const step of steps) {
     for (const dep of step.dependsOn ?? []) {
       if (dep === step.id) {
-        throw codedError(CODE_INVALID_PLAN_CYCLE, `Plan step "${step.id}" cannot depend on itself.`);
+        throw toolRefusal(CODE_INVALID_PLAN_CYCLE, `Plan step "${step.id}" cannot depend on itself.`);
       }
       if (!byId.has(dep)) {
-        throw codedError(
+        throw toolRefusal(
           CODE_INVALID_PLAN_DEPENDENCY,
           `Plan step "${step.id}" depends on unknown step "${dep}".`
         );
@@ -473,7 +473,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
     for (const dep of step.dependsOn ?? []) {
       const c = color.get(dep) ?? 0;
       if (c === 1) {
-        throw codedError(CODE_INVALID_PLAN_CYCLE, `Plan dependency cycle detected involving step "${dep}".`);
+        throw toolRefusal(CODE_INVALID_PLAN_CYCLE, `Plan dependency cycle detected involving step "${dep}".`);
       }
       if (c === 0) visit(dep);
     }
@@ -494,7 +494,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
       const own = ref.value.attempt !== undefined;
       const named = ref.value[STEP_OUTPUT_REF_KEY];
       if (typeof named !== 'string' || (own ? named !== step.id : !mine.has(named))) {
-        throw codedError(
+        throw toolRefusal(
           CODE_INVALID_STEP_REFERENCE,
           own
             ? `Plan step "${step.id}" procedureInput.${ref.path}: attempt "previous" names the step itself, not "${String(named)}".`
@@ -503,7 +503,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
       }
       const invalid = describeInvalidStepOutputRef(ref.value);
       if (invalid !== undefined) {
-        throw codedError(CODE_INVALID_STEP_REFERENCE, `Plan step "${step.id}" procedureInput.${ref.path}: ${invalid}`);
+        throw toolRefusal(CODE_INVALID_STEP_REFERENCE, `Plan step "${step.id}" procedureInput.${ref.path}: ${invalid}`);
       }
       if (own) {
         for (const fallback of collectStepOutputRefs(ref.value.orElse, `${ref.path}.orElse`)) {
@@ -515,14 +515,14 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
                 ? `orElse refers to step "${String(fallbackNamed)}", which this step does not depend on.`
                 : describeInvalidStepOutputRef(fallback.value);
           if (fallbackInvalid !== undefined) {
-            throw codedError(CODE_INVALID_STEP_REFERENCE, `Plan step "${step.id}" procedureInput.${fallback.path}: ${fallbackInvalid}`);
+            throw toolRefusal(CODE_INVALID_STEP_REFERENCE, `Plan step "${step.id}" procedureInput.${fallback.path}: ${fallbackInvalid}`);
           }
         }
       }
     }
     for (const rerunId of step.retry?.rerun ?? []) {
       if (!mine.has(rerunId)) {
-        throw codedError(CODE_INVALID_STEP_RETRY, `Plan step "${step.id}" retry.rerun names "${rerunId}", which it does not depend on.`);
+        throw toolRefusal(CODE_INVALID_STEP_RETRY, `Plan step "${step.id}" retry.rerun names "${rerunId}", which it does not depend on.`);
       }
     }
     // A retry may not rerun a forEach step together with the step it reads its list from: the
@@ -532,7 +532,7 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
       for (const id of rerunSet) {
         const fanOut = byId.get(id)?.forEach;
         if (fanOut !== undefined && rerunSet.has(fanOut.$fromStep)) {
-          throw codedError(
+          throw toolRefusal(
             CODE_INVALID_STEP_RETRY,
             `Plan step "${step.id}" retry would rerun forEach step "${id}" together with "${fanOut.$fromStep}", the step it reads its list from; rerun the forEach step only.`
           );
@@ -540,20 +540,20 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
       }
     }
     if (step.when !== undefined && !mine.has(step.when.$fromStep)) {
-      throw codedError(
+      throw toolRefusal(
         CODE_INVALID_STEP_CONDITION,
         `Plan step "${step.id}" when refers to step "${step.when.$fromStep}", which it does not depend on.`
       );
     }
     if (step.forEach !== undefined && !mine.has(step.forEach.$fromStep)) {
-      throw codedError(
+      throw toolRefusal(
         CODE_INVALID_STEP_FOREACH,
         `Plan step "${step.id}" forEach refers to step "${step.forEach.$fromStep}", which it does not depend on.`
       );
     }
     for (const ctxRef of step.contextFromSteps ?? []) {
       if (!mine.has(ctxRef.$fromStep)) {
-        throw codedError(
+        throw toolRefusal(
           CODE_INVALID_STEP_REFERENCE,
           `Plan step "${step.id}" contextFromSteps refers to step "${ctxRef.$fromStep}", which it does not depend on.`
         );
@@ -628,7 +628,7 @@ export function parseStepsFromToolArg(
 ): PlanStepInput[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw)) {
-    throw codedError('INVALID_PLAN', 'steps must be an array.');
+    throw toolRefusal('INVALID_PLAN', 'steps must be an array.');
   }
   // Which work runs first is the operator's call: a model's plan cannot move its steps ahead.
   if (!allowPriority) {
@@ -636,7 +636,7 @@ export function parseStepsFromToolArg(
       if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
         const rec = item as Record<string, unknown>;
         if (rec.priority !== undefined || rec.urgency !== undefined) {
-          throw codedError(
+          throw toolRefusal(
             CODE_PLAN_PRIORITY_FORBIDDEN,
             'A planner tool call a model may have chosen cannot set a step priority or urgency unless allowModelPriority is enabled.'
           );
@@ -652,7 +652,7 @@ export function parseStepsFromToolArg(
         !Array.isArray(item) &&
         (item as Record<string, unknown>).procedureInput !== undefined
       ) {
-        throw codedError(
+        throw toolRefusal(
           CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN,
           'Model tool calls cannot supply step procedureInput unless allowModelProcedureInput is enabled.'
         );

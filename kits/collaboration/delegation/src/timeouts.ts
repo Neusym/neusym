@@ -7,6 +7,7 @@ import {
   type DelegationBarrierTimedOutPayload,
 } from '@neusym/contract-delegation';
 import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
+import { toolRefusal } from '@neusym/contract-tools';
 import { withCasRetry } from '@neusym/lib-kit-helpers';
 import type { RuntimeContext } from '@neusym/sdk';
 import { loadDelegationsInOrder } from './batches.js';
@@ -19,7 +20,7 @@ import type { DelegationRuntime } from './types.js';
 export function resolveWaitTimeoutMs(rt: DelegationRuntime, raw: unknown): number | undefined {
   if (raw === undefined) return rt.defaultWaitTimeoutMs;
   if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1) {
-    throw codedError('INVALID_DELEGATION_BARRIER', 'timeoutMs must be a positive integer number of milliseconds.');
+    throw toolRefusal('INVALID_DELEGATION_BARRIER', 'timeoutMs must be a positive integer number of milliseconds.');
   }
   return raw;
 }
