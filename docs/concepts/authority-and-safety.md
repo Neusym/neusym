@@ -55,7 +55,7 @@ At `commit` level, `approvals` puts every `commit` call in front of a person. Th
 └─ tool.call refund_payment  require_approval  APPROVAL_REQUIRED  by approvals:commit-approval  16ms
 ```
 
-`neusym waiting ./my-env` lists open requests. `neusym approve ./my-env apr_… --as ops-1` (or `neusym reject`) decides one and prints `grant grant_… (single use, for exactly the approved call)`. The task is queued again; `neusym work` (with `worker-pool`) or `neusym run ./my-env --resume <taskId>` continues it. The grant works once, so the same call again needs a new approval. The approval is bound to:
+`neusym waiting ./my-env` lists open requests. `neusym approve ./my-env apr_… --as ops-1` (or `neusym reject`) decides one and prints `grant grant_… (single use, for exactly the approved call)`. The task is queued again; `neusym work` (with `worker-pool`) or `neusym run ./my-env --resume <taskId>` continues it. The agent is told who approved the call, a person or a rule, in the `reason` of its result. The grant works once, so the same call again needs a new approval. The approval is bound to:
 
 - the tool, its effect and a digest of the exact arguments (the stored copy is redacted);
 - the goal and its revision: if the goal is revised or closed, the approval goes stale (`APPROVAL_STALE`);
