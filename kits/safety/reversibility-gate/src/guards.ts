@@ -14,7 +14,7 @@ import {
   type ReversibilityEvidenceScope,
   type ReversibilityPolicyRecord,
 } from '@neusym/contract-reversibility';
-import { computeReviewBindingHash, REVIEW_PORT, type ReviewPort } from '@neusym/contract-review';
+import { computeReviewBindingHash, REVIEW_PORT, reviewGateReason, type ReviewPort } from '@neusym/contract-review';
 import { TASKS_PORT, type TaskCompleteInput, type TasksPort } from '@neusym/contract-tasks';
 import type { ActionAuthorizeInput } from '@neusym/contract-tools';
 import { sha256Hex, stableJson, type KitInstance } from '@neusym/sdk';
@@ -233,7 +233,11 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
             return {
               decision: 'deny',
               code: CODE_UNDO_TIER_REVIEW_REQUIRED,
-              reason: `Action "${proposal.toolName}" (tier cleanup) requires an approved independent review (binding ${bindingHash.slice(0, 12)}).`,
+              reason: `${reviewGateReason(
+                { kind: 'action', toolName: proposal.toolName },
+                rev,
+                '(tier cleanup) requires an approved independent review'
+              )}`,
             };
           }
         }

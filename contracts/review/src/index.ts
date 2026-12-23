@@ -156,6 +156,47 @@ export function computeReviewBindingHash(input: {
   );
 }
 
+/** What a guard asks a review of: a tool call, or a task with the artifacts its review must name. */
+export type ReviewGateSubject =
+  | { readonly kind: 'action'; readonly toolName: string }
+  | { readonly kind: 'task'; readonly taskId: string; readonly artifactIds: readonly string[] };
+
+/** At most this many artifact ids are written out in a guard's reason. */
+const MAX_IDS_IN_REASON = 20;
+
+/**
+ * The reason a guard gives when it holds a call or a completion for an independent review: where that
+ * review stands and what the agent can do next. Without it an agent guesses at `review.request`'s
+ * arguments, and a review of anything but the exact call never matches the gate.
+ */
+export function reviewGateReason(
+  subject: ReviewGateSubject,
+  latest: Pick<ReviewRequestRecord, 'id' | 'status'> | undefined,
+  requirement = 'requires an approved independent review'
+): string {
+  const what = subject.kind === 'action' ? `Action "${subject.toolName}"` : `Task "${subject.taskId}"`;
+  const again = subject.kind === 'action' ? 'make this call again' : 'finish the task again';
+  if (latest?.status === 'pending') {
+    return `${what} ${requirement}. Review "${latest.id}" of it has no verdict yet: wait for it, then ${again}.`;
+  }
+  if (latest?.status === 'rejected') {
+    return `${what} ${requirement}, and review "${latest.id}" rejected it. Fix what the reviewers found, then request a review of the changed work.`;
+  }
+  if (latest?.status === 'disagreed' || latest?.status === 'timed_out') {
+    const how = latest.status === 'disagreed' ? 'ended without agreement' : 'timed out';
+    return `${what} ${requirement}, and review "${latest.id}" ${how}: a person has to settle it.`;
+  }
+  let names: string;
+  if (subject.kind === 'action') {
+    names = `subjectKind "action", subjectId "${subject.toolName}" and args set to exactly the arguments of this call`;
+  } else {
+    const ids = subject.artifactIds;
+    const listed = ids.length > MAX_IDS_IN_REASON ? `all ${ids.length} non-data artifacts of the task` : `[${ids.map((id) => `"${id}"`).join(', ')}]`;
+    names = `subjectKind "task", subjectId "${subject.taskId}"${ids.length > 0 ? ` and artifactIds set to ${listed}` : ''}`;
+  }
+  return `${what} ${requirement}. Call ${REVIEW_REQUEST_TOOL} with ${names}; name your test evidence in evidenceArtifactIds. Once it is approved, ${again}${subject.kind === 'action' ? ' with the same arguments' : ''}.`;
+}
+
 export interface ReviewerVerdictRecord {
   readonly reviewerIndex: number;
   readonly taskId: string;

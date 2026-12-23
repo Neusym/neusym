@@ -377,6 +377,35 @@ describe('@neusym/kit-independent-review characterization: guards and tool', () 
     }
   });
 
+  it('a refused call says how to ask for its review, and then where that review stands', async () => {
+    const { h, ctx, review, settle, artifacts } = await boot({ requireReviewForTools: ['ship.it'], enforceOnTaskComplete: true }, { requireEvidenceArtifacts: false });
+    try {
+      const args = { version: 3 };
+      const gate = async () => (await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, { toolName: 'ship.it', effect: 'draft', args })).reason!;
+      assert.match(await gate(), /Call review\.request with subjectKind "action", subjectId "ship\.it" and args set to exactly the arguments/);
+      const first = await review.requestReview(ctx, { subjectKind: 'action', subjectId: 'ship.it', args });
+      assert.match(await gate(), new RegExp(`Review "${first.id}" of it has no verdict yet`));
+      await settle(first.reviewerTaskIds, [{ verdict: 'reject', findings: [] }]);
+      assert.match(await gate(), new RegExp(`review "${first.id}" rejected it\\. Fix what the reviewers found`));
+      const split = await review.requestReview(ctx, { subjectKind: 'action', subjectId: 'ship.it', args });
+      await settle(split.reviewerTaskIds, [approve, { verdict: 'escalate', findings: [] }]);
+      assert.match(await gate(), new RegExp(`review "${split.id}" ended without agreement: a person has to settle it`));
+
+      // A task's review must name the artifacts the gate binds it to, so the reason lists them.
+      const made = await artifacts.saveArtifact(ctx, { key: 'report.md', kind: 'report', taskId: 'task-1', content: 'x', contentType: 'text/markdown' });
+      const denied = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+        taskId: 'task-1',
+        output: 'x',
+        evidenceIds: ['o1'],
+        observations: [{ id: 'o1', toolName: 'check.run', effect: 'read' as const, status: 'ok' as const, untrusted: false, step: 0 }],
+      });
+      assert.equal(denied.code, CODE_INDEPENDENT_REVIEW_REQUIRED);
+      assert.ok(denied.reason!.includes(`subjectKind "task", subjectId "task-1" and artifactIds set to ["${made.artifact.id}"]`));
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('gives reviewer tasks the procedureInput trusted code chose, and refuses it from a call a model may have chosen', async () => {
     const { h, ctx, review, tasks } = await boot();
     try {
