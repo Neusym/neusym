@@ -31,7 +31,7 @@ import { narrowestCapture, validateJsonValue, type KitInstance, type RuntimeCont
 import { COLLECTION, INDEPENDENT_REVIEW_KIT, MAX_CAS_ATTEMPTS } from './constants.js';
 import { isCasConflict, reviewIdOfTimer, timeoutTimerId } from './helpers.js';
 import type { IndependentReviewRuntime } from './types.js';
-import { distinctModelsViolationAtSettle } from './reviews.js';
+import { distinctModelsViolationAtSettle, namedReviewersViolationAtSettle } from './reviews.js';
 
 function settleVerdictQuorum(
   verdicts: readonly ReviewerVerdictRecord[],
@@ -400,15 +400,13 @@ export function createIndependentReviewEvents(rt: IndependentReviewRuntime): Non
         if (outcome !== 'approved' && curr.onMissingVerdict === 'reject' && verdicts.some((v) => v.noVerdict !== undefined)) {
           outcome = 'rejected';
         }
-        // Models not checkable at request: an approval stands only if the runs each used their own.
-        // Only the runs that gave a verdict are read.
-        if (outcome === 'approved' && curr.requireDistinctModels === true && curr.distinctModelsCheckedAt === 'settle') {
-          distinctModelsViolation = await distinctModelsViolationAtSettle(
-            rt,
-            ctx,
-            verdicts.filter((v) => v.noVerdict === undefined),
-            curr.parentTaskId
-          );
+        // Models not checkable at request, or of reviewers asked for by name (resolved when each run
+        // started): an approval stands only if the runs each used their own. Only the runs that gave a
+        // verdict are read.
+        const named = curr.reviewerAgentDefNames !== undefined;
+        if (outcome === 'approved' && curr.requireDistinctModels === true && (curr.distinctModelsCheckedAt === 'settle' || named)) {
+          const violation = curr.distinctModelsCheckedAt === 'settle' ? distinctModelsViolationAtSettle : namedReviewersViolationAtSettle;
+          distinctModelsViolation = await violation(rt, ctx, verdicts.filter((v) => v.noVerdict === undefined), curr.parentTaskId);
           if (distinctModelsViolation !== undefined) outcome = 'disagreed';
         }
         if (outcome === 'approved' || outcome === 'rejected') {

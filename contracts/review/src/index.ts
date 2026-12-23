@@ -277,7 +277,10 @@ export interface ReviewRequestRecord {
   readonly requireDistinctAgentDefs?: boolean;
   /** Set when every reviewer must use a model distinct from the others' and the producer's. */
   readonly requireDistinctModels?: boolean;
-  /** When that is checked: when the review was requested (agent definitions), or when it settles (models the runs used). */
+  /**
+   * When that is checked: when the review was requested (agent definitions), or when it settles (models
+   * the runs used). Reviewers asked for by name are checked at both: a name is resolved when a run starts.
+   */
   readonly distinctModelsCheckedAt?: 'request' | 'settle';
   /** Why the check at settle failed, when it did (the review then settled `disagreed`). */
   readonly distinctModelsViolation?: string;
