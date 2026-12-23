@@ -171,9 +171,9 @@ describe('M2 Draft Level Acceptance Scenarios (v5-22, v5-26, v5-31) & Proofs', (
   });
 
   it('v5-26: agent claiming done without computed evidence cannot close task', async () => {
-    // 1. Agent tries to finish immediately without saving any evidence artifact -> refused by completion-gate
+    // 1. Agent tries to finish without saving any evidence artifact, and again once told what is missing -> refused by completion-gate
     const hFail = await bootDraftWorkspace({
-      turns: [{ text: 'Everything looks fine, task is complete.' }],
+      turns: [{ text: 'Everything looks fine, task is complete.' }, { text: 'It really is complete.' }],
     });
     try {
       const ctx = hFail.kernel.createContext({ tenantId: 'tenant-a' });
@@ -193,6 +193,8 @@ describe('M2 Draft Level Acceptance Scenarios (v5-22, v5-26, v5-31) & Proofs', (
       assert.notEqual(finished.status, 'completed');
       assert.equal(finished.status, 'failed');
       assert.equal(finished.haltCode, 'MISSING_COMPUTED_EVIDENCE');
+      assert.equal(finished.output, undefined);
+      assert.equal(finished.refusedAnswer?.output, 'It really is complete.');
     } finally {
       await hFail.stop();
     }

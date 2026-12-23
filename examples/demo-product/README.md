@@ -28,12 +28,13 @@ End-to-end package-name boot of this workspace (kits + profile drivers + `demoCo
 
 The `status-report` workspace accepts requests of the form `Inspect <itemId>`. Its read-only product kit checks the final answer against the last `demo_inspect` observation on that task's run. The connector declares the two facts the verifier needs, `itemId` and `status`. The harness retains those fields only when the trusted result passes the gateway and the model's context filters preserve their values.
 
-Run both examples from the repository root after `npm install` and `npm run build`. The connector fixture reports that `item-1` is healthy.
+Run the three examples from the repository root after `npm install` and `npm run build`. The connector fixture reports that `item-1` is healthy.
 
 ```sh
 demo=examples/demo-product/status-report
 node apps/cli/dist/src/index.js run "$demo" "Inspect item-1" --model-turns "$demo/turns/matching.json"
+node apps/cli/dist/src/index.js run "$demo" "Inspect item-1" --model-turns "$demo/turns/corrected.json"
 node apps/cli/dist/src/index.js run "$demo" "Inspect item-1" --model-turns "$demo/turns/contradicting.json"
 ```
 
-The matching answer completes. The contradiction exits with code 1 and `STATUS_CONTRADICTED`. Missing, ambiguous, untrusted, or expired evidence yields `STATUS_UNVERIFIED`. The workspace accepts one status sentence or a structured object with just `itemId` and `status`. When both are present, both must agree. Freshness is checked again at completion, with a 60-second window.
+The matching answer completes. In `corrected.json` the first answer is refused, the model is told why, and its second answer completes. In `contradicting.json` the model repeats the wrong answer, so the run exits with code 1 and `STATUS_CONTRADICTED`. Missing, ambiguous, untrusted, or expired evidence yields `STATUS_UNVERIFIED`. The workspace accepts one status sentence or a structured object with just `itemId` and `status`. When both are present, both must agree. Freshness is checked again at completion, with a 60-second window.

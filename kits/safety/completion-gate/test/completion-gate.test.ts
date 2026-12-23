@@ -689,6 +689,41 @@ describe('@neusym/kit-completion-gate (standalone isolation)', () => {
         ],
       });
       assert.equal(ok.decision, 'allow');
+
+      // A run that passed before the last edit and one that failed after it do not add up to a passed check.
+      const verdict = (observations: readonly { toolName: string; passed?: boolean }[]) =>
+        h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+          taskId: 't-1',
+          output: 'done',
+          evidenceIds: [],
+          observations: observations.map(({ toolName, passed }, step) => ({
+            id: `c${step}`,
+            toolName,
+            effect: 'draft' as const,
+            status: 'ok' as const,
+            untrusted: false,
+            step,
+            ...(passed !== undefined ? { evidence: { passed } } : {}),
+          })),
+          acceptanceCriteria: [
+            {
+              id: 'fresh-pass',
+              description: 'a passing run after the last edit',
+              requiredEvidenceFields: [{ path: 'passed', equals: true }],
+              requiredToolObservations: [{ toolName: 'verifier.run', trustedOnly: true, afterLastMutatingTool: true }],
+            },
+          ],
+        });
+      const passed = { toolName: 'verifier.run', passed: true };
+      const failed = { toolName: 'verifier.run', passed: false };
+      const edit = { toolName: 'editor.write' };
+      const failedLast = await verdict([passed, edit, failed]);
+      assert.equal(failedLast.decision, 'deny');
+      assert.equal(failedLast.code, TASK_CRITERIA_UNMET);
+      assert.match(String(failedLast.reason), /found 0 \(1 more did not report passed = true\)/);
+      assert.equal((await verdict([passed, edit, failed, passed])).decision, 'allow');
+      // A tool that declares no such field is judged by its status, as before.
+      assert.equal((await verdict([edit, { toolName: 'verifier.run' }])).decision, 'allow');
     } finally {
       await h.stop();
     }

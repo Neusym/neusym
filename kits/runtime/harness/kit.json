@@ -160,10 +160,10 @@
         "default": 5000
       },
       "maxCompletionRetries": {
-        "description": "How many times a non-terminal task.complete refusal (e.g. TASK_CRITERIA_UNMET, GOAL_CRITERIA_UNMET, MISSING_COMPUTED_EVIDENCE) is fed back to the model for another attempt while steps remain (0 keeps legacy terminal fail).",
+        "description": "How many times a refused task.complete (e.g. TASK_CRITERIA_UNMET, GOAL_CRITERIA_UNMET, MISSING_COMPUTED_EVIDENCE) is told to the model, with the reason, for another attempt while steps remain. The run ends sooner when the model answers without calling a tool and is refused for the same reason again. 0 ends the run as failed on the first refusal.",
         "type": "integer",
         "minimum": 0,
-        "default": 0
+        "default": 2
       },
       "recordStepBlobs": {
         "description": "When true and blobs@1 is bound under capture content, stores each step's redacted outbound model request and response as a content-addressed trace blob.",

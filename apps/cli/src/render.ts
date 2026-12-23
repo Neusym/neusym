@@ -1,6 +1,6 @@
 import type { FailureReport, RunSummary, SessionSummary } from '@neusym/contract-diagnostics';
 import type { EvalCase, EvalRunReport, EvalSuiteSummary } from '@neusym/contract-evals';
-import type { RunRecord, TaskRecord } from '@neusym/contract-tasks';
+import type { RefusedAnswer, RunRecord, TaskRecord } from '@neusym/contract-tasks';
 import type { JobOutcome, WorkOutcome } from '@neusym/contract-workers';
 import type { RunTraceSnapshot, SessionTraceSnapshot } from '@neusym/operator';
 import type { BusDeliveryFailure, DeliveryFailureRecord, SpanRecord, StoredEvent } from '@neusym/sdk';
@@ -106,6 +106,11 @@ export function renderSpanTree(spans: readonly SpanRecord[], options: { full?: b
   return lines.join('\n');
 }
 
+/** The words of an answer that was refused as a task's completion. */
+function refusedAnswerText(refused: RefusedAnswer): string {
+  return refused.output ?? JSON.stringify(refused.structuredOutput, null, 2);
+}
+
 export function renderRun(
   task: TaskRecord,
   run: RunRecord | undefined,
@@ -123,6 +128,9 @@ export function renderRun(
   }
   if (task.haltReason) out.push(`reason: ${task.haltReason}`);
   if (task.output !== undefined) out.push('', 'answer:', ...task.output.split('\n').map((l) => `  ${l}`));
+  else if (task.refusedAnswer !== undefined) {
+    out.push('', "answer (not accepted as the task's result):", ...refusedAnswerText(task.refusedAnswer).split('\n').map((l) => `  ${l}`));
+  }
   if (spans.length > 0) out.push('', `trace ${spans[0]!.traceId}`, renderSpanTree(spans, options));
   if (summary) {
     out.push(

@@ -7,6 +7,7 @@ import {
   type SpawnBatchInput,
 } from '@neusym/contract-delegation';
 import { isTaskCreateRefusal, type CreateTaskInput, type TaskRecord } from '@neusym/contract-tasks';
+import { toolRefusal } from '@neusym/contract-tools';
 import { casRetryDelay, isCasConflict } from '@neusym/lib-kit-helpers';
 import { stableHash, type ContextItem, type RuntimeContext, type WriteOp } from '@neusym/sdk';
 import {
@@ -16,7 +17,7 @@ import {
   DELEGATIONS_COLLECTION,
   MAX_CAS_RETRIES,
 } from './constants.js';
-import { codedError, requireNonEmptyString, stripEphemeralForHash, validateBatchItem } from './helpers.js';
+import { requireNonEmptyString, stripEphemeralForHash, validateBatchItem } from './helpers.js';
 import { finalizeChildDelegations } from './lifecycle.js';
 import type { BatchItem, DelegationRuntime, InternalSpawnBatchResult } from './types.js';
 
@@ -77,7 +78,7 @@ export const finishBatch = async (
   if (batch.status === 'dispatching') {
     const parentTask = knownParent ?? (await tasks.getTask(ctx, batch.parentTaskId));
     if (!parentTask) {
-      throw codedError('PARENT_TASK_NOT_FOUND', `Parent task "${batch.parentTaskId}" not found.`);
+      throw toolRefusal('PARENT_TASK_NOT_FOUND', `Parent task "${batch.parentTaskId}" not found.`);
     }
     const inheritedScopeId = budgetScopeFor({
       goalId: parentTask.goalId,
@@ -198,10 +199,10 @@ export const spawnBatchInternal = async (
   const { handles, tasks, maxDepth, maxBatchSize } = rt;
   const parentTaskId = requireNonEmptyString(input.parentTaskId, 'parentTaskId');
   if (!Array.isArray(input.items) || input.items.length === 0) {
-    throw codedError('INVALID_DELEGATION_BATCH', 'Batch requires at least one delegation item.');
+    throw toolRefusal('INVALID_DELEGATION_BATCH', 'Batch requires at least one delegation item.');
   }
   if (input.items.length > maxBatchSize) {
-    throw codedError(
+    throw toolRefusal(
       'INVALID_DELEGATION_BATCH',
       `Batch size ${input.items.length} exceeds maxBatchSize (${maxBatchSize}).`
     );
@@ -210,7 +211,7 @@ export const spawnBatchInternal = async (
 
   const parentTask = await tasks.getTask(ctx, parentTaskId);
   if (!parentTask) {
-    throw codedError('PARENT_TASK_NOT_FOUND', `Parent task "${parentTaskId}" not found.`);
+    throw toolRefusal('PARENT_TASK_NOT_FOUND', `Parent task "${parentTaskId}" not found.`);
   }
 
   const store = handles.storeFor(ctx);

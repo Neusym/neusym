@@ -45,7 +45,7 @@ import {
 import { isCasConflict, resolvePruneCutoff, retryOnCasConflict } from './helpers.js';
 import { executeRun } from './runner.js';
 import { resolveExternalSignal } from './signals.js';
-import { applyTransition, claimFence } from './transitions.js';
+import { applyTransition, claimFence, keepRefusedAnswer } from './transitions.js';
 import type { TaskPatch, TasksRuntime } from './types.js';
 import { checkedCreateInput } from './validation.js';
 
@@ -386,7 +386,17 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
           });
           return { completed: false, task: reconciling, code, reason };
         }
-        return refuse(code, reason);
+        // The release guards passed this answer, so people may read it even though it closes nothing.
+        const kept = await retryOnCasConflict(() =>
+          keepRefusedAnswer(runtime, ctx, taskId, {
+            ...(hasText ? { output } : {}),
+            ...(structuredOutput !== undefined ? { structuredOutput } : {}),
+            code,
+            reason,
+            at: ctx.nowIso(),
+          })
+        );
+        return { completed: false, task: kept, code, reason };
       }
 
       const completedTask = await applyTransition(

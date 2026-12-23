@@ -7,6 +7,7 @@ import type {
   BlackboardNoteRecord,
   PathLease,
 } from '@neusym/contract-blackboard';
+import { toolRefusal, type ToolRefusal } from '@neusym/contract-tools';
 import { stableFraction, stableHash } from '@neusym/sdk';
 import type { LockDoc, StoredContractDoc, StoredLeaseDoc, StoredNoteDoc } from './types.js';
 
@@ -23,8 +24,13 @@ export async function casRetryDelay(attempt: number, seed: string): Promise<void
   });
 }
 
-export function codedError(code: string, message: string): Error & { code: string } {
-  return Object.assign(new Error(message), { code });
+/**
+ * An error in the kit's own words. Its message holds only the caller's own arguments, ids, counts and
+ * settings, never text another agent or an outside system wrote, so a tool call it refuses can be
+ * corrected and made again without tainting the run (`toolRefusal`).
+ */
+export function codedError(code: string, message: string): ToolRefusal {
+  return toolRefusal(code, message);
 }
 
 export function lockDocId(resourceScope: string): string {

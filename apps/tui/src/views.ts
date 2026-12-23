@@ -605,6 +605,11 @@ function drawTaskModal(s: Screen, m: Model, taskId: string, scroll: number): voi
     push(`HALTED ${t.haltCode ?? ''}`.trim(), STYLES.label);
     push(t.haltReason, STYLES.warn);
   }
+  if (t.output === undefined && t.refusedAnswer !== undefined) {
+    lines.push({ text: '', style: STYLES.text });
+    push('ANSWER, NOT ACCEPTED AS THE RESULT', STYLES.label);
+    push(t.refusedAnswer.output ?? JSON.stringify(t.refusedAnswer.structuredOutput));
+  }
   const h = pad.h - 1;
   const maxScroll = Math.max(0, lines.length - h);
   const at = Math.min(scroll, maxScroll);

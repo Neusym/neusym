@@ -307,7 +307,11 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
 
   it('wakes waiting tasks via signal.resolved on approval and records rejection reasons as diagnostics feedback', async () => {
     const h = await bootCommitWorkspace({
-      kitConfigs: { 'completion-gate': { requireEvidenceArtifacts: false } },
+      kitConfigs: {
+        'completion-gate': { requireEvidenceArtifacts: false },
+        // The scripted model has one reply per run, so a refused completion ends the run.
+        harness: { maxCompletionRetries: 0 },
+      },
       turns: [{ text: 'Proceeded after human approval.' }],
     });
     try {

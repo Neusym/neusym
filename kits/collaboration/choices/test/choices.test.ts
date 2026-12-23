@@ -350,6 +350,7 @@ describe('@neusym/kit-choices', () => {
       assert.equal(refused.status, 'completed');
       const refusedRun = (await tasks.getLatestRunForTask(ctx, second.id))!;
       assert.equal(refusedRun.checkpoint.observations?.find((o) => o.toolName === CHOICE_REQUEST_TOOL)?.code, CODE_CHOICE_INPUT_FORBIDDEN);
+      assert.equal(refusedRun.checkpoint.tainted, false, 'a refused argument does not taint the run');
       assert.equal((await choices.listChoices(ctx, { taskId: second.id })).length, 0);
     } finally {
       await h.stop();

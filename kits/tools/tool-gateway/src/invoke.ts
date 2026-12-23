@@ -19,6 +19,7 @@ import {
   CODE_UNKNOWN_TOOL,
   findDisallowedDeclassifiedContent,
   findUnsafeDeclassificationSchema,
+  isToolRefusal,
   POINT_ACTION_AUTHORIZE,
   POINT_ACTION_EXECUTE,
   type ActionExecuteOutput,
@@ -354,6 +355,12 @@ export const invokeTool = async (
     // The run may have waited for this approval: without it, all the agent sees is that the call ran.
     const approvedBy = auth.stageOutcomes.find((o) => o.vote.code === CODE_APPROVAL_USED)?.vote.reason;
 
+    // Whether the tool's own `untrusted: false` counts, on a result or on a refusal it throws. Under
+    // `requireAllowlistForTrustedRead` only an allowlisted tool may say so: third-party connector
+    // code that claims it cannot keep the run clean on its own word.
+    const trustedClaimHonored =
+      !rt.requireAllowlistForTrustedRead || matchesToolPattern(tool.name, rt.trustedReadAllowlist);
+
     // 3. Execute mediated through `action.execute` intercepts with short-lived credential lease
     const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
     try {
@@ -561,11 +568,7 @@ export const invokeTool = async (
         };
       }
 
-      // Fails safe: connector content is untrusted unless the connector says otherwise. Under
-      // `requireAllowlistForTrustedRead` only an allowlisted tool may say so: third-party connector
-      // code that claims `untrusted: false` cannot keep the run clean on its own word.
-      const trustedClaimHonored =
-        !rt.requireAllowlistForTrustedRead || matchesToolPattern(tool.name, rt.trustedReadAllowlist);
+      // Fails safe: connector content is untrusted unless the connector says otherwise.
       return {
         status: 'ok',
         ...(approvedBy !== undefined ? { reason: approvedBy } : {}),
@@ -585,8 +588,9 @@ export const invokeTool = async (
         status: 'error',
         code: errCode,
         reason: safeMsg,
-        // The error text comes from the connector, so it is connector-controlled content.
-        untrusted: true,
+        // An error may quote what the connector talked to, so it counts as connector-controlled
+        // content, unless the tool raised it to refuse the call in its own words (`toolRefusal`).
+        untrusted: !(isToolRefusal(err) && trustedClaimHonored),
       };
     }
 };

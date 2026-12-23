@@ -41,6 +41,9 @@ export const MAX_CAS_ATTEMPTS = 6;
 export const VALID_SUBJECT_KINDS: ReadonlySet<string> = new Set(['task', 'action', 'artifact']);
 
 /** Longest `requesterNotes` text a reviewer sees. */
+/** How many of the task's newest evidence artifacts a request that names none is looked up from. */
+export const MAX_DEFAULT_EVIDENCE = 5;
+
 /** At most this many artifacts are described to reviewers, each summary at most MAX_REF_SUMMARY_CHARS. */
 export const MAX_SUBJECT_REFS = 20;
 export const MAX_REF_SUMMARY_CHARS = 500;
