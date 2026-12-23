@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   existsSync,
@@ -76,6 +76,35 @@ export const DEFAULT_MAX_SESSION_FILES = 20_000;
 const SESSION_ID_RE = /^ses_[0-9a-f]{32}$/;
 /** A session folder being deleted is first renamed to `<prefix><sessionId>-<random>` under the root. */
 const TOMBSTONE_PREFIX = '.closing-';
+
+/**
+ * Deletes the folder of a closed session, already renamed away; false when it cannot be deleted yet.
+ *
+ * Docker Desktop marks a mountpoint it makes inside the folder "deny delete" (a macOS ACL) and lifts
+ * that by path, a moment after the container is gone. When the rename came first, it never does, and
+ * nobody could delete the folder again. The session is closed and its containers are stopped, so the
+ * ACLs in the folder guard nothing any more: they are cleared and the delete is tried once more.
+ * `find` picks what to clear, because `chmod -RN` follows links, and a link in the session may
+ * point anywhere on the host.
+ */
+const deleteClosedFolder = async (dir: string): Promise<boolean> => {
+  const deleted = (): boolean => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (deleted()) return true;
+  if (process.platform !== 'darwin') return false;
+  // Its exit code also reports what it could not change, with the rest done: the delete decides.
+  await new Promise<void>((resolve) => {
+    execFile('/usr/bin/find', [dir, '!', '-type', 'l', '-acl', '-exec', '/bin/chmod', '-N', '{}', '+'], { timeout: 30_000 }, () => resolve());
+  });
+  return deleted();
+};
+
 /**
  * Session locks live in `<root>/.locks/`, beside the session folders rather than in them, so that
  * renaming a folder away (a close) never takes its lock along. Every process sharing the session
@@ -604,13 +633,10 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
       }
     );
     if (renamed.tomb === undefined) return renamed;
-    try {
-      rmSync(renamed.tomb, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
-    } catch {
-      // The session is closed already: its folder was renamed away. A delete that fails now (a
-      // container runtime still releasing a bind mount inside it, EACCES or EBUSY) is left to the
-      // reaper, which removes tombstones; failing the close would report a closed session as open.
-    }
+    // The session is closed already: its folder was renamed away. A delete that fails now (a
+    // container runtime still releasing a bind mount inside it, EACCES or EBUSY) is left to the
+    // reaper, which removes tombstones; failing the close would report a closed session as open.
+    await deleteClosedFolder(renamed.tomb);
     return { removed: true };
   };
 
@@ -641,10 +667,12 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
       const rootDir = config.sessionRootDir;
       for (const entry of readdirSync(rootDir)) {
         if (entry.startsWith(TOMBSTONE_PREFIX)) {
-          // Left by a close that stopped between renaming the folder away and deleting it.
+          // Left by a close that stopped between renaming the folder away and deleting it. One that
+          // still cannot be deleted waits for the next sweep: every open sweeps first, so an error
+          // here would refuse all new sessions.
           const tombMeta = readMeta(join(rootDir, entry, 'meta.json'));
           if (!tombMeta || tombMeta.expiresAtMs <= config.clock.nowMs()) {
-            rmSync(join(rootDir, entry), { recursive: true, force: true });
+            await deleteClosedFolder(join(rootDir, entry));
           }
           continue;
         }
