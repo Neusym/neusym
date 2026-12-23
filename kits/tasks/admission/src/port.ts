@@ -20,6 +20,7 @@ import { PLANNER_PORT, type PlannerPort } from '@neusym/contract-planner';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { compareText, type RuntimeContext } from '@neusym/sdk';
 import { ADMISSION_KIT, ADMISSIONS_COLLECTION, DEFAULT_PRIORITY, MAX_PASS_ATTEMPTS, PLACES_COLLECTION, PLACES_DOC_ID } from './constants.js';
+import { anchorChain } from './chain.js';
 import { finishedEvent, isCasConflict, runQueuePass } from './queue.js';
 import type { AdmissionRuntime, PlacesDoc } from './types.js';
 import { admissionIdFor, checkSubmission, codedError, groupPolicy, sourcePolicy } from './validation.js';
@@ -114,6 +115,7 @@ export function createAdmissionPort(rt: AdmissionRuntime): AdmissionPort {
       if (source.maxDepth !== undefined && depth > source.maxDepth) return refuse(ctx, input, id, CODE_ADMISSION_TOO_DEEP);
       if ((await store.get<AdmissionRecord>(ADMISSIONS_COLLECTION, id)) !== undefined) return refuse(ctx, input, id, CODE_ADMISSION_DUPLICATE_KEY);
 
+      const chainAnchorId = await anchorChain(rt, ctx);
       const now = ctx.nowIso();
       const held = source.hold === true;
       const record: AdmissionRecord = {
@@ -132,6 +134,7 @@ export function createAdmissionPort(rt: AdmissionRuntime): AdmissionPort {
         ...(input.description !== undefined ? { description: input.description } : {}),
         start: input.start,
         ...(ctx.actorId !== undefined ? { submittedBy: ctx.actorId } : {}),
+        ...(chainAnchorId !== undefined ? { chainAnchorId } : {}),
         createdAt: now,
         updatedAt: now,
       };
