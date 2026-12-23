@@ -15,11 +15,12 @@ export const isEventDepthExceeded = (err: unknown): boolean =>
 const PAUSE_RESERVE = 4;
 
 /**
- * A finite plan's event chain anchor: its steps are dispatched one hop below the place it was created
- * in, whatever the depth of the event that made a step ready. Its budget covers every subtask the
- * plan may create (`maxSubtasksPerGoal`), its replans and a reserve; the planner's own allowance
- * pauses the plan before the anchor runs out. Undefined without `handles.eventChains` (a planner in
- * a worker isolate), and the plan then dispatches as deep as the event at hand.
+ * A plan's event chain anchor. A finite plan's steps are dispatched one hop below the place it was
+ * created in, whatever the depth of the event that made a step ready. Its budget covers every subtask
+ * the plan may create (`maxSubtasksPerGoal`), its replans and a reserve; the planner's own allowance
+ * pauses the plan before the anchor runs out. A continuous plan sets its first check timer from it (see
+ * `scheduleNextCheck`). Undefined without `handles.eventChains` (a planner in a worker isolate), and the
+ * plan then goes on as deep as the event at hand.
  */
 export async function anchorPlanChain(rt: PlannerRuntime, ctx: RuntimeContext): Promise<string | undefined> {
   const chains = rt.handles.eventChains;
