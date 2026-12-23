@@ -1,3 +1,4 @@
+// For test suites that need a real Docker daemon, in this package and in others.
 import { spawnSync } from 'node:child_process';
 import type { RunnerDriver } from '@neusym/contract-runner';
 

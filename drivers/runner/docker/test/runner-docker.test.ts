@@ -22,7 +22,7 @@ import {
   newContainerName,
   writeDockerEnvFile,
 } from '../src/index.js';
-import { probeDockerSuite, withLoadTolerantTimeouts } from './load-tolerant.js';
+import { probeDockerSuite, withLoadTolerantTimeouts } from '../src/testing.js';
 
 /** Whether a Docker daemon and `node:22-alpine` image are available for the live runner@1 suite. */
 const dockerSuite = probeDockerSuite('node:22-alpine', 'Docker runner@1 contract suite');

@@ -35,7 +35,7 @@ import {
   selectSessionContainersUpToEpoch,
   stopDockerSessionContainers,
 } from '../src/index.js';
-import { probeDockerSuite, withLoadTolerantTimeouts } from './load-tolerant.js';
+import { probeDockerSuite, withLoadTolerantTimeouts } from '../src/testing.js';
 
 const codeOf = (err: unknown): unknown => (err as { code?: unknown } | null)?.code;
 
