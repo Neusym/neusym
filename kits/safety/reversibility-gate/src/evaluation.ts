@@ -11,7 +11,7 @@ import {
 import type { ReviewArtifactDigest } from '@neusym/contract-review';
 import type { ActionAuthorizeInput } from '@neusym/contract-tools';
 import { compareText, type RuntimeContext } from '@neusym/sdk';
-import { COLLECTION, DEFAULT_TIER_BY_EFFECT, MAX_EVIDENCE_JSON_BYTES, TREE_DELTA_CONTENT_TYPE } from './constants.js';
+import { COLLECTION, DEFAULT_TIER_BY_EFFECT, MAX_EVIDENCE_JSON_BYTES, MAX_LABEL_CHARS_IN_REASON, MAX_LABELS_IN_REASON, TREE_DELTA_CONTENT_TYPE } from './constants.js';
 import { isJsonContentType } from './helpers.js';
 import { extractArchiveArtifactIds, extractChangeLabels, ruleMatches, verifiedArchiveIds } from './rules.js';
 import type { ReversibilityGateRuntime } from './types.js';
@@ -161,6 +161,34 @@ export const evaluateWithPolicies = (
     policyNames: [...new Set(policies.map((p) => p.name))],
     ...(unreadable ? { unreadableArchiveIds: [...unreadableArchiveIds] } : {}),
   };
+};
+
+/**
+ * A sentence for a refusal that only labels no policy knows led to, or nothing. An agent that makes up
+ * a label (`bugfix`) must see that the label raised the tier, or it cannot tell why a plain change is held.
+ */
+export const unknownLabelNote = (
+  policies: readonly ReversibilityPolicyRecord[],
+  evaluation: Pick<ReversibilityEvaluation, 'baseTier' | 'effectiveTier' | 'labels'>
+): string => {
+  if (evaluation.effectiveTier === evaluation.baseTier) return '';
+  const known = new Set<string>();
+  const unknown = new Set<string>();
+  for (const { labelTierMap, unknownLabelTier } of policies) {
+    if (labelTierMap === undefined) continue;
+    for (const label of Object.keys(labelTierMap)) known.add(label);
+    for (const label of evaluation.labels) {
+      if (Object.hasOwn(labelTierMap, label)) {
+        // A label the policy does know asks for this tier by itself: the unknown ones changed nothing.
+        if (labelTierMap[label] === evaluation.effectiveTier) return '';
+      } else if ((unknownLabelTier ?? 'cleanup') === evaluation.effectiveTier) {
+        unknown.add(label);
+      }
+    }
+  }
+  if (unknown.size === 0) return '';
+  const quoted = (labels: Iterable<string>): string => [...labels].slice(0, MAX_LABELS_IN_REASON).map((l) => JSON.stringify(l.slice(0, MAX_LABEL_CHARS_IN_REASON))).join(', ');
+  return ` The tier is ${evaluation.effectiveTier} and not ${evaluation.baseTier} only because of changeLabels no policy knows: ${quoted(unknown)}. Known labels: ${quoted([...known].sort(compareText)) || 'none'}.`;
 };
 
 /**

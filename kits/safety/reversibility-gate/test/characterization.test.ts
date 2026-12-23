@@ -424,6 +424,31 @@ describe('@neusym/kit-reversibility-gate characterization: undo-tier-gate guard'
     }
   });
 
+  it('a refusal says how to ask for the review, and which made-up labels alone raised the tier', async () => {
+    const h = await boot(
+      { staticPolicies: [cleanupPolicy({ labelTierMap: { cosmetic: 'one_click', migration: 'cleanup' } })] },
+      { [REVIEW_PORT]: { getLatestForBinding: async () => undefined } }
+    );
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const reason = async (path: string, changeLabels: string[]) =>
+        (await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, { toolName: 'x.apply', effect: 'execute' as const, args: { paths: [path], changeLabels } })).reason ?? '';
+      const how = /Call review\.request with subjectKind "action", subjectId "x\.apply" and args set to exactly the arguments/;
+      const made = await reason('src/a.ts', ['bugfix', 'cosmetic']);
+      assert.match(made, how);
+      assert.match(made, /cleanup and not one_click only because of changeLabels no policy knows: "bugfix"\. Known labels: "cosmetic", "migration"\./);
+      // The path, or a label the policy knows, asks for the tier by itself: the labels are not to blame.
+      for (const [path, labels] of [['data/a.json', ['bugfix']], ['src/a.ts', ['bugfix', 'migration']]] as const) {
+        const text = await reason(path, [...labels]);
+        assert.match(text, how);
+        assert.doesNotMatch(text, /no policy knows/);
+      }
+      assert.equal(await reason('src/a.ts', ['cosmetic']), '');
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('requires trusted passing JSON evidence for the configured tiers', async () => {
     const evidence: StubArtifact[] = [];
     const h = await boot(
