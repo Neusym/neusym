@@ -168,7 +168,7 @@ domain:
 
 ## Untrusted text
 
-Text from outside, such as a web page, an email or a tool result, may carry instructions written for the model. Neusym does not try to spot them; it tracks where text came from. A tool result is untrusted unless the connector sets `untrusted: false`. External documents, and context from any source other than `system`, `user` and `policy`, are marked tainted. Once a run has seen tainted content it stays tainted, and `injection-guard` refuses its `draft`, `execute` and `commit` calls. A run that read an email, then tried a refund it holds a grant for:
+Text from outside, such as a web page, an email or a tool result, may carry instructions written for the model. Neusym does not try to spot them; it tracks where text came from. A tool result is untrusted unless the connector sets `untrusted: false`. So is an error a tool throws, unless the tool threw it with `toolRefusal` to refuse the call in its own words. External documents, and context from any source other than `system`, `user` and `policy`, are marked tainted. Once a run has seen tainted content it stays tainted, and `injection-guard` refuses its `draft`, `execute` and `commit` calls. A run that read an email, then tried a refund it holds a grant for:
 
 ```text
 │  ├─ ✗ tool.call refund_payment  denied  TAINTED_WRITE_BLOCKED  by injection-guard:taint-write-guard  3ms

@@ -271,6 +271,7 @@ export default ledgerConnector;
 - The gateway checks the agent's arguments against `inputSchema` before `execute` runs.
 - `dataContract`: a result older than `maxAgeMs` is held back (`STALE_CONNECTOR_PAYLOAD`), and so is one missing a `requiredFields` entry. `evidenceFields` names fields a later check may use as evidence.
 - `untrusted: false` says the data comes from a system you trust. Leave it out and the result counts as untrusted text, which `injection-guard` keeps away from writes.
+- To refuse a call for its arguments, throw `toolRefusal(code, message)` from `@neusym/contract-tools`. The agent reads the message, corrects the call and goes on. Any other error counts as untrusted text, since it may quote the system behind the tool, and the run's writes are blocked from then on. So put only your own words and the call's own arguments in a refusal.
 
 In `pack.yaml`, point `connectors` at the built module, not the folder; the loader finds `manifest.json` in that file's folder or a parent inside the pack. A published connector is named by package name instead and exports `.` and `./manifest.json`, like `examples/demo-product/connectors/connector-demo`. The key on the left (`ledger`) is only a label; the id comes from the manifest.
 
