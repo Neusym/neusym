@@ -397,9 +397,12 @@ export function computeUnifiedDiff(repoDir, stagedFilesMap) {
 }
 
 function runRepoTestsOnDisk(repoDir) {
+  // Inside another `node --test` run this variable is set, and Node then skips the files and exits 0.
+  const { NODE_TEST_CONTEXT: _inherited, ...env } = process.env;
   try {
     const out = execFileSync(process.execPath, VERIFY_ARGS, {
       cwd: repoDir,
+      env,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: 20_000,
