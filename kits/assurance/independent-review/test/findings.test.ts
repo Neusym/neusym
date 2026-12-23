@@ -98,12 +98,15 @@ describe('@neusym/kit-independent-review findings artifact', () => {
       const kept = bigDoc.reviewers.flatMap((r) => r.findings);
       assert.equal(kept.filter((f) => f.severity === 'critical').length, 80, 'every critical finding is kept');
 
-      // With saveFindings "always", an approved review's notes are saved too, but only when it has some.
+      // With saveFindings "always", an approved review's notes are saved too; one with none saves empty
+      // lists, so a later step that reads the notes finds them.
       const always = { ...rt, saveApprovedFindings: true } as IndependentReviewRuntime;
       const approvedVerdicts = (findings: ReviewFinding[]) =>
         [0, 1].map((i) => ({ reviewerIndex: i, taskId: `r${i}`, verdict: 'approve' as const, findings: i === 0 ? findings : [], recordedAt: 't' }));
       const clean = review({ id: 'rev-clean', status: 'approved', reviewerVerdicts: approvedVerdicts([]) });
-      assert.equal(await ensureFindingsArtifact(always, ctx, clean), undefined, 'an approval with no finding saves nothing');
+      assert.equal(await ensureFindingsArtifact(rt, ctx, clean), undefined);
+      const cleanDoc = JSON.parse((await artifacts.getArtifactContent(ctx, (await ensureFindingsArtifact(always, ctx, clean))!))!.text!) as { status: string; reviewers: { findings: unknown[] }[] };
+      assert.deepEqual([cleanDoc.status, cleanDoc.reviewers.map((r) => r.findings)], ['approved', [[], []]]);
       const noted = review({ id: 'rev-noted', status: 'approved', reviewerVerdicts: approvedVerdicts([{ severity: 'low', summary: 'rename it' }]) });
       assert.equal(await ensureFindingsArtifact(rt, ctx, noted), undefined, 'not by default');
       const notedId = await ensureFindingsArtifact(always, ctx, noted);
