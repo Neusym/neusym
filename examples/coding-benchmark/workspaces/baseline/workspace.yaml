@@ -100,5 +100,5 @@ domain:
           - execute
     budgetScopes:
       - scopeId: default
-        maxSteps: 40
+        maxSteps: 120
         maxCostUsd: 5.0
