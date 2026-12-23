@@ -1,9 +1,15 @@
 import type { ReviewRequestRecord } from '@neusym/contract-review';
+import { toolRefusal, type ToolRefusal } from '@neusym/contract-tools';
 import { compareText, StoreError } from '@neusym/sdk';
 import { REVIEW_TIMEOUT_TIMER_PREFIX } from './constants.js';
 
-export function codedError(code: string, message: string): Error & { code: string } {
-  return Object.assign(new Error(message), { code });
+/**
+ * An error in the kit's own words. Its message holds only the caller's own arguments, ids, counts and
+ * settings, never text another agent or an outside system wrote, so a tool call it refuses can be
+ * corrected and made again without tainting the run (`toolRefusal`).
+ */
+export function codedError(code: string, message: string): ToolRefusal {
+  return toolRefusal(code, message);
 }
 
 export function isCasConflict(err: unknown): boolean {

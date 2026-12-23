@@ -17,6 +17,7 @@ import {
   type SpawnDelegationResult,
 } from '@neusym/contract-delegation';
 import { CODE_TASK_NOT_FOUND, EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
+import { toolRefusal } from '@neusym/contract-tools';
 import { casRetryDelay, isCasConflict } from '@neusym/lib-kit-helpers';
 import { compareText, stableHash, type RuntimeContext } from '@neusym/sdk';
 import { finishDispatchingBatchesForParent, loadDelegationsInOrder, spawnBatchInternal } from './batches.js';
@@ -78,10 +79,10 @@ export function createDelegationPort(rt: DelegationRuntime): DelegationPort {
       input: { readonly delegationIds: readonly string[]; readonly mode: 'all' | 'any'; readonly timeoutMs?: number }
     ): Promise<{ readonly barrier: DelegationBarrierRecord; readonly delegations: readonly DelegationRecord[] }> {
       if (!Array.isArray(input.delegationIds) || input.delegationIds.length === 0) {
-        throw codedError('INVALID_DELEGATION_BARRIER', 'awaitDelegations requires a non-empty delegationIds array.');
+        throw toolRefusal('INVALID_DELEGATION_BARRIER', 'awaitDelegations requires a non-empty delegationIds array.');
       }
       if (input.mode !== 'all' && input.mode !== 'any') {
-        throw codedError('INVALID_DELEGATION_BARRIER', `Barrier mode must be "all" or "any", got "${String(input.mode)}".`);
+        throw toolRefusal('INVALID_DELEGATION_BARRIER', `Barrier mode must be "all" or "any", got "${String(input.mode)}".`);
       }
       const cleanedIds = input.delegationIds.map((id) =>
         requireNonEmptyString(id, 'delegationIds[]', 'INVALID_DELEGATION_BARRIER')
@@ -97,7 +98,7 @@ export function createDelegationPort(rt: DelegationRuntime): DelegationPort {
       for (const id of sortedIds) {
         const doc = await store.get<DelegationRecord>(DELEGATIONS_COLLECTION, id);
         if (!doc || !callerTaskId || doc.data.parentTaskId !== callerTaskId) {
-          throw codedError(
+          throw toolRefusal(
             CODE_DELEGATION_NOT_OWNED,
             `Delegation "${id}" does not belong to task "${callerTaskId ?? '(none)'}".`
           );

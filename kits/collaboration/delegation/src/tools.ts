@@ -9,11 +9,11 @@ import {
   type DelegationPort,
 } from '@neusym/contract-delegation';
 import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
-import { TOOLS_PORT, type ToolInvokeEnv, type ToolsPort } from '@neusym/contract-tools';
+import { TOOLS_PORT, toolRefusal, type ToolInvokeEnv, type ToolsPort } from '@neusym/contract-tools';
 import type { ContextItem } from '@neusym/sdk';
 import { delegationTaintItem, spawnBatchInternal } from './batches.js';
 import { CODE_TAINTED_DELEGATION_FORBIDDEN, DELEGATION_CALLER_SOURCE, SIGNAL_WAITING } from './constants.js';
-import { codedError, formatFinishedDelegation, requireNonEmptyString, validateBatchItem } from './helpers.js';
+import { formatFinishedDelegation, requireNonEmptyString, validateBatchItem } from './helpers.js';
 import { haltChildBestEffort } from './lifecycle.js';
 import { resolveWaitTimeoutMs } from './timeouts.js';
 import type { BatchItem, DelegationRuntime } from './types.js';
@@ -324,7 +324,7 @@ export function registerDelegationTools(rt: DelegationRuntime, delegationPort: D
           };
         }
         if (!Array.isArray(args.items) || args.items.length === 0) {
-          throw codedError('INVALID_DELEGATION_BATCH', 'items must be a non-empty array of delegation specs.');
+          throw toolRefusal('INVALID_DELEGATION_BATCH', 'items must be a non-empty array of delegation specs.');
         }
         const validatedItems = args.items.map((raw, idx) => ({
           ...validateBatchItem(raw, idx),
@@ -386,7 +386,7 @@ export function registerDelegationTools(rt: DelegationRuntime, delegationPort: D
           };
         }
         if (!Array.isArray(args.delegationIds) || args.delegationIds.length === 0) {
-          throw codedError('INVALID_DELEGATION_BARRIER', 'delegationIds must be a non-empty array of strings.');
+          throw toolRefusal('INVALID_DELEGATION_BARRIER', 'delegationIds must be a non-empty array of strings.');
         }
         const ids: string[] = [];
         for (const raw of args.delegationIds) {

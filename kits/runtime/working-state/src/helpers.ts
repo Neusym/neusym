@@ -1,8 +1,14 @@
+import { toolRefusal, type ToolRefusal } from '@neusym/contract-tools';
 import { CODE_WORKING_STATE_INVALID } from '@neusym/contract-working-state';
 import { StoreError } from '@neusym/sdk';
 
-export function codedError(code: string, message: string): Error & { code: string } {
-  return Object.assign(new Error(message), { code });
+/**
+ * An error in the kit's own words. Its message holds only the caller's own arguments, ids, counts and
+ * settings, never text another agent or an outside system wrote, so a tool call it refuses can be
+ * corrected and made again without tainting the run (`toolRefusal`).
+ */
+export function codedError(code: string, message: string): ToolRefusal {
+  return toolRefusal(code, message);
 }
 
 export function isCasConflict(err: unknown): boolean {

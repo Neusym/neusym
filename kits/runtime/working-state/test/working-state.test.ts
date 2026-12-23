@@ -177,6 +177,7 @@ describe('@neusym/kit-working-state (contract suite + isolation + compaction sur
       const foreign = await update({ scopeId: 'goal-b' });
       assert.equal(foreign.status, 'error');
       assert.equal(foreign.code, 'WORKING_STATE_SCOPE_FORBIDDEN');
+      assert.equal(foreign.untrusted, false, 'a refusal in the kit\'s own words does not taint the run');
       const other = (await ws.getState(ctx, 'goal-b'))!;
       assert.deepEqual(other.known, []);
       assert.equal(other.modelWritten, false);

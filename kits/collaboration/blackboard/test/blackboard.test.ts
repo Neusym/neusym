@@ -171,6 +171,13 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
         assert.equal(reData.ok, true);
         assert.equal(reData.lease.id, leaseIdFromStep1);
 
+        // A malformed call is refused in the kit's own words, which do not taint the run.
+        const malformed = await tools.invoke(ctx, {
+          toolName: BLACKBOARD_ACQUIRE_TOOL,
+          args: { resourceScope: 'repo:one', paths: [] },
+        });
+        assert.deepEqual([malformed.status, malformed.code, malformed.untrusted], ['error', 'INVALID_LEASE_PATH', false]);
+
         // Can release lease #1 via tool even on a tainted run
         const rel = await tools.invoke(ctx, {
           toolName: BLACKBOARD_RELEASE_TOOL,

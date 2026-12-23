@@ -1,5 +1,5 @@
 import type { DelegationBarrierOutcome, DelegationRecord } from '@neusym/contract-delegation';
-import { findUnsafeDeclassificationSchema } from '@neusym/contract-tools';
+import { findUnsafeDeclassificationSchema, toolRefusal } from '@neusym/contract-tools';
 import type { JsonSchema } from '@neusym/sdk';
 import type { BatchItem, ExtractorSpec } from './types.js';
 
@@ -9,7 +9,7 @@ export function codedError(code: string, message: string): Error & { code: strin
 
 export function requireNonEmptyString(value: unknown, field: string, code = 'INVALID_DELEGATION_INPUT'): string {
   if (typeof value !== 'string' || value.trim().length === 0) {
-    throw codedError(code, `Field "${field}" must be a non-empty string.`);
+    throw toolRefusal(code, `Field "${field}" must be a non-empty string.`);
   }
   return value.trim();
 }
@@ -37,24 +37,24 @@ export function evaluateBarrier(
 
 export function validateBatchItem(raw: unknown, index: number): BatchItem {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw codedError('INVALID_DELEGATION_BATCH', `Batch item at index ${index} must be an object.`);
+    throw toolRefusal('INVALID_DELEGATION_BATCH', `Batch item at index ${index} must be an object.`);
   }
   const obj = raw as Record<string, unknown>;
   const prompt = requireNonEmptyString(obj.prompt, `items[${index}].prompt`, 'INVALID_DELEGATION_BATCH');
   if (obj.assignee !== undefined && (typeof obj.assignee !== 'string' || obj.assignee.trim().length === 0)) {
-    throw codedError('INVALID_DELEGATION_BATCH', `items[${index}].assignee must be a non-empty string.`);
+    throw toolRefusal('INVALID_DELEGATION_BATCH', `items[${index}].assignee must be a non-empty string.`);
   }
   if (obj.arbiterId !== undefined && (typeof obj.arbiterId !== 'string' || obj.arbiterId.trim().length === 0)) {
-    throw codedError('INVALID_DELEGATION_BATCH', `items[${index}].arbiterId must be a non-empty string.`);
+    throw toolRefusal('INVALID_DELEGATION_BATCH', `items[${index}].arbiterId must be a non-empty string.`);
   }
   if (obj.agentDefId !== undefined && (typeof obj.agentDefId !== 'string' || obj.agentDefId.trim().length === 0)) {
-    throw codedError('INVALID_DELEGATION_BATCH', `items[${index}].agentDefId must be a non-empty string.`);
+    throw toolRefusal('INVALID_DELEGATION_BATCH', `items[${index}].agentDefId must be a non-empty string.`);
   }
   if (obj.agentDefName !== undefined && (typeof obj.agentDefName !== 'string' || obj.agentDefName.trim().length === 0)) {
-    throw codedError('INVALID_DELEGATION_BATCH', `items[${index}].agentDefName must be a non-empty string.`);
+    throw toolRefusal('INVALID_DELEGATION_BATCH', `items[${index}].agentDefName must be a non-empty string.`);
   }
   if (obj.workerRole !== undefined && (typeof obj.workerRole !== 'string' || obj.workerRole.trim().length === 0)) {
-    throw codedError('INVALID_DELEGATION_BATCH', `items[${index}].workerRole must be a non-empty string.`);
+    throw toolRefusal('INVALID_DELEGATION_BATCH', `items[${index}].workerRole must be a non-empty string.`);
   }
   if (
     obj.contextItems !== undefined &&
@@ -68,7 +68,7 @@ export function validateBatchItem(raw: unknown, index: number): BatchItem {
           typeof (c as { kind?: unknown }).kind !== 'string'
       ))
   ) {
-    throw codedError(
+    throw toolRefusal(
       'INVALID_DELEGATION_BATCH',
       `items[${index}].contextItems must be an array of context items with string "id" and "kind".`
     );
@@ -77,7 +77,7 @@ export function validateBatchItem(raw: unknown, index: number): BatchItem {
     obj.procedureInput !== undefined &&
     (obj.procedureInput === null || typeof obj.procedureInput !== 'object' || Array.isArray(obj.procedureInput))
   ) {
-    throw codedError('INVALID_DELEGATION_BATCH', `items[${index}].procedureInput must be a plain object.`);
+    throw toolRefusal('INVALID_DELEGATION_BATCH', `items[${index}].procedureInput must be a plain object.`);
   }
   return {
     prompt,

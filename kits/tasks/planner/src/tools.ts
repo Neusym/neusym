@@ -5,9 +5,8 @@ import {
   type PlannerPort,
 } from '@neusym/contract-planner';
 import type { TaskUrgency } from '@neusym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { TOOLS_PORT, toolRefusal, type ToolsPort } from '@neusym/contract-tools';
 import { activeIdsOf } from './planning/dag.js';
-import { codedError } from './helpers.js';
 import { parseStepsFromToolArg } from './planning/validation.js';
 import type { PlannerRuntime } from './types.js';
 
@@ -46,7 +45,7 @@ export function registerPlannerTools(rt: PlannerRuntime, plannerPort: PlannerPor
           };
         }
         if ((args.priority !== undefined || args.urgency !== undefined) && !priorityAllowed(env)) {
-          throw codedError(
+          throw toolRefusal(
             CODE_PLAN_PRIORITY_FORBIDDEN,
             'A planner tool call a model may have chosen cannot set a plan priority or urgency unless allowModelPriority is enabled.'
           );

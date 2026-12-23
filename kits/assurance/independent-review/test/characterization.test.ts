@@ -399,7 +399,13 @@ describe('@neusym/kit-independent-review characterization: guards and tool', () 
       for (const refused of [await call({}), await call({ modelFree: true, tainted: true })]) {
         assert.notEqual(refused.status, 'ok');
         assert.equal(refused.code, CODE_REVIEWER_INPUT_FORBIDDEN, JSON.stringify(refused));
+        assert.equal(refused.untrusted, false, 'a refusal in the kit\'s own words does not taint the run');
       }
+      const noArtifact = await tools.invoke(ctx, {
+        toolName: REVIEW_REQUEST_TOOL,
+        args: { subjectKind: 'artifact', subjectId: 'subject-c', artifactIds: ['art-missing'] },
+      });
+      assert.deepEqual([noArtifact.code, noArtifact.untrusted], ['ARTIFACT_NOT_FOUND', false]);
       // A caller that cannot wait (a command-line agent's run tool) starts no reviewers.
       const before = (await review.listReviews(ctx, { subjectId: 'subject-c' })).length;
       const noWait = await tools.invoke(ctx, { toolName: REVIEW_REQUEST_TOOL, args: { subjectKind: 'task', subjectId: 'subject-c' }, noWait: true });
