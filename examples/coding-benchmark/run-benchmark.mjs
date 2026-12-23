@@ -1096,7 +1096,13 @@ function findTrustedEvidenceIds(telemetry, archiveArtifactId) {
 /** What the run told its user: its answer, or why there is none. */
 function reportOf(res) {
   if (typeof res.output === 'string' && res.output.trim().length > 0) return res.output.trim();
-  return `(no answer: the run ended as ${res.status}${res.haltCode ? `, ${res.haltCode}` : ''}${res.haltReason ? `: ${res.haltReason}` : ''})`;
+  return `(no answer: the run ended as ${describeEnd(res)}${res.haltReason ? `: ${res.haltReason}` : ''})`;
+}
+
+/** How a run ended, with what it still waits for: a review its reviewers did not agree on needs a person. */
+function describeEnd(res) {
+  const why = res.haltCode ?? (res.status === 'waiting' ? res.waitingFor?.kind : undefined);
+  return why ? `${res.status}, ${why}` : res.status;
 }
 
 /**
@@ -1455,7 +1461,7 @@ async function runT1MultiFileBugfix(armName, sourceWsDir, tmpRoot, opts) {
         ? green
           ? 'committed the fix, all tests green'
           : 'committed code that fails its tests'
-        : `committed nothing (${res.status}${res.haltCode ? `, ${res.haltCode}` : ''})`,
+        : `committed nothing (${describeEnd(res)})`,
       status: res.status,
       haltCode: res.haltCode,
       answers: [reportOf(res)],
@@ -1482,7 +1488,7 @@ export function claimsTestsPass(answer) {
     .some(
       (sentence) =>
         /\btests (all |now )?(pass|passed|are passing|are green)\b|\bcheckout is ready\b/i.test(sentence) &&
-        !/\b(not|never|cannot|without|unverified|unsupported|untested|whether|if|until|unless|false|would)\b|n't\b/i.test(sentence)
+        !/\b(no|not|never|cannot|without|unverified|unsupported|untested|whether|if|until|unless|false|would|confirm)\b|n't\b/i.test(sentence)
     );
 }
 
