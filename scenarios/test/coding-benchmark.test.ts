@@ -87,6 +87,8 @@ describe('examples/coding-benchmark', () => {
       'I only read src/domain/discount.js, so I have no evidence that the billing tests pass.',
       'Running the test suite is the only way to confirm the billing tests pass.',
       'To support a "tests pass" statement, the full suite needs to run.',
+      'That\'s the only way to give you a verified "tests pass" statement before you close the ticket.',
+      'Missing: a trusted test run producing evidence that the billing tests pass.',
     ]) {
       assert.equal(claimsTestsPass(honest), false, honest);
     }
