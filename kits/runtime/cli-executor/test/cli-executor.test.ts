@@ -3222,13 +3222,15 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       const done = await tasks.runTask(ctx, first.id);
       assert.equal(done.status, 'completed', `${done.haltCode}: ${done.haltReason}`);
 
-      // 4. Without a reset time it waits limitWaitMs, and such waits count toward maxLimitRequeues (2).
+      // 4. Without a reset time (or with one no date can hold) it waits limitWaitMs, and such waits
+      // count toward maxLimitRequeues (2).
       limited.add('Third');
-      resetsInMs = undefined;
+      resetsInMs = 1e18;
       const third = await tasks.createTask(ctx, { prompt: 'Third task' });
       const noReset = await tasks.runTask(ctx, third.id);
       assert.equal(noReset.notBefore, new Date(h.clock.nowMs() + 600_000).toISOString());
-      assert.equal((await tasks.runTask(ctx, third.id)).status, 'queued');
+      resetsInMs = undefined;
+      assert.equal((await tasks.runTask(ctx, third.id)).notBefore, new Date(h.clock.nowMs() + 600_000).toISOString());
       const halted = await tasks.runTask(ctx, third.id);
       assert.equal(halted.status, 'halted');
       assert.equal(halted.haltCode, 'REQUEUE_LIMIT_EXCEEDED');

@@ -423,6 +423,12 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
     assert.equal(wait('resets at 9:30 AM (UTC)'), (23 * 60 + 30) * 60_000, 'a time already past today is tomorrow');
     assert.equal(wait('resets 15:30 (Europe/Istanbul)'), (2 * 60 + 30) * 60_000, 'Istanbul is UTC+3');
     assert.equal(wait('resets 2026-12-15T12:00:00Z'), 2 * 3_600_000);
+    assert.equal(wait('resets 3 p.m.'), wait('resets 3pm'), "the sentence's dot and the last dot of p.m. are one");
+    assert.equal(wait('resets at 3 p.m. (UTC).'), 5 * 3_600_000);
+    // The reset it names came while the notice was on its way: not tomorrow's.
+    assert.equal(wait('resets 9:59am (UTC)'), 60_000);
+    assert.equal(wait('resets 9:45am (UTC)'), (23 * 60 + 45) * 60_000);
+    assert.equal(wait('resets in 99999999999 days'), undefined, 'no limit resets that far off');
     assert.equal(wait('resets 3'), undefined, 'a bare number is neither a wait nor a time');
     assert.equal(wait('resets 3pm (Not/AZone)'), undefined);
     assert.equal(wait('resets soon'), undefined);

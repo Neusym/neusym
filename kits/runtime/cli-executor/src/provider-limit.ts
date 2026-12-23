@@ -4,6 +4,7 @@ import type { TaskRecord } from '@neusym/contract-tasks';
 import {
   activeProviderLimit as readActiveLimit,
   MIN_PROVIDER_LIMIT_WAIT_MS,
+  readableResetTime,
   recordProviderLimit as writeLimit,
   type StoredProviderLimit,
 } from '@neusym/lib-kit-helpers';
@@ -43,7 +44,7 @@ export const recordProviderLimit = (cliRun: CliRun, limit: CliProviderLimit): Pr
 
 /** When `limit` resets (epoch ms) by the executor's clock, when it said. */
 const resetTimeOf = (limit: CliProviderLimit, nowMs: number): number | undefined =>
-  limit.resetsAtMs ?? (limit.resetsInMs !== undefined ? nowMs + Math.max(0, limit.resetsInMs) : undefined);
+  readableResetTime(limit.resetsAtMs ?? (limit.resetsInMs !== undefined ? nowMs + Math.max(0, limit.resetsInMs) : undefined));
 
 /**
  * The wait for a limit the agent's own reply announced (`fromReplyText`), and its `model.limit_reached`
