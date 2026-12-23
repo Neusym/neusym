@@ -20,3 +20,7 @@ export const DEFAULT_TIER_BY_EFFECT: Readonly<Record<ActionEffectKind, UndoTier>
   execute: 'one_click',
   commit: 'no_undo',
 };
+
+/** A refusal's reason quotes at most this many change labels, each up to this length. */
+export const MAX_LABELS_IN_REASON = 20;
+export const MAX_LABEL_CHARS_IN_REASON = 60;
