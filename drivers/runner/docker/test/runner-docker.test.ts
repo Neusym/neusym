@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -20,6 +21,7 @@ import {
   buildDockerRunArgs,
   createDockerRunnerDriver,
   newContainerName,
+  removeStoppedContainer,
   writeDockerEnvFile,
 } from '../src/index.js';
 import { probeDockerSuite, withLoadTolerantTimeouts } from '../src/testing.js';
@@ -645,6 +647,39 @@ describe('@neusym/driver-runner-docker (hardened offline container flags & patch
       assert.equal(res.timedOut, true);
       const calls = readFileSync(log, 'utf8').split('\n').filter((l) => l.length > 0 && l !== 'info' && l !== 'run');
       assert.deepEqual(calls, ['ps', 'rm', 'ps', 'rm', 'removed']);
+    } finally {
+      process.env.PATH = savedPath;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps looking for a container while the daemon gives no answer, and not when it is down', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-fake-docker-hung-'));
+    const log = join(root, 'docker.log');
+    const savedPath = process.env.PATH;
+    const script = (name: string, ps: string): string => {
+      const binDir = join(root, name);
+      mkdirSync(binDir);
+      writeFileSync(
+        join(binDir, 'docker'),
+        ['#!/bin/sh', `printf '%s\\n' "$1" >> "${log}"`, `calls=$(grep -c "^$1$" "${log}")`, 'case "$1" in', `  ps) ${ps} ;;`, 'esac', 'exit 0', ''].join('\n'),
+        { mode: 0o755 }
+      );
+      // The system may take its time over a new file's first run: that is not the daemon's answer.
+      execFileSync(join(binDir, 'docker'), ['info']);
+      writeFileSync(log, '', 'utf8');
+      return binDir;
+    };
+    const calls = (): string[] => readFileSync(log, 'utf8').split('\n').filter((l) => l.length > 0);
+    try {
+      // The first two `ps` hang, the third lists the container the daemon created meanwhile.
+      process.env.PATH = `${script('hung', 'if [ "$calls" -lt 3 ]; then exec sleep 30; fi; echo abc123')}:${savedPath ?? ''}`;
+      await removeStoppedContainer('neusym-late', 1_500);
+      assert.deepEqual(calls(), ['ps', 'rm', 'ps', 'ps', 'rm']);
+      // A daemon that is down fails at once: one removal, no waiting.
+      process.env.PATH = `${script('down', 'exit 1')}:${savedPath ?? ''}`;
+      await removeStoppedContainer('neusym-late', 1_500);
+      assert.deepEqual(calls(), ['ps', 'rm']);
     } finally {
       process.env.PATH = savedPath;
       rmSync(root, { recursive: true, force: true });
