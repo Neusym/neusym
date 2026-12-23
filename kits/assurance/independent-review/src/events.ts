@@ -158,12 +158,18 @@ export function createIndependentReviewEvents(rt: IndependentReviewRuntime): Non
       events: [...events],
     });
 
+  /**
+   * Sets the timer of a deadline that moved, as deep in its event chain as the review's first one, so
+   * moving it never brings the review nearer the event depth limit. Idempotent: a timer per deadline.
+   */
   const scheduleDeadline = async (ctx: RuntimeContext, reviewId: string, dueAtMs: number) => {
     const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
-    if (!scheduler) return;
-    await scheduler
-      .scheduleTimer(ctx, { id: timeoutTimerId(reviewId, dueAtMs), dueAtMs, purpose: 'independent-review-timeout' })
-      .catch(() => undefined);
+    await scheduler?.scheduleTimer(ctx, {
+      id: timeoutTimerId(reviewId, dueAtMs),
+      dueAtMs,
+      purpose: 'independent-review-timeout',
+      continues: timeoutTimerId(reviewId),
+    });
   };
 
   const settledEvents = (
@@ -327,7 +333,10 @@ export function createIndependentReviewEvents(rt: IndependentReviewRuntime): Non
         await recordVerdict(ctx, reviewId, replacementId, undefined, { status: 'failed', haltCode: code });
         return 'replaced';
       }
-      if (expiresAtMs !== undefined && expiresAtMs !== curr.expiresAtMs) await scheduleDeadline(ctx, curr.id, expiresAtMs);
+      if (expiresAtMs !== undefined && expiresAtMs !== curr.expiresAtMs) {
+        // Not set now, it is set when the timer of the deadline before fires (below).
+        await scheduleDeadline(ctx, curr.id, expiresAtMs).catch(() => undefined);
+      }
       return 'replaced';
     }
   };
@@ -532,7 +541,13 @@ export function createIndependentReviewEvents(rt: IndependentReviewRuntime): Non
         const doc = await store.get<ReviewRequestRecord>(COLLECTION, reviewId);
         if (!doc || doc.data.status !== 'pending') return;
         const curr = doc.data;
-        if (curr.expiresAtMs === undefined || ctx.nowMs() < curr.expiresAtMs) return;
+        if (curr.expiresAtMs === undefined) return;
+        if (ctx.nowMs() < curr.expiresAtMs) {
+          // The deadline moved after this timer was set. Its own timer is there, unless setting it
+          // failed: this one is then the last that knows of the deadline.
+          await scheduleDeadline(ctx, curr.id, curr.expiresAtMs);
+          return;
+        }
 
         const now = ctx.nowIso();
         const resetAt = curr.reviewTimeoutMs !== undefined ? await latestLimitReset(ctx, curr) : undefined;
@@ -544,6 +559,7 @@ export function createIndependentReviewEvents(rt: IndependentReviewRuntime): Non
             if (!isCasConflict(err)) throw err;
             continue;
           }
+          // Refused, this delivery is tried again, and then sets the timer of the moved deadline (above).
           await scheduleDeadline(ctx, curr.id, expiresAtMs);
           return;
         }
