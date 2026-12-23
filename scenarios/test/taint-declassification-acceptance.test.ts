@@ -186,6 +186,8 @@ describe('R1-3 Structured Taint Declassification Acceptance', () => {
           ],
         },
         { text: 'Extraction failed validation; no payout executed.' },
+        // Asked again because nothing proves the work, it can only say the same.
+        { text: 'Extraction failed validation; no payout executed.' },
       ],
     });
     try {

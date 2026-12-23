@@ -22,6 +22,7 @@ import {
 import { extractHarnessArtifactRefs, mergeHarnessArtifactRefs } from '@neusym/lib-kit-helpers';
 import { captureAllows, captureOf, stableJson, validateJsonValue, type ActiveSpan } from '@neusym/sdk';
 import { hydrateMessagesForModel } from './attachments.js';
+import { FINAL_COMPLETION_REFUSALS } from './constants.js';
 import { resolveInputTokenEstimate } from './estimate.js';
 import { callModel } from './model-call.js';
 import { collectContextDeltas, gateTaintedOnlyOverlays } from './run-context.js';
@@ -332,19 +333,32 @@ export const runStep = async (
     if (!completion.completed) span.setError(completion.code ?? completion.task.status);
     return completion.task;
   }
-  if (loop.completionRetries < maxCompletionRetries && loop.step + 1 < effectiveMaxSteps) {
+  const refusalCode = completion.code ?? CODE_COMPLETION_DENIED;
+  const refusalReason = completion.reason ?? 'Completion was refused.';
+  // An agent that cannot meet the requirement must have an honest way out, or it is pushed to fake one.
+  // The refusal is the platform's, not a new wish of the user: what the user ruled out stays ruled out.
+  const retryRequest =
+    `This task cannot be closed with that answer (${refusalCode}): ${refusalReason} ` +
+    'If the request leaves you free to do what is missing and your tools can do it, do it now and answer again. ' +
+    'Otherwise leave it undone and answer with what is done, what is missing and why. ' +
+    'Do nothing the request ruled out, and never claim work you did not do.';
+  // Asked this already and answered without calling a tool: nothing changed, so asking again only
+  // costs another call.
+  const lastMessage = loop.messages.at(-1);
+  const alreadyAsked = lastMessage?.role === 'user' && lastMessage.content === retryRequest;
+  if (
+    loop.completionRetries < maxCompletionRetries &&
+    loop.step + 1 < effectiveMaxSteps &&
+    !alreadyAsked &&
+    !FINAL_COMPLETION_REFUSALS.has(refusalCode)
+  ) {
     loop.completionRetries++;
-    const refusalCode = completion.code ?? CODE_COMPLETION_DENIED;
-    const refusalReason = completion.reason ?? 'Completion was refused.';
     loop.messages.push({ role: 'assistant', content: text });
-    loop.messages.push({
-      role: 'user',
-      content: `Your completion attempt was refused (${refusalCode}): ${refusalReason} Fix every unmet requirement and try again.`,
-    });
+    loop.messages.push({ role: 'user', content: retryRequest });
     loop.step++;
     await tasks.saveCheckpoint(stepCtx, run.id, snapshot(loop));
     span.setAttributes({ outcome: 'completion_retry', code: refusalCode, completionRetries: loop.completionRetries });
     return undefined;
   }
-  return fail(completion.code ?? CODE_COMPLETION_DENIED, completion.reason ?? 'Completion was refused.');
+  return fail(refusalCode, refusalReason);
 };

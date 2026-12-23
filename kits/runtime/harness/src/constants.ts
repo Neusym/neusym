@@ -17,5 +17,11 @@ export const MAX_ERROR_MESSAGE_CHARS = 300;
  */
 export const HALT_REQUEUE_LIMIT_EXCEEDED = 'REQUEUE_LIMIT_EXCEEDED';
 
+/**
+ * Completion refusals no work of the agent can lift (its goal is gone, or no longer active): the run
+ * ends at once instead of spending `maxCompletionRetries` on them.
+ */
+export const FINAL_COMPLETION_REFUSALS: ReadonlySet<string> = new Set(['GOAL_NOT_FOUND', 'GOAL_NOT_ACTIVE']);
+
 /** Marks the resume state this kit keeps in `RunCheckpoint.executorState`. */
 export const STATE_FORMAT = 'harness/1';

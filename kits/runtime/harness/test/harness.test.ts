@@ -973,7 +973,7 @@ describe('@neusym/kit-harness (standalone)', () => {
     assert.deepEqual(first.manifest.settings, {
       keepRecentTurns: 2,
       maxAttachmentBytes: 10_485_760,
-      maxCompletionRetries: 0,
+      maxCompletionRetries: 2,
       maxContextTokens: 0,
       maxParallelToolCalls: 1,
       maxSeenToolChars: 4000,
@@ -981,7 +981,7 @@ describe('@neusym/kit-harness (standalone)', () => {
     });
     const changed: Record<string, unknown>[] = [
       { synthesizeOnMaxSteps: true },
-      { maxCompletionRetries: 2 },
+      { maxCompletionRetries: 0 },
       { maxContextTokens: 5000 },
       { keepRecentTurns: 3 },
       { maxSeenToolChars: 100 },

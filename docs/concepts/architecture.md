@@ -182,12 +182,15 @@ Add the two contract packages to `dependencies` in the kit's `package.json`: pla
 
 The `kits/*/*` folders are npm workspaces; add the new folder to the `references` in the root `tsconfig.json` so it builds with the rest, since plan refuses a kit that is not built. `neusym kit verify kits/safety/answer-limit` checks the package name, exports, default export, config defaults and dependencies.
 
-Add `"@neusym/kit-answer-limit@0.1.0"` to the seven starter kits and `answer-limit: { maxChars: 40 }` under `kitConfigs`. A 70-character answer now fails. The trace names the stage that decided, and `1→2 items` is the instruction the collector added (lines left out are marked `…`):
+Add `"@neusym/kit-answer-limit@0.1.0"` to the seven starter kits and `answer-limit: { maxChars: 40 }` under `kitConfigs`. A 70-character answer is now refused. The model is told why and may answer again (`maxCompletionRetries` of the `harness` kit, default 2); a second answer that is still too long fails the task. The trace names the stage that decided, and `1→2 items` is the instruction the collector added (lines left out are marked `…`):
 
 ```text
 task task_… · run run_… · failed (ANSWER_TOO_LONG)
 session ses_…
 reason: More than 40 characters.
+
+answer (not accepted as the task's result):
+  …
 …
 ├─ context context.build  1→2 items  4ms
 …
