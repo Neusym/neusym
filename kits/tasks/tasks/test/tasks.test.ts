@@ -124,6 +124,78 @@ describe('@neusym/kit-tasks (standalone + tasks@1 contract suite)', () => {
     }
   });
 
+  it('keeps an answer a task.complete guard refused until the task completes, never one output.release blocked', async () => {
+    let accept = false;
+    const guardKit: KitDefinition = {
+      manifest: {
+        id: 'strict-finish',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        authorityFor: ['task.complete'],
+        contributes: [
+          { point: 'task.complete', kind: 'guard', stage: 'finish', phase: 'authority' },
+          { point: 'output.release', kind: 'guard', stage: 'release', phase: 'secret-leak' },
+        ],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create: () => ({
+        guards: {
+          finish: () => (accept ? { decision: 'allow' } : { decision: 'deny', code: 'NOT_TESTED', reason: 'No test run.' }),
+          release: (_g: unknown, input: { text: string }) =>
+            input.text.includes('sk-') ? { decision: 'deny', code: 'SECRET_IN_OUTPUT', reason: 'Holds a secret.' } : { decision: 'abstain' },
+        },
+      }),
+    };
+    const h = await bootKitInIsolation(tasksKit, { driverDefinitions: drivers(), extraKits: [guardKit] });
+    try {
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const answers: string[] = [];
+      tasks.registerExecutor(async (runCtx, t) => {
+        for (const output of answers) {
+          const res = await tasks.completeTask(runCtx, t.id, { output });
+          if (res.completed || res.task.status !== 'running') return res.task;
+        }
+        return tasks.transitionTask(runCtx, t.id, 'failed', { haltCode: 'NOT_TESTED', haltReason: 'No test run.' });
+      });
+      const run = async (...said: string[]) => {
+        answers.splice(0, answers.length, ...said);
+        return tasks.runTask(ctx, (await tasks.createTask(ctx, { prompt: 'fix it' })).id);
+      };
+
+      const failed = await run('first try', 'I could not run the tests.');
+      assert.equal(failed.status, 'failed');
+      assert.equal(failed.output, undefined);
+      const stored = (await tasks.getTask(ctx, failed.id))!.refusedAnswer!;
+      assert.deepEqual(
+        [stored.output, stored.code, stored.reason],
+        ['I could not run the tests.', 'NOT_TESTED', 'No test run.']
+      );
+      assert.ok(Number.isFinite(Date.parse(stored.at)));
+
+      const blocked = await run('the key is sk-123');
+      assert.equal(blocked.status, 'blocked_output');
+      assert.equal(JSON.stringify(blocked).includes('sk-123'), false, 'a blocked answer is stored nowhere');
+
+      // Only completeTask writes it.
+      const other = await tasks.createTask(ctx, { prompt: 'x' });
+      await assert.rejects(tasks.transitionTask(ctx, other.id, 'failed', { refusedAnswer: stored } as never), /refusedAnswer/);
+
+      accept = true;
+      const done = await run('tested');
+      assert.deepEqual([done.status, done.output, done.refusedAnswer], ['completed', 'tested', undefined]);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('warms up again and rechecks an output release refused only because secrets were not warmed', async () => {
     // A stand-in redactor@1 provider: its release guard refuses "not warmed" for the first
     // `staleChecks` checks (another process kept changing the tenant's refs), and a leak always.

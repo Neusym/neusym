@@ -2,6 +2,7 @@ import {
   CODE_TASK_NOT_FOUND,
   EVENT_TASK_CHANGED,
   TERMINAL_TASK_STATUSES,
+  type RefusedAnswer,
   type RunCheckpoint,
   type RunRecord,
   type TaskChangedPayload,
@@ -119,6 +120,7 @@ export const applyTransition = async (
   if (target === 'running' || target === 'completed') {
     delete updated.waitingFor;
   }
+  if (target === 'completed') delete updated.refusedAnswer;
 
   const writes: WriteOp[] = [
     {
@@ -187,6 +189,38 @@ export const applyTransition = async (
     ...(fence ? { fence } : {}),
   });
 
+  return updated;
+};
+
+/**
+ * Keeps on the task the answer a `task.complete` guard refused, so a run that ends there still tells
+ * people what the agent said. The caller has already passed it through the `output.release` guards.
+ */
+export const keepRefusedAnswer = async (
+  runtime: TasksRuntime,
+  ctx: RuntimeContext,
+  taskId: string,
+  refusedAnswer: RefusedAnswer
+): Promise<TaskRecord> => {
+  const store = runtime.handles.storeFor(ctx);
+  const existing = await store.get<TaskRecord>('tasks', taskId);
+  if (!existing) throw Object.assign(new Error(`Task "${taskId}" not found.`), { code: CODE_TASK_NOT_FOUND });
+  // Halted by something else while the guards ran: a finished task's record no longer changes.
+  if (TERMINAL_TASK_STATUSES.has(existing.data.status)) return existing.data;
+  const updated: TaskRecord = { ...existing.data, refusedAnswer, updatedAt: ctx.nowIso() };
+  const fence = updated.activeRunId ? claimFence(runtime, ctx, updated.activeRunId) : undefined;
+  await store.commit({
+    writes: [
+      {
+        kind: 'put',
+        collection: 'tasks',
+        id: taskId,
+        data: updated as unknown as Record<string, unknown>,
+        expectedVersion: existing.version,
+      },
+    ],
+    ...(fence ? { fence } : {}),
+  });
   return updated;
 };
 
