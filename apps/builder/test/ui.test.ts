@@ -84,6 +84,17 @@ describe('builder keys', () => {
     assert.deepEqual(stop.effects, [{ t: 'stop' }]);
   });
 
+  it('shows what the builder answered when its turn was not taken as finished', () => {
+    const result = { taskId: 't', status: 'failed', haltCode: 'TASK_CRITERIA_UNMET', haltReason: 'plan-passes is not met.' };
+    const plain = run(model({ agent: { t: 'busy', sinceMs: 0 } }), { t: 'turn', result }).model;
+    assert.equal(plain.log.at(-1)!.text, 'The builder stopped (TASK_CRITERIA_UNMET): plan-passes is not met.');
+    const answered = run(model({ agent: { t: 'busy', sinceMs: 0 } }), { t: 'turn', result: { ...result, refusedAnswer: 'Pick a database first.' } }).model;
+    assert.equal(answered.agent.t, 'ready');
+    const shown = text(answered);
+    assert.match(shown, /The builder stopped \(TASK_CRITERIA_UNMET\)/);
+    assert.match(shown, /Its answer \(not accepted\): Pick a database first\./);
+  });
+
   it('runs /try without the agent, only once the plan passes, and does not take /tryit for it', () => {
     const off = model({ agent: { t: 'off', why: 'x' }, plan: { ok: true, level: 'review', profile: 'test', kits: [], drivers: {} } });
     const tried = run(off, type('/try what can you do?'), key('enter'));

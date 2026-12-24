@@ -55,6 +55,8 @@ export interface TurnResult {
   readonly taskId: string;
   readonly status: string;
   readonly output?: string;
+  /** What the agent answered when the task did not take it as its result (`TaskRecord.refusedAnswer`). */
+  readonly refusedAnswer?: string;
   readonly haltCode?: string;
   readonly haltReason?: string;
 }
@@ -184,14 +186,17 @@ export class BuilderAgent {
     }
     await this.ws.flushEvents().catch(() => undefined);
     const done = (await tasks.getTask(ctx, task.id)) ?? task;
+    const refused = done.refusedAnswer?.output;
     const result: TurnResult = {
       taskId: task.id,
       status: done.status,
       ...(done.output !== undefined ? { output: done.output } : {}),
+      ...(done.output === undefined && refused !== undefined ? { refusedAnswer: refused } : {}),
       ...(done.haltCode !== undefined ? { haltCode: done.haltCode } : {}),
       ...(done.haltReason !== undefined || error !== undefined ? { haltReason: done.haltReason ?? error } : {}),
     };
-    this.history.push({ ask, answer: result.output ?? `(${result.status}${result.haltCode ? `: ${result.haltCode}` : ''})` });
+    const ended = `(${result.status}${result.haltCode ? `: ${result.haltCode}` : ''})`;
+    this.history.push({ ask, answer: result.output ?? (refused !== undefined ? `${ended} ${refused}` : ended) });
     return result;
   }
 
