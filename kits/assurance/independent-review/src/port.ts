@@ -326,8 +326,8 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
       if (requireDistinctModels && checkModelsAtRequest) {
         await assertDistinctReviewerModels(rt, ctx, reviewerSpecs, parentTaskId);
       }
-      // The timer first: a review is never saved with a deadline nothing keeps. One whose request then
-      // fails leaves a timer that finds no review.
+      // The timer first: with `scheduler@1` bound, a review is never saved with a deadline nothing keeps
+      // (without it, no deadline is kept). One whose request then fails leaves a timer that finds no review.
       if (expiresAtMs !== undefined) {
         await handles.getPort<SchedulerPort>(SCHEDULER_PORT)?.scheduleTimer(ctx, {
           id: timeoutTimerId(record.id),
