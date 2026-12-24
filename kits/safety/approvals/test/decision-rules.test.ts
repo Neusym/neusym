@@ -151,6 +151,19 @@ describe('@neusym/kit-approvals: decision rules', () => {
     }
   });
 
+  it('decides requests that come at the same moment, up to maxPerDay and never past it', async () => {
+    const { h, ctx, approvals } = await boot({ rules: [{ id: 'r', toolNames: ['release.*'], maxPerDay: 8 }] });
+    try {
+      const asked = await Promise.all(
+        Array.from({ length: 12 }, (_, v) => approvals.ensureApproval(ctx, { toolName: 'release.publish', args: { v } }))
+      );
+      const count = (status: string) => asked.filter((r) => r.status === status).length;
+      assert.deepEqual([count('approved'), count('pending')], [8, 4]);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('leaves a request another check sent to a person, unless the rule names every such code', async () => {
     const own = { by: 'approvals:commit-approval', code: 'APPROVAL_REQUIRED' };
     const noUndo = { by: 'reversibility-gate:undo-tier-gate', code: 'UNDO_TIER_NO_UNDO' };
