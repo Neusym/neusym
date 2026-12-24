@@ -120,7 +120,10 @@ function factsOf(member: EnvironmentMember, fallbackDirs: readonly string[], hos
   for (const [key, list] of Object.entries(domain.seeds)) {
     for (const seed of list as readonly Record<string, unknown>[]) {
       const id = seedIdOf(seed);
-      if (id !== undefined) seeds.set(`${kindOf.get(key) ?? key}:${id}`, digest(stableJson(seed)));
+      if (id === undefined) continue;
+      // `activate: true` is what a seed without it means: the two say the same.
+      const { activate, ...content } = seed;
+      seeds.set(`${kindOf.get(key) ?? key}:${id}`, digest(stableJson(activate === false ? seed : content)));
     }
   }
   return {

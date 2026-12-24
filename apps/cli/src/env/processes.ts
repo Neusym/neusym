@@ -2,12 +2,17 @@
 // environment's run folder. Restarting a member that dies is the OS service manager's job, not this.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { get as httpGet } from 'node:http';
+import { get as httpsGet } from 'node:https';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { packageRoot } from '@neusym/loader';
 import { memberEnv, type Environment, type EnvironmentMember } from './environment.js';
+
+type HostEnv = Readonly<Record<string, string | undefined>>;
 
 interface PidFile {
   readonly pid: number;
@@ -69,14 +74,51 @@ export function processStart(pid: number): string | undefined {
  */
 const isRunning = (file: PidFile): boolean => isAlive(file.pid) && processStart(file.pid) === file.processStart;
 
-const readPid = (env: Environment, id: string): PidFile | undefined => {
+const readPidFile = (path: string): PidFile | undefined => {
   try {
-    const parsed = JSON.parse(readFileSync(pidPath(env, id), 'utf8')) as PidFile;
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as PidFile;
     return Number.isInteger(parsed.pid) && parsed.pid > 0 ? parsed : undefined;
   } catch {
     return undefined;
   }
 };
+
+const readPid = (env: Environment, id: string): PidFile | undefined => readPidFile(pidPath(env, id));
+
+/**
+ * Runs `fn` as the only command starting or stopping this environment's members: two at once would each
+ * find a member not running and start it twice, with one of the two in no pid file. Refused while another
+ * holds the environment; the hold of a command that ended without letting go (a crash) is taken over.
+ */
+async function holding<T>(env: Environment, fn: () => Promise<T>): Promise<T> {
+  const held = join(env.runDir, '.held');
+  // Written aside and linked into place, so whoever finds it finds who holds it.
+  const own = `${held}.${process.pid}.${randomUUID()}`;
+  const start = processStart(process.pid);
+  writeFileSync(own, JSON.stringify({ pid: process.pid, ...(start !== undefined ? { processStart: start } : {}) }) + '\n', { mode: 0o600 });
+  try {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        linkSync(own, held);
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        const holder = readPidFile(held);
+        if (attempt > 3 || (holder !== undefined && isRunning(holder))) {
+          throw new Error(`Another command (pid ${holder?.pid ?? 'unknown'}) is starting or stopping the members of environment "${env.name}"; run this again when it is done.`);
+        }
+        rmSync(held, { force: true });
+      }
+    }
+  } finally {
+    rmSync(own, { force: true });
+  }
+  try {
+    return await fn();
+  } finally {
+    rmSync(held, { force: true });
+  }
+}
 
 /** The server's `--host` and `--port` from its args (the server's defaults otherwise). */
 const serverAddress = (member: EnvironmentMember): { host: string; port: number } => {
@@ -88,14 +130,24 @@ const serverAddress = (member: EnvironmentMember): { host: string; port: number 
   return { host: at('--host') ?? '127.0.0.1', port: Number(at('--port') ?? 3000) };
 };
 
-const answers = async (member: EnvironmentMember, timeoutMs = 1_000): Promise<boolean> => {
+/** The address to reach a server that listens on every address of the host. */
+const REACH: Readonly<Record<string, string>> = { '0.0.0.0': '127.0.0.1', '::': '::1' };
+
+/** Whether the server answers `GET /livez`, over TLS when its environment gives it a certificate. */
+const answers = (member: EnvironmentMember, hostEnv: HostEnv, timeoutMs = 1_000): Promise<boolean> => {
   const { host, port } = serverAddress(member);
-  try {
-    const res = await fetch(`http://${host}:${port}/livez`, { signal: AbortSignal.timeout(timeoutMs) });
-    return res.ok;
-  } catch {
-    return false;
-  }
+  const tls = (memberEnv(member, hostEnv).NEUSYM_TLS_CERT_FILE ?? '').trim().length > 0;
+  return new Promise((done) => {
+    const options = { host: REACH[host] ?? host, port, path: '/livez', signal: AbortSignal.timeout(timeoutMs) };
+    const onAnswer = (res: { statusCode?: number; resume(): unknown }) => {
+      res.resume();
+      done(res.statusCode === 200);
+    };
+    // Only whether it answers: nothing is sent, and the certificate is the member's own, which may be
+    // self-signed or name the public host instead of this address.
+    const req = tls ? httpsGet({ ...options, rejectUnauthorized: false }, onAnswer) : httpGet(options, onAnswer);
+    req.on('error', () => done(false));
+  });
 };
 
 /** The `neusym-server` entry: from the member's workspace, else the fallback root. */
@@ -134,16 +186,20 @@ const startOrder = (env: Environment): readonly EnvironmentMember[] => [
  * Starts every member that is not running, the server first (waiting until it answers), each as a
  * detached process with its env file, a pid file and a log (owner-only) in the run folder. Returns
  * the ids it started; a member already running is left alone, and a pid file whose process has ended is
- * replaced.
+ * replaced. Refused while another command starts or stops this environment's members.
  */
 export async function environmentUp(
   env: Environment,
   fallbackRoot: string | undefined,
-  hostEnv: Readonly<Record<string, string | undefined>>,
+  hostEnv: HostEnv,
   options: { readonly serverWaitMs?: number } = {}
 ): Promise<readonly string[]> {
   mkdirSync(env.runDir, { recursive: true, mode: 0o700 });
   chmodSync(env.runDir, 0o700);
+  return holding(env, () => startMembers(env, fallbackRoot, hostEnv, options.serverWaitMs ?? 30_000));
+}
+
+async function startMembers(env: Environment, fallbackRoot: string | undefined, hostEnv: HostEnv, serverWaitMs: number): Promise<readonly string[]> {
   const started: string[] = [];
   for (const member of startOrder(env)) {
     const current = readPid(env, member.id);
@@ -167,8 +223,8 @@ export async function environmentUp(
       closeSync(log);
     }
     if (member.run === 'server') {
-      const deadline = Date.now() + (options.serverWaitMs ?? 30_000);
-      while (!(await answers(member, 500))) {
+      const deadline = Date.now() + serverWaitMs;
+      while (!(await answers(member, hostEnv, 500))) {
         const file = readPid(env, member.id);
         if (file === undefined || !isRunning(file)) throw new Error(`The server member "${member.id}" stopped while starting; see ${logPath(env, member.id)}.`);
         if (Date.now() > deadline) throw new Error(`The server member "${member.id}" did not answer in time; see ${logPath(env, member.id)}.`);
@@ -202,6 +258,11 @@ function signal(pid: number, name: NodeJS.Signals): void {
  * process a member was started as is signalled: a pid file whose process has ended is just removed.
  */
 export async function environmentDown(env: Environment, options: { readonly graceMs?: number } = {}): Promise<EnvironmentStopped> {
+  if (!existsSync(env.runDir)) return { stopped: [], stillRunning: [] };
+  return holding(env, () => stopMembers(env, options.graceMs ?? 10_000));
+}
+
+async function stopMembers(env: Environment, graceMs: number): Promise<EnvironmentStopped> {
   const stopped: string[] = [];
   const stillRunning: string[] = [];
   const ended = async (file: PidFile, withinMs: number): Promise<boolean> => {
@@ -217,7 +278,7 @@ export async function environmentDown(env: Environment, options: { readonly grac
     if (current === undefined) continue;
     if (isRunning(current)) {
       signal(current.pid, 'SIGTERM');
-      if (!(await ended(current, options.graceMs ?? 10_000))) {
+      if (!(await ended(current, graceMs))) {
         signal(current.pid, 'SIGKILL');
         if (!(await ended(current, 2_000))) {
           stillRunning.push(member.id);
@@ -232,7 +293,7 @@ export async function environmentDown(env: Environment, options: { readonly grac
 }
 
 /** Each member: whether it runs, its pid, how long it has run, and whether the server answers. */
-export async function environmentStatus(env: Environment): Promise<readonly MemberStatus[]> {
+export async function environmentStatus(env: Environment, hostEnv: HostEnv): Promise<readonly MemberStatus[]> {
   const out: MemberStatus[] = [];
   for (const member of env.members) {
     const current = existsSync(env.runDir) ? readPid(env, member.id) : undefined;
@@ -242,7 +303,7 @@ export async function environmentStatus(env: Environment): Promise<readonly Memb
       run: member.run,
       running,
       ...(running ? { pid: current!.pid, startedAt: current!.startedAt, upForMs: Date.now() - Date.parse(current!.startedAt) } : {}),
-      ...(member.run === 'server' ? { answers: running && (await answers(member)) } : {}),
+      ...(member.run === 'server' ? { answers: running && (await answers(member, hostEnv)) } : {}),
     });
   }
   return out;

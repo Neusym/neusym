@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -29,7 +29,7 @@ const BASE_KITS = [
 function workspace(
   root: string,
   name: string,
-  opts: { extraKits?: string[]; kitConfigs?: object; budgetScopes?: object[]; bindingOverrides?: object; level?: string } = {}
+  opts: { extraKits?: string[]; kitConfigs?: object; budgetScopes?: object[]; agentDefs?: object[]; bindingOverrides?: object; level?: string } = {}
 ): string {
   const dir = join(root, name);
   mkdirSync(dir, { recursive: true });
@@ -42,7 +42,16 @@ function workspace(
       grants: { systemStore: ['tenancy'], ...((opts.extraKits ?? []).some((k) => k.includes('worker-pool')) ? { contextIssuer: ['worker-pool'] } : {}) },
       ...(opts.kitConfigs !== undefined ? { kitConfigs: opts.kitConfigs } : {}),
       ...(opts.bindingOverrides !== undefined ? { bindingOverrides: opts.bindingOverrides } : {}),
-      ...(opts.budgetScopes !== undefined ? { domain: { seeds: { budgetScopes: opts.budgetScopes } } } : {}),
+      ...(opts.budgetScopes !== undefined || opts.agentDefs !== undefined
+        ? {
+            domain: {
+              seeds: {
+                ...(opts.budgetScopes !== undefined ? { budgetScopes: opts.budgetScopes } : {}),
+                ...(opts.agentDefs !== undefined ? { agentDefs: opts.agentDefs } : {}),
+              },
+            },
+          }
+        : {}),
     })
   );
   return dir;
@@ -53,11 +62,11 @@ const pool = (role: string) => ({
   kitConfigs: { 'worker-pool': { allowedRoles: [role] }, tasks: { allowedCreateRoles: ['*'] } },
 });
 
-/** A free TCP port on the loopback address. */
-const freePort = (): Promise<number> =>
+/** A free TCP port on a loopback address. */
+const freePort = (host = '127.0.0.1'): Promise<number> =>
   new Promise((done, fail) => {
     const srv = createServer();
-    srv.listen(0, '127.0.0.1', () => {
+    srv.listen(0, host, () => {
       const port = (srv.address() as { port: number }).port;
       srv.close(() => done(port));
     });
@@ -105,6 +114,15 @@ describe('@neusym/cli env', () => {
       assert.deepEqual(seeds.plan.findings.map((f) => [f.check, f.members]), [['seed_conflict', ['control', 'writer', 'other']]]);
       assert.equal(seeds.exitCode, 1);
       assert.match(seeds.plan.findings[0]!.message, /budget-scope:shared/);
+
+      // Saying what a seed means without it (`activate: true`) is no other content; `false` is.
+      const agent = { name: 'scribe', instructions: 'Write notes.' };
+      workspace(root, 'agent-plain', { extraKits: ['@neusym/kit-harness@0.1.0'], agentDefs: [agent] });
+      workspace(root, 'agent-active', { extraKits: ['@neusym/kit-harness@0.1.0'], agentDefs: [{ ...agent, activate: true }] });
+      workspace(root, 'agent-held', { extraKits: ['@neusym/kit-harness@0.1.0'], agentDefs: [{ ...agent, activate: false }] });
+      const agentMember = (id: string) => ({ id, workspace: id, run: 'worker' });
+      assert.deepEqual(await checksOf(envFile('same-agent', [agentMember('agent-plain'), agentMember('agent-active')])), []);
+      assert.deepEqual(await checksOf(envFile('held-agent', [agentMember('agent-plain'), agentMember('agent-held')])), ['seed_conflict']);
 
       // The seeds of every member, each opened with its own environment.
       const seedsOfAll = await runCli(['seeds', 'status', join(root, 'good.env.json')], repoRoot, { env: {} });
@@ -213,6 +231,53 @@ describe('@neusym/cli env', () => {
       assert.match((await cli('status')).stdout, /0\/2 running/);
       assert.equal(existsSync(join(root, 'run', 'control.pid')), false);
       assert.ok(existsSync(join(root, 'run', 'control.log')));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('waits for a server on IPv6 with its own certificate, and lets one command at a time start or stop members', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'neusym-env-tls-'));
+    const file = join(root, 'env.json');
+    try {
+      workspace(root, 'control');
+      workspace(root, 'writer', pool('writer'));
+      // `::1` where the host has it (a container may not).
+      const host = await freePort('::1').then(() => '::1', () => '127.0.0.1');
+      const port = await freePort(host);
+      execFileSync(
+        'openssl',
+        ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '1', '-subj', '/CN=neusym.example', '-keyout', join(root, 'tls.key'), '-out', join(root, 'tls.crt')],
+        { stdio: 'ignore' }
+      );
+      writeFileSync(join(root, 'control.env'), `NEUSYM_OPERATOR_TOKEN=op-secret-token\nNEUSYM_TLS_CERT_FILE=${join(root, 'tls.crt')}\nNEUSYM_TLS_KEY_FILE=${join(root, 'tls.key')}\n`);
+      writeFileSync(
+        file,
+        JSON.stringify({
+          name: 'secure',
+          runDir: 'run',
+          members: [
+            { id: 'control', workspace: 'control', run: 'server', envFile: 'control.env', args: ['--host', host, '--port', String(port)] },
+            { id: 'writer', workspace: 'writer', run: 'worker' },
+          ],
+        })
+      );
+      const cli = (sub: string) => runCli(['env', sub, file], repoRoot, { env: { PATH: process.env.PATH } });
+      // The hold of a command that crashed is taken over.
+      mkdirSync(join(root, 'run'));
+      writeFileSync(join(root, 'run', '.held'), JSON.stringify({ pid: process.pid, processStart: 'an earlier start' }));
+      try {
+        const [first, second] = await Promise.allSettled([cli('up'), cli('up')]);
+        const results = [first, second].map((r) => (r.status === 'fulfilled' ? r.value.stdout : String(r.reason)));
+        assert.equal(results.filter((r) => /started control, writer/.test(r)).length, 1, results.join('\n'));
+        assert.equal(results.filter((r) => /Another command \(pid \d+\) is starting or stopping the members of environment "secure"/.test(r)).length, 1, results.join('\n'));
+        assert.match((await cli('status')).stdout, /2\/2 running\n {2}control .* answers\n/);
+        assert.match((await cli('up')).stdout, /every member already runs/, 'the first command let go');
+        assert.match((await cli('down')).stdout, /stopped writer, control/);
+      } finally {
+        await cli('down');
+      }
+      assert.deepEqual(readdirSync(join(root, 'run')).sort(), ['control.log', 'writer.log']);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
