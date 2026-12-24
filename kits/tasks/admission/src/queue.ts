@@ -26,6 +26,7 @@ import {
   PLACES_DOC_ID,
   START_RECOVERY_MS,
 } from './constants.js';
+import { inChainOf } from './chain.js';
 import type { AdmissionRuntime, PlacesDoc } from './types.js';
 import { groupPolicy, sourcePolicy } from './validation.js';
 
@@ -246,6 +247,22 @@ async function failStart(rt: AdmissionRuntime, ctx: RuntimeContext, admissionId:
 }
 
 /**
+ * With scheduler@1, a timer that runs a pass, scheduled from the place of `rec` in its event chain: a
+ * timer fires one hop deeper than what scheduled it, so passes that each schedule the next would
+ * otherwise meet the depth limit and the queue would stop.
+ */
+async function schedulePass(rt: AdmissionRuntime, ctx: RuntimeContext, rec: AdmissionRecord, timer: { readonly id: string; readonly dueAtMs: number; readonly purpose: string }): Promise<void> {
+  const scheduler = rt.handles.getPort<SchedulerPort>(SCHEDULER_PORT);
+  if (!scheduler) return;
+  try {
+    if ((await scheduler.getTimer(ctx, timer.id)) !== undefined) return;
+    await inChainOf(rt, ctx, rec, (c) => scheduler.scheduleTimer(c, timer));
+  } catch {
+    // The next pass, whatever runs it, looks again.
+  }
+}
+
+/**
  * One pass over the queue: gives back the places of started work that ended, then starts waiting
  * work while there is room, by priority, then age. Every change of who holds a place is one commit
  * against the tenant's places document, so processes sharing a store never hold more than
@@ -257,7 +274,7 @@ export async function runQueuePass(rt: AdmissionRuntime, ctx: RuntimeContext): P
   const store = rt.handles.storeFor(ctx);
   const started: AdmissionRecord[] = [];
   let attempts = 0;
-  let blockedByDay = false;
+  let blockedByDay: AdmissionRecord | undefined;
   while (started.length < MAX_STARTS_PER_PASS && attempts < MAX_PASS_ATTEMPTS) {
     const placesDoc = await store.get<PlacesDoc>(PLACES_COLLECTION, PLACES_DOC_ID);
     const places = placesDoc?.data ?? EMPTY_PLACES;
@@ -303,7 +320,7 @@ export async function runQueuePass(rt: AdmissionRuntime, ctx: RuntimeContext): P
         const groupMax = groupPolicy(rt, candidate.data.group)?.maxActive;
         if (groupMax !== undefined && activeIn(candidate.data.group) >= groupMax) continue;
         if (!sourceHasStart(rt, places, candidate.data.source, day)) {
-          blockedByDay = true;
+          blockedByDay ??= candidate.data;
           continue;
         }
         next = candidate;
@@ -314,8 +331,7 @@ export async function runQueuePass(rt: AdmissionRuntime, ctx: RuntimeContext): P
     for (const rec of recover) {
       // The process that started it stopped before creating its work: create it now, once.
       try {
-        const work = await createWork(rt, rec);
-        await recordWork(rt, ctx, rec.id, work);
+        await inChainOf(rt, ctx, rec, async (c) => recordWork(rt, c, rec.id, await createWork(rt, rec)));
       } catch {
         await failStart(rt, ctx, rec.id);
       }
@@ -348,23 +364,22 @@ export async function runQueuePass(rt: AdmissionRuntime, ctx: RuntimeContext): P
     }
     if (chosen === undefined) continue;
     try {
-      const work = await createWork(rt, chosen);
-      started.push((await recordWork(rt, ctx, chosen.id, work)) ?? chosen);
+      const starting = chosen;
+      started.push((await inChainOf(rt, ctx, starting, async (c) => recordWork(rt, c, starting.id, await createWork(rt, starting)))) ?? starting);
     } catch {
       await failStart(rt, ctx, chosen.id);
     }
   }
-  if (blockedByDay) await scheduleNextDay(rt, ctx);
+  if (blockedByDay !== undefined) await scheduleNextDay(rt, ctx, blockedByDay);
   return started;
 }
 
 /** With scheduler@1, a timer at the next UTC midnight moves the queue on when daily starts free up. */
-async function scheduleNextDay(rt: AdmissionRuntime, ctx: RuntimeContext): Promise<void> {
-  const scheduler = rt.handles.getPort<SchedulerPort>(SCHEDULER_PORT);
-  if (!scheduler) return;
-  const today = new Date(`${dayOf(ctx)}T00:00:00.000Z`).getTime();
-  const tomorrow = today + 24 * 60 * 60 * 1000;
-  await scheduler
-    .scheduleTimer(ctx, { id: `${DAY_TIMER_PREFIX}${new Date(tomorrow).toISOString().slice(0, 10)}`, dueAtMs: tomorrow, purpose: 'admission-next-day' })
-    .catch(() => undefined);
+async function scheduleNextDay(rt: AdmissionRuntime, ctx: RuntimeContext, waiting: AdmissionRecord): Promise<void> {
+  const tomorrow = new Date(`${dayOf(ctx)}T00:00:00.000Z`).getTime() + 24 * 60 * 60 * 1000;
+  await schedulePass(rt, ctx, waiting, {
+    id: `${DAY_TIMER_PREFIX}${new Date(tomorrow).toISOString().slice(0, 10)}`,
+    dueAtMs: tomorrow,
+    purpose: 'admission-next-day',
+  });
 }

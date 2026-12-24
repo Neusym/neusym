@@ -31,8 +31,7 @@ export const admissionKit: KitDefinition = {
       groups: (config.groups as Record<string, GroupPolicy> | undefined) ?? {},
       sources: (config.sources as Record<string, SourcePolicy> | undefined) ?? {},
       keepsPlaceWhenPaused: config.keepsPlaceWhenPaused === true,
-      // A new event chain for each start: work started from the end of other work is not one hop
-      // deeper than it, however long the queue runs.
+      // For the submitter, not for whoever's event moved the queue on.
       contextFor: (tenantId, actorId) => issueContext({ tenantId, ...(actorId !== undefined ? { actorId } : {}) }),
     };
     const port = createAdmissionPort(rt);

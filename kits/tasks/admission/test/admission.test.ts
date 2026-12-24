@@ -91,6 +91,12 @@ async function boot(config: Record<string, unknown>) {
   return { h, clock, ctx, tasks, admission, planner, runAll, status };
 }
 
+/** Fires the timers that are due, and delivers what they announce. */
+const fireDueTimers = async (h: Awaited<ReturnType<typeof boot>>['h']): Promise<void> => {
+  await h.kernel.requirePort<{ fireDue(): Promise<number> }>('timers@1').fireDue();
+  await h.kernel.drainEvents('t1');
+};
+
 const taskStart = (prompt: string): AdmissionStart => ({ kind: 'task', task: { prompt } });
 const planStart = (prompt: string): AdmissionStart => ({
   kind: 'plan',
@@ -167,8 +173,7 @@ describe('@neusym/kit-admission', () => {
       assert.equal(await status(agentWork[2]!.id), 'waiting', 'still the same day');
       // The next day's timer moves the queue on.
       clock.advance(24 * 60 * 60 * 1000);
-      await h.kernel.requirePort<{ fireDue(): Promise<number> }>('timers@1').fireDue();
-      await h.kernel.drainEvents('t1');
+      await fireDueTimers(h);
       assert.equal(await status(agentWork[2]!.id), 'started');
     } finally {
       await h.stop();
@@ -323,6 +328,21 @@ describe('@neusym/kit-admission', () => {
       assert.deepEqual([(await planOf(b.id))?.haltCode, await status(b.id), await status(c.id)], ['PLAN_BUDGET_BLOCKED', 'finished', 'started']);
       await runAll();
       assert.equal(await status(c.id), 'finished');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('starts a source\'s daily work every day for as long as it has a backlog', async () => {
+    const { h, clock, ctx, admission, runAll } = await boot({ groups: { app: {} }, sources: { agent: { startsPerDay: 1 } }, maxActive: 5 });
+    try {
+      for (let i = 0; i < 20; i++) await admission.submit(ctx, { key: `k${i}`, group: 'app', source: 'agent', start: taskStart(`k${i}`) });
+      for (let day = 1; day <= 20; day++) {
+        await runAll();
+        assert.equal((await admission.listAdmissions(ctx, { status: 'finished' })).length, day);
+        clock.advance(24 * 60 * 60 * 1000);
+        await fireDueTimers(h);
+      }
     } finally {
       await h.stop();
     }
