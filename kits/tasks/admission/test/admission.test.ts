@@ -30,7 +30,7 @@ import plannerKit from '@neusym/kit-planner';
 import schedulerKit from '@neusym/kit-scheduler';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import type { DriverDefinition, KitDefinition } from '@neusym/sdk';
+import type { DriverDefinition, KitDefinition, StoreSlot } from '@neusym/sdk';
 import { createBaseplateHarness, FakeClock } from '@neusym/testkit';
 import admissionKit from '../src/index.js';
 
@@ -56,14 +56,36 @@ const allowComplete: KitDefinition = {
   create: () => ({ guards: { allow: () => ({ decision: 'allow' }) } }),
 };
 
-async function boot(config: Record<string, unknown>) {
+type Commit = StoreSlot['commit'];
+
+/** The memory store with every commit passed through `onCommit`, which may wait, or throw instead. */
+const storeWith = (onCommit: (batch: Parameters<Commit>[0]) => Promise<void>): DriverDefinition => ({
+  ...memoryStoreDriver,
+  async create(env, cfg) {
+    const inner = (await memoryStoreDriver.create(env, cfg)) as StoreSlot;
+    return new Proxy(inner, {
+      get(target, prop, receiver) {
+        const val = Reflect.get(target, prop, receiver) as unknown;
+        if (typeof val !== 'function') return val;
+        if (prop !== 'commit') return (val as (...a: unknown[]) => unknown).bind(target);
+        return async (batch: Parameters<Commit>[0]) => {
+          await onCommit(batch);
+          return target.commit(batch);
+        };
+      },
+    });
+  },
+});
+const writesTask = (batch: Parameters<Commit>[0]): boolean => (batch.writes ?? []).some((w) => w.kind === 'put' && w.collection === 'tasks');
+
+async function boot(config: Record<string, unknown>, onCommit?: (batch: Parameters<Commit>[0]) => Promise<void>) {
   const clock = new FakeClock(Date.parse('2026-03-02T10:00:00.000Z'));
   const h = await createBaseplateHarness({
     clock,
     level: 'draft',
     levelRules: [],
     driverDefinitions: new Map<string, DriverDefinition>([
-      ['store', memoryStoreDriver],
+      ['store', onCommit !== undefined ? storeWith(onCommit) : memoryStoreDriver],
       ['bus', inprocBusDriver],
       ['queue', memoryQueueDriver],
     ]),
@@ -90,6 +112,12 @@ async function boot(config: Record<string, unknown>) {
   const status = async (id: string) => (await admission.getAdmission(ctx, id))?.status;
   return { h, clock, ctx, tasks, admission, planner, runAll, status };
 }
+
+/** Fires the timers that are due, and delivers what they announce. */
+const fireDueTimers = async (h: Awaited<ReturnType<typeof boot>>['h']): Promise<void> => {
+  await h.kernel.requirePort<{ fireDue(): Promise<number> }>('timers@1').fireDue();
+  await h.kernel.drainEvents('t1');
+};
 
 const taskStart = (prompt: string): AdmissionStart => ({ kind: 'task', task: { prompt } });
 const planStart = (prompt: string): AdmissionStart => ({
@@ -167,8 +195,7 @@ describe('@neusym/kit-admission', () => {
       assert.equal(await status(agentWork[2]!.id), 'waiting', 'still the same day');
       // The next day's timer moves the queue on.
       clock.advance(24 * 60 * 60 * 1000);
-      await h.kernel.requirePort<{ fireDue(): Promise<number> }>('timers@1').fireDue();
-      await h.kernel.drainEvents('t1');
+      await fireDueTimers(h);
       assert.equal(await status(agentWork[2]!.id), 'started');
     } finally {
       await h.stop();
@@ -323,6 +350,135 @@ describe('@neusym/kit-admission', () => {
       assert.deepEqual([(await planOf(b.id))?.haltCode, await status(b.id), await status(c.id)], ['PLAN_BUDGET_BLOCKED', 'finished', 'started']);
       await runAll();
       assert.equal(await status(c.id), 'finished');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('stops work whose admission is cancelled while the work is being created', async () => {
+    let atTask: (() => Promise<void>) | undefined;
+    const { h, ctx, admission, tasks } = await boot({ ...OPEN, maxActive: 1 }, async (batch) => {
+      const act = writesTask(batch) ? atTask : undefined;
+      if (act === undefined) return;
+      atTask = undefined;
+      await act();
+    });
+    try {
+      const operator = h.kernel.createContext({ tenantId: 't1', actorId: 'ops-1' });
+      atTask = async () => {
+        const [starting] = await admission.listAdmissions(ctx, { status: 'started' });
+        assert.equal(starting?.taskId, undefined, 'its task is not created yet');
+        await admission.cancelAdmission(operator, starting!.id);
+      };
+      const rec = await admission.submit(ctx, { key: 'a', group: 'app', source: 'person', start: taskStart('a') });
+      assert.equal(rec.status, 'cancelled');
+      assert.equal((await tasks.getTask(ctx, `${rec.id}-task`))?.status, 'halted');
+      assert.deepEqual(await h.kernel.readEvents('t1', { types: [EVENT_ADMISSION_STARTED] }), []);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('tells who cancels when the work could not be stopped, and stops it when cancelled again', async () => {
+    let down = false;
+    const { h, ctx, admission, tasks } = await boot({ ...OPEN, maxActive: 1 }, async (batch) => {
+      if (down && writesTask(batch)) throw Object.assign(new Error('connection lost'), { code: 'ECONNRESET' });
+    });
+    try {
+      const rec = await admission.submit(ctx, { key: 'a', group: 'app', source: 'person', start: taskStart('a') });
+      down = true;
+      await assert.rejects(() => admission.cancelAdmission(ctx, rec.id), (e: { code?: string }) => e.code === 'ECONNRESET');
+      assert.equal((await admission.getAdmission(ctx, rec.id))?.status, 'cancelled');
+      assert.equal((await tasks.getTask(ctx, rec.taskId!))?.status, 'queued');
+      down = false;
+      assert.equal((await admission.cancelAdmission(ctx, rec.id)).status, 'cancelled');
+      assert.equal((await tasks.getTask(ctx, rec.taskId!))?.status, 'halted');
+      await assert.rejects(() => admission.cancelAdmission(ctx, rec.id), (e: { code?: string }) => e.code === CODE_ADMISSION_NOT_WAITING);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('starts work again after a lost connection, with no new submission, and gives up after ten minutes', async () => {
+    let down = true;
+    const { h, clock, ctx, admission, tasks, status } = await boot({ ...OPEN, maxActive: 1 }, async (batch) => {
+      if (down && writesTask(batch)) throw Object.assign(new Error('connection lost'), { code: 'ECONNRESET' });
+    });
+    const wait = async (ms: number) => {
+      clock.advance(ms);
+      await fireDueTimers(h);
+    };
+    try {
+      const a = await admission.submit(ctx, { key: 'a', group: 'app', source: 'person', start: taskStart('a') });
+      assert.deepEqual([a.status, a.taskId], ['started', undefined], 'it keeps its place');
+      await wait(61_000);
+      assert.equal((await admission.getAdmission(ctx, a.id))?.taskId, undefined);
+      down = false;
+      await wait(61_000);
+      assert.equal((await tasks.getTask(ctx, (await admission.getAdmission(ctx, a.id))!.taskId!))?.status, 'queued');
+      await admission.cancelAdmission(ctx, a.id);
+
+      down = true;
+      const b = await admission.submit(ctx, { key: 'b', group: 'app', source: 'person', start: taskStart('b') });
+      for (let minute = 0; minute < 9; minute++) await wait(61_000);
+      assert.equal(await status(b.id), 'started');
+      await wait(61_000);
+      assert.deepEqual([await status(b.id), (await admission.getAdmission(ctx, b.id))?.outcome], ['finished', 'start_failed']);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('starts work whose host stopped right after the place was taken, with no new submission', async () => {
+    let stopped = false;
+    const { h, clock, ctx, admission, tasks } = await boot({ ...OPEN, maxActive: 1 }, async (batch) => {
+      // The host is gone: nothing it would still write arrives, and nothing answers it.
+      if (stopped && writesTask(batch)) await new Promise<never>(() => undefined);
+    });
+    try {
+      stopped = true;
+      void admission.submit(ctx, { key: 'a', group: 'app', source: 'person', start: taskStart('a') });
+      while ((await admission.listAdmissions(ctx, { status: 'started' })).length === 0) await new Promise((r) => setImmediate(r));
+      stopped = false;
+      clock.advance(61_000);
+      await fireDueTimers(h);
+      const [rec] = await admission.listAdmissions(ctx);
+      assert.equal((await tasks.getTask(ctx, rec!.taskId!))?.status, 'queued');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('ends a start its kits refuse at once, and knows no group or source nobody configured', async () => {
+    const { h, ctx, admission } = await boot({ ...OPEN, maxActive: 1 });
+    try {
+      const refused = await admission.submit(ctx, {
+        key: 'bad',
+        group: 'app',
+        source: 'person',
+        start: { kind: 'plan', goal: { title: 'Loop', kind: 'finite' }, plan: { steps: [{ id: 'a', title: 'A', prompt: 'a', dependsOn: ['a'] }] } },
+      });
+      assert.deepEqual([refused.status, refused.outcome], ['finished', 'start_failed']);
+      const codes = [
+        (await admission.submit(ctx, { key: 'x', group: 'constructor', source: 'person', start: taskStart('x') })).code,
+        (await admission.submit(ctx, { key: 'x', group: 'app', source: 'toString', start: taskStart('x') })).code,
+      ];
+      assert.deepEqual(codes, [CODE_ADMISSION_UNKNOWN_GROUP, CODE_ADMISSION_UNKNOWN_SOURCE]);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('starts a source\'s daily work every day for as long as it has a backlog', async () => {
+    const { h, clock, ctx, admission, runAll } = await boot({ groups: { app: {} }, sources: { agent: { startsPerDay: 1 } }, maxActive: 5 });
+    try {
+      for (let i = 0; i < 20; i++) await admission.submit(ctx, { key: `k${i}`, group: 'app', source: 'agent', start: taskStart(`k${i}`) });
+      for (let day = 1; day <= 20; day++) {
+        await runAll();
+        assert.equal((await admission.listAdmissions(ctx, { status: 'finished' })).length, day);
+        clock.advance(24 * 60 * 60 * 1000);
+        await fireDueTimers(h);
+      }
     } finally {
       await h.stop();
     }

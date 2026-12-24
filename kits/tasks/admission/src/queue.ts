@@ -24,8 +24,11 @@ import {
   MAX_STARTS_PER_PASS,
   PLACES_COLLECTION,
   PLACES_DOC_ID,
+  START_GIVE_UP_MS,
   START_RECOVERY_MS,
+  START_TIMER_PREFIX,
 } from './constants.js';
+import { inChainOf } from './chain.js';
 import type { AdmissionRuntime, PlacesDoc } from './types.js';
 import { groupPolicy, sourcePolicy } from './validation.js';
 
@@ -48,11 +51,53 @@ export const finishedEvent = (ctx: RuntimeContext, rec: AdmissionRecord, outcome
   payload: { admissionId: rec.id, group: rec.group, source: rec.source, outcome } satisfies AdmissionFinishedPayload,
 });
 
+/** Stopping work is tried this many times: it may change while it is being stopped. */
+const MAX_STOP_ATTEMPTS = 3;
+
 /** The ids the started work is created under, fixed by the admission id so a retry finds them. */
 export const workIdsOf = (rec: AdmissionRecord): { readonly goalId: string; readonly taskId: string } => ({
   goalId: `${rec.id}-goal`,
   taskId: `${rec.id}-task`,
 });
+
+/** The task or plan an admission created under its fixed ids, while it has not ended. */
+async function runningWork(rt: AdmissionRuntime, ctx: RuntimeContext, rec: AdmissionRecord): Promise<{ readonly taskId?: string; readonly planId?: string } | undefined> {
+  const ids = workIdsOf(rec);
+  if (rec.start.kind === 'task') {
+    const task = await rt.handles.requirePort<TasksPort>(TASKS_PORT).getTask(ctx, ids.taskId);
+    return task === undefined || isTerminalTaskStatus(task.status) ? undefined : { taskId: task.id };
+  }
+  const plan = await rt.handles.requirePort<PlannerPort>(PLANNER_PORT).getPlanForGoal(ctx, ids.goalId);
+  return plan === undefined || plan.status === 'completed' || plan.status === 'cancelled' ? undefined : { planId: plan.id };
+}
+
+/** Whether work an admission created has not ended. */
+export const workRuns = async (rt: AdmissionRuntime, ctx: RuntimeContext, rec: AdmissionRecord): Promise<boolean> =>
+  (await runningWork(rt, ctx, rec)) !== undefined;
+
+/**
+ * Stops the work an admission started, found by its fixed ids (so also work created but not recorded
+ * yet): its plan is cancelled, or its task halted. Work that is not there or has ended is left as it
+ * is. Throws when the work could not be stopped and still runs.
+ */
+export async function stopWork(rt: AdmissionRuntime, ctx: RuntimeContext, rec: AdmissionRecord): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const work = await runningWork(rt, ctx, rec);
+      if (work?.taskId !== undefined) {
+        await rt.handles
+          .requirePort<TasksPort>(TASKS_PORT)
+          .transitionTask(ctx, work.taskId, 'halted', { haltCode: 'ADMISSION_CANCELLED', haltReason: `Admission "${rec.id}" was cancelled.` });
+      } else if (work?.planId !== undefined) {
+        await rt.handles.requirePort<PlannerPort>(PLANNER_PORT).setPlanStatus(ctx, work.planId, 'cancelled');
+      }
+      return;
+    } catch (err) {
+      // It changed meanwhile (it may have ended by itself): look again.
+      if (attempt >= MAX_STOP_ATTEMPTS) throw err;
+    }
+  }
+}
 
 /** With budget@1, whether the tenant's kill switch is on: nothing starts until it is off. */
 const killSwitchOn = async (rt: AdmissionRuntime, ctx: RuntimeContext): Promise<boolean> =>
@@ -186,7 +231,10 @@ const sourceHasStart = (rt: AdmissionRuntime, places: PlacesDoc, source: string,
   return (used?.day === day ? used.count : 0) < limit;
 };
 
-/** Records the ids of the started work and announces the start; returns the record as stored. */
+/**
+ * Records the ids of the started work and announces the start; returns the record as stored. Work
+ * whose admission was cancelled meanwhile is stopped instead.
+ */
 async function recordWork(
   rt: AdmissionRuntime,
   ctx: RuntimeContext,
@@ -197,6 +245,12 @@ async function recordWork(
   for (let attempt = 1; attempt <= MAX_PASS_ATTEMPTS; attempt++) {
     const doc = await store.get<AdmissionRecord>(ADMISSIONS_COLLECTION, admissionId);
     if (!doc) return undefined;
+    const recorded = doc.data.goalId !== undefined || doc.data.taskId !== undefined;
+    if (doc.data.status === 'cancelled' || (doc.data.status !== 'started' && !recorded)) {
+      // Cancelled (or given up) while its work was being created: the work does not run.
+      await stopWork(rt, ctx, doc.data);
+      return doc.data;
+    }
     if (doc.data.goalId === work.goalId && doc.data.planId === work.planId && doc.data.taskId === work.taskId) return doc.data;
     const next: AdmissionRecord = { ...doc.data, ...work, updatedAt: ctx.nowIso() };
     try {
@@ -246,6 +300,61 @@ async function failStart(rt: AdmissionRuntime, ctx: RuntimeContext, admissionId:
 }
 
 /**
+ * Whether a start that failed may succeed later: a conflict, a lost connection or a busy database (an
+ * operating system, SQLite or PostgreSQL code), or an error without a code. A refusal by a kit
+ * (`INVALID_PLAN`) says the work can never be created as submitted.
+ */
+function mayPassLater(err: unknown): boolean {
+  const code = (err as { code?: unknown } | undefined)?.code;
+  return typeof code !== 'string' || isCasConflict(err) || /^(E[A-Z]+|(ERR_)?SQLITE_[A-Z_]+|[A-Z_]+_UNAVAILABLE|(08|40|53|55|57|58)[0-9A-Z]{3})$/.test(code);
+}
+
+/**
+ * With scheduler@1, a timer that runs a pass, scheduled from the place of `rec` in its event chain: a
+ * timer fires one hop deeper than what scheduled it, so passes that each schedule the next would
+ * otherwise meet the depth limit and the queue would stop.
+ */
+async function schedulePass(rt: AdmissionRuntime, ctx: RuntimeContext, rec: AdmissionRecord, timer: { readonly id: string; readonly dueAtMs: number; readonly purpose: string }): Promise<void> {
+  const scheduler = rt.handles.getPort<SchedulerPort>(SCHEDULER_PORT);
+  if (!scheduler) return;
+  try {
+    if ((await scheduler.getTimer(ctx, timer.id)) !== undefined) return;
+    await inChainOf(rt, ctx, rec, (c) => scheduler.scheduleTimer(c, timer));
+  } catch {
+    // The next pass, whatever runs it, looks again.
+  }
+}
+
+/** A pass that looks at a start again when it should have been finished. */
+const scheduleStartCheck = (rt: AdmissionRuntime, ctx: RuntimeContext, rec: AdmissionRecord, timerId: string): Promise<void> =>
+  schedulePass(rt, ctx, rec, { id: timerId, dueAtMs: ctx.nowMs() + START_RECOVERY_MS, purpose: 'admission-start' });
+
+/**
+ * Creates the work of a record that holds a place, and records it. A failure that may pass keeps the
+ * place, and a later pass tries again under the same ids for `START_GIVE_UP_MS`; any other ends the
+ * record as `start_failed`. Returns the record, or undefined when its work was not created.
+ */
+async function finishStart(rt: AdmissionRuntime, ctx: RuntimeContext, rec: AdmissionRecord): Promise<AdmissionRecord | undefined> {
+  try {
+    const recorded = await inChainOf(rt, ctx, rec, async (c) => recordWork(rt, c, rec.id, await createWork(rt, rec)));
+    if (recorded !== undefined) {
+      await rt.handles.getPort<SchedulerPort>(SCHEDULER_PORT)?.cancelTimer(ctx, `${START_TIMER_PREFIX}${rec.id}`).catch(() => undefined);
+    }
+    return recorded ?? rec;
+  } catch (err) {
+    const heldMs = ctx.nowMs() - Date.parse(rec.startedAt ?? rec.updatedAt);
+    if (mayPassLater(err) && heldMs < START_GIVE_UP_MS) {
+      await scheduleStartCheck(rt, ctx, rec, `${START_TIMER_PREFIX}${rec.id}:${ctx.nowMs()}`);
+    } else {
+      await failStart(rt, ctx, rec.id);
+      // Whatever part of it was created does not run on under a record that says it never started.
+      await stopWork(rt, ctx, rec).catch(() => undefined);
+    }
+    return undefined;
+  }
+}
+
+/**
  * One pass over the queue: gives back the places of started work that ended, then starts waiting
  * work while there is room, by priority, then age. Every change of who holds a place is one commit
  * against the tenant's places document, so processes sharing a store never hold more than
@@ -257,7 +366,7 @@ export async function runQueuePass(rt: AdmissionRuntime, ctx: RuntimeContext): P
   const store = rt.handles.storeFor(ctx);
   const started: AdmissionRecord[] = [];
   let attempts = 0;
-  let blockedByDay = false;
+  let blockedByDay: AdmissionRecord | undefined;
   while (started.length < MAX_STARTS_PER_PASS && attempts < MAX_PASS_ATTEMPTS) {
     const placesDoc = await store.get<PlacesDoc>(PLACES_COLLECTION, PLACES_DOC_ID);
     const places = placesDoc?.data ?? EMPTY_PLACES;
@@ -303,7 +412,7 @@ export async function runQueuePass(rt: AdmissionRuntime, ctx: RuntimeContext): P
         const groupMax = groupPolicy(rt, candidate.data.group)?.maxActive;
         if (groupMax !== undefined && activeIn(candidate.data.group) >= groupMax) continue;
         if (!sourceHasStart(rt, places, candidate.data.source, day)) {
-          blockedByDay = true;
+          blockedByDay ??= candidate.data;
           continue;
         }
         next = candidate;
@@ -311,15 +420,8 @@ export async function runQueuePass(rt: AdmissionRuntime, ctx: RuntimeContext): P
       }
     }
 
-    for (const rec of recover) {
-      // The process that started it stopped before creating its work: create it now, once.
-      try {
-        const work = await createWork(rt, rec);
-        await recordWork(rt, ctx, rec.id, work);
-      } catch {
-        await failStart(rt, ctx, rec.id);
-      }
-    }
+    // The process that started it stopped before creating its work, or could not create it yet: now, once.
+    for (const rec of recover) await finishStart(rt, ctx, rec);
     if (next === undefined && writes.length === 0) break;
 
     let chosen: AdmissionRecord | undefined;
@@ -330,6 +432,8 @@ export async function runQueuePass(rt: AdmissionRuntime, ctx: RuntimeContext): P
       const used = startsByDay[chosen.source];
       startsByDay[chosen.source] = { day, count: (used?.day === day ? used.count : 0) + 1 };
       writes.push(putRecord(chosen, next.version));
+      // Before the place is taken, so a host that stops right after it leaves the timer behind.
+      await scheduleStartCheck(rt, ctx, chosen, `${START_TIMER_PREFIX}${chosen.id}`);
     }
     writes.push({
       kind: 'put',
@@ -347,24 +451,19 @@ export async function runQueuePass(rt: AdmissionRuntime, ctx: RuntimeContext): P
       continue;
     }
     if (chosen === undefined) continue;
-    try {
-      const work = await createWork(rt, chosen);
-      started.push((await recordWork(rt, ctx, chosen.id, work)) ?? chosen);
-    } catch {
-      await failStart(rt, ctx, chosen.id);
-    }
+    const record = await finishStart(rt, ctx, chosen);
+    if (record !== undefined && record.status !== 'cancelled') started.push(record);
   }
-  if (blockedByDay) await scheduleNextDay(rt, ctx);
+  if (blockedByDay !== undefined) await scheduleNextDay(rt, ctx, blockedByDay);
   return started;
 }
 
 /** With scheduler@1, a timer at the next UTC midnight moves the queue on when daily starts free up. */
-async function scheduleNextDay(rt: AdmissionRuntime, ctx: RuntimeContext): Promise<void> {
-  const scheduler = rt.handles.getPort<SchedulerPort>(SCHEDULER_PORT);
-  if (!scheduler) return;
-  const today = new Date(`${dayOf(ctx)}T00:00:00.000Z`).getTime();
-  const tomorrow = today + 24 * 60 * 60 * 1000;
-  await scheduler
-    .scheduleTimer(ctx, { id: `${DAY_TIMER_PREFIX}${new Date(tomorrow).toISOString().slice(0, 10)}`, dueAtMs: tomorrow, purpose: 'admission-next-day' })
-    .catch(() => undefined);
+async function scheduleNextDay(rt: AdmissionRuntime, ctx: RuntimeContext, waiting: AdmissionRecord): Promise<void> {
+  const tomorrow = new Date(`${dayOf(ctx)}T00:00:00.000Z`).getTime() + 24 * 60 * 60 * 1000;
+  await schedulePass(rt, ctx, waiting, {
+    id: `${DAY_TIMER_PREFIX}${new Date(tomorrow).toISOString().slice(0, 10)}`,
+    dueAtMs: tomorrow,
+    purpose: 'admission-next-day',
+  });
 }

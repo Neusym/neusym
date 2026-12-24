@@ -38,6 +38,10 @@ Core task and run state machine (`tasks@1`) enforcing run fencing, actor ownersh
 
 `listTasks` reads one index newest-first (`by_status` with a status filter, else `by_goal` with a goal filter, else `by_tenant`) a page at a time from the `afterId` keyset cursor and stops once `limit` tasks (default 50, at most 200) match its other filters, so a call costs about one page rather than a scan of the tenant's tasks. The store rebuilds the new indexes for existing tasks when the workspace opens.
 
+## Waiting
+
+A task moved to `waiting` with `waitingFor` is queued again by a `signal.resolved` of the same kind and ref (naming the task, or no task), and one in `reconciling` by the outcome of its last open operation. The first time it parks it keeps its place in its event chain (`chain`, a kernel event chain anchor), and each wake continues one hop below that place, not below the event that woke it. So a task may wait on timers, reviews and work it started any number of times without its runs getting deeper; before, one run by workers stayed `waiting` for good after a few, at the kernel's event depth limit. The anchor allows 1,000 wakes; then the task keeps a new, deeper place, so one that wakes itself without end is still stopped. A task woken from a shallower place (a person's answer) goes on from there.
+
 ## Configuration (`configSchema`)
 
 | Option | Type | Default | Required | Description |

@@ -33,6 +33,9 @@ export function createSchedulerPort(rt: SchedulerRuntime): SchedulerPort {
       ) {
         throw codedError('INVALID_TIMER', 'Recurring maxTicks must be a positive integer.');
       }
+      if (input.continues !== undefined && (typeof input.continues !== 'string' || input.continues.trim().length === 0)) {
+        throw codedError('INVALID_TIMER', 'The timer a timer continues ("continues") must be a non-empty timer id.');
+      }
 
       const store = handles.storeFor(ctx);
       const id = input.id ?? handles.ids.next('tmr');
@@ -43,6 +46,11 @@ export function createSchedulerPort(rt: SchedulerRuntime): SchedulerPort {
         return publicTimer(existing.data);
       }
 
+      // Work that sets its next timer from the last one's firing would sit deeper in its event chain
+      // each round: the timer keeps the place of the one it continues, when that is shallower.
+      const followed =
+        input.continues !== undefined ? await store.get<StoredTimer>(TIMERS_COLLECTION, input.continues) : undefined;
+      const eventDepth = Math.min(ctx.eventDepth ?? 0, followed?.data.origin?.eventDepth ?? Infinity);
       const now = ctx.nowIso();
       const intervalMs = input.intervalMs !== undefined ? Math.floor(input.intervalMs) : undefined;
       const scheduleKey =
@@ -63,7 +71,7 @@ export function createSchedulerPort(rt: SchedulerRuntime): SchedulerPort {
         ...(ctx.actorId !== undefined ? { createdBy: ctx.actorId } : {}),
         createdAt: now,
         updatedAt: now,
-        origin: { traceId: ctx.traceId, eventDepth: ctx.eventDepth ?? 0 },
+        origin: { traceId: ctx.traceId, eventDepth },
       };
       // The job comes first: a refused enqueue stores nothing, and a commit that fails (or a crash
       // before it) leaves a job that finds no timer and is let go, never a stored timer with no job

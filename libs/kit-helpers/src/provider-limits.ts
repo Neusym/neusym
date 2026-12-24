@@ -51,6 +51,16 @@ export interface RecordProviderLimitInput {
   readonly scopeId?: string;
 }
 
+/** The last moment a `Date` can hold (epoch ms). */
+const LAST_DATE_MS = 8.64e15;
+
+/**
+ * When a limit resets, as a provider said it, or undefined when it is no moment at all (not a number,
+ * or past the last date there is): the wait without a reset time applies then.
+ */
+export const readableResetTime = (resetsAtMs: number | undefined): number | undefined =>
+  resetsAtMs !== undefined && resetsAtMs >= 0 && resetsAtMs <= LAST_DATE_MS ? resetsAtMs : undefined;
+
 const limitDocId = (adapter: string): string => `limit_${sha256Hex(adapter).slice(0, 32)}`;
 
 /** The limit known for `adapter` while it still holds, else undefined. */
@@ -77,9 +87,10 @@ export async function recordProviderLimit(
   input: RecordProviderLimitInput
 ): Promise<number> {
   const id = limitDocId(input.adapter);
+  const resetsAtMs = readableResetTime(input.resetsAtMs);
   return withCasRetry({ attempts: 5, seed: `${input.runId}:${id}` }, async () => {
     const nowMs = ctx.nowMs();
-    const wanted = input.resetsAtMs ?? nowMs + input.waitMs;
+    const wanted = resetsAtMs ?? nowMs + input.waitMs;
     const untilMs = Math.min(nowMs + input.maxWaitMs, Math.max(nowMs + MIN_PROVIDER_LIMIT_WAIT_MS, wanted));
     const existing = await store.get<StoredProviderLimit>(PROVIDER_LIMITS_COLLECTION, id);
     const ongoing = existing !== undefined && existing.data.untilMs > nowMs ? existing.data : undefined;
@@ -87,7 +98,7 @@ export async function recordProviderLimit(
     const next: StoredProviderLimit = {
       adapter: input.adapter,
       untilMs,
-      ...(input.resetsAtMs !== undefined ? { resetsAtMs: input.resetsAtMs } : {}),
+      ...(resetsAtMs !== undefined ? { resetsAtMs } : {}),
       sinceMs: ongoing?.sinceMs ?? nowMs,
       signal: input.signal,
       taskId: input.taskId,
@@ -100,7 +111,7 @@ export async function recordProviderLimit(
       ...(input.scopeId !== undefined ? { scopeId: input.scopeId } : {}),
       adapter: input.adapter,
       code: input.code,
-      ...(input.resetsAtMs !== undefined ? { resetsAt: new Date(input.resetsAtMs).toISOString() } : {}),
+      ...(resetsAtMs !== undefined ? { resetsAt: new Date(resetsAtMs).toISOString() } : {}),
       waitUntil: new Date(untilMs).toISOString(),
     };
     await store.commit({

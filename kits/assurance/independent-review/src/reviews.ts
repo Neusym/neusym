@@ -158,3 +158,33 @@ export const distinctModelsViolationAtSettle = async (
   }
   return undefined;
 };
+
+/**
+ * At settle, for a review whose reviewers were asked for by name: why the definitions their runs pinned
+ * do not each name a model of their own, different from the producer's. The names were checked when the
+ * review was requested, but each run resolves its name when it starts, and a canary or a promotion since
+ * may have given it another definition. Undefined when every model still differs.
+ */
+export const namedReviewersViolationAtSettle = async (
+  rt: IndependentReviewRuntime,
+  ctx: RuntimeContext,
+  reviewers: readonly { readonly taskId: string }[],
+  producerTaskId: string | undefined
+): Promise<string | undefined> => {
+  const tasks = rt.handles.requirePort<TasksPort>(TASKS_PORT);
+  const specs = await Promise.all(
+    reviewers.map(async ({ taskId }) => {
+      const agentDefId = (await tasks.getLatestRunForTask(ctx, taskId))?.checkpoint.agentDefId;
+      if (agentDefId !== undefined) return { agentDefId };
+      const agentDefName = (await tasks.getTask(ctx, taskId))?.agentDefName;
+      return agentDefName !== undefined ? { agentDefName } : {};
+    })
+  );
+  try {
+    await assertDistinctReviewerModels(rt, ctx, specs, producerTaskId);
+    return undefined;
+  } catch (err) {
+    if ((err as { code?: unknown }).code !== CODE_REVIEW_DIVERSITY_UNSATISFIED) throw err;
+    return (err as Error).message.replace('would run', 'ran');
+  }
+};

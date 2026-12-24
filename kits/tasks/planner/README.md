@@ -137,6 +137,10 @@ A finite plan can run a build → verify → retry loop by itself:
   plans kept their place, or a planner in a worker isolate, which has no `eventChains`), the delivery that met it does
   not fail on every retry: the plan pauses with `PLAN_EVENT_DEPTH_EXCEEDED`, published as `plan.budget_exhausted` when
   the kernel lets that event through, and `setPlanStatus(..., 'active')` continues it from the caller's context.
+- **Continuous plans run for as long as their goal.** Each check follows the timer before it. The first timer is set
+  from the plan's place in its event chain, and each later one `continues` the last (`lastTimerId`), so the hundredth
+  check starts as deep as the second. Before, each check started deeper than the one before, and a plan run by workers
+  stopped after three checks, still `active`; pause and resume such a plan once to start it again.
 - **Step context.** A step's `contextFromSteps` entries (`{ "$fromStep", "select", "path"?, "label"?, "maxChars"? }`)
   give its task untrusted `plan.step_context` items from completed steps: the output, the structured output, one field
   of it, an artifact id (`artifactId`), or an artifact's text (`artifactContent`: the step's newest text or JSON

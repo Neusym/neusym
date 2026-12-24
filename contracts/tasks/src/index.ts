@@ -517,6 +517,12 @@ export interface TaskRecord {
    */
   signal?: { kind: string; ref: string; outcome?: string; resolvedBy?: string; resolutionId?: string };
   /**
+   * The task's place in its event chain, kept the first time it waits: an event chain anchor of the
+   * tasks provider, and the depth it was made at. Each wake continues from there, not from below the
+   * event that woke it, so a task may wait any number of times without nearing the event depth limit.
+   */
+  chain?: { anchorId: string; depth: number };
+  /**
    * How many times in a row the executor put the running task back in the queue on a transient
    * refusal (`running` -> `queued` with a `haltCode`, such as `TOKENS_RESERVED`), as it counted
    * them. Set only while the task is queued that way; a worker backs off longer each time.

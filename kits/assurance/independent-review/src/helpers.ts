@@ -26,7 +26,8 @@ export const pickLatestForBinding = (records: readonly ReviewRequestRecord[]): R
 /**
  * The id of a review's timeout timer. The first is `review-timeout:<reviewId>`; a deadline moved later
  * (a replacement reviewer, a reviewer waiting for a provider's limit) gets a timer of its own, since a
- * scheduler keeps one timer per id. A timer that fires before the review's current deadline does nothing.
+ * scheduler keeps one timer per id. A timer that fires before the review's current deadline only makes
+ * sure that deadline has its timer.
  */
 export const timeoutTimerId = (reviewId: string, dueAtMs?: number): string =>
   dueAtMs === undefined ? `${REVIEW_TIMEOUT_TIMER_PREFIX}${reviewId}` : `${REVIEW_TIMEOUT_TIMER_PREFIX}${reviewId}@${dueAtMs}`;

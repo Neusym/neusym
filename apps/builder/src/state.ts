@@ -403,7 +403,8 @@ function kitsKey(m: Model, key: Key): [Model, Effect[]] {
 function describeTurn(r: TurnResult): LogLine {
   if (r.status === 'completed') return { who: 'builder', text: r.output ?? '(no answer)' };
   if (r.haltCode === 'TASK_CANCELLED') return { who: 'note', text: 'Stopped.' };
-  return { who: 'error', text: `The builder stopped (${r.haltCode ?? r.status}): ${r.haltReason ?? 'no reason given.'}` };
+  const why = `The builder stopped (${r.haltCode ?? r.status}): ${r.haltReason ?? 'no reason given.'}`;
+  return { who: 'error', text: r.refusedAnswer === undefined ? why : `${why}\nIts answer (not accepted): ${r.refusedAnswer}` };
 }
 
 /** The reducer: the next state and the effects the runtime should carry out. */

@@ -16,11 +16,10 @@ import {
   type ListAdmissionsFilter,
   type SubmitAdmissionInput,
 } from '@neusym/contract-admission';
-import { PLANNER_PORT, type PlannerPort } from '@neusym/contract-planner';
-import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { compareText, type RuntimeContext } from '@neusym/sdk';
 import { ADMISSION_KIT, ADMISSIONS_COLLECTION, DEFAULT_PRIORITY, MAX_PASS_ATTEMPTS, PLACES_COLLECTION, PLACES_DOC_ID } from './constants.js';
-import { finishedEvent, isCasConflict, runQueuePass } from './queue.js';
+import { anchorChain } from './chain.js';
+import { finishedEvent, isCasConflict, runQueuePass, stopWork, workRuns } from './queue.js';
 import type { AdmissionRuntime, PlacesDoc } from './types.js';
 import { admissionIdFor, checkSubmission, codedError, groupPolicy, sourcePolicy } from './validation.js';
 
@@ -114,6 +113,7 @@ export function createAdmissionPort(rt: AdmissionRuntime): AdmissionPort {
       if (source.maxDepth !== undefined && depth > source.maxDepth) return refuse(ctx, input, id, CODE_ADMISSION_TOO_DEEP);
       if ((await store.get<AdmissionRecord>(ADMISSIONS_COLLECTION, id)) !== undefined) return refuse(ctx, input, id, CODE_ADMISSION_DUPLICATE_KEY);
 
+      const chainAnchorId = await anchorChain(rt, ctx);
       const now = ctx.nowIso();
       const held = source.hold === true;
       const record: AdmissionRecord = {
@@ -132,6 +132,7 @@ export function createAdmissionPort(rt: AdmissionRuntime): AdmissionPort {
         ...(input.description !== undefined ? { description: input.description } : {}),
         start: input.start,
         ...(ctx.actorId !== undefined ? { submittedBy: ctx.actorId } : {}),
+        ...(chainAnchorId !== undefined ? { chainAnchorId } : {}),
         createdAt: now,
         updatedAt: now,
       };
@@ -186,6 +187,12 @@ export function createAdmissionPort(rt: AdmissionRuntime): AdmissionPort {
     },
 
     async cancelAdmission(ctx: RuntimeContext, admissionId: string, _input?: AdmissionActInput): Promise<AdmissionRecord> {
+      const already = await port.getAdmission(ctx, admissionId);
+      if (already?.status === 'cancelled' && already.startedAt !== undefined && (await workRuns(rt, ctx, already))) {
+        // An earlier cancel could not stop the work: try that part again.
+        await stopWork(rt, ctx, already);
+        return already;
+      }
       const { before, after } = await act(ctx, admissionId, (rec) => {
         if (rec.status !== 'waiting' && rec.status !== 'started') {
           throw codedError(CODE_ADMISSION_NOT_WAITING, `Admission "${admissionId}" is ${rec.status} and cannot be cancelled.`);
@@ -200,18 +207,13 @@ export function createAdmissionPort(rt: AdmissionRuntime): AdmissionPort {
           updatedAt: now,
         };
       });
-      // Started work stops too: its plan is cancelled, or its task halted.
-      if (before.status === 'started') {
-        if (before.planId !== undefined) {
-          await handles.requirePort<PlannerPort>(PLANNER_PORT).setPlanStatus(ctx, before.planId, 'cancelled').catch(() => undefined);
-        } else if (before.taskId !== undefined) {
-          await handles
-            .requirePort<TasksPort>(TASKS_PORT)
-            .transitionTask(ctx, before.taskId, 'halted', { haltCode: 'ADMISSION_CANCELLED', haltReason: `Admission "${admissionId}" was cancelled.` })
-            .catch(() => undefined);
-        }
+      // Started work stops too: its plan is cancelled, or its task halted. When that fails the caller is
+      // told, since the work still runs; the record stays cancelled, and cancelling again stops the work.
+      try {
+        if (before.status === 'started') await stopWork(rt, ctx, before);
+      } finally {
+        await runQueuePass(rt, ctx);
       }
-      await runQueuePass(rt, ctx);
       return after;
     },
 
