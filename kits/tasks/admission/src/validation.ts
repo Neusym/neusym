@@ -19,11 +19,15 @@ export function codedError(code: string, message: string): Error & { code: strin
  */
 export const admissionIdFor = (group: string, key: string): string => `adm_${sha256Hex(`${group}\u0000${key}`).slice(0, 32)}`;
 
+/** A configured entry by a submitted name: own keys only, so a name such as `constructor` never finds one nobody configured. */
+const configured = <T>(entries: Readonly<Record<string, T>>, name: string): T | undefined =>
+  Object.hasOwn(entries, name) ? entries[name] : Object.hasOwn(entries, '*') ? entries['*'] : undefined;
+
 /** The group's policy (its own, else `*`'s), or undefined for a group that is not configured. */
-export const groupPolicy = (rt: AdmissionRuntime, group: string): GroupPolicy | undefined => rt.groups[group] ?? rt.groups['*'];
+export const groupPolicy = (rt: AdmissionRuntime, group: string): GroupPolicy | undefined => configured(rt.groups, group);
 
 /** The source's policy (its own, else `*`'s), or undefined for a source that is not configured. */
-export const sourcePolicy = (rt: AdmissionRuntime, source: string): SourcePolicy | undefined => rt.sources[source] ?? rt.sources['*'];
+export const sourcePolicy = (rt: AdmissionRuntime, source: string): SourcePolicy | undefined => configured(rt.sources, source);
 
 /** Refuses a malformed submission (`INVALID_ADMISSION`); says nothing of whether it is admitted. */
 export function checkSubmission(input: SubmitAdmissionInput): void {

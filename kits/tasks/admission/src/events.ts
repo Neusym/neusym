@@ -12,7 +12,7 @@ import {
 } from '@neusym/contract-tasks';
 import type { KitInstance, RuntimeContext } from '@neusym/sdk';
 import { inChainOf } from './chain.js';
-import { ADMISSIONS_COLLECTION, DAY_TIMER_PREFIX } from './constants.js';
+import { ADMISSIONS_COLLECTION, DAY_TIMER_PREFIX, START_TIMER_PREFIX } from './constants.js';
 import { runQueuePass } from './queue.js';
 import type { AdmissionRuntime } from './types.js';
 
@@ -21,9 +21,9 @@ const isAdmittedWork = (id: unknown): id is string => typeof id === 'string' && 
 
 /**
  * What moves the queue without anyone running a command: the end of admitted work (its plan
- * completed or failed, its goal settled, its task finished), the kill switch going off, and the start
- * of a new day for sources with a daily limit. Each runs a queue pass, which gives back places of work that ended and starts
- * what waits.
+ * completed or failed, its goal settled, its task finished), the kill switch going off, the start of a
+ * new day for sources with a daily limit, and a start that was not finished in time. Each runs a queue
+ * pass, which gives back places of work that ended, finishes such starts and starts what waits.
  */
 export function createAdmissionEvents(rt: AdmissionRuntime): NonNullable<KitInstance['events']> {
   /** A pass after admitted work (`adm_<hash>-goal`, `adm_<hash>-task`) ended. */
@@ -58,9 +58,8 @@ export function createAdmissionEvents(rt: AdmissionRuntime): NonNullable<KitInst
     },
     [EVENT_SIGNAL_RESOLVED]: async (ev, ctx) => {
       const signal = (ev.payload ?? {}) as Partial<SignalResolvedPayload>;
-      if (signal.kind === TIMER_SIGNAL_KIND && typeof signal.ref === 'string' && signal.ref.startsWith(DAY_TIMER_PREFIX)) {
-        await runQueuePass(rt, ctx);
-      }
+      if (signal.kind !== TIMER_SIGNAL_KIND || typeof signal.ref !== 'string') return;
+      if (signal.ref.startsWith(DAY_TIMER_PREFIX) || signal.ref.startsWith(START_TIMER_PREFIX)) await runQueuePass(rt, ctx);
     },
   };
 }

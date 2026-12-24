@@ -44,7 +44,7 @@ A queue of work with capacity (`admission@1`). Each piece of work is submitted o
 
 `submit(ctx, { key, group, source, parentId?, priority?, title?, description?, start })` records the work once and starts it when there is room. It returns the record: `started`, `waiting`, or `refused` with a closed code (`ADMISSION_DUPLICATE_KEY` for a key already in the group, `ADMISSION_UNKNOWN_GROUP`, `ADMISSION_UNKNOWN_SOURCE`, `ADMISSION_UNKNOWN_PARENT`, `ADMISSION_TOO_DEEP`); a malformed submission throws `INVALID_ADMISSION`. A refused submission is announced and not stored. `priority` is 0 to 100 (default 50); same priority, oldest first. `parentId` names the admitted work this follows from, and its depth is the parent's plus one.
 
-`start` says what to create: `{ kind: "plan", goal, plan }` (a goal, labelled `admission-group` and `admission-source`, and its plan) or `{ kind: "task", task }`. The work is created for the actor that submitted it, under ids fixed by the admission id (`<id>-goal`, `<id>-task`), so a host that stopped between taking a place and creating the work is followed by one that creates it once. `title` and `description` are the proposer's words, and untrusted: they are stored and shown (`--json`), and the started work gets them as an untrusted `admission.request` context item (on every step task of a plan), never in a prompt, a goal title or an argument.
+`start` says what to create: `{ kind: "plan", goal, plan }` (a goal, labelled `admission-group` and `admission-source`, and its plan) or `{ kind: "task", task }`. The work is created for the actor that submitted it, under ids fixed by the admission id (`<id>-goal`, `<id>-task`), so a host that stopped between taking a place and creating the work is followed by one that creates it once: the next pass after a minute, which with `scheduler@1` a timer runs. A start that meets a conflict or a lost connection keeps its place and is tried again the same way for ten minutes; one its kits refuse (an invalid plan) ends at once as `start_failed`. `title` and `description` are the proposer's words, and untrusted: they are stored and shown (`--json`), and the started work gets them as an untrusted `admission.request` context item (on every step task of a plan), never in a prompt, a goal title or an argument.
 
 ## Capacity
 
@@ -58,7 +58,7 @@ With `budget@1`, nothing starts while the kill switch is on: waiting work stays 
 
 ## Releasing and cancelling
 
-`releaseAdmission` (a held source's waiting work starts when there is room) and `cancelAdmission` (waiting work leaves the queue; started work has its plan cancelled, or its task halted, and its place is free) are host members: `neusym admission release|cancel <dir> <id> --as <actor>`, `POST /admission/:id/release|cancel` (operator). They record who acted. `neusym admission list <dir>` and `GET /admission` list the queue.
+`releaseAdmission` (a held source's waiting work starts when there is room) and `cancelAdmission` (waiting work leaves the queue; started work has its plan cancelled, or its task halted, also when it was still being created, and its place is free) are host members: `neusym admission release|cancel <dir> <id> --as <actor>`, `POST /admission/:id/release|cancel` (operator). They record who acted. When the work could not be stopped, `cancelAdmission` throws why; the record stays cancelled, and cancelling it again tries to stop the work again. `neusym admission list <dir>` and `GET /admission` list the queue.
 
 ## The `admission.submit` tool
 
