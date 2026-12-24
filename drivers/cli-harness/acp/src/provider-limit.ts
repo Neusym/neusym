@@ -148,7 +148,8 @@ export function replyResetWaitMs(text: string, resetPattern: string, nowMs: numb
   if (match === null) return undefined;
   const said = (match[1] ?? match[0]).trim().replace(/[.,;!]+$/, '').trim();
   if (said.length === 0) return undefined;
-  return durationMs(said) ?? timeOfDayWaitMs(said, nowMs) ?? timestampWaitMs(said, nowMs);
+  const waitMs = durationMs(said) ?? timeOfDayWaitMs(said, nowMs) ?? timestampWaitMs(said, nowMs);
+  return waitMs !== undefined && waitMs <= MAX_RESET_WAIT_MS ? waitMs : undefined;
 }
 
 const DURATION =
@@ -162,7 +163,19 @@ function durationMs(said: string): number | undefined {
   return (((days! * 24 + hours!) * 60 + minutes!) * 60 + seconds!) * 1000;
 }
 
-const TIME_OF_DAY = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?\s*(?:\(([^()]+)\))?$/i;
+// The last dot of `p.m.` may be gone: it also ends a sentence, whose punctuation is taken off first.
+const TIME_OF_DAY = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.?|p\.m\.?)?\s*(?:\(([^()]+)\))?$/i;
+
+/**
+ * A time of day that passed this recently is the reset itself, not tomorrow's: the notice took a
+ * moment to arrive, or the clocks differ. The run asks again after `JUST_RESET_WAIT_MS`; still
+ * refused, it reads the next notice.
+ */
+const JUST_RESET_MS = 10 * 60_000;
+const JUST_RESET_WAIT_MS = 60_000;
+
+/** The longest wait or furthest reset read: past it, what was read is not a limit's reset. */
+const MAX_RESET_WAIT_MS = 366 * 86_400_000;
 
 /**
  * The wait until the next `3pm`, `15:30` or `3:30 PM`, in the IANA zone named after it in
@@ -186,6 +199,7 @@ function timeOfDayWaitMs(said: string, nowMs: number): number | undefined {
   const nowSeconds = secondsOfDayIn(nowMs, zone?.trim());
   if (nowSeconds === undefined) return undefined;
   let wait = hour * 3600 + minute * 60 - nowSeconds;
+  if (wait < 0 && wait * 1000 > -JUST_RESET_MS) return JUST_RESET_WAIT_MS;
   if (wait <= 0) wait += 86_400;
   return wait * 1000;
 }
