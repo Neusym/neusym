@@ -539,7 +539,7 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         };
         const run = (
           env: Record<string, string>,
-          options: { maxFollowUps?: number; timeoutMs?: number; signal?: AbortSignal; onFollowUp?: () => void } = {}
+          options: { maxFollowUps?: number; timeoutMs?: number; signal?: AbortSignal; onFollowUp?: () => void | Promise<void> } = {}
         ) => {
           const checked: string[] = [];
           const sent: { n: number; prompt: string }[] = [];
@@ -567,7 +567,7 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
                 },
                 onFollowUp: (followUp) => {
                   sent.push({ ...followUp });
-                  options.onFollowUp?.();
+                  return options.onFollowUp?.();
                 },
               },
             })
@@ -617,9 +617,16 @@ describe('@neusym/driver-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-
         const controller = new AbortController();
         const aborted = await run(
           { MOCK_ACP_REPLIES: JSON.stringify(['', '{"answer":"late"}']), MOCK_ACP_TURN_DELAYS_MS: '0,10000' },
-          { signal: controller.signal, onFollowUp: () => setTimeout(() => controller.abort('TEST_ABORT'), 100) }
+          { signal: controller.signal, onFollowUp: () => void setTimeout(() => controller.abort('TEST_ABORT'), 100) }
         );
         assert.deepEqual([aborted.res.status, aborted.res.followUps], ['aborted', 1]);
+
+        //    Also while the caller is still recording the follow-up: the turn's failure waits for it.
+        const recording = await run(
+          { MOCK_ACP_REPLIES: JSON.stringify(['', '{"answer":"late"}']), MOCK_ACP_TURN_DELAYS_MS: '0,10000' },
+          { timeoutMs: 2_500, onFollowUp: () => new Promise((resolve) => setTimeout(resolve, 3_500)) }
+        );
+        assert.deepEqual([recording.res.status, recording.res.followUps], ['timed_out', 1]);
 
         // 7. No follow-up after a turn that did not end normally: an error, a stop for another
         //    reason, or a timeout in the first turn.
