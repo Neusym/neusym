@@ -362,9 +362,10 @@ export interface PlanRecord {
   readonly checksCompleted: number;
   readonly subtasksCreated: number;
   /**
-   * A finite plan's place in its event chain (`handles.eventChains`): its step and replan tasks are
-   * created from one hop below it, so a plan of any length stays within the kernel's event depth
-   * limit. Absent on a plan made before plans kept it, or by a planner without `eventChains`.
+   * The plan's place in its event chain (`handles.eventChains`): a finite plan's step and replan tasks
+   * are created from one hop below it, so a plan of any length stays within the kernel's event depth
+   * limit, and a continuous plan's first check timer is set there. Absent on a plan made before plans
+   * kept it, or by a planner without `eventChains`.
    */
   readonly chainAnchorId?: string;
   readonly lastCheckOutcome?: 'action_taken' | 'no_action';
@@ -394,7 +395,13 @@ export interface PlanRecord {
   readonly contextItems?: readonly ContextItem[];
   /** Currently running replanning task id when `onExhausted: 'replan'` triggered. */
   readonly activeReplanTaskId?: string;
+  /** The timer of a continuous plan's next check; absent while a check runs or the plan is stopped. */
   readonly nextTimerId?: string;
+  /**
+   * The latest check timer a continuous plan set, kept after it fired: the next one follows it
+   * (`ScheduleTimerInput.continues`), so the plan's checks stay as deep in its event chain as the first.
+   */
+  readonly lastTimerId?: string;
   /**
    * Why the plan paused itself (`PLAN_STEP_FAILED`, `PLAN_BUDGET_LIMIT_EXCEEDED`); absent when a
    * person paused it or it is running. Cleared when it resumes.
