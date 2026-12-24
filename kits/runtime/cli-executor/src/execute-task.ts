@@ -409,7 +409,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
     const harnessCapabilities = handles.deployment.drivers.find((d) => d.port === CLI_HARNESS_PORT)?.capabilities ?? [];
     const finalReplyCheck =
       task.outputSchema !== undefined && rt.replyFollowUps > 0 && harnessCapabilities.includes(CLI_HARNESS_CAPABILITY_REPLY_FOLLOW_UPS)
-        ? createReplyCheck(cliRun, task.outputSchema, rt.replyFollowUps, { allowContent, redact })
+        ? createReplyCheck(cliRun, task.outputSchema, rt.replyFollowUps, { allowContent, redact }, watchdog.checkNow)
         : undefined;
 
     let runResult: CliHarnessRunResult;

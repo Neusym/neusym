@@ -139,6 +139,10 @@ describe('builder agent', () => {
       const turn = await agent.send('Anything.');
       assert.notEqual(turn.status, 'completed');
       assert.equal(turn.haltCode, 'TASK_CRITERIA_UNMET', JSON.stringify(turn));
+      // What it answered is still told, to the person and to its next turn.
+      assert.equal(turn.output, undefined);
+      assert.match(turn.refusedAnswer ?? '', /^(Done|Done, really|Still done)\.$/);
+      assert.ok(agent.compose('next').includes(`You: (${turn.status}: TASK_CRITERIA_UNMET) ${turn.refusedAnswer}`), agent.compose('next'));
     } finally {
       await agent.close();
     }

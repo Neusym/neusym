@@ -41,13 +41,28 @@ type Script = ReviewVerdictOutput | { readonly fail: string } | { readonly queue
 const APPROVE: ReviewVerdictOutput = { verdict: 'approve', findings: [] };
 const REJECT: ReviewVerdictOutput = { verdict: 'reject', findings: [{ severity: 'high', summary: 'wrong total' }] };
 
-/** A scheduler that records the timers asked for; a test fires them by publishing their signal. */
-function recordingScheduler(timers: { id: string; dueAtMs: number }[]): SchedulerPort {
+/** The timers a test's scheduler holds, and how many of the next `scheduleTimer` calls it refuses. */
+interface TimerBook {
+  readonly timers: { id: string; dueAtMs: number }[];
+  refuse: number;
+}
+
+/**
+ * A scheduler that records the timers asked for, one per id, as the real one keeps them; a test fires
+ * them by publishing their signal.
+ */
+function recordingScheduler(book: TimerBook): SchedulerPort {
+  const known = new Set<string>();
   return {
     async scheduleTimer(ctx, input) {
+      if (book.refuse > 0) {
+        book.refuse--;
+        throw Object.assign(new Error('The queue is unavailable.'), { code: 'QUEUE_UNAVAILABLE' });
+      }
       const id = input.id ?? ctx.nextId('tmr');
       const dueAtMs = input.dueAtMs ?? ctx.nowMs() + (input.delayMs ?? 0);
-      timers.push({ id, dueAtMs });
+      if (!known.has(id)) book.timers.push({ id, dueAtMs });
+      known.add(id);
       return { id, tenantId: ctx.tenantId, dueAtMs, status: 'scheduled', createdAt: ctx.nowIso(), updatedAt: ctx.nowIso() };
     },
     async cancelTimer() {
@@ -63,7 +78,7 @@ function recordingScheduler(timers: { id: string; dueAtMs: number }[]): Schedule
 }
 
 /** A kit that provides the recording scheduler (and an empty budget port, which a scheduler needs). */
-const stubSchedulerKit = (timers: { id: string; dueAtMs: number }[]): KitDefinition => ({
+const stubSchedulerKit = (book: TimerBook): KitDefinition => ({
   manifest: {
     id: 'stub-scheduler',
     version: '0.1.0',
@@ -79,17 +94,18 @@ const stubSchedulerKit = (timers: { id: string; dueAtMs: number }[]): KitDefinit
     configSchema: EMPTY_CONFIG_SCHEMA,
   },
   contracts: { ports: [SCHEDULER_CONTRACT, BUDGET_CONTRACT] },
-  create: () => ({ ports: { [SCHEDULER_PORT]: recordingScheduler(timers), [BUDGET_PORT]: {} } }),
+  create: () => ({ ports: { [SCHEDULER_PORT]: recordingScheduler(book), [BUDGET_PORT]: {} } }),
 });
 
 async function boot(config: Record<string, unknown> = {}) {
   const clock = new FakeClock();
-  const timers: { id: string; dueAtMs: number }[] = [];
+  const book: TimerBook = { timers: [], refuse: 0 };
+  const { timers } = book;
   const h = await createBaseplateHarness({
     clock,
     level: 'draft',
     levelRules: [],
-    kits: [tasksKit, goalsKit, artifactsKit, completionGateKit, toolGatewayKit, stubSchedulerKit(timers), independentReviewKit],
+    kits: [tasksKit, goalsKit, artifactsKit, completionGateKit, toolGatewayKit, stubSchedulerKit(book), independentReviewKit],
     kitConfigs: { 'independent-review': config, tasks: { allowedCreateRoles: ['*'] } },
     driverDefinitions: new Map<string, DriverDefinition>([
       ['store', memoryStoreDriver],
@@ -144,7 +160,7 @@ async function boot(config: Record<string, unknown> = {}) {
       await h.kernel.drainEvents('t1');
     }
   };
-  return { h, clock, ctx, tasks, review, scripts, runReviewers, timers, fireDueTimers };
+  return { h, clock, ctx, tasks, review, scripts, runReviewers, timers, book, fireDueTimers };
 }
 
 describe('@neusym/kit-independent-review: a reviewer whose run failed is asked again', () => {
@@ -374,6 +390,50 @@ describe('@neusym/kit-independent-review: a reviewer whose run failed is asked a
       await tasks.runTask(ctx, `${limited.id}-r1`);
       await h.kernel.drainEvents('t1');
       assert.equal((await review.getReview(ctx, limited.id))?.status, 'approved');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('never loses a deadline: a review whose timer could not be set is refused, and a moved deadline gets its timer later', async () => {
+    const { h, clock, ctx, tasks, review, scripts, timers, book, fireDueTimers } = await boot({ defaultReviewerCount: 1, reviewTimeoutMs: 60_000 });
+    try {
+      book.refuse = 1;
+      await assert.rejects(review.requestReview(ctx, { subjectKind: 'task', subjectId: 'a' }), { code: 'QUEUE_UNAVAILABLE' });
+      assert.deepEqual(await review.listReviews(ctx, {}), []);
+      assert.deepEqual(await tasks.listTasks!(ctx, {}), [], 'no reviewer works for a review that is not there');
+
+      // The timer of a replacement's deadline is refused: the first deadline's timer sets it.
+      scripts.set(0, [{ fail: 'CRASH' }]);
+      const req = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 'c' });
+      clock.advance(50_000);
+      book.refuse = 1;
+      await tasks.runTask(ctx, `${req.id}-r1`);
+      await h.kernel.drainEvents('t1');
+      assert.equal(book.refuse, 0, 'the scheduler was asked, and refused');
+      const moved = (await review.getReview(ctx, req.id))!.expiresAtMs!;
+      assert.deepEqual(timers.map((t) => t.id), [`review-timeout:${req.id}`]);
+      clock.advance(10_000);
+      await fireDueTimers();
+      assert.deepEqual(timers, [{ id: `review-timeout:${req.id}@${moved}`, dueAtMs: moved }]);
+      clock.advance(50_000);
+      await fireDueTimers();
+      assert.equal((await review.getReview(ctx, req.id))?.status, 'timed_out', 'the replacement never answered');
+
+      // The same when the deadline moves for a provider limit, as its own timer fires.
+      const resetAt = clock.nowMs() + 3_600_000;
+      scripts.set(0, [{ queuedUntil: new Date(resetAt).toISOString() }]);
+      const limited = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 'd' });
+      await tasks.runTask(ctx, `${limited.id}-r1`);
+      await h.kernel.drainEvents('t1');
+      clock.advance(61_000);
+      book.refuse = 1;
+      await fireDueTimers();
+      for (let i = 0; i < 5 && timers.length === 0; i++) {
+        clock.advance(60_000);
+        await h.kernel.drainEvents('t1');
+      }
+      assert.deepEqual(timers, [{ id: `review-timeout:${limited.id}@${resetAt + 60_000}`, dueAtMs: resetAt + 60_000 }]);
     } finally {
       await h.stop();
     }

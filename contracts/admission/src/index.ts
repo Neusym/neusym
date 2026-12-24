@@ -123,6 +123,12 @@ export interface AdmissionRecord {
   readonly outcome?: AdmissionOutcome;
   /** Why it was refused, or why it could not start. */
   readonly code?: string;
+  /**
+   * The work's place in its event chain (`handles.eventChains`), kept when it was submitted: it starts
+   * one hop below its submission however long it waited behind other work. Absent on a record made
+   * before admissions kept it.
+   */
+  readonly chainAnchorId?: string;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly startedAt?: string;

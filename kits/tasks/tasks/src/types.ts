@@ -11,6 +11,7 @@ export type TaskPatch = Partial<
     | 'haltCode'
     | 'waitingFor'
     | 'signal'
+    | 'chain'
     | 'requeues'
     | 'notBefore'
   >

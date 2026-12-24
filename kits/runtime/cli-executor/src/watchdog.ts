@@ -16,6 +16,11 @@ export interface CliWatchdog {
   readonly signal: AbortSignal;
   /** One check; the run calls it every `watchdogIntervalMs`. */
   readonly check: () => Promise<void>;
+  /**
+   * A check that starts now, after one under way has ended, for a decision that needs what was
+   * recorded just before it. Whether it stopped the run (or an earlier one did).
+   */
+  readonly checkNow: () => Promise<boolean>;
   /** Called once the harness run has settled: no later check may record an abort. */
   readonly stop: () => void;
 }
@@ -33,7 +38,7 @@ export const createWatchdog = (
 ): CliWatchdog => {
   const { ctx, run, budget, blackboard } = cliRun;
   const abortController = new AbortController();
-  let watchdogBusy = false;
+  let running: Promise<void> | undefined;
   // Set once the harness run has settled. A check that was still awaiting a port read then must
   // not record an abort: it would halt a run that already finished (e.g. one that completed ok).
   let watchdogStopped = false;
@@ -45,8 +50,7 @@ export const createWatchdog = (
   };
 
   const runWatchdogCheck = async (): Promise<void> => {
-    if (watchdogStopped || watchdogBusy || cliRun.watchdogAbort !== undefined || abortController.signal.aborted) return;
-    watchdogBusy = true;
+    if (watchdogStopped || cliRun.watchdogAbort !== undefined || abortController.signal.aborted) return;
     try {
       if (budget) {
         const killed = await budget.isKillSwitchEnabled(ctx);
@@ -123,14 +127,25 @@ export const createWatchdog = (
       }
     } catch {
       // Transient poll failure; next tick re-checks.
-    } finally {
-      watchdogBusy = false;
     }
+  };
+
+  // One check at a time: a tick that comes while one is under way is that one.
+  const check = (): Promise<void> => {
+    running ??= runWatchdogCheck().finally(() => {
+      running = undefined;
+    });
+    return running;
   };
 
   return {
     signal: abortController.signal,
-    check: runWatchdogCheck,
+    check,
+    checkNow: async () => {
+      await running;
+      await check();
+      return cliRun.watchdogAbort !== undefined;
+    },
     stop: () => {
       watchdogStopped = true;
     },

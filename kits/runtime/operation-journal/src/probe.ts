@@ -110,6 +110,8 @@ export async function probeOperationOnce(
         .scheduleTimer(ctx, {
           id: `op-probe:${op.opKey}:${nextAttempts + 1}`,
           delayMs: backoffMs,
+          // As deep in its event chain as the probe before: each one is set from the last one's firing.
+          continues: `op-probe:${op.opKey}:${nextAttempts}`,
           ...(op.taskId !== undefined ? { taskId: op.taskId } : {}),
           purpose: 'operation-probe',
         })

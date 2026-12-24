@@ -430,8 +430,16 @@ const listSessionContainersUpToEpoch = (sessionId: string, maxEpoch: number): Pr
 /** How long a stopped command's removal keeps watching for a container whose creation was under way. */
 const LATE_CONTAINER_WATCH_MS = 5_000;
 
-/** Runs the docker CLI with `args`; its exit code, or undefined when it failed to start or ran past `waitMs`. */
-const runDockerCli = (args: readonly string[], waitMs: number): Promise<{ readonly code: number | undefined; readonly out: string }> =>
+interface DockerCliResult {
+  /** Undefined when the CLI failed to start or ran past its wait. */
+  readonly code: number | undefined;
+  readonly out: string;
+  /** It gave no answer within its wait: the daemon hangs, or is busy. */
+  readonly timedOut?: true;
+}
+
+/** Runs the docker CLI with `args` for at most `waitMs`. */
+const runDockerCli = (args: readonly string[], waitMs: number): Promise<DockerCliResult> =>
   new Promise((resolvePromise) => {
     let out = '';
     let child: ReturnType<typeof spawn>;
@@ -443,7 +451,7 @@ const runDockerCli = (args: readonly string[], waitMs: number): Promise<{ readon
     }
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
-      resolvePromise({ code: undefined, out });
+      resolvePromise({ code: undefined, out, timedOut: true });
     }, Math.max(1, waitMs));
     timer.unref?.();
     child.stdout?.on('data', (chunk: Buffer) => {
@@ -465,33 +473,38 @@ const runDockerCli = (args: readonly string[], waitMs: number): Promise<{ readon
  * the stop may have come while `docker run` was still creating it: the CLI is killed, and the daemon
  * finishes the creation after the removal. That container would stay behind, created and never
  * started, so the removal keeps looking for it for a few seconds and removes it if it appears.
- * (`docker rm -f` exits 0 for a name it does not find, so its exit code cannot tell.) Bounded by
+ * (`docker rm -f` exits 0 for a name it does not find, so its exit code cannot tell.) A daemon that
+ * does not answer is the likeliest to finish a creation late, so the few seconds count from its
+ * first answer; one that is down creates nothing, and is not waited for. Bounded by
  * `CONTAINER_REMOVAL_WAIT_MS` in all.
  */
-export const removeStoppedContainer = async (containerName: string): Promise<void> => {
+export const removeStoppedContainer = async (containerName: string, watchMs = LATE_CONTAINER_WATCH_MS): Promise<void> => {
   const deadline = Date.now() + CONTAINER_REMOVAL_WAIT_MS;
   const left = (): number => Math.max(0, deadline - Date.now());
-  /** Whether the container is listed; undefined when `docker ps` fails or hangs (the daemon is down). */
-  const listed = async (): Promise<boolean | undefined> => {
+  const look = async (): Promise<'listed' | 'absent' | 'no_answer' | 'down'> => {
     // Bounded on its own, so a hung `ps` never takes the removal's time.
     const ps = await runDockerCli(
       ['ps', '-a', '--filter', `name=^/${containerName}$`, '--format', '{{.ID}}'],
-      Math.min(LATE_CONTAINER_WATCH_MS, left())
+      Math.min(watchMs, left())
     );
-    return ps.code === 0 ? ps.out.trim().length > 0 : undefined;
+    if (ps.timedOut) return 'no_answer';
+    if (ps.code !== 0) return 'down';
+    return ps.out.trim().length > 0 ? 'listed' : 'absent';
   };
-  const existed = await listed();
-  await runDockerCli(['rm', '-f', containerName], left());
-  if (existed !== false) return;
-  const watchUntil = Math.min(deadline, Date.now() + LATE_CONTAINER_WATCH_MS);
+  const before = await look();
+  // With no answer to `ps`, the removal may hang as well: it leaves time to look again.
+  await runDockerCli(['rm', '-f', containerName], before === 'no_answer' ? Math.min(2 * watchMs, left()) : left());
+  if (before === 'listed' || before === 'down') return;
+  let watchUntil = Math.min(deadline, Date.now() + watchMs);
   while (Date.now() < watchUntil) {
     await new Promise((r) => setTimeout(r, 250));
-    const now = await listed();
-    if (now === undefined) return;
-    if (now) {
+    const now = await look();
+    if (now === 'down') return;
+    if (now === 'listed') {
       await runDockerCli(['rm', '-f', containerName], left());
       return;
     }
+    if (now === 'no_answer') watchUntil = Math.min(deadline, Date.now() + watchMs);
   }
 };
 

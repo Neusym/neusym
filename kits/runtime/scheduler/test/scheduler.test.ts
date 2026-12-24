@@ -161,6 +161,41 @@ describe('@neusym/kit-scheduler', () => {
     }
   });
 
+  it('fires a timer that continues another as deep in its event chain as that one, however many follow', async () => {
+    const { h, scheduler, timers } = await boot();
+    try {
+      const firedDepth = async (ref: string) =>
+        (await h.kernel.readEvents('t1', { types: [EVENT_SIGNAL_RESOLVED] })).find(
+          (e) => (e.payload as SignalResolvedPayload).ref === ref
+        )?.depth;
+      const at = (eventDepth: number) => h.kernel.createContext({ tenantId: 't1', actorId: 'p1', eventDepth });
+      // Each round sets the next timer from the firing of the last, two hops below it.
+      const rounds = async (name: string, follow: boolean) => {
+        const depths: (number | undefined)[] = [];
+        for (let n = 1, depth = 1; n <= 4; n++) {
+          await scheduler.scheduleTimer(at(depth), { id: `${name}:${n}`, delayMs: 10, ...(follow && n > 1 ? { continues: `${name}:${n - 1}` } : {}) });
+          h.clock.advance(10);
+          await timers.fireDue();
+          depths.push(await firedDepth(`${name}:${n}`));
+          depth = depths.at(-1)! + 1;
+        }
+        return depths;
+      };
+      assert.deepEqual(await rounds('alone', false), [2, 4, 6, 8]);
+      assert.deepEqual(await rounds('following', true), [2, 2, 2, 2]);
+
+      // Never deeper than the context that sets it, and an earlier timer that is gone changes nothing.
+      await scheduler.scheduleTimer(at(0), { id: 'shallower', delayMs: 10, continues: 'following:4' });
+      await scheduler.scheduleTimer(at(3), { id: 'no-earlier', delayMs: 10, continues: 'never-scheduled' });
+      h.clock.advance(10);
+      await timers.fireDue();
+      assert.equal(await firedDepth('shallower'), 1);
+      assert.equal(await firedDepth('no-earlier'), 4);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('fires a timer whose job failed on a later call, once, and lists timers by status and task', async () => {
     const { h, scheduler, timers } = await boot();
     try {

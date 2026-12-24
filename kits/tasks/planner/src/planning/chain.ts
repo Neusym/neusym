@@ -1,10 +1,5 @@
 import { MAX_PLAN_REPLANS, PLAN_EVENT_DEPTH_EXCEEDED, type PlanRecord } from '@neusym/contract-planner';
-import {
-  CODE_EVENT_CHAIN_ANCHOR_NOT_FOUND,
-  CODE_EVENT_CHAIN_BUDGET_SPENT,
-  MAX_EVENT_CHAIN_ANCHOR_BUDGET,
-  type RuntimeContext,
-} from '@neusym/sdk';
+import { MAX_EVENT_CHAIN_ANCHOR_BUDGET, resumeEventChain, type RuntimeContext } from '@neusym/sdk';
 import { PLANS_COLLECTION } from '../constants.js';
 import { mutatePlan } from '../store.js';
 import type { PlannerRuntime } from '../types.js';
@@ -20,11 +15,12 @@ export const isEventDepthExceeded = (err: unknown): boolean =>
 const PAUSE_RESERVE = 4;
 
 /**
- * A finite plan's event chain anchor: its steps are dispatched one hop below the place it was created
- * in, whatever the depth of the event that made a step ready. Its budget covers every subtask the
- * plan may create (`maxSubtasksPerGoal`), its replans and a reserve; the planner's own allowance
- * pauses the plan before the anchor runs out. Undefined without `handles.eventChains` (a planner in
- * a worker isolate), and the plan then dispatches as deep as the event at hand.
+ * A plan's event chain anchor. A finite plan's steps are dispatched one hop below the place it was
+ * created in, whatever the depth of the event that made a step ready. Its budget covers every subtask
+ * the plan may create (`maxSubtasksPerGoal`), its replans and a reserve; the planner's own allowance
+ * pauses the plan before the anchor runs out. A continuous plan sets its first check timer from it (see
+ * `scheduleNextCheck`). Undefined without `handles.eventChains` (a planner in a worker isolate), and the
+ * plan then goes on as deep as the event at hand.
  */
 export async function anchorPlanChain(rt: PlannerRuntime, ctx: RuntimeContext): Promise<string | undefined> {
   const chains = rt.handles.eventChains;
@@ -37,26 +33,12 @@ export async function anchorPlanChain(rt: PlannerRuntime, ctx: RuntimeContext): 
  * Runs `fn` from the plan's place in its event chain when it has one with budget left, else with
  * `ctx` as it is (as plans always did). Errors of `fn` itself pass through.
  */
-export async function withPlanChain<T>(
+export const withPlanChain = <T>(
   rt: PlannerRuntime,
   ctx: RuntimeContext,
   plan: Pick<PlanRecord, 'chainAnchorId'>,
   fn: (ctx: RuntimeContext) => Promise<T>
-): Promise<T> {
-  const chains = rt.handles.eventChains;
-  if (plan.chainAnchorId === undefined || chains === undefined) return fn(ctx);
-  let entered = false;
-  try {
-    return await chains.resume(ctx, plan.chainAnchorId, (anchored) => {
-      entered = true;
-      return fn(anchored);
-    });
-  } catch (err) {
-    const code = (err as { code?: unknown } | null)?.code;
-    if (!entered && (code === CODE_EVENT_CHAIN_BUDGET_SPENT || code === CODE_EVENT_CHAIN_ANCHOR_NOT_FOUND)) return fn(ctx);
-    throw err;
-  }
-}
+): Promise<T> => resumeEventChain(rt.handles.eventChains, ctx, plan.chainAnchorId, fn);
 
 /**
  * The work that follows task `taskId` was refused for the kernel's event depth limit: its delivery

@@ -82,22 +82,25 @@ export interface ReplyFollowUpRecording {
  * The run's `finalReplyCheck` for a task with an output schema (`replyFollowUps`): a reply that does
  * not fit gets a follow-up in the same session, up to `maxFollowUps`. Each follow-up the driver sent
  * is recorded on the run's checkpoint (`executorState.replyFollowUps`), in its trajectory and as a
- * `cli.reply_follow_up` span: the agent's stream need not echo a prompt.
+ * `cli.reply_follow_up` span: the agent's stream need not echo a prompt. A follow-up is one more
+ * model turn, so before one is asked for `stopped` says whether the run may still go on (its budget
+ * may have been spent by the turn that just ended).
  */
 export function createReplyCheck(
   cliRun: CliRun,
   schema: JsonSchema,
   maxFollowUps: number,
-  recording: ReplyFollowUpRecording
+  recording: ReplyFollowUpRecording,
+  stopped: () => Promise<boolean>
 ): CliFinalReplyCheck {
   const { rt, ctx, step } = cliRun;
   // What the check said last: the follow-up the driver sends next is the one it wrote.
   let last: Exclude<ReplyJudgement, { readonly fits: true }> | undefined;
   return {
     maxFollowUps,
-    check(reply: string): CliFinalReplyVerdict {
+    async check(reply: string): Promise<CliFinalReplyVerdict> {
       const judgement = judgeReply(schema, reply);
-      if (judgement.fits) {
+      if (judgement.fits || (await stopped())) {
         last = undefined;
         return { fine: true };
       }

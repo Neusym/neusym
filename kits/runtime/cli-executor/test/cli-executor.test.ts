@@ -1428,6 +1428,46 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     }
   });
 
+  it('does not ask again once the budget is spent: the run halts for the budget', async () => {
+    const ws = createTempWorkspace();
+    const prompts: string[] = [];
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      driverDefinitions: makeDrivers(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: (request: CliHarnessRunRequest) => {
+            prompts.push(request.prompt);
+            return {
+              events: [{ kind: 'usage_observation', seq: 1, modelId: 'm-1', inputTokens: 90, outputTokens: 20, costUsd: 0.01 }],
+              result: { status: 'ok', output: prompts.length === 1 ? 'not JSON' : '{"done":true}', exitCode: 0 },
+            };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, budgetKit, cliExecutorKit, makeTestAuthorityKit(true)],
+      // The periodic check is far away: only the one made before a follow-up can see the spent budget.
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' }, watchdogIntervalMs: 60_000, leaseTtlMs: 600_000 } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      await h.kernel.requirePort<BudgetPort>(BUDGET_PORT).setScopeBudget(ctx, 's-spent', { maxTokens: 100 });
+      const outputSchema = { type: 'object', required: ['done'], properties: { done: { type: 'boolean' } } } as const;
+      const task = await tasks.createTask(ctx, { prompt: 'Answer', scopeId: 's-spent', outputSchema });
+      const res = await tasks.runTask(ctx, task.id);
+      assert.deepEqual([res.status, res.haltCode], ['halted', 'BUDGET_TOKENS_EXCEEDED']);
+      assert.equal(prompts.length, 1, 'a second turn was paid for');
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
   it('exports the archive after the last turn, and checks the lease against the files of every turn', async () => {
     const ws = createTempWorkspace();
     fs.mkdirSync(path.join(ws.baseDir, 'packages', 'alpha'), { recursive: true });
@@ -3222,13 +3262,15 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       const done = await tasks.runTask(ctx, first.id);
       assert.equal(done.status, 'completed', `${done.haltCode}: ${done.haltReason}`);
 
-      // 4. Without a reset time it waits limitWaitMs, and such waits count toward maxLimitRequeues (2).
+      // 4. Without a reset time (or with one no date can hold) it waits limitWaitMs, and such waits
+      // count toward maxLimitRequeues (2).
       limited.add('Third');
-      resetsInMs = undefined;
+      resetsInMs = 1e18;
       const third = await tasks.createTask(ctx, { prompt: 'Third task' });
       const noReset = await tasks.runTask(ctx, third.id);
       assert.equal(noReset.notBefore, new Date(h.clock.nowMs() + 600_000).toISOString());
-      assert.equal((await tasks.runTask(ctx, third.id)).status, 'queued');
+      resetsInMs = undefined;
+      assert.equal((await tasks.runTask(ctx, third.id)).notBefore, new Date(h.clock.nowMs() + 600_000).toISOString());
       const halted = await tasks.runTask(ctx, third.id);
       assert.equal(halted.status, 'halted');
       assert.equal(halted.haltCode, 'REQUEUE_LIMIT_EXCEEDED');

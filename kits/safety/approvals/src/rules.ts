@@ -13,7 +13,11 @@ import {
 import { sha256Hex, stableJson, type RuntimeContext, type WriteOp } from '@neusym/sdk';
 import { APPROVAL_RULE_COUNTS_COLLECTION, APPROVALS_COLLECTION } from './constants.js';
 import { decideApprovalAs } from './decide.js';
+import { isCasConflict } from './helpers.js';
 import type { ApprovalDecisionRule, ApprovalsRuntime } from './types.js';
+
+/** How often one request's decision is tried when other requests of the same rule commit first. */
+const MAX_COUNT_ATTEMPTS = 25;
 
 /** A rule's count of decisions on one day (UTC), shared by every process on the store. */
 interface RuleDayCount {
@@ -86,6 +90,38 @@ const countWriteFor = async (rt: ApprovalsRuntime, ctx: RuntimeContext, rule: Ap
 };
 
 /**
+ * Approves `record` as `rule:<id>` and raises the rule's count for today in the same commit; `full`
+ * when today's count has reached `maxPerDay`. Losing that commit to another request of the same rule
+ * says nothing about this one, so it counts again and tries again, as often as there may be others.
+ */
+const decideByRule = async (
+  rt: ApprovalsRuntime,
+  ctx: RuntimeContext,
+  rule: ApprovalDecisionRule,
+  record: ApprovalRecord
+): Promise<ApprovalRecord | 'full'> => {
+  for (let attempt = 1; ; attempt++) {
+    const countWrite = await countWriteFor(rt, ctx, rule);
+    if (countWrite === 'full') return 'full';
+    try {
+      return await decideApprovalAs(
+        rt,
+        ctx,
+        record.id,
+        {
+          decision: 'approved',
+          reason: `Approved by the workspace's decision rule "${rule.id}".`,
+          ...(record.targetStateHash !== undefined ? { currentTargetStateHash: record.targetStateHash } : {}),
+        },
+        { ruleId: rule.id, ...(countWrite !== undefined ? { countWrite } : {}) }
+      );
+    } catch (err) {
+      if (countWrite === undefined || !isCasConflict(err) || attempt >= MAX_COUNT_ATTEMPTS) throw err;
+    }
+  }
+};
+
+/**
  * Applies the workspace's decision rules to a request that just opened: the first rule that names
  * the request's tool, finds every label it asks for on the request's goal, and (when it asks for one)
  * an approved independent review of exactly this call, approves it as the actor `rule:<id>`, unless
@@ -107,20 +143,9 @@ export async function applyDecisionRules(
   if (await rt.handles.getPort<BudgetPort>(BUDGET_PORT)?.isKillSwitchEnabled(ctx)) return record;
   for (const rule of rt.decisionRules) {
     if ((await whyNot(rt, ctx, rule, record, args)) !== undefined) continue;
-    const countWrite = await countWriteFor(rt, ctx, rule);
-    if (countWrite === 'full') continue;
     try {
-      const decided = await decideApprovalAs(
-        rt,
-        ctx,
-        record.id,
-        {
-          decision: 'approved',
-          reason: `Approved by the workspace's decision rule "${rule.id}".`,
-          ...(record.targetStateHash !== undefined ? { currentTargetStateHash: record.targetStateHash } : {}),
-        },
-        { ruleId: rule.id, ...(countWrite !== undefined ? { countWrite } : {}) }
-      );
+      const decided = await decideByRule(rt, ctx, rule, record);
+      if (decided === 'full') continue;
       await rt.handles
         .getPort<NotifierKitPort>(NOTIFIER_PORT)
         ?.notify(ctx, {
@@ -136,7 +161,7 @@ export async function applyDecisionRules(
         .catch(() => undefined);
       return decided;
     } catch {
-      // Stale, expired, decided by someone else, or the count was taken meanwhile: a person decides.
+      // Stale, expired, or decided by someone else meanwhile: a person decides.
       return (await rt.handles.storeFor(ctx).get<ApprovalRecord>(APPROVALS_COLLECTION, record.id))?.data ?? record;
     }
   }

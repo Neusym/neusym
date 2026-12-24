@@ -19,6 +19,7 @@ import type { RuntimeContext } from '@neusym/sdk';
 import { PLAN_GOAL_CLAIMS_COLLECTION, PLANS_COLLECTION, VALID_PLAN_STATUSES } from './constants.js';
 import { codedError, isCasConflict, isSubtaskAllowanceExhausted } from './helpers.js';
 import { anchorPlanChain } from './planning/chain.js';
+import { scheduleNextCheck } from './planning/check-timer.js';
 import { checkStepsCreatable } from './planning/context-refs.js';
 import { activeIdsOf, resetStepToPending, usedStepAttempts, withActiveIds } from './planning/dag.js';
 import { spawnCheckOrStepTask } from './planning/dispatch.js';
@@ -33,7 +34,7 @@ import {
 import type { PlannerRuntime } from './types.js';
 
 export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
-  const { handles, goals, scheduler, maxSubtasksPerGoal, defaultCheckIntervalMs } = rt;
+  const { handles, goals, maxSubtasksPerGoal, defaultCheckIntervalMs } = rt;
   const plannerPort: PlannerPort = {
     async createPlan(ctx: RuntimeContext, input: CreatePlanInput): Promise<PlanRecord> {
       await assertNotTrialContext(rt, ctx);
@@ -113,10 +114,10 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
       }
 
       const planPriority = validatePriority('The plan', input);
-      // A finite plan keeps its place in its event chain: its steps are dispatched from there, not
-      // one hop below the step before (a continuous plan's checks come from its timers, which keep
-      // theirs). Taken before the commit: a refused commit leaves an unused anchor, nothing else.
-      const chainAnchorId = goal.kind === 'finite' ? await anchorPlanChain(rt, ctx) : undefined;
+      // The plan keeps its place in its event chain: a finite plan's steps are dispatched from there,
+      // not one hop below the step before, and a continuous plan's first check timer is set there.
+      // Taken before the commit: a refused commit leaves an unused anchor, nothing else.
+      const chainAnchorId = await anchorPlanChain(rt, ctx);
       const now = ctx.nowIso();
       const plan: PlanRecord = {
         id: ctx.nextId('plan'),
@@ -175,17 +176,7 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         return spawnCheckOrStepTask(rt, ctx, plan, goal);
       }
       if (!startImmediately && goal.kind === 'continuous' && goal.status === 'active') {
-        const timer = await scheduler.scheduleTimer(ctx, {
-          delayMs: plan.checkIntervalMs ?? defaultCheckIntervalMs,
-          purpose: `plan:${plan.id}:check:1`,
-        });
-        return (
-          (await mutatePlan(rt, ctx, plan.id, (curr) => ({
-            ...curr,
-            nextTimerId: timer.id,
-            updatedAt: ctx.nowIso(),
-          }))) ?? plan
-        );
+        return (await scheduleNextCheck(rt, ctx, plan)) ?? plan;
       }
       return plan;
     },
@@ -318,17 +309,7 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         activeIdsOf(revised).length === 0 &&
         revised.subtasksCreated < maxSubtasksPerGoal
       ) {
-        const timer = await scheduler.scheduleTimer(ctx, {
-          delayMs: revised.checkIntervalMs ?? defaultCheckIntervalMs,
-          purpose: `plan:${revised.id}:check:${revised.checksCompleted + 1}`,
-        });
-        return (
-          (await mutatePlan(rt, ctx, revised.id, (curr) =>
-            curr.status === 'active' && !curr.stale && activeIdsOf(curr).length === 0
-              ? { ...curr, nextTimerId: timer.id, updatedAt: ctx.nowIso() }
-              : undefined
-          )) ?? revised
-        );
+        return (await scheduleNextCheck(rt, ctx, revised)) ?? revised;
       }
       return revised;
     },
@@ -404,20 +385,7 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
       if (!goal || goal.status !== 'active' || resumed.stale) return resumed;
       if (resumed.goalKind === 'finite') return spawnCheckOrStepTask(rt, ctx, resumed, goal);
       if (activeIdsOf(resumed).length > 0 || resumed.nextTimerId !== undefined) return resumed;
-      const timer = await scheduler.scheduleTimer(ctx, {
-        delayMs: resumed.checkIntervalMs ?? defaultCheckIntervalMs,
-        purpose: `plan:${resumed.id}:check:${resumed.checksCompleted + 1}`,
-      });
-      return (
-        (await mutatePlan(rt, ctx, resumed.id, (curr) =>
-          curr.status === 'active' &&
-          !curr.stale &&
-          activeIdsOf(curr).length === 0 &&
-          curr.nextTimerId === undefined
-            ? { ...curr, nextTimerId: timer.id, updatedAt: ctx.nowIso() }
-            : undefined
-        )) ?? resumed
-      );
+      return (await scheduleNextCheck(rt, ctx, resumed)) ?? resumed;
     },
   };
   return plannerPort;

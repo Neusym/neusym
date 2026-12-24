@@ -16,7 +16,7 @@ export interface AdmissionRuntime {
   readonly groups: Readonly<Record<string, GroupPolicy>>;
   readonly sources: Readonly<Record<string, SourcePolicy>>;
   readonly keepsPlaceWhenPaused: boolean;
-  /** A context for the actor that submitted the work, in a new event chain. */
+  /** A context for the actor that submitted the work. */
   readonly contextFor: (tenantId: string, actorId: string | undefined) => RuntimeContext;
 }
 

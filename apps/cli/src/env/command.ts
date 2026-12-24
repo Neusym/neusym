@@ -74,7 +74,7 @@ export async function runEnvCommand(
     ];
     return out({ stopped, stillRunning }, lines.length === 0 ? `environment ${environment.name}: nothing was running.` : lines.join('\n'), stillRunning.length > 0 ? 1 : 0);
   }
-  const status = await environmentStatus(environment);
+  const status = await environmentStatus(environment, hostEnv);
   return out(
     status,
     [

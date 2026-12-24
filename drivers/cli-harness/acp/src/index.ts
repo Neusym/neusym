@@ -571,6 +571,9 @@ export class AcpCliHarness implements CliHarnessDriver {
           },
           Math.max(100, runDeadlineMs - Date.now())
         );
+        // It is awaited below, after the caller has recorded a follow-up: a turn that fails in the
+        // meantime (the agent exits, the time runs out) must not be an unhandled rejection by then.
+        promptPending.catch(() => undefined);
         if (turn === 1) {
           firstTurnRunning = true;
           if (request.onSteerReady !== undefined && steeringSupported) {

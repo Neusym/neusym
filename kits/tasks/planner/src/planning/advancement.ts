@@ -25,6 +25,7 @@ import { hasBudgetCapacity, mutatePlan, planTransitionEvents } from '../store.js
 import type { PlannerRuntime } from '../types.js';
 import { loadRetryFailureDetail } from './context-refs.js';
 import { withPlanChain } from './chain.js';
+import { scheduleNextCheck } from './check-timer.js';
 import { activeIdsOf, causalRerunSet, readyStepIndices, resetStepToPending, withActiveIds } from './dag.js';
 import { pauseWhenBudgetBlocked, spawnCheckOrStepTask } from './dispatch.js';
 import { isNoActionOutput, parseStepsFromToolArg } from './validation.js';
@@ -35,7 +36,7 @@ export const handleTaskCompletedOrEnded = async (
   ctx: RuntimeContext,
   payload: TaskChangedPayload
 ): Promise<void> => {
-  const { handles, goals, tasks, scheduler, maxSubtasksPerGoal, defaultCheckIntervalMs, allowModelProcedureInput, allowModelPriority } = rt;
+  const { handles, goals, tasks, maxSubtasksPerGoal, defaultCheckIntervalMs, allowModelProcedureInput, allowModelPriority } = rt;
   if (!isTerminalTaskStatus(payload.status)) return;
   const store = handles.storeFor(ctx);
   const candidates =
@@ -467,18 +468,7 @@ export const handleTaskCompletedOrEnded = async (
     const baseDelayMs = transitioned.checkIntervalMs ?? defaultCheckIntervalMs;
     const waitForSlotMs = Math.max(1, oldestTs + windowMs - nowMs + 1);
     const delayMs = Math.max(baseDelayMs, waitForSlotMs);
-    const timer = await scheduler.scheduleTimer(ctx, {
-      delayMs,
-      purpose: `plan:${transitioned.id}:check:${transitioned.checksCompleted + 1}`,
-    });
-    await mutatePlan(rt, ctx, transitioned.id, (curr) =>
-      curr.status === 'active' &&
-      !curr.stale &&
-      activeIdsOf(curr).length === 0 &&
-      curr.nextTimerId === undefined
-        ? { ...curr, nextTimerId: timer.id, updatedAt: ctx.nowIso() }
-        : undefined
-    );
+    await scheduleNextCheck(rt, ctx, transitioned, { delayMs });
     return;
   }
   if (!(await hasBudgetCapacity(rt, ctx, goal.id))) {
@@ -486,15 +476,5 @@ export const handleTaskCompletedOrEnded = async (
     return;
   }
   if (transitioned.nextTimerId !== undefined) return;
-  const delayMs = transitioned.checkIntervalMs ?? defaultCheckIntervalMs;
-  const timer = await scheduler.scheduleTimer(ctx, {
-    id: `${payload.taskId}-next-check`,
-    delayMs,
-    purpose: `plan:${transitioned.id}:check:${transitioned.checksCompleted + 1}`,
-  });
-  await mutatePlan(rt, ctx, transitioned.id, (curr) =>
-    curr.status === 'active' && !curr.stale && activeIdsOf(curr).length === 0 && curr.nextTimerId === undefined
-      ? { ...curr, nextTimerId: timer.id, updatedAt: ctx.nowIso() }
-      : undefined
-  );
+  await scheduleNextCheck(rt, ctx, transitioned, { id: `${payload.taskId}-next-check` });
 };
