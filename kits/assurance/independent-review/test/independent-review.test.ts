@@ -341,6 +341,74 @@ describe('@neusym/kit-independent-review (contract suite + isolation + completio
     }
   });
 
+  it('requireDistinctModels with reviewers asked for by name: an approval stands only if the definitions their runs got still differ', async () => {
+    const def = (id: string, model: string): AgentDefRecord => ({
+      id,
+      name: id.split('@')[0]!,
+      version: Number(id.split('@v')[1]),
+      instructions: `inst ${id}`,
+      model,
+      specHash: `h-${id}`,
+      createdAt: '2026-12-02T00:00:00.000Z',
+    });
+    // checker-b@v2 is a canary candidate on checker-a's model.
+    const defs = new Map([def('checker-a@v1', 'model-a'), def('checker-b@v1', 'model-b'), def('checker-b@v2', 'model-a')].map((d) => [d.id, d] as const));
+    let tasks!: TasksPort;
+    let canary = false;
+    const executor: Partial<ExecutorPort> = {
+      async executeTask(runCtx, task) {
+        const run = (await tasks.getLatestRunForTask(runCtx, task.id))!;
+        const agentDefId = `${task.agentDefName}@v${canary && task.agentDefName === 'checker-b' ? 2 : 1}`;
+        await tasks.saveCheckpoint(runCtx, run.id, { step: 1, tainted: false, observations: [], agentDefId });
+        return (await tasks.completeTask(runCtx, task.id, { output: 'verdict', structuredOutput: { verdict: 'approve', findings: [] } })).task;
+      },
+      getAgentDef: async (_ctx, id) => defs.get(id),
+      getActiveAgentDef: async (ctx, name) => ({ id: name, tenantId: ctx.tenantId, name, agentDefId: `${name}@v1`, updatedAt: '2026-12-02T00:00:00.000Z' }) as never,
+    };
+    const executorKit: KitDefinition = {
+      manifest: {
+        id: 'agent-defs-stub',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [EXECUTOR_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { ports: [EXECUTOR_CONTRACT] },
+      create: () => ({ ports: { [EXECUTOR_PORT]: executor } }),
+    };
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      kits: [tasksKit, goalsKit, artifactsKit, completionGateKit, toolGatewayKit, executorKit, independentReviewKit],
+      kitConfigs: { 'independent-review': { requireDistinctModels: true, reviewerAgentDefNames: ['checker-a', 'checker-b'] } },
+      driverDefinitions: drivers(),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const review = h.kernel.requirePort<ReviewPort>(REVIEW_PORT);
+      const settle = async () => {
+        const req = await review.requestReview(ctx, { subjectKind: 'action', subjectId: 'migrate' });
+        for (const id of req.reviewerTaskIds) await tasks.runTask(ctx, id);
+        await h.kernel.drainEvents('t1');
+        const done = (await review.getReview(ctx, req.id))!;
+        return [done.status, done.distinctModelsViolation];
+      };
+      assert.deepEqual(await settle(), ['approved', undefined]);
+      canary = true;
+      assert.deepEqual(await settle(), ['disagreed', 'Two reviewers ran on the same model (model-a).']);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it("requireDistinctModels without agent definitions: checked when the review settles, from the models each run used", async () => {
     const h = await createBaseplateHarness({
       level: 'draft',
